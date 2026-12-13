@@ -589,6 +589,9 @@ function mergeSteerReferences(
     queue.flatMap((entry) => entry.citations ?? [])
   )
   const summaries = queue.flatMap((entry) => (entry.promptPreamble ? [entry.promptPreamble] : []))
+  // Who a team room follow-up was addressed to. A person's entry drains as a
+  // turn of its own, so this is that entry's pick.
+  const targetMemberIds = [...new Set(queue.flatMap((entry) => entry.targetMemberIds ?? []))]
   const attachmentManifest = queue.some((entry) => entry.attachmentManifest?.length)
     ? queue.flatMap((entry) => {
         const cloned = new Map<AttachmentManifestEntry, AttachmentManifestEntry>()
@@ -614,7 +617,8 @@ function mergeSteerReferences(
     submittedAt === undefined &&
     citations.length === 0 &&
     summaries.length === 0 &&
-    !attachmentManifest?.length
+    !attachmentManifest?.length &&
+    targetMemberIds.length === 0
   )
     return undefined
   const promptPreamble: PromptPreambleSummary | undefined = summaries.length
@@ -629,6 +633,7 @@ function mergeSteerReferences(
     ...(attachmentManifest?.length ? { attachmentManifest } : {}),
     ...(citations.length ? { citations } : {}),
     ...(promptPreamble ? { promptPreamble } : {}),
+    ...(targetMemberIds.length ? { targetMemberIds } : {}),
   }
 }
 
@@ -676,7 +681,8 @@ export function maybeDrainSteer(
     content: SendContent,
     webSearchContext?: SendOptions["webSearchContext"],
     replyTo?: MessageReplyTo,
-    references?: SteerDrainReferences
+    references?: SteerDrainReferences,
+    drainedEntryIds?: readonly string[]
   ) => void | Promise<boolean>,
   awaitAdmission = false
 ): void {
@@ -711,7 +717,9 @@ export function maybeDrainSteer(
   // A derived brief is an automation's turn, never the person's instruction.
   const references: SteerDrainReferences | undefined =
     taken.origin === "derived" ? { ...merged, automatedTurn: derivedBriefProducer(queue) } : merged
-  const outcome = replay(payload, webSearchContext, replyTo, references)
+  // The drained entries' rows are on screen already and are this turn's
+  // message: a room's member must not read them again in its record.
+  const outcome = replay(payload, webSearchContext, replyTo, references, [...drained])
   if (awaitAdmission) {
     const settle = (accepted: boolean) =>
       patchSteerMessages(sessionId, (meta) => drained.has(meta.entryId), {

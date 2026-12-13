@@ -224,6 +224,7 @@ interface ChatStateLike {
     webSearchContext?: unknown
     citations?: unknown[]
     promptPreamble?: unknown
+    targetMemberIds?: string[]
   }>
   /** Per-session status override surfaced through the `sessions` getter. */
   statusBySession: Record<string, string | undefined>
@@ -3638,6 +3639,36 @@ describe("companion steer admission", () => {
       await waitFor(() =>
         expect(sendRoomTurn).toHaveBeenCalledWith(
           expect.objectContaining({ sessionId: "team-1", citations, promptPreamble })
+        )
+      )
+      unmount()
+    } finally {
+      pairing.mockReturnValue(false)
+      chatState.steerQueue = []
+    }
+  })
+
+  it("forwards a drained entry's picked members to room_send", async () => {
+    // The Host addresses the drained turn from the RPC fields alone: without
+    // the pick, a follow-up to one member of a `mention_only` room reaches no one.
+    isTauriMock.mockReturnValue(false)
+    const pairing = jest.requireMock("@/lib/platform/web-companion")
+      .hasWebCompanionTarget as jest.Mock
+    pairing.mockReturnValue(true)
+    const sendRoomTurn = jest.requireMock("@/lib/companion/room-send-client")
+      .sendRoomTurn as jest.Mock
+    sendRoomTurn.mockResolvedValue({ accepted: true })
+    chatState.steerQueue = [
+      { id: "queued-entry", text: "follow-up", targetMemberIds: ["m-reviewer"] },
+    ]
+    try {
+      const { result, unmount } = renderHook(() => useTeamChat())
+      await act(async () => {
+        result.current.flushSteer("team-1")
+      })
+      await waitFor(() =>
+        expect(sendRoomTurn).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: "team-1", targetMemberIds: ["m-reviewer"] })
         )
       )
       unmount()

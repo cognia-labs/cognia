@@ -21,6 +21,7 @@ interface SliceLike {
     replyTo?: { messageId: string; preview: string }
     citations?: ContextRef[]
     promptPreamble?: PromptPreambleSummary
+    targetMemberIds?: string[]
     origin?: "person" | "derived"
     derivedSource?: import("@/lib/execution/steer-queue").DerivedSteerSource
     dedupeKey?: string
@@ -805,6 +806,24 @@ describe("maybeDrainSteer", () => {
     })
   })
 
+  it("replays each follow-up to the room members it was addressed to", () => {
+    // A team room follow-up picked for one member drains as its own turn; a
+    // replay without the pick reaches nobody in a `mention_only` room.
+    state.sessions["s1"] = {
+      steerQueue: [
+        { id: "a", text: "first", targetMemberIds: ["m-reviewer"] },
+        { id: "b", text: "second" },
+      ],
+    }
+    const replay = jest.fn()
+
+    maybeDrainSteer("s1", replay)
+    maybeDrainSteer("s1", replay)
+
+    expect(replay.mock.calls[0][3]).toEqual({ targetMemberIds: ["m-reviewer"] })
+    expect(replay.mock.calls[1][3]).toBeUndefined()
+  })
+
   it("passes no references when no queued entry cited anything", () => {
     state.sessions["s1"] = { steerQueue: [{ id: "a", text: "first" }] }
     const replay = jest.fn()
@@ -1055,6 +1074,7 @@ it("preserves earliest queuedAtPerfMs in SteerDrainReferences.submittedAt on rep
     expect.anything(),
     undefined,
     undefined,
-    expect.objectContaining({ submittedAt: 1234.5 })
+    expect.objectContaining({ submittedAt: 1234.5 }),
+    ["steer-ui25"]
   )
 })

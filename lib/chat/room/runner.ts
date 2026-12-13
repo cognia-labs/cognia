@@ -133,10 +133,12 @@ import {
 } from "@/lib/ai/agent/team/session-id"
 import {
   steerBlocksOf,
+  steerMetaOf,
   steerTextOf,
   type FollowUpIntent,
   type SteerMessageMeta,
 } from "@/lib/chat/steer"
+import { prefixReplyContext, readReplyTo } from "@/lib/chat/reply-to"
 import {
   senderIdOf,
   tagBranchSiblings,
@@ -189,6 +191,12 @@ export interface RoomSendOptions {
   steerDrain?: boolean
   /** Stamp an edited replacement into the original user message's branch group. */
   branchTag?: { groupId: string; index: number }
+  /**
+   * Rows already in the room that this turn delivers without writing a new
+   * one: a regenerate's question, the follow-ups a steer drain replays.
+   * Internal; never supplied by a remote payload.
+   */
+  turnRows?: TurnRows
   /**
    * What the person picked for a message sent while the room's turn runs
    * (audit F05). A room's turn takes no live input, so either way it waits as
@@ -268,6 +276,16 @@ interface PendingBranchTag {
   seenByMember: Map<string, number>
 }
 
+/**
+ * The rows whose content IS the turn being sent. A member reads that content
+ * as its message, so the room record must not hold them a second time.
+ */
+export interface TurnRows {
+  messageIds: readonly string[]
+  /** Queued follow-up rows, matched by entry: a drain re-ids the one it moves. */
+  steerEntryIds: readonly string[]
+}
+
 interface RunCommonArgs {
   session: ChatSession
   sessionId: string
@@ -280,6 +298,7 @@ interface RunCommonArgs {
   turnEmbedding?: number[]
   turnMemoryDeps?: ApplyMemoryContextDeps
   turnUserMessage?: string
+  turnRows: TurnRows
 }
 
 interface RunLinearArgs extends RunCommonArgs {
@@ -306,6 +325,12 @@ interface RunMemberArgs {
   turnEmbedding?: number[]
   turnMemoryDeps?: ApplyMemoryContextDeps
   turnUserMessage?: string
+  /**
+   * Set only when `sendContent` is the turn itself: those rows leave the room
+   * record. A supervisor's trigger is not the turn, so it reads the question
+   * from the record.
+   */
+  turnRows?: TurnRows
 }
 
 /** Neither a drain nor a regenerate writes the user turn a second time. */
@@ -638,6 +663,7 @@ export class RoomRunner {
           {
             senderKind: "user",
             steer: steerMeta,
+            ...targetMetadata(opts),
             ...replyMetadata(opts),
             ...steerRefs,
             ...authorMetadata(opts),
@@ -660,6 +686,9 @@ export class RoomRunner {
             : {}),
           webSearchContext: opts.webSearchContext,
           ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
+          // The members it was addressed to go with it, or a follow-up to one
+          // member of a `mention_only` or manual room reaches nobody.
+          ...(opts.targetMemberIds?.length ? { targetMemberIds: [...opts.targetMemberIds] } : {}),
           // The queue copy is what a replay forwards when this device is not
           // the writer — e.g. a companion's drained `room_send`, whose host
           // row is built from the RPC fields alone.
@@ -752,6 +781,10 @@ export class RoomRunner {
 
     // 1. Persist the user turn first, tagging it as a "user" sender.
     let instantPreviewTitle: string | undefined
+    const turnRows: TurnRows = {
+      messageIds: [...(opts.turnRows?.messageIds ?? [])],
+      steerEntryIds: opts.turnRows?.steerEntryIds ?? [],
+    }
     if (!skipsUserTurn(opts)) {
       const userMsg = withMetadata(
         makeUserMessage(content, automated?.messageId, opts.attachmentManifest),
@@ -759,7 +792,7 @@ export class RoomRunner {
           senderKind: "user",
           ...(automated ? automatedTurnMetadata(automated.producer) : {}),
           ...(opts.continuationOf ? { continuationOf: opts.continuationOf } : {}),
-          ...(opts.targetMemberIds?.length ? { targetMemberIds: [...opts.targetMemberIds] } : {}),
+          ...targetMetadata(opts),
           ...(opts.templateRun ? { templateRun: opts.templateRun } : {}),
           ...replyMetadata(opts),
           ...referenceMetadata(content, opts),
@@ -794,6 +827,7 @@ export class RoomRunner {
       )
       if (automated?.personalRunIds?.length && !unverifiedSource)
         bindPersonalMessageRun(userMsg.id, automated.personalRunIds)
+      turnRows.messageIds = [userMsg.id]
       const after = [...before, userMsg]
       sinks.messages.commit(sessionId, after)
       this.lastUserContent.set(sessionId, {
@@ -909,6 +943,7 @@ export class RoomRunner {
         turnEmbedding,
         turnMemoryDeps,
         turnUserMessage: userText,
+        turnRows,
       }
 
       if (held) {
@@ -1162,12 +1197,17 @@ export class RoomRunner {
       manifest = rebuilt.manifest
       if (rebuilt.unavailable.length > 0) onNotResent?.(rebuilt.unavailable)
     }
+    // Answered by the members it was first addressed to, not by whoever the
+    // room would pick on its own.
+    const targetMemberIds = targetMemberIdsOf(anchor.metadata)
     await this.sendTurn(
       content,
       {
         sessionId,
         skipPersistUserTurn: true,
+        turnRows: { messageIds: [anchor.id], steerEntryIds: [] },
         ...(manifest?.length ? { attachmentManifest: manifest } : {}),
+        ...(targetMemberIds.length > 0 ? { targetMemberIds } : {}),
         onAccepted,
       },
       admitted
@@ -1229,6 +1269,8 @@ export class RoomRunner {
     // original envelope and its citations come from the row being replaced.
     const promptPreamble = readPromptPreambleSummary(edited.metadata)
     const citations = chipCitationsOf(edited.metadata)
+    // So are the members it was addressed to, unless the edit picks again.
+    const targetMemberIds = options.targetMemberIds ?? targetMemberIdsOf(edited.metadata)
     await this.sendTurn(
       carryPromptPreamble(edited.parts, content, attachmentManifest?.length ?? 0),
       {
@@ -1236,6 +1278,7 @@ export class RoomRunner {
         ...(attachmentManifest?.length ? { attachmentManifest } : {}),
         ...(promptPreamble ? { promptPreamble } : {}),
         ...(citations.length > 0 ? { citations } : {}),
+        ...(targetMemberIds.length > 0 ? { targetMemberIds } : {}),
         sessionId,
         branchTag: { groupId, index: nextIndex },
       },
@@ -1307,12 +1350,13 @@ export class RoomRunner {
   private drainSteerInto(sessionId: string): void {
     this.sinks.steer.drain(
       sessionId,
-      (payload, webSearchContext, replyTo, references) =>
+      (payload, webSearchContext, replyTo, references, drainedEntryIds) =>
         new Promise<boolean>((resolve) => {
           let accepted = false
           void this.send(payload, {
             sessionId,
             steerDrain: true,
+            turnRows: { messageIds: [], steerEntryIds: drainedEntryIds ?? [] },
             webSearchContext,
             ...(replyTo ? { replyTo } : {}),
             ...(references?.attachmentManifest
@@ -1320,6 +1364,9 @@ export class RoomRunner {
               : {}),
             ...(references?.citations ? { citations: references.citations } : {}),
             ...(references?.promptPreamble ? { promptPreamble: references.promptPreamble } : {}),
+            ...(references?.targetMemberIds?.length
+              ? { targetMemberIds: references.targetMemberIds }
+              : {}),
             onAccepted: () => {
               accepted = true
               resolve(true)
@@ -1395,6 +1442,7 @@ export class RoomRunner {
         memberByCharId: args.memberByCharId,
         sub,
         sendContent: args.content,
+        turnRows: args.turnRows,
         // The handoff protocol is between the members. A reader seeing
         // the stop token in a reply is reading our plumbing.
         postProcessText: (text) => {
@@ -1730,9 +1778,18 @@ export class RoomRunner {
       } as never)
       const roomSettings = resolveRoomSettings(session)
       const handoffTargets = memberByCharId.get(character.id)?.handoffTargets
+      // The turn's own rows are `sendContent`: kept in the record too, every
+      // member read the question, and everything referenced with it, twice.
+      // Their reply line goes with the content instead.
+      const isTurnRow = turnRowMatcher(args.turnRows)
+      const recordMessages = history.messages.filter((message) => !isTurnRow(message))
+      const turnReply = history.messages
+        .filter(isTurnRow)
+        .map((message) => readReplyTo(message))
+        .find((replyTo) => replyTo !== null)
       const transcript = buildTeamTranscript({
         appendix: recordAppendix,
-        messages: history.messages as unknown as TeamTranscriptMessage[],
+        messages: recordMessages as unknown as TeamTranscriptMessage[],
         respondingCharacterId: character.id,
         members: members.map((member) => ({
           id: member.id,
@@ -1758,7 +1815,10 @@ export class RoomRunner {
       ]
         .filter((p) => p && p.trim())
         .join("\n\n---\n\n")
-      const memberContent = withRoomRecord(sendContent, transcript.record)
+      const memberContent = withRoomRecord(
+        turnReply ? prefixReplyContext(sendContent, turnReply) : sendContent,
+        transcript.record
+      )
       let opts: SendOptions = {
         ...baseOpts,
         ...(finalSystemPrompt ? { systemPrompt: finalSystemPrompt } : {}),
@@ -2275,6 +2335,29 @@ export function withMetadata(msg: UIMessage, extra: Record<string, unknown>): UI
     ...msg,
     ...({ metadata: { ...prior, ...extra } } as { metadata: Record<string, unknown> }),
   }
+}
+
+/** Whether a room row is one of the turn's own rows (none when `rows` is unset). */
+function turnRowMatcher(rows: TurnRows | undefined): (message: UIMessage) => boolean {
+  if (!rows) return () => false
+  const ids = new Set(rows.messageIds)
+  const entries = new Set(rows.steerEntryIds)
+  return (message) => {
+    if (ids.has(message.id)) return true
+    const entryId = entries.size > 0 ? steerMetaOf(message.metadata)?.entryId : undefined
+    return entryId !== undefined && entries.has(entryId)
+  }
+}
+
+/** The `targetMemberIds` stamp for a user turn addressed to picked members. */
+function targetMetadata(opts: RoomSendOptions): Record<string, unknown> {
+  return opts.targetMemberIds?.length ? { targetMemberIds: [...opts.targetMemberIds] } : {}
+}
+
+/** The members a stored user turn was addressed to, read defensively. */
+export function targetMemberIdsOf(metadata: unknown): string[] {
+  const raw = (metadata as { targetMemberIds?: unknown } | undefined)?.targetMemberIds
+  return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : []
 }
 
 /** The `replyTo` stamp for a user turn that answers an earlier message. */

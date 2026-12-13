@@ -241,7 +241,9 @@ export interface RoomRunnerSinks {
         content: SendContent,
         webSearchContext?: SendOptions["webSearchContext"],
         replyTo?: MessageReplyTo,
-        references?: SteerDrainReferences
+        references?: SteerDrainReferences,
+        /** The queued entries this replay delivers; their rows are its message. */
+        drainedEntryIds?: readonly string[]
       ) => Promise<boolean>
     ) => void
     armed: Set<string>

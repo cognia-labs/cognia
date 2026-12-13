@@ -77,6 +77,12 @@ export type SteerEntry = {
   /** The message this follow-up answers, replayed with the drained turn. */
   replyTo?: MessageReplyTo
   /**
+   * A team room's members the person picked for this follow-up (ADR-0177
+   * batch 3), replayed with the drained turn. Without it a queued message to
+   * one member of a `mention_only` or manual room reached nobody.
+   */
+  targetMemberIds?: readonly string[]
+  /**
    * The records this follow-up cited when it was typed (ADR-0157). The
    * optimistic bubble already carries them as `metadata.mentions`; the queue
    * copy is what a REMOTE replay — a companion's `room_send` drain — forwards

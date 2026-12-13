@@ -455,6 +455,23 @@ describe("handoff scope (ADR-0177 batch 3)", () => {
     expect(handoffParagraph([])).toContain("not able to hand the floor to anyone")
   })
 
+  it("teaches the handoff on a room's first turn, with nothing said before it", () => {
+    // The turn being answered is the member's message, never part of the
+    // record, so the first turn of a room has no conversation lines.
+    for (const members of [MEMBERS, []]) {
+      const { guide, record } = buildTeamTranscriptParts({
+        messages: [],
+        respondingCharacterId: "char_a",
+        members,
+        handoffEnabled: true,
+        handoffTargetNames: ["Ben"],
+      })
+      expect(guide).toContain(HANDOFF_STOP_TOKEN)
+      expect(guide).toContain("only to: Ben.")
+      expect(record).not.toContain(HANDOFF_STOP_TOKEN)
+    }
+  })
+
   it("puts the scope inside the transcript only when handoff is on", () => {
     const messages = [userTurn("go")]
     const on = buildTeamTranscript({

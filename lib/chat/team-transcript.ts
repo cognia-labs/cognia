@@ -297,14 +297,16 @@ export function buildTeamTranscript(input: BuildTeamTranscriptInput): TeamTransc
 
   if (input.appendix && input.appendix.trim()) sections.push(input.appendix.trim())
 
-  if (sections.length === 0) return { guide: "", record: "" }
+  // The handoff protocol is about the member's own turn, not the record: the
+  // first turn of a room has no conversation before it, and its member may
+  // still hand the floor on.
+  const handoff = input.handoffEnabled ? handoffParagraph(input.handoffTargetNames) : ""
+  if (sections.length === 0) return { guide: handoff, record: "" }
   const guide = [
     "## Room conversation",
     "",
     resolvePrompt(ROOM_TRANSCRIPT_GUIDE_PROMPT).text,
-    ...(input.handoffEnabled && lines.length > 0
-      ? ["", handoffParagraph(input.handoffTargetNames)]
-      : []),
+    ...(handoff ? ["", handoff] : []),
   ].join("\n")
   return { guide, record: sections.join("\n\n") }
 }

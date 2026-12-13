@@ -296,6 +296,9 @@ export function useTeamChat() {
               : {}),
             ...(references?.citations ? { citations: references.citations } : {}),
             ...(references?.promptPreamble ? { promptPreamble: references.promptPreamble } : {}),
+            ...(references?.targetMemberIds?.length
+              ? { targetMemberIds: references.targetMemberIds }
+              : {}),
           }),
         true
       )

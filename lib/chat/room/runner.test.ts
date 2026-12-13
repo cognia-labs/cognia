@@ -765,6 +765,15 @@ describe("a linear turn", () => {
     expect(w.steerQueues.get(ROOM)?.[0]).toMatchObject({ citations, promptPreamble })
   })
 
+  it("carries the picked members onto the queued steer entry and its row", async () => {
+    // A companion's drained room_send is addressed from the queue copy alone.
+    const w = createWorld()
+    w.status.set(ROOM, "streaming")
+    await w.runner.send("follow up", { sessionId: ROOM, targetMemberIds: ["b"] })
+    expect(w.steerQueues.get(ROOM)?.[0]).toMatchObject({ targetMemberIds: ["b"] })
+    expect(w.steerAppended.at(-1)?.metadata).toMatchObject({ targetMemberIds: ["b"] })
+  })
+
   it("stamps the author a companion turn arrived with", async () => {
     const w = createWorld()
     await w.runner.send("from my phone", {
@@ -1179,6 +1188,86 @@ describe("editing a turn that carried references", () => {
       mentions: citations,
       promptPreamble: { sections: ["references"], references: [] },
     })
+  })
+})
+
+describe("a member reads the turn once (audit D06)", () => {
+  // The user row is stored before the members run, so the room record held
+  // the question, and everything referenced with it, ahead of the same
+  // content sent as the member's message.
+  const count = (content: SendContent, token: string) =>
+    JSON.stringify(content).split(token).length - 1
+
+  it("sends the question to the first and a later member once each", async () => {
+    const w = createWorld()
+    await w.runner.send("compare SHORTREF", { sessionId: ROOM })
+    expect(w.calls.sendPrompt).toHaveLength(2)
+    for (const call of w.calls.sendPrompt) {
+      expect(count(call.content, "SHORTREF")).toBe(1)
+      expect(recordOf(call.content)).not.toContain("SHORTREF")
+    }
+    // A later member still reads what the earlier one said this turn.
+    expect(recordOf(w.calls.sendPrompt[1].content)).toContain("Ava says hi")
+  })
+
+  it("sends a long referenced section once", async () => {
+    const w = createWorld()
+    const sent = composeTurnText(
+      "compare",
+      [{ kind: "references", text: `LONGREF ${"context line. ".repeat(400)}` }],
+      { nonce: "feedface02" }
+    )
+    await w.runner.send(sent.text, { sessionId: ROOM })
+    for (const call of w.calls.sendPrompt) expect(count(call.content, "LONGREF")).toBe(1)
+  })
+
+  it("moves the turn's reply line from the record onto its message", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    await w.runner.send("yes, that one", {
+      sessionId: ROOM,
+      replyTo: { messageId: "m-earlier", preview: "PLANPREVIEW" },
+    })
+    const content = w.calls.sendPrompt[0].content
+    expect(count(content, "PLANPREVIEW")).toBe(1)
+    expect(JSON.stringify(turnOf(content))).toContain('[Replying to: \\"PLANPREVIEW\\"]')
+  })
+
+  it("regenerates without the question in the record", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    w.seed([
+      { id: "u-0", role: "user", parts: [{ type: "text", text: "first REGENREF" }] } as Msg,
+      {
+        id: "r-0",
+        role: "assistant",
+        parts: [{ type: "text", text: "old" }],
+        metadata: { senderId: "a" },
+      } as Msg,
+    ])
+    await w.runner.regenerate(ROOM)
+    expect(count(w.calls.sendPrompt[0].content, "REGENREF")).toBe(1)
+  })
+
+  it("drains a queued follow-up without its row in the record", async () => {
+    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
+    w.seed([
+      {
+        id: "q-moved",
+        role: "user",
+        parts: [{ type: "text", text: "follow-up DRAINREF" }],
+        metadata: { senderKind: "user", steer: { entryId: "e1", state: "queued" } },
+      } as Msg,
+    ])
+    let queued = true
+    w.sinks.steer.drain = (_id, replay) => {
+      if (!queued) return
+      queued = false
+      void replay("follow-up DRAINREF", undefined, undefined, undefined, ["e1"])
+    }
+    w.runner.flushSteer(ROOM)
+    await flush()
+    expect(w.calls.sendPrompt).toHaveLength(1)
+    expect(count(w.calls.sendPrompt[0].content, "DRAINREF")).toBe(1)
+    w.runner.dispose()
   })
 })
 
@@ -1616,6 +1705,62 @@ describe("room settings steer the turn (ADR-0177 batch 3)", () => {
     await w.runner.send("go", { sessionId: ROOM, targetMemberIds: ["b"] })
     expect(speakers(w)).toEqual(["b"])
     expect(w.db.get(ROOM)?.map((m) => m.role)).toEqual(["user", "assistant"])
+  })
+
+  // A follow-up, a regenerate or an edit of a turn the composer addressed
+  // goes to the same members; in a `mention_only` room it otherwise reaches
+  // nobody.
+  it("drains a queued follow-up to the members it was addressed to", async () => {
+    const w = createWorld({ session: { roomSettings: { replyMode: "mention_only" } } })
+    // One queued entry: the boundary after its turn finds the queue empty.
+    let queued = true
+    let admission!: Promise<boolean>
+    w.sinks.steer.drain = (_id, replay) => {
+      if (!queued) return
+      queued = false
+      admission = replay("follow-up", undefined, undefined, { targetMemberIds: ["b"] })
+    }
+    w.runner.flushSteer(ROOM)
+    await expect(admission).resolves.toBe(true)
+    await flush()
+    expect(speakers(w)).toEqual(["b"])
+    w.runner.dispose()
+  })
+
+  it("regenerates a turn for the members it was addressed to", async () => {
+    const w = createWorld({ session: { roomSettings: { replyMode: "mention_only" } } })
+    w.seed([
+      {
+        id: "u-0",
+        role: "user",
+        parts: [{ type: "text", text: "go" }],
+        metadata: { senderKind: "user", targetMemberIds: ["b"] },
+      } as Msg,
+      {
+        id: "r-0",
+        role: "assistant",
+        parts: [{ type: "text", text: "old" }],
+        metadata: { senderId: "b" },
+      } as Msg,
+    ])
+    await w.runner.regenerate(ROOM)
+    expect(speakers(w)).toEqual(["b"])
+  })
+
+  it("re-sends an edited turn to the members it was addressed to", async () => {
+    const w = createWorld({ session: { roomSettings: { replyMode: "mention_only" } } })
+    w.seed([
+      {
+        id: "u-0",
+        role: "user",
+        parts: [{ type: "text", text: "typo" }],
+        metadata: { senderKind: "user", targetMemberIds: ["b"] },
+      } as Msg,
+    ])
+    await w.runner.editAndResend(ROOM, "u-0", "fixed")
+    expect(speakers(w)).toEqual(["b"])
+    const users = w.db.get(ROOM)!.filter((m) => m.role === "user")
+    expect(users[1].metadata).toMatchObject({ targetMemberIds: ["b"] })
   })
 
   it("stores the turn and stays quiet when the room is asleep or nobody was mentioned", async () => {
