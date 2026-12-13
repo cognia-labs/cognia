@@ -716,15 +716,6 @@
     "@cognia/agent-rovo": "workspace:*",
     "@cognia/agent-codebuff": "workspace:*"
   },
-  "lint-staged": {
-    "*.{js,jsx,ts,tsx}": [
-      "eslint --fix",
-      "prettier --write"
-    ],
-    "*.{json,css,md,mdx}": [
-      "prettier --write"
-    ]
-  },
   "optionalDependencies": {
     "@typescript/typescript-darwin-arm64": "7.1.0-dev.20261019.1",
     "@typescript/typescript-darwin-x64": "7.1.0-dev.20261019.1",

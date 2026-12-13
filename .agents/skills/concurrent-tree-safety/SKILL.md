@@ -26,9 +26,13 @@ prevented — or would have prevented — a recorded incident.
      their staging) and do not commit through the shared index: use the
      private-index commit below.
    - After the commit, compare `git show --name-only --format= HEAD` with your
-     own path list. The pre-commit hook (lint-staged) has swept staged AND
-     unstaged foreign files into commits many times, even with `--only` and
-     with a private index. If anything foreign got in, repair it (below).
+     own path list. lint-staged 17.6+ stages every tracked file whose unstaged
+     diff changes while its tasks run (lint-staged#1854, #1865), so files other
+     sessions' processes rewrote during the hook rode into commits many times,
+     even with `--only` and with a private index. Since 2026-12-13 the hook
+     runs it through `scripts/dev/lint-staged-guarded.mjs`, which unstages
+     every path the commit had not staged and prints a warning naming it. Keep
+     checking anyway; if anything foreign got in, repair it (below).
 
 3. **Commit in phases, early.** Finish a phase → commit it with pathspecs.
    Long-lived uncommitted edits are what clobbers destroy.

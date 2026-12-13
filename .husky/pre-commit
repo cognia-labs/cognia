@@ -1,3 +1,3 @@
 #!/usr/bin/env sh
-pnpm exec lint-staged
+node scripts/dev/lint-staged-guarded.mjs
 pnpm run --silent lint:i18n:staged

@@ -15,9 +15,13 @@ lints staged files, and commitlint enforces Conventional Commits.
 
 Before configuring, detect the repository's existing setup and project type:
 
-- `.husky/pre-commit` runs lint-staged, then `lint:i18n:staged`.
+- `.husky/pre-commit` runs lint-staged through `scripts/dev/lint-staged-guarded.mjs`
+  (with `--no-stash`, and it unstages any path the commit had not staged), then
+  `lint:i18n:staged`.
 - `.husky/commit-msg` runs commitlint against the message file.
-- `package.json#lint-staged` owns file-pattern commands.
+- `.lintstagedrc.json` owns file-pattern commands. Keep tasks that rewrite only
+  the files they are given: the guard treats any other newly staged path as a
+  sweep and unstages it.
 - `commitlint.config.*` owns message rules.
 - `prepare: husky` installs hooks after `pnpm install`.
 
@@ -37,9 +41,12 @@ Before configuring, detect the repository's existing setup and project type:
 3. **Make the smallest compatible change.** Extend the existing Husky file,
    lint-staged map, or commitlint config. Adding another hook framework is a
    migration and requires an explicit user request.
-4. **Keep shared-tree safety.** lint-staged may create a temporary stash. Do
-   not invoke the real commit hook while other sessions have unrelated staged
-   work; run the underlying commands directly against the intended files.
+4. **Keep shared-tree safety.** Run lint-staged only through
+   `scripts/dev/lint-staged-guarded.mjs`: plain lint-staged keeps a backup in
+   the shared `refs/stash`, reverts a failing run with `git reset --hard HEAD`,
+   and stages files other processes change while it runs. To test the hook
+   without committing, run the underlying commands directly against the
+   intended files.
 5. **Verify.** Run `rtk pnpm exec husky`, the exact hook commands, and a
    representative commit message through `rtk pnpm exec commitlint`.
 
