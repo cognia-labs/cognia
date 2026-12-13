@@ -11,8 +11,9 @@ import {
 import { samePersonForHost } from "@/lib/execution/personal-visibility"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
 import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
-import { buildConversationKey, parseConversationKey } from "@/types/connectors/event"
+import { parseConversationKey } from "@/types/connectors/event"
 import { resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
+import { connectorVendor } from "./vendor-contribution"
 
 async function runningAdapter(adapterId: string): Promise<PlatformAdapter | undefined> {
   const { getBus } = await import("./bus")
@@ -27,8 +28,9 @@ export async function resolveConnectorSinkAudience(
   adapter?: PlatformAdapter
 ): Promise<SinkAudienceV1> {
   adapter ??= await runningAdapter(adapterId)
-  if (!adapter || !["lark", "slack"].includes(adapter.meta.type))
-    return { kind: "unknown", label: `connector:${adapterId}` }
+  // Only a vendor that contributes personal delivery can prove an audience.
+  const vendor = adapter ? connectorVendor(adapter.meta.type)?.personalDelivery : undefined
+  if (!adapter || !vendor) return { kind: "unknown", label: `connector:${adapterId}` }
   if (recipients) {
     const prefix = `person:${adapterId}:`
     const people = recipients.flatMap((target): PrincipalRefV1[] =>
@@ -58,12 +60,7 @@ export async function resolveConnectorSinkAudience(
     if (key.adapterId !== adapterId || key.platform !== adapter.meta.type)
       return { kind: "unknown", label: "mismatched connector conversation" }
     const resolved = await adapter.resolvePersonalAudience(conversationKey)
-    if (adapter.meta.type === "slack" && resolved.kind === "person") {
-      const host = await readHostPersonContext()
-      if (!host.connectedOwners.some((owner) => samePersonForHost(owner, resolved.person, host)))
-        return { kind: "unknown", label: "Slack IM peer is not a verified connected owner" }
-    }
-    return resolved
+    return vendor.acceptAudience ? await vendor.acceptAudience(resolved) : resolved
   } catch {
     return { kind: "unknown", label: "unverified connector conversation" }
   }
@@ -157,41 +154,20 @@ export async function narrowPersonalDelivery(
     undefined,
     adapter
   )
-  if (
-    adapter.meta.type === "lark" &&
-    audience.kind === "group" &&
-    adapter.meta.capabilities.includes("send.ephemeral") &&
-    /^ou_[A-Za-z0-9_-]+$/.test(reachable.remoteUserId)
-  ) {
-    // Ephemeral supports cards only. Preserve all content; attachments require a DM.
-    const text = request.segments.map((segment) =>
-      segment.type === "text" ? segment.text : segment.type === "markdown" ? segment.md : undefined
-    )
-    if (text.every((value) => value !== undefined)) {
-      const ref = { platform: "lark" as const, adapterId: adapter.id, channelId: key.remoteChatId }
-      return {
-        conversationKey: buildConversationKey("lark", adapter.id, key.remoteChatId),
-        request: {
-          conversationRef: ref,
-          segments: [
-            {
-              type: "card",
-              card: {
-                kind: "lark",
-                payload: {
-                  schema: "2.0",
-                  body: { elements: [{ tag: "markdown", content: text.join("\n\n") }] },
-                },
-              },
-            },
-          ],
-          metadata: {
-            ...metadata,
-            larkEphemeral: { recipientOpenId: reachable.remoteUserId },
-          },
-        },
-      }
-    }
+  // How the person is reached privately is the vendor's: a private copy in
+  // the group itself first, else a direct conversation.
+  const vendor = connectorVendor(adapter.meta.type)?.personalDelivery
+  const narrowInput = {
+    adapter,
+    conversationKey,
+    conversation: key,
+    person: reachable,
+    segments: request.segments,
+    metadata,
+  }
+  if (audience.kind === "group") {
+    const inConversation = await vendor?.narrowInConversation?.(narrowInput)
+    if (inConversation) return inConversation
   }
   // A direct message reaches the marked person of this adapter themself (their
   // own data in their own turn, ADR-0243 phase 4) or the Host-verified owner.
@@ -200,37 +176,7 @@ export async function narrowPersonalDelivery(
     !host.connectedOwners.some((owner) => samePersonForHost(owner, reachable, host))
   )
     return undefined
-  if (adapter.meta.type === "lark") {
-    if (!/^ou_[A-Za-z0-9_-]+$/.test(reachable.remoteUserId)) return undefined
-    const target = buildConversationKey("lark", adapter.id, reachable.remoteUserId)
-    return {
-      conversationKey: target,
-      request: {
-        conversationRef: {
-          platform: "lark",
-          adapterId: adapter.id,
-          channelId: reachable.remoteUserId,
-        },
-        segments: request.segments,
-        metadata: metadata,
-      },
-    }
-  }
-  if (adapter.meta.type === "slack" && adapter.personalDirectConversation) {
-    const target = await adapter.personalDirectConversation(reachable.remoteUserId)
-    if (!target) return undefined
-    const chat = parseConversationKey(target)
-    if (chat.platform !== "slack" || chat.adapterId !== adapter.id) return undefined
-    return {
-      conversationKey: target,
-      request: {
-        conversationRef: { platform: "slack", adapterId: adapter.id, channelId: chat.remoteChatId },
-        segments: request.segments,
-        metadata: metadata,
-      },
-    }
-  }
-  return undefined
+  return (await vendor?.narrowToDirect?.(narrowInput)) ?? undefined
 }
 
 export async function checkConnectorPersonalSink(
@@ -267,19 +213,17 @@ export async function checkConnectorPersonalSink(
       { canNarrow: options.canNarrow, taint }
     )
   const adapter = options.adapter ?? (await runningAdapter(adapterId))
-  const ephemeral = options.request?.metadata?.larkEphemeral
+  // A request the vendor already narrowed names its own recipient.
+  const narrowedAudience =
+    adapter && options.request
+      ? connectorVendor(adapter.meta.type)?.personalDelivery?.requestAudience?.(
+          adapterId,
+          options.request
+        )
+      : undefined
   const audience: SinkAudienceV1 =
-    ephemeral && adapter?.meta.type === "lark"
-      ? {
-          kind: "person",
-          person: {
-            kind: "platform",
-            platform: "lark",
-            adapterId,
-            remoteUserId: ephemeral.recipientOpenId,
-          },
-        }
-      : await resolveConnectorSinkAudience(adapterId, conversationKey, options.recipients, adapter)
+    narrowedAudience ??
+    (await resolveConnectorSinkAudience(adapterId, conversationKey, options.recipients, adapter))
   // URL/path-backed media can change between planning and upload. A receipt
   // must not pretend a descriptor is the exact attachment bytes for disclosure.
   return checkPersonalSink(

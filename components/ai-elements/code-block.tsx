@@ -21,11 +21,31 @@ import {
   useRef,
   useState,
 } from "react"
-import type { BundledLanguage, BundledTheme, HighlighterGeneric, ThemedToken } from "shiki"
+import type {
+  BundledLanguage,
+  BundledTheme,
+  HighlighterGeneric,
+  ThemedToken,
+  ThemeRegistration,
+} from "shiki"
 import { createHighlighter } from "shiki"
-import { CHAT_CODE_THEME } from "@/lib/chat/code-theme"
-import { chatCodeThemeInputs } from "@/lib/shiki/chat-code-themes"
 import { useTranslations } from "next-intl"
+
+/**
+ * The light and dark themes a block highlights with. The caller passes them
+ * (the app's are `CHAT_CODE_BLOCK_THEMES` in `lib/shiki/chat-code-themes.ts`),
+ * so this vendored primitive imports no app module above the foundation layer
+ * (ADR-0250 §14).
+ */
+export type CodeBlockThemes = readonly [
+  light: BundledTheme | ThemeRegistration,
+  dark: BundledTheme | ThemeRegistration,
+]
+
+const themeName = (theme: BundledTheme | ThemeRegistration) =>
+  typeof theme === "string" ? theme : (theme.name ?? "")
+
+const themesKey = ([light, dark]: CodeBlockThemes) => `${themeName(light)}|${themeName(dark)}`
 
 // Shiki uses bitflags for font styles: 1=italic, 2=bold, 4=underline
 // oxlint-disable-next-line eslint(no-bitwise)
@@ -108,6 +128,7 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string
   language: BundledLanguage
   showLineNumbers?: boolean
+  themes: CodeBlockThemes
 }
 
 interface TokenizedCode {
@@ -127,7 +148,7 @@ const CodeBlockContext = createContext<CodeBlockContextType>({
   code: "",
 })
 
-// Highlighter cache (singleton per language)
+// Highlighter cache (singleton per theme pair and language)
 const highlighterCache = new Map<
   string,
   Promise<HighlighterGeneric<BundledLanguage, BundledTheme>>
@@ -139,24 +160,27 @@ const tokensCache = new Map<string, TokenizedCode>()
 // Subscribers for async token updates
 const subscribers = new Map<string, Set<(result: TokenizedCode) => void>>()
 
-const getTokensCacheKey = (code: string, language: BundledLanguage) => {
-  return `${language.length}:${language}${code}`
+const getTokensCacheKey = (code: string, language: BundledLanguage, themes: CodeBlockThemes) => {
+  const theme = themesKey(themes)
+  return `${theme.length}:${theme}${language.length}:${language}${code}`
 }
 
 const getHighlighter = (
-  language: BundledLanguage
+  language: BundledLanguage,
+  themes: CodeBlockThemes
 ): Promise<HighlighterGeneric<BundledLanguage, BundledTheme>> => {
-  const cached = highlighterCache.get(language)
+  const highlighterKey = `${themesKey(themes)}|${language}`
+  const cached = highlighterCache.get(highlighterKey)
   if (cached) {
     return cached
   }
 
   const highlighterPromise = createHighlighter({
     langs: [language],
-    themes: chatCodeThemeInputs(CHAT_CODE_THEME),
+    themes: [...themes],
   })
 
-  highlighterCache.set(language, highlighterPromise)
+  highlighterCache.set(highlighterKey, highlighterPromise)
   return highlighterPromise
 }
 
@@ -182,10 +206,11 @@ const createRawTokens = (code: string): TokenizedCode => ({
 export const highlightCode = (
   code: string,
   language: BundledLanguage,
+  themes: CodeBlockThemes,
   // oxlint-disable-next-line eslint-plugin-promise(prefer-await-to-callbacks)
   callback?: (result: TokenizedCode) => void
 ): TokenizedCode | null => {
-  const tokensCacheKey = getTokensCacheKey(code, language)
+  const tokensCacheKey = getTokensCacheKey(code, language, themes)
 
   // Return cached result if available
   const cached = tokensCache.get(tokensCacheKey)
@@ -202,13 +227,13 @@ export const highlightCode = (
   }
 
   // Start highlighting in background - fire-and-forget async pattern
-  getHighlighter(language)
+  getHighlighter(language, themes)
     // oxlint-disable-next-line eslint-plugin-promise(prefer-await-to-then)
     .then((highlighter) => {
       const availableLangs = highlighter.getLoadedLanguages()
       const langToUse = availableLangs.includes(language) ? language : "text"
 
-      const [light, dark] = chatCodeThemeInputs(CHAT_CODE_THEME)
+      const [light, dark] = themes
       const result = highlighter.codeToTokens(code, {
         lang: langToUse,
         themes: {
@@ -373,10 +398,12 @@ export const CodeBlockContent = ({
   code,
   language,
   showLineNumbers = false,
+  themes,
 }: {
   code: string
   language: BundledLanguage
   showLineNumbers?: boolean
+  themes: CodeBlockThemes
 }) => {
   const t = useTranslations("chat.renderers.code")
   // Memoized raw tokens for immediate display
@@ -384,24 +411,28 @@ export const CodeBlockContent = ({
 
   // Synchronous cache lookup — avoids setState in effect for cached results
   const syncTokens = useMemo(
-    () => highlightCode(code, language) ?? rawTokens,
-    [code, language, rawTokens]
+    () => highlightCode(code, language, themes) ?? rawTokens,
+    [code, language, themes, rawTokens]
   )
 
   // Async highlighting result (populated after shiki loads)
   const [asyncTokens, setAsyncTokens] = useState<TokenizedCode | null>(null)
-  const asyncKeyRef = useRef({ code, language })
+  const asyncKeyRef = useRef({ code, language, themes })
 
   // Invalidate stale async tokens synchronously during render
-  if (asyncKeyRef.current.code !== code || asyncKeyRef.current.language !== language) {
-    asyncKeyRef.current = { code, language }
+  if (
+    asyncKeyRef.current.code !== code ||
+    asyncKeyRef.current.language !== language ||
+    asyncKeyRef.current.themes !== themes
+  ) {
+    asyncKeyRef.current = { code, language, themes }
     setAsyncTokens(null)
   }
 
   useEffect(() => {
     let cancelled = false
 
-    highlightCode(code, language, (result) => {
+    highlightCode(code, language, themes, (result) => {
       if (!cancelled) {
         setAsyncTokens(result)
       }
@@ -410,7 +441,7 @@ export const CodeBlockContent = ({
     return () => {
       cancelled = true
     }
-  }, [code, language])
+  }, [code, language, themes])
 
   const tokenized = asyncTokens ?? syncTokens
 
@@ -430,6 +461,7 @@ export const CodeBlock = ({
   code,
   language,
   showLineNumbers = false,
+  themes,
   className,
   children,
   ...props
@@ -440,7 +472,12 @@ export const CodeBlock = ({
     <CodeBlockContext.Provider value={contextValue}>
       <CodeBlockContainer className={className} language={language} {...props}>
         {children}
-        <CodeBlockContent code={code} language={language} showLineNumbers={showLineNumbers} />
+        <CodeBlockContent
+          code={code}
+          language={language}
+          showLineNumbers={showLineNumbers}
+          themes={themes}
+        />
       </CodeBlockContainer>
     </CodeBlockContext.Provider>
   )

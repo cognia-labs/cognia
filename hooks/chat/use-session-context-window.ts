@@ -15,7 +15,12 @@ import { useMemo } from "react"
 import type { UIMessage } from "ai"
 
 import { useSdkContextUsage } from "@/hooks/chat/use-sdk-context-usage"
+import {
+  resolveEffectiveBuiltInModelSelection,
+  type EffectiveBuiltInModelSelectionInput,
+} from "@/lib/ai/app-default-model"
 import { resolveModelContextLength } from "@/lib/ai/model-options"
+import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import {
   resolveAutoCompaction,
   resolveContextBreakdown,
@@ -40,6 +45,31 @@ export interface SessionContextWindow {
   assistantTurns: number
   /** Ask the runtime for a fresh live snapshot. */
   refresh: () => void
+}
+
+/**
+ * The built-in model and provider a conversation's window is measured
+ * against, through the send path's precedence (session, then its agent, then
+ * the app default; an Auto pick is measured against the app default model).
+ */
+export function useSessionWindowModel(
+  session: EffectiveBuiltInModelSelectionInput["session"],
+  character: EffectiveBuiltInModelSelectionInput["character"]
+): { modelId: string; providerId: string } {
+  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
+  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const builtIn = resolveEffectiveBuiltInModelSelection({
+    session,
+    character,
+    appSettings: { defaultModel, defaultProvider, autoRouting },
+  })
+  return {
+    modelId: builtIn.autoRequested
+      ? (builtIn.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
+      : (builtIn.model ?? ANTHROPIC_DEFAULT_MODEL),
+    providerId: builtIn.provider,
+  }
 }
 
 export function useSessionContextWindow(input: {

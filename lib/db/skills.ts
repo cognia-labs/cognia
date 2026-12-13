@@ -796,6 +796,16 @@ function sameStoredRow(a: unknown, b: unknown): boolean {
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
 
+/**
+ * The built-in skills this build seeds, as the boot seed fingerprint
+ * (`lib/db/seed.ts`) reads it: when it changes, boot re-runs the seeders.
+ */
+export function builtInSkillSeedRevision(): string {
+  return `skills:${BUILT_IN_SKILL_CATALOG.map(
+    (s) => `${s.id}:${s.canonicalId}:${s.delivery}:${s.resourceManifest?.length ?? 0}`
+  ).join(",")}`
+}
+
 export async function seedBuiltInSkills(): Promise<void> {
   const db = getDb()
   const now = Date.now()

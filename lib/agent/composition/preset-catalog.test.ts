@@ -13,7 +13,7 @@ import {
 } from "./preset-catalog"
 import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
-import { SDK_CORE_TOOL_NAMES } from "@/lib/skills/recording/tool-catalog"
+import { SDK_CORE_TOOL_NAMES } from "@/lib/tools/sdk-core-tools"
 
 describe("the four new presets", () => {
   it("offers Standard, Minimal, Code and Creator in picker order", () => {

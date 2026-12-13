@@ -1,6 +1,7 @@
 /** Headless registration for the shared scheduled-backup runtime. */
 
 import { startBackupScheduler, type ScheduledBackupMessages } from "@/lib/data/backup-scheduler"
+import { getDeviceId } from "@/lib/device/device-identity"
 import {
   createInjectedBackupHost,
   setBackupHostFilesystem,
@@ -32,6 +33,9 @@ registerHeadlessRuntime({
     const stopScheduler = startBackupScheduler({
       filesystem: ctx.backupFilesystem,
       messages,
+      // A brain host names its partition in `backupFilesystem.installationId`;
+      // the device id is the fallback, as on the desktop.
+      deviceId: getDeviceId,
       log: (_level, message) => ctx.log("warn", `backup scheduler tick failed: ${message}`),
     })
     return () => {

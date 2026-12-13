@@ -9,9 +9,9 @@
  */
 
 import { useSettingsStore } from "@/stores/settings/settings-store"
-import { themeKeyToCssVar } from "@/lib/appearance/css-var"
 import { resolveActiveThemeColors } from "@/lib/themes"
 import { getPluginTheme } from "@/lib/theme/theme-registry"
+import { themeColorCssVar } from "../bridge/themes-bridge"
 import { createPluginSystemLogger } from "../core/logger"
 import { createApiGuardedAPI } from "./api-permission-gate"
 import { readAppliedThemeTokens } from "./theme-tokens"
@@ -240,7 +240,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
 
       Object.entries(colors).forEach(([key, value]) => {
         if (value) {
-          const cssVarName = themeKeyToCssVar(key)
+          const cssVarName = themeColorCssVar(key)
           originalStyles[cssVarName] = element.style.getPropertyValue(cssVarName)
           element.style.setProperty(cssVarName, value)
         }

@@ -100,7 +100,7 @@ import {
 import { jobAuthorizationOf, outboundReceipt, type OutboundReceipt } from "./outbound-receipt"
 import { resolveSessionRequestOrigin } from "./resolve-request-origin"
 import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
-import { checkConnectorPersonalSink } from "@/lib/connectors/personal-delivery"
+import { checkConnectorPersonalSink } from "@/lib/execution/personal-delivery"
 import type { OutboundRequest } from "@/types/connectors"
 
 export const OUTBOUND_DELIVERY_POLICY_VERSION = "adr-0239.delivery.v1"

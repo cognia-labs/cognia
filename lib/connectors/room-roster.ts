@@ -21,6 +21,7 @@ import { hasCapability } from "@/types/connectors/capability"
 import type { PlatformAdapter } from "@/types/connectors/adapter"
 import type { ConversationDeliveryTarget } from "@/types/connectors/event"
 import { clampRoomMemberRead } from "@/types/connectors/room-members"
+import { connectorVendor } from "./vendor-contribution"
 
 /** A roster younger than this is not read again. */
 export const ROOM_ROSTER_TTL_MS = 6 * 60 * 60 * 1000
@@ -30,7 +31,12 @@ export const ROOM_ROSTER_RETRY_MS = 30 * 60 * 1000
 export const ROOM_ROSTER_MAX_MEMBERS = 500
 /** A read that has not answered by then is abandoned. */
 export const ROOM_ROSTER_READ_TIMEOUT_MS = 15_000
-/** Roster reads with channel-scoped counts, Lark bots, and effective Matrix roles. */
+/**
+ * The revision every roster read now stamps. A platform whose earlier reads
+ * were wrong says from which revision on they are right (its contribution's
+ * `roomRoster.staleBefore`); revision 1 brought channel-scoped counts, bots
+ * in the count and effective roles.
+ */
 export const ROOM_ROSTER_REVISION = 1
 
 export type RoomRosterRefreshOutcome = "skipped" | "read" | "failed"
@@ -62,11 +68,14 @@ export function __setRoomRosterDepsForTesting(next: Partial<RoomRosterDeps> | nu
 
 const inflight = new Map<string, Promise<RoomRosterRefreshOutcome>>()
 
+/** The platform's own rule for its stored rosters, when its vendor has one. */
+function rosterRule(platform: string | undefined) {
+  return platform ? connectorVendor(platform)?.roomRoster : undefined
+}
+
 function usesLegacyRoster(platform: string | undefined, roster: ConversationRoomRoster): boolean {
-  return (
-    (roster.revision ?? 0) < ROOM_ROSTER_REVISION &&
-    (platform === "discord" || platform === "lark" || platform === "matrix")
-  )
+  const rule = rosterRule(platform)
+  return rule !== undefined && (roster.revision ?? 0) < rule.staleBefore
 }
 
 /** Old snapshots still contain useful names, but their completeness or totals can be wrong. */
@@ -75,11 +84,7 @@ export function roomRosterForDisplay(
   roster: ConversationRoomRoster | undefined
 ): ConversationRoomRoster | undefined {
   if (!roster || !usesLegacyRoster(platform, roster)) return roster
-  if (platform === "discord" || platform === "lark") {
-    // Discord counted the entire guild. Lark counted only human members.
-    return { tier: "partial", members: roster.members, readAt: roster.readAt }
-  }
-  return roster
+  return rosterRule(platform)?.legacyDisplay?.(roster) ?? roster
 }
 
 /** Whether the roster on this row is due for a read at `now`. */

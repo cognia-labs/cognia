@@ -552,6 +552,17 @@ describe("hasClaudeCodeKey", () => {
     expect(hasClaudeCodeKey({ apiKey: "sk-legacy" } as never)).toBe(false)
     expect(hasClaudeCodeKey(null)).toBe(false)
   })
+
+  it("reads the hydrated settings store when the caller passes no settings", () => {
+    jest.mocked(useSettingsStore.getState).mockReturnValue({
+      settings: { activeProviderId: "ccswitch:claude:relay", apiKey: "sk-relay" },
+    } as never)
+    expect(hasClaudeCodeKey()).toBe(true)
+    jest
+      .mocked(useSettingsStore.getState)
+      .mockReturnValue({ settings: { customProviders: [] } } as never)
+    expect(hasClaudeCodeKey()).toBe(false)
+  })
 })
 
 describe("resolveAccountId external-agent marker resilience", () => {

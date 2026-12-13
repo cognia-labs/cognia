@@ -2,6 +2,7 @@
 
 import {
   activeEffectiveSkillIds,
+  builtInSkillSeedRevision,
   bulkImportSkills,
   createSkill,
   deleteSkill,
@@ -913,5 +914,18 @@ describe("upsertSkillByCanonicalId update invariants (HU-11, HU-12, HU-14, HU-19
         },
       })
     ).rejects.toMatchObject({ code: "database_scope_changed" })
+  })
+})
+
+describe("builtInSkillSeedRevision", () => {
+  it("names every built-in by id, canonical id, delivery and resource count", () => {
+    const revision = builtInSkillSeedRevision()
+    expect(revision.startsWith("skills:")).toBe(true)
+    const entries = revision.slice("skills:".length).split(",")
+    expect(entries).toHaveLength(BUILT_IN_SKILL_CATALOG.length)
+    const [first] = BUILT_IN_SKILL_CATALOG
+    expect(entries[0]).toBe(
+      `${first.id}:${first.canonicalId}:${first.delivery}:${first.resourceManifest?.length ?? 0}`
+    )
   })
 })

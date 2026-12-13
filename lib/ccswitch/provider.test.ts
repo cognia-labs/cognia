@@ -1,9 +1,4 @@
-import {
-  buildProviderRegistration,
-  canSwitchProvider,
-  ccswitchProviderRefId,
-  ccswitchApiKeyEnv,
-} from "./provider"
+import { buildProviderRegistration, canSwitchProvider, ccswitchProviderRefId } from "./provider"
 import { ANTHROPIC_FALLBACK_MODEL_ID } from "@cognia/provider-types/built-in-provider-catalog"
 import type { CcswitchProvider } from "@/types/ccswitch"
 
@@ -153,34 +148,5 @@ describe("buildProviderRegistration", () => {
     expect(canSwitchProvider(provider({ kind: undefined }))).toBe(false)
     expect(canSwitchProvider(provider({ kind: "claude" }))).toBe(true)
     expect(canSwitchProvider(provider({ kind: "codex" }))).toBe(false)
-  })
-})
-
-describe("ccswitchApiKeyEnv", () => {
-  it("restores the selected relay per turn without an OAuth account", () => {
-    expect(
-      ccswitchApiKeyEnv({
-        activeProviderId: "ccswitch:claude:native",
-        apiKey: "key",
-        apiBaseUrl: "http://127.0.0.1:18994/a",
-        providerSettings: {
-          anthropic: {
-            providerId: "anthropic",
-            enabled: true,
-            defaultModel: "native-model",
-            customHeaders: { "X-Route": "native" },
-          },
-        },
-      })
-    ).toEqual({
-      ANTHROPIC_API_KEY: "key",
-      ANTHROPIC_BASE_URL: "http://127.0.0.1:18994/a",
-      ANTHROPIC_CUSTOM_HEADERS: "X-Route: native",
-    })
-  })
-  it("does not turn another app, a manual provider or an official login into a relay", () => {
-    for (const activeProviderId of ["ccswitch:codex:x", "anthropic", undefined])
-      expect(ccswitchApiKeyEnv({ activeProviderId, apiKey: "key" })).toBeNull()
-    expect(ccswitchApiKeyEnv({ activeProviderId: "ccswitch:claude:x" })).toBeNull()
   })
 })

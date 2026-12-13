@@ -29,6 +29,7 @@ import { recordCallbackBinding, buildActionId } from "./adapters/_shared/a2ui-ma
 import { buildA2UISegment } from "./a2ui-bridge/a2ui-to-segments"
 import { resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
 import { authorizeConnectorCallback, actorScopeSatisfied } from "./callback-authorization"
+import { connectorVendor } from "./vendor-contribution"
 import { parseConversationKey } from "@/types/connectors/event"
 import { normalizeToolId } from "@/lib/policy/risk/outbound-tools"
 
@@ -286,21 +287,18 @@ export async function attachPersonalDisclosure(
   // Private delivery and the later exact original replay are distinct sends.
   if (!request.metadata.idempotencyKey.endsWith(":personal-private"))
     request.metadata.idempotencyKey += ":personal-private"
-  if (request.metadata.larkEphemeral) {
-    const { buildLarkA2UICard } = await import("./adapters/lark/card")
-    const card = await buildLarkA2UICard({
-      adapterId: originalTarget.adapterId,
-      conversationKey: narrowed.conversationKey,
-      surfaceId,
-      surface,
-    })
-    const actions = JSON.parse(card.content) as { body: { elements: unknown[] } }
-    const first = request.segments[0]
-    if (first?.type !== "card" || first.card.kind !== "lark")
-      throw new Error("PERSONAL_DISCLOSURE_EPHEMERAL_CARD_REQUIRED")
-    const payload = first.card.payload as { body: { elements: unknown[] } }
-    payload.body.elements.push(...actions.body.elements)
-  } else request.segments.push(buildA2UISegment(surfaceId, surface))
+  // A private card the vendor drew itself (an ephemeral card) takes the
+  // buttons; any other private request carries the surface as a segment.
+  const drawn = await connectorVendor(
+    request.conversationRef.platform
+  )?.personalDelivery?.appendPrivateSurface?.({
+    adapterId: originalTarget.adapterId,
+    conversationKey: narrowed.conversationKey,
+    surfaceId,
+    surface,
+    request,
+  })
+  if (!drawn) request.segments.push(buildA2UISegment(surfaceId, surface))
   return { ...narrowed, request }
 }
 

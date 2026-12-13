@@ -123,6 +123,21 @@ describe("roomRosterForDisplay", () => {
     const refreshed = { ...roster, revision: ROOM_ROSTER_REVISION }
     expect(roomRosterForDisplay("lark", refreshed)).toBe(refreshed)
   })
+
+  it("shows a legacy Matrix roster as stored, since its vendor has no display rule", () => {
+    const roster = { tier: "full" as const, members: [{ remoteUserId: "@a:hs" }], readAt: NOW }
+    expect(roomRosterForDisplay("matrix", roster)).toBe(roster)
+    expect(roomRosterForDisplay(undefined, roster)).toBe(roster)
+  })
+})
+
+describe("the vendors' roster rules", () => {
+  it("are the revisions the current reads stamp", async () => {
+    const { connectorVendor } = await import("./vendor-contribution")
+    for (const platform of ["discord", "lark", "matrix"])
+      expect(connectorVendor(platform)?.roomRoster?.staleBefore).toBe(ROOM_ROSTER_REVISION)
+    expect(connectorVendor("telegram")?.roomRoster).toBeUndefined()
+  })
 })
 
 describe("refreshRoomRoster", () => {

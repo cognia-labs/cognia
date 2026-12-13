@@ -74,6 +74,7 @@ import {
   AgentInstructions,
   AgentOutput,
 } from "@/components/ai-elements/agent"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 
 // =============================================================================
 // Types
@@ -620,6 +621,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                   <AgentOutput
                     label={t("outputFormat")}
                     schema={JSON.stringify({ type: outputFormat }, null, 2)}
+                    themes={CHAT_CODE_BLOCK_THEMES}
                   />
                 </AgentContent>
               </Agent>

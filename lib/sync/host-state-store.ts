@@ -31,6 +31,7 @@ import {
 } from "@cognia/agent-config-types/host-state"
 
 import { getDb } from "@/lib/db/schema"
+import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
 import { findRuntimeById } from "@/lib/ai/agent/external/config/install-catalog"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import {
@@ -1449,22 +1450,6 @@ export async function markHostStateSummary(
     summaryState: "completed",
     updatedAt: now,
   })
-}
-
-/** Whether a row still owes the Host any work. */
-export function hostStateActionHasPendingWork(
-  row: Pick<
-    HostStateActionRow,
-    "dispatchState" | "broadcastState" | "summaryState" | "asideContextRetirement"
-  >
-): boolean {
-  return (
-    row.dispatchState === "pending" ||
-    row.dispatchState === "failed" ||
-    row.broadcastState === "pending" ||
-    row.summaryState === "pending" ||
-    (row.asideContextRetirement?.asideIds.length ?? 0) > 0
-  )
 }
 
 /**

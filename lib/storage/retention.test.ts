@@ -301,11 +301,32 @@ describe("pruneRetainedTables", () => {
         summaryState: "completed",
         updatedAt: now - 5 * MS_PER_DAY,
       } as never,
+      // The ledger's own settledness rule (`lib/db/host-state-actions.ts`):
+      // a failed dispatch is retried and an aside retirement is still owed.
+      {
+        hostGeneration: 1,
+        actionId: "failed-old",
+        dispatchState: "failed",
+        broadcastState: "completed",
+        summaryState: "completed",
+        updatedAt: now - 40 * MS_PER_DAY,
+      } as never,
+      {
+        hostGeneration: 1,
+        actionId: "retiring-old",
+        dispatchState: "completed",
+        broadcastState: "completed",
+        summaryState: "completed",
+        asideContextRetirement: { clearedAt: 1, asideIds: ["aside-1"] },
+        updatedAt: now - 40 * MS_PER_DAY,
+      } as never,
     ])
 
     expect(await pruneSettledHostStateActions(now)).toBe(1)
     expect((await db.hostStateActions.toArray()).map((r) => r.actionId).sort()).toEqual([
+      "failed-old",
       "pending-old",
+      "retiring-old",
       "settled-fresh",
     ])
   })

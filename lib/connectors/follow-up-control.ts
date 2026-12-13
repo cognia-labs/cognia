@@ -58,7 +58,17 @@ export interface FollowUpControlDependencies {
   allowSteer?: boolean
 }
 
+/**
+ * The inbound job recovery reason a failed follow-up control dispatch leaves.
+ * Stored on `connectorInboundJobs` rows, so its spelling (from when only Lark
+ * cards carried follow-up controls) stays as written.
+ */
+export const FOLLOW_UP_CONTROL_RECOVERY_REASON = "lark_follow_up_control_failed"
+
 export class LarkFollowUpControlDispatchError extends Error {
+  /** Where the bus parks the inbound job, so a redelivery can run the control again. */
+  readonly recoveryReason = FOLLOW_UP_CONTROL_RECOVERY_REASON
+
   constructor(cause: unknown) {
     super("A matched Lark follow-up control could not be dispatched", { cause })
     this.name = "LarkFollowUpControlDispatchError"

@@ -71,6 +71,7 @@ import type { ExecutionRun } from "@/types/execution/run"
 import type { SquadLaunchInput, SquadLaunchResult } from "@/types/modules/ports/squad-launch"
 import type { TwinAnswerInput } from "@/types/modules/ports/twin-answer"
 import {
+  cancelParkedExternalJob,
   childJobExecutionRunId,
   grantFieldsSet,
   launchChildRun,
@@ -1252,5 +1253,28 @@ describe("launchChildRun external taskPause (F10)", () => {
     } finally {
       installed.dispose()
     }
+  })
+})
+
+describe("parked external job settlement", () => {
+  it("settles the waiting background run through the background-runs port", async () => {
+    const settleWaiting = jest.fn((_runId: string, _settlement: unknown) => true)
+    ports.set("background-runs", { settleWaiting })
+    await cancelParkedExternalJob(childJobExecutionRunId("parked_child"), {
+      reason: "input-required",
+    })
+    expect(settleWaiting).toHaveBeenCalledWith("parked_child", {
+      status: "error",
+      error: "Cancelled.",
+      interrupted: true,
+    })
+  })
+
+  it("settles without a background-runs provider", async () => {
+    await expect(
+      cancelParkedExternalJob(childJobExecutionRunId("parked_orphan"), {
+        reason: "input-required",
+      })
+    ).resolves.toEqual({ finalize: expect.any(Function) })
   })
 })

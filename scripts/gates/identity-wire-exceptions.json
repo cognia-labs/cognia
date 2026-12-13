@@ -1367,7 +1367,7 @@
       "reason": "Persisted notification scope keys and notification envelopes include the owning local profile; retaining the field keeps existing inbox rows, subscriptions and replay attribution compatible."
     },
     {
-      "file": "lib/notifications/identity-cache.ts",
+      "file": "types/notifications/events.ts",
       "rule": "bareAccountId",
       "scope": "local-profile",
       "field": "NotificationScope.accountId",

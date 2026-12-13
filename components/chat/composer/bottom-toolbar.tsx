@@ -322,6 +322,7 @@ function GenericBottomToolbar({
   const runtimeControl = (dense: boolean) =>
     personAgents.agents ? (
       <PersonAgentChip
+        appDefaultModel={{ defaultModel, defaultProvider }}
         agents={personAgents.agents}
         refresh={personAgents.refresh}
         refreshFailed={personAgents.refreshFailed}

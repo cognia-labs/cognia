@@ -12,6 +12,8 @@ import {
   seedBuiltIns,
 } from "./seed"
 import { CURRENT_SCHEMA_VERSION, __resetDbForTesting, getDb, whenSeeded } from "./schema"
+import { builtInPresetSeedRevision } from "./prompt-presets"
+import { builtInSkillSeedRevision } from "./skills"
 
 beforeEach(async () => {
   await getDb().delete()
@@ -89,5 +91,32 @@ describe("seedBuiltIns", () => {
         expect(characterIds.has(member.characterId)).toBe(true)
       }
     }
+  })
+})
+
+describe("computeBuiltInSeedFingerprint", () => {
+  it("takes the preset and skill parts from their seeders", async () => {
+    jest.resetModules()
+    const presets = await import("./prompt-presets")
+    const skills = await import("./skills")
+    const before = (await import("./seed")).computeBuiltInSeedFingerprint()
+    jest.resetModules()
+    jest.doMock("./prompt-presets", () => ({
+      ...presets,
+      builtInPresetSeedRevision: () => "presets:changed",
+    }))
+    const presetChanged = (await import("./seed")).computeBuiltInSeedFingerprint()
+    jest.resetModules()
+    jest.dontMock("./prompt-presets")
+    jest.doMock("./skills", () => ({ ...skills, builtInSkillSeedRevision: () => "skills:changed" }))
+    const skillChanged = (await import("./seed")).computeBuiltInSeedFingerprint()
+    jest.dontMock("./skills")
+    jest.resetModules()
+
+    expect(builtInPresetSeedRevision()).toMatch(/^presets:/)
+    expect(builtInSkillSeedRevision()).toMatch(/^skills:/)
+    expect(presetChanged).not.toBe(before)
+    expect(skillChanged).not.toBe(before)
+    expect(skillChanged).not.toBe(presetChanged)
   })
 })

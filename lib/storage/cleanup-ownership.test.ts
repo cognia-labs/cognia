@@ -1,5 +1,6 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import { surfaceBindingKey } from "@/lib/db/surface-binding-key"
 import {
   cleanupSourceIsAllowed,
   extractCandidateSessionScope,
@@ -136,4 +137,23 @@ it("skips row-ownership locking for non-session tables and scopes message scans 
   } finally {
     eachSpy.mockRestore()
   }
+})
+
+it("finds a protected session's side chat by the data layer's persisted binding key", async () => {
+  const db = getDb()
+  // An id the key encodes: a second derivation that skipped the encoding would
+  // miss this side chat and let cleanup delete it from under the Host mirror.
+  const hostId = "host mirror/1"
+  await db.sessions.bulkPut([
+    { id: hostId, programmaticCreator: "host-state" },
+    {
+      id: "bound-aside",
+      surfaceBindingKey: surfaceBindingKey({ kind: "session", sessionId: hostId }),
+    },
+    { id: "unencoded-aside", surfaceBindingKey: `session:${hostId}` },
+  ] as never)
+  const ownership = await readCleanupRowOwnership(db)
+  expect(ownership.allows("sessions", { id: hostId })).toBe(false)
+  expect(ownership.allows("sessions", { id: "bound-aside" })).toBe(false)
+  expect(ownership.allows("sessions", { id: "unencoded-aside" })).toBe(true)
 })

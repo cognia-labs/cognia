@@ -51,7 +51,7 @@ import {
   unverifiedPersonalSinkContext,
   type PersonalSinkContext,
 } from "@/lib/execution/personal-sink"
-import { checkConnectorPersonalSink } from "@/lib/connectors/personal-delivery"
+import { checkConnectorPersonalSink } from "@/lib/execution/personal-delivery"
 import type {
   NotificationPolicyContext,
   NotificationCategory,

@@ -4,8 +4,9 @@
  * upstream-style imports.
  *
  * Most call sites import directly from the per-table module (e.g.
- * `@/lib/db/workflows`); this barrel mainly exists for the schema re-export
- * and the plugin-API-shaped `db` / `messageRepository` surface below. See
+ * `@/lib/db/workflows`); this barrel mainly exists for the schema re-export.
+ * The plugin-API-shaped `db` / `messageRepository` surface lives with the
+ * plugin API in `lib/plugin/api/message-repository.ts`. See
  * `lib/db/CONVENTIONS.md`. Keep the namespace exports alphabetized.
  */
 
@@ -34,17 +35,3 @@ export interface DBAgentTrace {
   /** Serialized AgentTraceRecord; `JSON.parse` to recover the typed form. */
   record: string
 }
-
-// =============================================================================
-// `db` and `messageRepository` — plugin-API-shaped surface
-//
-// The plugin Session API expects a single `db` handle that exposes Dexie
-// tables (so it can register `creating` / `updating` / `deleting` hooks)
-// and a `messageRepository` with classic CRUD verbs. cognia-next stores
-// messages as `StoredMessage` (parts-based) but plugin authors prefer the
-// older `content`-based shape; the repository in `./plugin-bridge`
-// translates between the two so plugin code doesn't have to know about
-// `parts`.
-// =============================================================================
-
-export { db, messageRepository } from "./plugin-bridge"

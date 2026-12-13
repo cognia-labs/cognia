@@ -21,6 +21,11 @@ export function getMobileRuntimeMode(): MobileRuntimeMode | undefined {
   return useSettingsStore.getState().settings?.mobileRuntimeMode
 }
 
+/** The chosen mobile runtime mode for a component, re-rendering when it changes. */
+export function useMobileRuntimeMode(): MobileRuntimeMode | undefined {
+  return useSettingsStore((state) => state.settings?.mobileRuntimeMode)
+}
+
 /** Persist the mobile runtime mode (onboarding chooser / settings toggle). */
 export async function setMobileRuntimeMode(mode: MobileRuntimeMode): Promise<void> {
   await useSettingsStore.getState().save({ mobileRuntimeMode: mode })

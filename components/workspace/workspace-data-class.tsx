@@ -29,12 +29,11 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { DATA_CLASSES, type DataClass } from "@cognia/router-fusion/contracts/schemas"
+import { resolveDataClass } from "@cognia/router-fusion/settings/settings"
 import {
-  normalizeRouterFusionSettings,
-  resolveDataClass,
-} from "@cognia/router-fusion/settings/settings"
-import { saveRouterFusionSettings } from "@/lib/router-fusion/settings/save-router-fusion-settings"
-import { useSettingsStore } from "@/stores/settings"
+  saveRouterFusionSettings,
+  useRouterFusionSettings,
+} from "@/lib/router-fusion/settings/save-router-fusion-settings"
 
 /** The picker's value for "no label of its own". */
 const ACCOUNT_DEFAULT = "account-default"
@@ -51,8 +50,7 @@ export function WorkspaceDataClass({
   save = saveRouterFusionSettings,
 }: WorkspaceDataClassProps) {
   const t = useTranslations("routerFusion.settings.dataClass")
-  const stored = useSettingsStore((state) => state.settings?.routerFusion)
-  const settings = normalizeRouterFusionSettings(stored)
+  const settings = useRouterFusionSettings()
   const rank = (dataClass: DataClass) => DATA_CLASSES.indexOf(dataClass)
   const accountDefault = settings.defaultDataClass
   const effective = resolveDataClass(settings, projectId)

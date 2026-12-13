@@ -59,7 +59,7 @@ import { useSettingsStore } from "@/stores/settings"
 import {
   modelChoiceKey,
   useModelPickerPreferencesStore,
-} from "@/stores/chat/model-picker-preferences-store"
+} from "@/stores/shared/model-picker-preferences-store"
 import {
   collectModelOptions,
   compactModelLabel,

@@ -89,6 +89,7 @@ import type { InterruptedHostStateTurn } from "@/lib/work-submission/host-adapte
 import { replaceSessionTranscript } from "@/lib/db/messages"
 import { refusedHostMessageOf, refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { syncMessages } from "./handlers/messages"
+import { publishTopic } from "@/lib/runtime/topics"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import type { Transport } from "@/lib/tauri/transport-types"
@@ -760,6 +761,46 @@ describe("HostStateService", () => {
         ],
       },
     })
+  })
+
+  // Account sync publishes each remote apply as a topic; the service hears it
+  // without importing account sync (ADR-0250 §14).
+  it("refreshes its session projections when account sync publishes a remote sessions change", async () => {
+    const service = createHostStateService({
+      ...scope,
+      hostId,
+      ownerId: "brain-a",
+      now: () => 100,
+      publish: jest.fn(async () => undefined),
+    })
+    await service.start({ now: 0, heartbeat: false })
+    const indexTitle = async () => {
+      const snapshot = await service.snapshot({
+        ...scope,
+        channel: sessionIndexChannel(scope.runtimeTargetId),
+      })
+      const state = snapshot.state as { sessions?: { sessionId: string; title?: string }[] }
+      return state.sessions?.find((row) => row.sessionId === "session-1")?.title
+    }
+    try {
+      await service.submit(
+        {
+          ...scope,
+          actions: [action({ kind: "draft.replace", text: "shared", attachments: [] })],
+        },
+        owner
+      )
+      await getDb().sessions.update("session-1", { title: "Renamed elsewhere" })
+      publishTopic("account-sync.remote-changes", { seq: 1, tables: new Set(["messages"]) })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await expect(indexTitle()).resolves.toBe("Before")
+      publishTopic("account-sync.remote-changes", { seq: 2, tables: new Set(["sessions"]) })
+      for (let attempt = 0; attempt < 50 && (await indexTitle()) !== "Renamed elsewhere"; attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      await expect(indexTitle()).resolves.toBe("Renamed elsewhere")
+    } finally {
+      await service.stop()
+    }
   })
 
   it("names a placeholder conversation from its first message in the channel, before queueing it", async () => {

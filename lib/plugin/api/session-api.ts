@@ -8,7 +8,7 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useSessionStore } from "@/stores/chat/session-store"
-import { db, messageRepository } from "@/lib/db"
+import { db, messageRepository } from "./message-repository"
 
 /**
  * Coerce a possibly-Date / possibly-number value into a millisecond

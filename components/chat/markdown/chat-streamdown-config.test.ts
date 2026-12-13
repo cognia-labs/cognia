@@ -5,7 +5,7 @@ import { chatMarkdownUrlTransform, chatStreamdownRehypePlugins } from "./renderi
 jest.mock("./streaming-fence-renderers", () => ({
   withStreamingFenceRenderers: (plugins: object, options: object) => ({ ...plugins, options }),
 }))
-jest.mock("@/components/ai-elements/streamdown-plugins", () => ({
+jest.mock("./streamdown-plugins", () => ({
   selectStreamdownPlugins: (options: { math?: boolean }) => ({
     selected: options,
     ...(options.math ? { math: { name: "stock-math" } } : {}),

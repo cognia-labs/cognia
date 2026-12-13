@@ -273,6 +273,14 @@ export async function recordPresetUsage(
 }
 
 /**
+ * The built-in presets this build seeds, as the boot seed fingerprint
+ * (`lib/db/seed.ts`) reads it: when it changes, boot re-runs the seeders.
+ */
+export function builtInPresetSeedRevision(): string {
+  return `presets:${[...BUILT_IN_PRESET_IDS].join(",")}`
+}
+
+/**
  * Idempotent built-in seed. Identified by stable ids so repeat calls never
  * duplicate built-ins or stomp on user-created rows. Re-puts the canonical
  * built-in payload every time, so seed-data improvements (typos, prompt

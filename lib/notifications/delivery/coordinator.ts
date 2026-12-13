@@ -58,7 +58,7 @@ import {
 import { listIntentsForLogicalKey } from "@/lib/db/notification-delivery"
 import { foldIntoDigest } from "../policy/aggregation"
 import { checkPersonalSink } from "@/lib/execution/personal-sink"
-import { checkConnectorPersonalSink } from "@/lib/connectors/personal-delivery"
+import { checkConnectorPersonalSink } from "@/lib/execution/personal-delivery"
 
 class ProjectionCasLostError extends Error {
   constructor() {

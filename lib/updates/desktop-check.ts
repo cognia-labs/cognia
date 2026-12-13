@@ -16,7 +16,6 @@ import {
   type AvailableUpdate,
   type UpdateCheckOptions,
 } from "@/lib/tauri/updater"
-import { useSettingsStore } from "@/stores/settings/settings-store"
 
 import {
   bestCatalogEntry,
@@ -44,8 +43,10 @@ export async function checkDesktopUpdateCandidate(
   const resolved = options ?? getUpdateCheckOptions()
   const os = deps.osFamily?.() ?? detectOsFamily()
   const appVersion = deps.appVersion ?? APP_VERSION
+  // The Update Center runtime owns its settings read; the deferred boot
+  // initializers already load it, so this adds no chunk to a check.
   const catalogUrl =
-    deps.catalogUrl ?? useSettingsStore.getState()?.settings?.updateCenter?.catalogUrl
+    deps.catalogUrl ?? (await import("./runtime")).readUpdateCenterSettings().catalogUrl
 
   const fetchCatalog = deps.fetchCatalog ?? fetchVerifiedCatalog
   const catalogOutcome = await fetchCatalog(

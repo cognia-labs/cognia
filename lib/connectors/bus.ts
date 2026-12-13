@@ -104,6 +104,7 @@ import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { maybeHandleHelpCommand, maybeSendWelcome } from "./help/help-dispatch"
 import { maybeHandleControlCommand } from "./commands/dispatch"
 import {
+  FOLLOW_UP_CONTROL_RECOVERY_REASON,
   LarkFollowUpControlDispatchError,
   maybeHandleRunControlFollowUp,
 } from "./follow-up-control"
@@ -995,7 +996,7 @@ export class ConnectorBus {
           event.channelData?.backfilled === true &&
           ensured.job.status === "recovery_required" &&
           (ensured.job.recoveryReason === "control_command_failed" ||
-            ensured.job.recoveryReason === "lark_follow_up_control_failed")
+            ensured.job.recoveryReason === FOLLOW_UP_CONTROL_RECOVERY_REASON)
         if (retryableControlFailure) {
           const requeued = await retryConnectorInboundJobFromStart(ensured.job.id, {
             confirmed: true,
@@ -1948,13 +1949,13 @@ export class ConnectorBus {
           kind: "adapter.error",
           at: Date.now(),
           conversationKey: event.conversationKey,
-          reason: followUpFailure ? "lark_follow_up_control_failed" : "help_dispatch_failed",
+          reason: followUpFailure ? FOLLOW_UP_CONTROL_RECOVERY_REASON : "help_dispatch_failed",
           message: errorMessage,
         })
         if (followUpFailure) {
           await markConnectorInboundJobRecoveryRequired(
             inboundJob.id,
-            "lark_follow_up_control_failed",
+            FOLLOW_UP_CONTROL_RECOVERY_REASON,
             { error: errorMessage, now: Date.now() }
           )
           return "failed"

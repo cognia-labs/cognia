@@ -14,12 +14,13 @@
  * titles belong here too rather than widening the card's bag.
  */
 
-export interface ScheduledNoticeI18n {
-  personalShare: string
-  personalKeepPrivate: string
-  personalSharedBy: (name: string) => string
-  personalKeptPrivate: string
-  personalDelivery: (narrowed: boolean) => string
+import {
+  resolvePersonalNoticeI18n,
+  type PersonalNoticeI18n,
+} from "@/lib/execution/personal-notice-i18n"
+
+/** The personal-sink notices (owned by the execution kernel) plus the scheduler's own. */
+export interface ScheduledNoticeI18n extends PersonalNoticeI18n {
   /**
    * Prefix for a delivery that fired from a missed slot — the operator needs to
    * know the content is for an earlier time, or a digest arriving at 09:12 reads
@@ -29,26 +30,12 @@ export interface ScheduledNoticeI18n {
 }
 
 const EN: ScheduledNoticeI18n = {
-  personalShare: "Share to the group",
-  personalKeepPrivate: "Keep private",
-  personalSharedBy: (name) => `Shared by ${name || "the person"}.`,
-  personalKeptPrivate: "Kept private.",
-  personalDelivery: (narrowed) =>
-    narrowed
-      ? "This answer contains a person's private information and was sent to them privately."
-      : "This answer contains private information and has been withheld. The person must disclose it before it can be shared.",
+  ...resolvePersonalNoticeI18n("en"),
   lateDelivery: (scheduledFor) => `_Delayed — scheduled for ${scheduledFor}._`,
 }
 
 const ZH: ScheduledNoticeI18n = {
-  personalShare: "分享到群组",
-  personalKeepPrivate: "保持私密",
-  personalSharedBy: (name) => `已由${name || "本人"}分享。`,
-  personalKeptPrivate: "已保持私密。",
-  personalDelivery: (narrowed) =>
-    narrowed
-      ? "此回答包含个人私密信息，已私下发送给本人。"
-      : "此回答包含个人私密信息，已停止发送。须由本人披露后才能分享。",
+  ...resolvePersonalNoticeI18n("zh-CN"),
   lateDelivery: (scheduledFor) => `_延迟送达 —— 原定 ${scheduledFor}。_`,
 }
 

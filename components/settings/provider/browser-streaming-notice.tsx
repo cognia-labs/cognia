@@ -18,9 +18,8 @@ import { Surface } from "@/components/surface/surface"
 import { AlertTriangle, Zap } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
+import { isStandaloneChatMode, useMobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import { streamsDirectFromBrowser } from "@/lib/runtime/streaming-fetch"
-import { useSettingsStore } from "@/stores/settings"
 
 export interface BrowserStreamingNoticeProps {
   providerId: string
@@ -32,7 +31,7 @@ export function BrowserStreamingNotice({ providerId, baseURL }: BrowserStreaming
   const t = useTranslations("providers.browserStreaming")
   // `isStandaloneChatMode` is a synchronous store read, so subscribe to the
   // one setting that can flip it and let that drive the re-render.
-  useSettingsStore((s) => s.settings?.mobileRuntimeMode)
+  useMobileRuntimeMode()
 
   if (!isStandaloneChatMode()) return null
 

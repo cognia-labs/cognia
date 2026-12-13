@@ -11,6 +11,13 @@ describe("connector vendor lookup", () => {
     expect(connectorVendor("lark")).toBe(larkContribution)
   })
 
+  it("finds the personal-delivery vendors, which alone can prove an audience", () => {
+    const personal = ["lark", "slack", "discord", "matrix", "qq-official", "telegram"].filter(
+      (platform) => connectorVendor(platform)?.personalDelivery
+    )
+    expect(personal).toEqual(["lark", "slack"])
+  })
+
   it("returns undefined for a platform whose vendor contributes nothing", () => {
     expect(connectorVendor("telegram")).toBeUndefined()
     expect(connectorVendor("")).toBeUndefined()

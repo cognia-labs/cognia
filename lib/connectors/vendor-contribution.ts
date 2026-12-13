@@ -19,16 +19,21 @@
  */
 
 import type { z } from "zod"
-import type { PlatformAdapter } from "@/types/connectors"
+import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
 import type { TransportMode } from "@/types/connectors/adapter"
 import type { Capability } from "@/types/connectors/capability"
-import type { NormalizedInboundEvent } from "@/types/connectors/event"
-import type { MessageSegment } from "@/types/connectors/segment"
+import type { NormalizedInboundEvent, ParsedConversationKey } from "@/types/connectors/event"
+import type { A2UISegmentContent, MessageSegment } from "@/types/connectors/segment"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
 import type { IdentityPrincipalLinks } from "@/types/modules/ports/identity-principal-links"
 import type { PrincipalRefV1 } from "@cognia/plugin-contract/types/execution/acting-identity"
+import type { SinkAudienceV1 } from "@cognia/plugin-contract/types/execution/personal-sink"
 import type { AdapterInstancePatch } from "@/lib/db/adapter-instances"
-import type { AdapterInstanceRow } from "@/lib/db/connector-types"
+import type {
+  AdapterInstanceRow,
+  ConversationRoomRoster,
+  QQGroupLinkRecord,
+} from "@/lib/db/connector-types"
 import type { BuiltInSkillAvailability } from "@/lib/skills/built-in/types"
 import type { AvatarSource, PlatformAvatarTarget } from "./platform-avatar"
 import type { StatusView } from "./commands/render"
@@ -148,6 +153,103 @@ export interface ConnectorVendorInstanceTransfer {
     updated: AdapterInstanceRow
     patch: AdapterInstancePatch
   }): Promise<void>
+}
+
+/** A person as a platform names them. */
+export type ConnectorPlatformPrincipal = Extract<PrincipalRefV1, { kind: "platform" }>
+
+/** What the personal-delivery routing hands a vendor that narrows a delivery to one person. */
+export interface ConnectorVendorPersonalNarrowInput {
+  /** The live adapter the delivery goes out through. */
+  adapter: PlatformAdapter
+  /** The conversation the delivery was addressed to, and its parsed key. */
+  conversationKey: string
+  conversation: ParsedConversationKey
+  /** The person to reach, as this adapter names them. */
+  person: ConnectorPlatformPrincipal
+  /** The content to send, unchanged. */
+  segments: OutboundRequest["segments"]
+  /** The request's metadata, already stripped of reply, edit, thread and placement routing. */
+  metadata: OutboundRequest["metadata"]
+}
+
+/** A delivery narrowed to one person: where it goes, and the fresh request that goes there. */
+export interface ConnectorPersonalNarrowing {
+  conversationKey: string
+  request: OutboundRequest
+}
+
+/** What the disclosure card hands a vendor that drew the private request itself. */
+export interface ConnectorVendorPrivateSurfaceInput {
+  adapterId: string
+  conversationKey: string
+  surfaceId: string
+  surface: A2UISegmentContent
+  /** The private request, a copy the vendor may change in place. */
+  request: OutboundRequest
+}
+
+/**
+ * How a vendor's live adapters reach one person privately (ADR-0243,
+ * `personal-delivery.ts`). A vendor without it proves no audience: every
+ * delivery on its adapters counts as reaching an unknown audience.
+ */
+export interface ConnectorVendorPersonalDelivery {
+  /**
+   * Accept the audience the adapter resolved for a conversation, or answer
+   * `unknown` when the vendor cannot vouch for it. As resolved when absent.
+   */
+  acceptAudience?(audience: SinkAudienceV1): Promise<SinkAudienceV1>
+  /** The audience a request this vendor already narrowed reaches, read from the request. */
+  requestAudience?(adapterId: string, request: OutboundRequest): SinkAudienceV1 | undefined
+  /** A private copy for the person inside the group conversation itself. */
+  narrowInConversation?(
+    input: ConnectorVendorPersonalNarrowInput
+  ): Promise<ConnectorPersonalNarrowing | undefined>
+  /**
+   * A direct conversation with the person. Asked only for the marked person
+   * themself or a Host-verified owner.
+   */
+  narrowToDirect?(
+    input: ConnectorVendorPersonalNarrowInput
+  ): Promise<ConnectorPersonalNarrowing | undefined>
+  /**
+   * Add a surface's actions to a private request this vendor drew itself.
+   * `false` when it drew none, so the framework adds the surface as a segment.
+   */
+  appendPrivateSurface?(input: ConnectorVendorPrivateSurfaceInput): Promise<boolean>
+}
+
+/** A conversation of another app the platform reports as the same group. */
+export interface ConnectorGroupLinkCandidate {
+  conversationKey: string
+  adapterId: string
+  /** The group's id in that app. */
+  groupOpenId: string
+  /** The cross-app group id both conversations observed. */
+  unionGroupOpenId: string
+  alreadyLinked: boolean
+}
+
+/**
+ * Operator-confirmed links between this platform's app-scoped group
+ * conversations that it reports as one group. Routing, quotas, overrides and
+ * permissions stay per app; a link only correlates them.
+ */
+export interface ConnectorVendorGroupLinks {
+  /** Confirmed links, or only those involving `conversationKey`. */
+  list(conversationKey?: string): Promise<QQGroupLinkRecord[]>
+  /** Other apps' conversations that observed the same cross-app group id. Read-only. */
+  candidates(conversationKey: string): Promise<ConnectorGroupLinkCandidate[]>
+  /** Confirm a link an operator approved; throws when the observations disagree. */
+  confirm(input: {
+    primaryConversationKey: string
+    linkedConversationKey: string
+    unionGroupOpenId: string
+    confirmedBy: string
+  }): Promise<QQGroupLinkRecord>
+  /** Remove a confirmed link; `true` when one existed. */
+  unlink(conversationKeyA: string, conversationKeyB: string): Promise<boolean>
 }
 
 export interface ConnectorVendorContribution {
@@ -288,6 +390,20 @@ export interface ConnectorVendorContribution {
         | "vendor_auth_unconfigured"
     }>
   }
+  /** How this vendor's adapters reach one person privately (`personal-delivery.ts`). */
+  readonly personalDelivery?: ConnectorVendorPersonalDelivery
+  /** How this platform's stored room rosters age (`room-roster.ts`). */
+  readonly roomRoster?: {
+    /**
+     * The roster revision this platform's reads became right at: a roster
+     * stored with an older one is read again, whatever its age.
+     */
+    readonly staleBefore: number
+    /** How a roster older than `staleBefore` shows until it is read again; as stored when absent. */
+    legacyDisplay?(roster: ConversationRoomRoster): ConversationRoomRoster
+  }
+  /** Cross-app links between this platform's group conversations (`group-links.ts`). */
+  readonly groupLinks?: ConnectorVendorGroupLinks
   /** Run cards for the generic presentation runner (`run-presentation/runner.ts`). */
   readonly runPresentation?: {
     /** The terminal milestone; marked `resultCard` for `onConnectorOutbound`. */

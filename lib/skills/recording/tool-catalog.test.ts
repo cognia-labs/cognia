@@ -12,11 +12,8 @@ jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: () => getPluginManager(),
 }))
 
-import {
-  collectRegisteredToolNames,
-  intersectAllowedTools,
-  SDK_CORE_TOOL_NAMES,
-} from "./tool-catalog"
+import { SDK_CORE_TOOL_NAMES } from "@/lib/tools/sdk-core-tools"
+import { collectRegisteredToolNames, intersectAllowedTools } from "./tool-catalog"
 
 describe("intersectAllowedTools", () => {
   const catalog = ["Read", "Bash", "mcp__cognia-tools__file_hash"]
@@ -63,20 +60,6 @@ describe("intersectAllowedTools", () => {
 
   it("surfaces the full catalog for the confirmation UI", () => {
     expect(intersectAllowedTools(["Read"], catalog).available).toEqual(catalog)
-  })
-})
-
-describe("SDK_CORE_TOOL_NAMES", () => {
-  it("covers the tools the agent SDK provides itself", () => {
-    // These exist nowhere at runtime — the SDK owns them — so they have to be
-    // enumerated or every skill that uses Read/Write/Bash would report unknown.
-    for (const name of ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "Task"]) {
-      expect(SDK_CORE_TOOL_NAMES).toContain(name)
-    }
-  })
-
-  it("has no duplicates", () => {
-    expect(new Set(SDK_CORE_TOOL_NAMES).size).toBe(SDK_CORE_TOOL_NAMES.length)
   })
 })
 

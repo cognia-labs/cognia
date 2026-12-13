@@ -13,9 +13,21 @@ import { CodeExecutionPanel } from "./code-execution-panel"
 import type { CodeSandboxExecutionResult } from "@/hooks/canvas/use-code-execution"
 
 jest.mock("@/components/ui/tooltip")
+// The app's highlight themes reach the vendored block as an input (ADR-0250 §14).
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
+}))
 jest.mock("@/components/ai-elements/code-block", () => ({
-  CodeBlock: ({ code, language }: { code: string; language: string }) => (
-    <pre data-testid="code-block" data-language={language}>
+  CodeBlock: ({
+    code,
+    language,
+    themes,
+  }: {
+    code: string
+    language: string
+    themes: readonly string[]
+  }) => (
+    <pre data-testid="code-block" data-language={language} data-themes={themes.join(" ")}>
       {code}
     </pre>
   ),
@@ -116,6 +128,7 @@ describe("CodeExecutionPanel — executing", () => {
 
     await user.click(screen.getByRole("tab", { name: "input" }))
     expect(screen.getByTestId("code-block")).toHaveAttribute("data-language", expected)
+    expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 
   it("swaps to a stop button while executing and calls onCancel", async () => {

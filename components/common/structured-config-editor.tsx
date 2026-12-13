@@ -11,6 +11,7 @@ import {
   CodeBlockFilename,
   CodeBlockHeader,
   CodeBlockTitle,
+  type CodeBlockThemes,
 } from "@/components/ai-elements/code-block"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -39,6 +40,12 @@ export interface StructuredConfigEditorProps<T> {
   onApply: (value: T) => void | Promise<void>
   filename: string
   disabled?: boolean
+  /**
+   * The preview's highlight themes. The caller passes the app's
+   * (`CHAT_CODE_BLOCK_THEMES`): this shared editor sits in the foundation layer
+   * and imports no app module above it (ADR-0250 §14).
+   */
+  codeThemes: CodeBlockThemes
 }
 
 export function StructuredConfigEditor<T>({
@@ -47,6 +54,7 @@ export function StructuredConfigEditor<T>({
   onApply,
   filename,
   disabled = false,
+  codeThemes,
 }: StructuredConfigEditorProps<T>) {
   const t = useTranslations("structuredConfig")
   const editorId = useId()
@@ -238,7 +246,7 @@ export function StructuredConfigEditor<T>({
         </Button>
       </div>
 
-      <CodeBlock code={preview} language={format} showLineNumbers>
+      <CodeBlock code={preview} language={format} showLineNumbers themes={codeThemes}>
         <CodeBlockHeader>
           <CodeBlockTitle>
             <FileCode2Icon className="size-4" />

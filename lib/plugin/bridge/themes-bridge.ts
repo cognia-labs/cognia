@@ -56,6 +56,15 @@ export type {
 } from "@cognia/plugin-contract/lib/plugin/bridge/themes-bridge"
 
 /**
+ * The CSS custom property a theme color key paints, by the appearance token
+ * catalog (`--chart-1`, `--wf-*`, …). The plugin host's one mapping: this
+ * bridge's variable maps and the theme API's scoped colors both read it.
+ */
+export function themeColorCssVar(key: string): string {
+  return themeKeyToCssVar(key)
+}
+
+/**
  * Convert a ThemeColors object to a flat CSS-variable map. The shape is
  * intentionally simple — Tailwind-style names with `-` separators are used
  * by `lib/themes/index.ts` already, but the appearance UI only needs the
@@ -69,7 +78,7 @@ function colorsToVariables(colors: ThemeColors): Record<string, string> {
     if (typeof value !== "string" || value.length === 0) continue
     // Use the canonical catalog mapping so chart (`--chart-1`..`--chart-5`)
     // and workflow (`--wf-*`) tokens match what components actually read.
-    const cssName = themeKeyToCssVar(key)
+    const cssName = themeColorCssVar(key)
     out[cssName] = value
   }
   return out
@@ -152,7 +161,7 @@ function cssVariablesToThemeColors(vars: Record<string, string>, isDark: boolean
   const base = isDark ? DEFAULT_FALLBACKS.dark : DEFAULT_FALLBACKS.light
   const out: ThemeColors = { ...base }
   for (const key of THEME_COLOR_KEYS) {
-    const value = vars[themeKeyToCssVar(key)]
+    const value = vars[themeColorCssVar(key)]
     if (typeof value === "string" && value.length > 0) {
       out[key] = value
     }

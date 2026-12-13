@@ -16,7 +16,10 @@ import {
   renewRestoreTransactionZone,
   type AuthoredIdMaps,
 } from "./authored-content"
-import { isSyncedTable } from "@/lib/account-sync/data/tables"
+// Which tables carry account-sync field clocks: the catalog's list, which
+// `lib/account-sync/data/tables.test.ts` pins to the per-field policy. The
+// account-sync module itself sits above the data layer.
+import { ACCOUNT_SYNC_TABLES, type CoreTableName } from "@/lib/data-governance/table-catalog"
 import { recordTombstones } from "@/lib/db/tombstones"
 import type {
   AppSettings,
@@ -2182,7 +2185,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
     opts.mergeStrategy === "skip" &&
     !opts.restoreDeleted &&
     Boolean(syncFieldClocks) &&
-    isSyncedTable(kind)
+    ACCOUNT_SYNC_TABLES.has(kind as CoreTableName)
 
   for (let offset = 0; offset < rows.length; offset += IMPORT_BATCH_SIZE) {
     const batch = rows.slice(offset, offset + IMPORT_BATCH_SIZE)

@@ -88,7 +88,8 @@ import {
   type HostStateRuntimeTurnMemory,
   type HostStateRuntimeTurnMemoryChange,
 } from "./host-state-store"
-import { subscribeRemoteChanges } from "@/lib/account-sync/data/remote-changes"
+import { subscribeTopic } from "@/lib/runtime/topics"
+import type {} from "@/types/account-sync/events"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
@@ -1967,9 +1968,11 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
         }, HOST_STATE_LEASE_HEARTBEAT_MS)
       }
       if (!stopRemoteSyncListener) {
-        stopRemoteSyncListener = subscribeRemoteChanges((tables) => {
-          if (generation === null) return
-          if (tables.has("sessions")) {
+        // Account sync publishes each remote apply's tables as a topic, so
+        // this service hears it without importing account sync (ADR-0250 §14).
+        stopRemoteSyncListener = subscribeTopic("account-sync.remote-changes", (change) => {
+          if (!change || generation === null) return
+          if (change.tables.has("sessions")) {
             void refreshHostStateFromRemoteSessions(now()).catch(() => undefined)
           }
         })

@@ -2,13 +2,21 @@ import { detectPlatform } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
-import { getMobileRuntimeMode, isStandaloneChatMode, setMobileRuntimeMode } from "./standalone-mode"
+import {
+  getMobileRuntimeMode,
+  isStandaloneChatMode,
+  setMobileRuntimeMode,
+  useMobileRuntimeMode,
+} from "./standalone-mode"
 
 jest.mock("@/lib/platform/detect", () => ({ detectPlatform: jest.fn() }))
 jest.mock("@/lib/platform/web-companion", () => ({ hasWebCompanionTarget: jest.fn() }))
-jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: { getState: jest.fn() },
-}))
+jest.mock("@/stores/settings/settings-store", () => {
+  const getState = jest.fn()
+  // A component subscribes through the selector; it reads the same state.
+  const useSettingsStore = (selector: (state: unknown) => unknown) => selector(getState())
+  return { useSettingsStore: Object.assign(useSettingsStore, { getState }) }
+})
 
 const mockDetectPlatform = detectPlatform as jest.MockedFunction<typeof detectPlatform>
 const mockHasWebCompanionTarget = hasWebCompanionTarget as jest.MockedFunction<
@@ -27,6 +35,15 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockDetectPlatform.mockReturnValue("web")
   mockHasWebCompanionTarget.mockReturnValue(false)
+})
+
+describe("useMobileRuntimeMode", () => {
+  it("selects the stored mode, and undefined until one is chosen", () => {
+    withSettings("paired")
+    expect(useMobileRuntimeMode()).toBe("paired")
+    withSettings(undefined)
+    expect(useMobileRuntimeMode()).toBeUndefined()
+  })
 })
 
 describe("getMobileRuntimeMode", () => {

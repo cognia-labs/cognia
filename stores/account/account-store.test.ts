@@ -3722,3 +3722,16 @@ test("deleting an account's databases also deletes their provider credentials (A
     store.__resetProviderSecretStoreForTesting()
   }
 })
+
+test("publishes the lock state as the account.locked topic for readers below the account (ADR-0250 §14)", async () => {
+  await jest.isolateModulesAsync(async () => {
+    const { readTopic } = await import("@/lib/runtime/topics")
+    const { useAccountStore } = await import("./account-store")
+    // Loading the store publishes its initial value.
+    expect(readTopic("account.locked")).toBe(useAccountStore.getState().locked)
+    useAccountStore.setState({ locked: true })
+    expect(readTopic("account.locked")).toBe(true)
+    useAccountStore.setState({ locked: false })
+    expect(readTopic("account.locked")).toBe(false)
+  })
+})

@@ -27,14 +27,18 @@ import {
   personDefaultModel,
   type PersonAgentSeed,
 } from "@/lib/chat/person-agent-choice"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
-import { useSettingsStore } from "@/stores/settings"
+import { resolveAppDefaultModel, type AppDefaultModelSlice } from "@/lib/ai/app-default-model"
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
 import { cn } from "@/lib/utils"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 export interface PersonAgentChipProps {
   session?: Pick<ChatSession, "agentRuntimeId" | "providerOverride" | "model">
+  /**
+   * The app-wide default model and provider, which the toolbar already reads;
+   * a conversation with no model of its own starts on it.
+   */
+  appDefaultModel: AppDefaultModelSlice
   /** The member's agents, as `usePersonAgents` reads them. */
   agents: PersonAgentsManifest
   refresh: () => Promise<void>
@@ -54,6 +58,7 @@ function agentName(runtimeId: string): string {
 
 export function PersonAgentChip({
   session = {},
+  appDefaultModel,
   agents,
   refresh,
   refreshFailed = false,
@@ -74,17 +79,11 @@ export function PersonAgentChip({
     void refresh()
   }, [refresh])
 
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const effectiveSession =
     !session.model && !session.providerOverride
       ? {
           ...session,
-          ...(personDefaultModel(
-            agents,
-            session,
-            resolveAppDefaultModel({ defaultModel, defaultProvider })
-          ) ?? {}),
+          ...(personDefaultModel(agents, session, resolveAppDefaultModel(appDefaultModel)) ?? {}),
         }
       : session
   const current = personConversationAgent(effectiveSession, agents)

@@ -16,8 +16,8 @@ import {
   explicitHostPersonalSinkContext,
   type PersonalSinkContext,
 } from "@/lib/execution/personal-sink"
-import { resolveConnectorSinkAudience } from "@/lib/connectors/personal-delivery"
-import { parseConversationKey } from "@/types/connectors/event"
+import { resolveConnectorSinkAudience } from "@/lib/execution/personal-delivery"
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { NotificationChannel as CenterChannel, NotificationLevel } from "@/types/notifications"
 import type { OutboundWebhookEvent, WebhookHeader } from "@/types/webhooks"
 import { notify } from "@/lib/tauri/notification"

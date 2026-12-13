@@ -38,7 +38,7 @@ import {
   withRemoteHostKeyedProviders,
 } from "@/lib/host-secrets/remote-host-keys"
 import { hostProviderKey } from "@/lib/host-secrets/provider-key-store"
-import { ccswitchApiKeyEnv } from "@/lib/ccswitch/provider"
+import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 
 /**

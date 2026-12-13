@@ -418,7 +418,7 @@ export class BinaryDataReplayWindow {
   }
 }
 
-import type { RelayMuxChannelLabel, RelayMuxFrame } from "@/lib/connectivity/relay-mux"
+import type { RelayMuxChannelLabel, RelayMuxFrame } from "@/lib/tauri/relay-mux"
 
 const BINARY_MUX_OP_OPEN = 0x01
 const BINARY_MUX_OP_DATA = 0x02

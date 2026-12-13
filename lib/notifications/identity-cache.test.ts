@@ -4,6 +4,7 @@ import {
   setNotificationNamespaceAccount,
   __resetNotificationIdentityForTesting,
 } from "./identity-cache"
+import { readTopic } from "@/lib/runtime/topics"
 
 beforeEach(() => __resetNotificationIdentityForTesting())
 
@@ -39,4 +40,24 @@ it("reset clears the cache", () => {
   setNotificationIdentity({ namespaceId: "ns", accountId: "a", authorityHostId: "h" })
   __resetNotificationIdentityForTesting()
   expect(getNotificationIdentity()).toBeNull()
+})
+
+describe("notifications.identity topic", () => {
+  it("mirrors every write, so layers below notifications read it without importing the cache", () => {
+    expect(readTopic("notifications.identity")).toBeUndefined()
+    setNotificationIdentity({ namespaceId: "ns", accountId: "acct", authorityHostId: "host" })
+    expect(readTopic("notifications.identity")).toEqual(getNotificationIdentity())
+    setNotificationNamespaceAccount("ns2", "acct2")
+    expect(readTopic("notifications.identity")).toEqual({
+      namespaceId: "ns2",
+      accountId: "acct2",
+      authorityHostId: "host",
+    })
+  })
+
+  it("is withdrawn when the cache is reset", () => {
+    setNotificationNamespaceAccount("ns", "acct")
+    __resetNotificationIdentityForTesting()
+    expect(readTopic("notifications.identity")).toBeUndefined()
+  })
 })

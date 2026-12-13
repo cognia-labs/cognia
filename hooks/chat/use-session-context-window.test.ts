@@ -5,15 +5,16 @@ import { renderHook } from "@testing-library/react"
 import type { UIMessage } from "ai"
 import type { SdkContextUsage } from "@cognia/agent-config-types"
 
-import { useSessionContextWindow } from "./use-session-context-window"
+import { useSessionContextWindow, useSessionWindowModel } from "./use-session-context-window"
 
 const sdk: { snapshot: SdkContextUsage | null } = { snapshot: null }
 const refresh = jest.fn()
 jest.mock("@/hooks/chat/use-sdk-context-usage", () => ({
   useSdkContextUsage: () => ({ snapshot: sdk.snapshot, refresh }),
 }))
+let mockSettings: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) => selector({ settings: {} }),
+  useSettingsStore: (selector: (s: unknown) => unknown) => selector({ settings: mockSettings }),
 }))
 
 function assistant(id: string, usage?: Record<string, number>, provider?: string): UIMessage {
@@ -27,6 +28,33 @@ function assistant(id: string, usage?: Record<string, number>, provider?: string
 
 beforeEach(() => {
   sdk.snapshot = null
+  mockSettings = {}
+})
+
+describe("useSessionWindowModel", () => {
+  it("measures a session's own pick, then its agent's, then the app default", () => {
+    mockSettings = { defaultModel: "gpt-5", defaultProvider: "openai" }
+    const own = renderHook(() =>
+      useSessionWindowModel({ model: "claude-opus-4-1", providerOverride: "anthropic" }, null)
+    )
+    expect(own.result.current).toEqual({ modelId: "claude-opus-4-1", providerId: "anthropic" })
+    const agent = renderHook(() =>
+      useSessionWindowModel({}, { model: "deepseek-chat", providerId: "deepseek" })
+    )
+    expect(agent.result.current).toEqual({ modelId: "deepseek-chat", providerId: "deepseek" })
+    const app = renderHook(() => useSessionWindowModel({}, null))
+    expect(app.result.current).toEqual({ modelId: "gpt-5", providerId: "openai" })
+  })
+
+  it("measures an Auto pick against the app default model", () => {
+    mockSettings = {
+      defaultModel: "gpt-5",
+      defaultProvider: "openai",
+      autoRouting: { enabled: true, defaultSelection: "auto" },
+    }
+    const { result } = renderHook(() => useSessionWindowModel({ model: "auto" }, null))
+    expect(result.current).toEqual({ modelId: "gpt-5", providerId: "openai" })
+  })
 })
 
 describe("useSessionContextWindow", () => {

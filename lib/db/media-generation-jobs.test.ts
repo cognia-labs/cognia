@@ -9,6 +9,7 @@ import {
   existingVideoJobIds,
   generatedVideoRecord,
   listSessionVideoJobs,
+  listVideoJobsByStatus,
   pruneSettledVideoJobs,
 } from "./media-generation-jobs"
 
@@ -37,7 +38,7 @@ beforeEach(async () => {
 
 describe("Dexie media job store", () => {
   it("transitions only from the expected status, so one window wins a download", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(row("a"))
     const [first, second] = await Promise.all([
       store.transition("a", "generating", "downloading"),
@@ -48,14 +49,14 @@ describe("Dexie media job store", () => {
   })
 
   it("clears a field patched to undefined", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(row("a", { lastPollError: "boom" }))
     await store.update("a", "generating", { lastPollError: undefined })
     expect(await store.get("a")).not.toHaveProperty("lastPollError")
   })
 
   it("lists due jobs of one status by next poll time", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(row("due", { nextPollAt: 50 }))
     await store.insert(row("later", { nextPollAt: 500 }))
     await store.insert(row("other", { status: "downloading", nextPollAt: 10 }))
@@ -63,8 +64,40 @@ describe("Dexie media job store", () => {
     expect((await store.listByStatus("downloading")).map((r) => r.id)).toEqual(["other"])
   })
 
+  it("lists one status's jobs without a store, for readers that write nothing", async () => {
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
+    await store.insert(row("done", { status: "succeeded", settledAt: 10 }))
+    await store.insert(row("running"))
+    expect((await listVideoJobsByStatus("succeeded")).map((r) => r.id)).toEqual(["done"])
+  })
+
+  it("scopes writes to the account its owner reports", async () => {
+    let account = "acct-a"
+    const activeAccountId = jest.fn(() => account)
+    const store = createDexieMediaJobStore({ activeAccountId })
+    await store.insert(row("a"))
+    const scope = store.captureScope!()
+    expect(scope.accountId).toBe("acct-a")
+    expect(activeAccountId).toHaveBeenCalled()
+    expect(store.isScopeActive!(scope)).toBe(true)
+
+    account = "acct-b"
+    expect(store.isScopeActive!(scope)).toBe(false)
+    await expect(
+      store.transition("a", "generating", "downloading", {}, { scope })
+    ).resolves.toBeUndefined()
+    await expect(store.hasActiveClaim!("a", "token", scope)).resolves.toBe(false)
+    expect((await store.get("a"))?.status).toBe("generating")
+
+    account = "acct-a"
+    await expect(
+      store.transition("a", "generating", "downloading", {}, { scope, claimToken: "token" })
+    ).resolves.toMatchObject({ status: "downloading" })
+    await expect(store.hasActiveClaim!("a", "token", scope)).resolves.toBe(true)
+  })
+
   it("lists a session's jobs newest first", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(row("old", { createdAt: 1 }))
     await store.insert(row("new", { createdAt: 2 }))
     await store.insert(row("elsewhere", { sessionId: "s2", createdAt: 3 }))
@@ -72,7 +105,7 @@ describe("Dexie media job store", () => {
   })
 
   it("prunes old failed, cancelled and timed-out jobs but keeps succeeded ones", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(row("failed", { status: "failed", settledAt: 10 }))
     await store.insert(row("cancelled", { status: "cancelled", settledAt: 10 }))
     await store.insert(row("timed", { status: "timed_out", settledAt: 10 }))
@@ -90,7 +123,7 @@ describe("Dexie media job store", () => {
   })
 
   it("prunes an old succeeded workflow job together with its file", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     const result = (relativePath: string) => ({
       content: { kind: "file" as const, relativePath, path: `/data/${relativePath}` },
       mediaType: "video/mp4",
@@ -122,7 +155,7 @@ describe("Dexie media job store", () => {
   })
 
   it("keeps a workflow job whose file could not be removed, for the next sweep", async () => {
-    const store = createDexieMediaJobStore()
+    const store = createDexieMediaJobStore({ activeAccountId: () => "acct-a" })
     await store.insert(
       row("flow-held", {
         sessionId: undefined,
@@ -163,7 +196,7 @@ describe("Dexie media job store", () => {
   })
 
   it("reports which ids still have a row", async () => {
-    await createDexieMediaJobStore().insert(row("kept"))
+    await createDexieMediaJobStore({ activeAccountId: () => "acct-a" }).insert(row("kept"))
     await expect(existingVideoJobIds(["kept", "gone"])).resolves.toEqual(new Set(["kept"]))
     await expect(existingVideoJobIds([])).resolves.toEqual(new Set())
   })

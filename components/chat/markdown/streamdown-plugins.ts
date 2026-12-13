@@ -22,9 +22,12 @@ import type { ChatCodeThemeId } from "@/types/appearance"
  * Without this, every code block visibly recoloured the instant a message
  * stopped streaming and re-rendered through react-markdown.
  *
- * Lives under `ai-elements/` (vendored, coverage-excluded) but is first-party
- * glue; the theme contract it depends on is guarded by
- * `lib/chat/code-theme.test.ts`.
+ * First-party chat glue, so it lives with the chat's Markdown configuration
+ * (`chat-streamdown-config.ts` is its reader). The vendored AI Elements
+ * renderers (`MessageResponse`, `ReasoningContent`) take their plugin set from
+ * their caller instead of importing it, so the foundation layer never reaches
+ * the chat's Shiki themes (ADR-0250 §14). The theme contract it depends on is
+ * guarded by `lib/chat/code-theme.test.ts`.
  */
 const code = createCodePlugin({
   themes: chatCodeThemeInputs(CHAT_CODE_THEME),

@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { ModelSelect, groupByProvider, resolveOptionModelName } from "./model-select"
 import { useSettingsStore } from "@/stores/settings"
-import { useModelPickerPreferencesStore } from "@/stores/chat/model-picker-preferences-store"
+import { useModelPickerPreferencesStore } from "@/stores/shared/model-picker-preferences-store"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import type { ModelOption } from "@/lib/ai/model-options"
 import enMessages from "@/i18n/messages/en.json"

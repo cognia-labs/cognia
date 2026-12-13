@@ -3,6 +3,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { expect, userEvent, waitFor, within } from "storybook/test"
 import { Button } from "@/components/ui/button"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -28,7 +29,12 @@ const meta = {
       },
     },
   },
-  args: { code: SAMPLE, language: "typescript", showLineNumbers: false },
+  args: {
+    code: SAMPLE,
+    language: "typescript",
+    showLineNumbers: false,
+    themes: CHAT_CODE_BLOCK_THEMES,
+  },
   argTypes: {
     code: { control: "text" },
     language: { control: "text" },
@@ -78,6 +84,7 @@ export const ChangedMiddle: Story = {
         <CodeBlock
           code={`${PREFIX}const marker = "${changed ? "AFTER!" : "BEFORE"}"${SUFFIX}`}
           language="typescript"
+          themes={CHAT_CODE_BLOCK_THEMES}
         />
       </div>
     )

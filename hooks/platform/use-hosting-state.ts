@@ -20,7 +20,7 @@ import {
   subscribeHostMode,
   type HostModeStatus,
 } from "@/lib/tauri/host-mode"
-import { useAccountStore } from "@/stores/account/account-store"
+import type {} from "@/types/account/events"
 import type {} from "@/types/scheduler"
 
 const subscribeSchedulerReadiness = (onChange: () => void) =>
@@ -29,6 +29,11 @@ const readSchedulerReadiness = () => readTopic("scheduler.readiness")
 
 const subscribeRecoveryBoot = (onChange: () => void) => subscribeTopic("recovery.boot", onChange)
 const readRecoveryBoot = () => readTopic("recovery.boot")
+
+// The account store publishes its lock state; before it loads the account
+// reads as unlocked, the store's own initial value.
+const subscribeAccountLocked = (onChange: () => void) => subscribeTopic("account.locked", onChange)
+const readAccountLocked = () => readTopic("account.locked") ?? false
 
 export interface UseHostingStateResult {
   /** The desktop's host mode as Rust last reported it. */
@@ -57,7 +62,7 @@ export function useHostingState(): UseHostingStateResult {
   const hostMode = useSyncExternalStore(subscribeHostMode, readHostMode, () => HOST_MODE_OFF)
   const loaded = useSyncExternalStore(subscribeHostMode, hostModeLoaded, () => false)
   const remoteActive = useRemoteHostActive()
-  const accountLocked = useAccountStore((s) => s.locked)
+  const accountLocked = useSyncExternalStore(subscribeAccountLocked, readAccountLocked, () => false)
   const schedulerReadiness = useSyncExternalStore(
     subscribeSchedulerReadiness,
     readSchedulerReadiness,

@@ -9,7 +9,6 @@
 import type { IssueCounter } from "@/types/issues"
 import type { AuthoredContentPayload } from "./authored-content"
 import type { SessionAsset } from "@/lib/db/session-assets"
-import type { WallpaperAssetBackupRow } from "./wallpaper-assets-backup"
 import type { SessionAssetSourceChunk, MessageMediaBackupRow } from "./session-assets-backup"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import type { PromptOverrideBindingRow, PromptOverrideRevisionRow } from "@/lib/db/prompt-overrides"
@@ -119,6 +118,22 @@ export interface BackupManifestV3 {
  * intentionally NOT filtered out at this layer — the caller decides. The
  * importer skips writes against locally-built-in rows regardless.
  */
+/**
+ * One uploaded wallpaper's image bytes in a backup (A11), paired with its
+ * `settings.wallpapers` entry. The appearance module writes and restores them
+ * through the `wallpaper-assets-backup` port
+ * (`types/modules/ports/wallpaper-assets-backup.ts`).
+ */
+export interface WallpaperAssetBackupRow {
+  wallpaperId: string
+  blobKey?: string
+  relPath?: string
+  mime: string
+  width: number
+  height: number
+  base64Data: string
+}
+
 export interface BackupPayloadV3 extends AuthoredContentPayload {
   /** Natural-key issue number watermarks; never lower them on restore. */
   issueCounters?: IssueCounter[]

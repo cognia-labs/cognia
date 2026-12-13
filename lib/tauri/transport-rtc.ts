@@ -61,7 +61,7 @@ import {
   ensureRelayMuxFrameJsonB64,
   type RelayMuxFrame,
   type RelayMuxVirtualChannel,
-} from "@/lib/connectivity/relay-mux"
+} from "@/lib/tauri/relay-mux"
 import {
   DATACHANNEL_LABEL,
   type DataBody,

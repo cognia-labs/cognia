@@ -585,3 +585,19 @@ describe("reconcilePendingMemoryOperation", () => {
     }
   })
 })
+
+describe("per-database cache reset", () => {
+  it("drops this database's in-flight operations when the data layer resets its caches", async () => {
+    const { isMemoryOperationInFlight, markMemoryOperationInFlight } =
+      await import("./memory-operations")
+    const { resetRegisteredDatabaseCaches } = await import("./database-cache-reset")
+    const release = markMemoryOperationInFlight("companion:dev:reset", "h1")
+    try {
+      expect(isMemoryOperationInFlight("companion:dev:reset")).toBe(true)
+      resetRegisteredDatabaseCaches(getDb())
+      expect(isMemoryOperationInFlight("companion:dev:reset")).toBe(false)
+    } finally {
+      release()
+    }
+  })
+})

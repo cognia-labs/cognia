@@ -8,6 +8,7 @@ import { createDiagnostic } from "@cognia/diagnostics"
 import {
   DIAGNOSTIC_EVENT,
   dispatchDiagnostic,
+  dispatchHostDiagnostic,
   subscribeDiagnostic,
   personalContextForDiagnosticEvent,
 } from "./bus"
@@ -117,4 +118,15 @@ it("keeps Host provenance separate from diagnostic and raw event fields", () => 
   unsubscribe()
   expect(contexts[0]).toEqual({ sessionId: "host-session", sessionDerived: true })
   expect(contexts[1]).toEqual({ unverifiedReason: expect.stringContaining("no Host-bound") })
+})
+
+it("gives a Host infrastructure diagnostic background-service provenance", () => {
+  withWindow()
+  const contexts: unknown[] = []
+  const unsubscribe = subscribeDiagnostic((detail) =>
+    contexts.push(personalContextForDiagnosticEvent(detail))
+  )
+  dispatchHostDiagnostic(diag("seedFailed"))
+  unsubscribe()
+  expect(contexts).toEqual([{ hostOrigin: "background-service" }])
 })

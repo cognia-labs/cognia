@@ -34,7 +34,7 @@ export const CREATOR_AGENT_AUTHORITY = "plan" as const
 /**
  * Read-only core tools the generator and reviewer may use.
  *
- * Pinned to the names in `lib/skills/recording/tool-catalog.ts`; an invented
+ * Pinned to the names in `lib/tools/sdk-core-tools.ts`; an invented
  * name makes the turn silently tool-less rather than restricted.
  */
 export const CREATOR_AGENT_TOOLS: readonly string[] = ["Read", "Glob", "Grep"]

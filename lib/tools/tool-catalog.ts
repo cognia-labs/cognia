@@ -30,7 +30,7 @@ import {
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { listNativeAnthropicToolEntries } from "@/lib/plugin/registries/native-anthropic-tool-registry"
-import { SDK_CORE_TOOL_NAMES } from "@/lib/skills/recording/tool-catalog"
+import { SDK_CORE_TOOL_NAMES } from "./sdk-core-tools"
 import type { AnthropicNativeToolType } from "@/types/plugin/plugin-native-tool"
 
 export type ToolSource = "builtin" | "mcp" | "plugin" | "native-anthropic" | "sdk-native"

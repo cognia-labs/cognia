@@ -51,4 +51,14 @@ describe("the background-tasks manifest", () => {
     )
     expect(backgroundTasks.api).not.toContain("lib/background-tasks/host-delivery-lane.ts")
   })
+
+  it("provides its renderer run registry to the kernel's child-run launcher", async () => {
+    expect(backgroundTasks.provides?.map((provision) => provision.port)).toEqual([
+      "background-runs",
+    ])
+    const { port } = (await backgroundTasks.provides![0]!.load()) as {
+      port: { settleWaiting: unknown }
+    }
+    expect(typeof port.settleWaiting).toBe("function")
+  })
 })

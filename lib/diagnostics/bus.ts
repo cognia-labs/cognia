@@ -1,7 +1,4 @@
-import {
-  unverifiedPersonalSinkContext,
-  type PersonalSinkContext,
-} from "@/lib/execution/personal-sink"
+import type { PersonalSinkContext } from "@cognia/plugin-contract/types/execution/personal-sink"
 /**
  * Emit point for diagnostics raised outside React.
  *
@@ -35,9 +32,12 @@ const hostContexts = new WeakMap<DiagnosticEventDetail, PersonalSinkContext>()
 export function personalContextForDiagnosticEvent(
   detail: DiagnosticEventDetail
 ): PersonalSinkContext {
+  // The diagnostics bus sits below the execution kernel, so it builds the
+  // contract's unverified context itself rather than through its constructor.
   return (
-    hostContexts.get(detail) ??
-    unverifiedPersonalSinkContext("diagnostic event has no Host-bound producer context")
+    hostContexts.get(detail) ?? {
+      unverifiedReason: "diagnostic event has no Host-bound producer context",
+    }
   )
 }
 
@@ -71,6 +71,15 @@ export function dispatchDiagnostic(
   const detail: DiagnosticEventDetail = { diagnostic, ...(origin ? { origin } : {}) }
   if (personalContext) hostContexts.set(detail, personalContext)
   window.dispatchEvent(new CustomEvent<DiagnosticEventDetail>(DIAGNOSTIC_EVENT, { detail }))
+}
+
+/**
+ * Raise a diagnostic that Host infrastructure produced on its own (storage
+ * start-up, the event transport). Its payload holds no run output, so it
+ * carries the Host's background-service provenance.
+ */
+export function dispatchHostDiagnostic(diagnostic: CogniaDiagnostic): void {
+  dispatchDiagnostic(diagnostic, undefined, { hostOrigin: "background-service" })
 }
 
 /** Subscribe to raised diagnostics. Returns an unsubscribe function. */

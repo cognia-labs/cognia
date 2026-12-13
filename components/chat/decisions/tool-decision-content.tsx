@@ -19,6 +19,7 @@
 import { useTranslations } from "next-intl"
 
 import { CodeBlock } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { DiffPreview } from "@/components/chat/message-parts/mcp-renderers/diff-preview"
 import {
   PatchFilesPreview,
@@ -136,7 +137,7 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
         )}
         {Object.keys(rest).length > 0 && (
           <div data-testid="approval-bash-extra">
-            <CodeBlock code={boundedJson(rest)} language="json" />
+            <CodeBlock code={boundedJson(rest)} language="json" themes={CHAT_CODE_BLOCK_THEMES} />
           </div>
         )}
       </div>
@@ -206,7 +207,9 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
     )
   }
 
-  return <CodeBlock code={boundedJson(approval.input)} language="json" />
+  return (
+    <CodeBlock code={boundedJson(approval.input)} language="json" themes={CHAT_CODE_BLOCK_THEMES} />
+  )
 }
 
 export interface ToolDecisionContentProps {

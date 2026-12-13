@@ -6,30 +6,35 @@
  * own; views that load once and then keep state in a store (the open chat's
  * transcript, the settings store) need to hear about it. The engine host
  * publishes each applied batch's tables here, and those views subscribe.
+ *
+ * Each batch goes out on the `account-sync.remote-changes` topic
+ * (`types/account-sync/events.ts`), so a reader outside account sync (the
+ * Host's state service) hears it without importing this module (ADR-0250 §14).
  */
 
+import { publishTopic, subscribeTopic } from "@/lib/runtime/topics"
+import type {} from "@/types/account-sync/events"
 import type { SyncedTableName } from "./types"
 
 export type RemoteChangesListener = (tables: ReadonlySet<SyncedTableName>) => void
 
-const listeners = new Set<RemoteChangesListener>()
+let seq = 0
 
 /** Tells every subscriber which synced tables a remote apply just changed. */
 export function publishRemoteChanges(tables: ReadonlySet<SyncedTableName>): void {
   if (tables.size === 0) return
-  for (const listener of [...listeners]) {
+  seq += 1
+  publishTopic("account-sync.remote-changes", { seq, tables })
+}
+
+export function subscribeRemoteChanges(listener: RemoteChangesListener): () => void {
+  return subscribeTopic("account-sync.remote-changes", (change) => {
+    if (!change) return
     try {
-      listener(tables)
+      listener(change.tables)
     } catch (error) {
       // One view failing to refresh must not keep the others stale.
       console.warn("account sync: a remote-change listener failed", error)
     }
-  }
-}
-
-export function subscribeRemoteChanges(listener: RemoteChangesListener): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  })
 }

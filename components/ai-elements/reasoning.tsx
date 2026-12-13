@@ -3,7 +3,6 @@
 import { useControllableState } from "@radix-ui/react-use-controllable-state"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
-import { streamdownPlugins } from "./streamdown-plugins"
 import { BrainIcon, ChevronDownIcon } from "lucide-react"
 import type { ComponentProps, ReactNode } from "react"
 import {
@@ -193,7 +192,14 @@ export const ReasoningTrigger = memo(
 
 export type ReasoningContentProps = ComponentProps<typeof CollapsibleContent> & {
   children: string
-  streamdownProps?: Omit<StreamdownProps, "children">
+  /**
+   * The plugin set is the caller's (the chat's comes from
+   * `components/chat/markdown/streamdown-plugins.ts`), so this vendored renderer
+   * imports no app module above the foundation layer (ADR-0250 §14).
+   */
+  streamdownProps: Omit<StreamdownProps, "children"> & {
+    plugins: NonNullable<StreamdownProps["plugins"]>
+  }
 }
 
 export const ReasoningContent = memo(
@@ -206,9 +212,7 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown plugins={streamdownPlugins} {...streamdownProps}>
-        {children}
-      </Streamdown>
+      <Streamdown {...streamdownProps}>{children}</Streamdown>
     </CollapsibleContent>
   )
 )

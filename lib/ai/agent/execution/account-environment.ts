@@ -17,7 +17,7 @@ import { useAccountStore } from "@/stores/account/account-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import { ccswitchApiKeyEnv } from "@/lib/ccswitch/provider"
+import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
 import { claudeCodeBaseURL } from "@cognia/provider-types/provider-protocol"
 import type {
   AppSettings,
@@ -136,13 +136,14 @@ export function anthropicProviderKeyEnv(
 
 /**
  * Whether this device holds an Anthropic key Claude Code can run on without
- * an account: the provider's saved key or an active CC Switch relay.
+ * an account: the provider's saved key or an active CC Switch relay. Reads the
+ * hydrated settings store when the caller passes no settings of its own.
  */
 export function hasClaudeCodeKey(
   settings:
     | Pick<AppSettings, "activeProviderId" | "apiKey" | "apiBaseUrl" | "providerSettings">
     | null
-    | undefined
+    | undefined = useSettingsStore.getState().settings
 ): boolean {
   return Boolean(ccswitchApiKeyEnv(settings) ?? anthropicProviderKeyEnv(settings))
 }

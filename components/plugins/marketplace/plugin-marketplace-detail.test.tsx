@@ -38,6 +38,11 @@ jest.mock("@/hooks/plugins/use-plugin-marketplace", () => ({
   }),
 }))
 
+// The app's highlight themes reach the vendored block as an input (ADR-0250 §14).
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
+}))
+
 // Stub the AI Elements CodeBlock (async Shiki) so the manifest dialog stays
 // synchronous and its composition can be asserted.
 const codeBlockPropsMock = jest.fn()
@@ -263,7 +268,9 @@ describe("PluginMarketplaceDetail", () => {
     )
     fireEvent.click(screen.getByText("rawManifest"))
     expect(screen.getByText("rawManifestTitle")).toBeInTheDocument()
-    expect(codeBlockPropsMock).toHaveBeenCalledWith(expect.objectContaining({ language: "json" }))
+    expect(codeBlockPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ language: "json", themes: ["app-light", "app-dark"] })
+    )
     expect(screen.getByText("p1.json")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "copy" })).toBeInTheDocument()
     expect(screen.getByTestId("manifest-code").textContent).toContain('"p1"')

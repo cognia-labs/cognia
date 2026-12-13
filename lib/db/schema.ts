@@ -1,4 +1,3 @@
-import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 // IndexedDB schema (via Dexie) for cognia-next — the single `CogniaDB`
 // instance backing chat, plugins, connectors, workflows, twin, and more.
 //
@@ -105,7 +104,7 @@ import type {
 import type { A2UIAppRow, A2UISurfaceRow, A2UITemplateRow, A2UIEventHistoryRow } from "./a2ui-types"
 import { dispatchDbUpgradeBlocked } from "./upgrade-blocked-signal"
 import { createDiagnostic } from "@cognia/diagnostics"
-import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
+import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
 import type { Twin, TwinSource, TwinChunk, TwinProfile, TwinDraft, TwinJob } from "@/types/twin"
 import type { MobileOutboundJobRow } from "./mobile-outbound-types"
 import type {
@@ -2824,13 +2823,11 @@ export function whenSeeded(): Promise<void> {
       _seedPromise = null
       console.error("seedBuiltIns failed", err)
       // Built-in seed failure is Host storage initialization, never run output.
-      dispatchDiagnostic(
+      dispatchHostDiagnostic(
         createDiagnostic("seedFailed", {
           source: "storage",
           message: err instanceof Error ? err.message : String(err),
-        }),
-        undefined,
-        explicitHostPersonalSinkContext("background-service")
+        })
       )
       throw err
     }

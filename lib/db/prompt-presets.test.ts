@@ -4,6 +4,7 @@
 
 import Dexie from "dexie"
 import {
+  builtInPresetSeedRevision,
   clearDefaultPreset,
   createPreset,
   deletePreset,
@@ -287,6 +288,10 @@ describe("getPresetsByIds", () => {
 })
 
 describe("seedBuiltInPresets / resetPresetsToBuiltIns", () => {
+  it("reports what it seeds for the boot seed fingerprint", () => {
+    expect(builtInPresetSeedRevision()).toBe(`presets:${[...BUILT_IN_PRESET_IDS].join(",")}`)
+  })
+
   it("seeds the canonical 12 built-ins", async () => {
     await seedBuiltInPresets()
     const all = await listPresets()

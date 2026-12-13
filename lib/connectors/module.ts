@@ -97,6 +97,7 @@ export default defineHostModule({
     "lib/connectors/effective-capabilities.ts",
     "lib/connectors/effective-config.ts",
     "lib/connectors/escalation/policy.ts",
+    "lib/connectors/group-links.ts",
     "lib/connectors/hitl/plan-approval.ts",
     "lib/connectors/identity-bind-code.ts",
     "lib/connectors/inbox-writes/index.ts",
@@ -129,6 +130,10 @@ export default defineHostModule({
     // The inbound job store crash recovery continues and the plugin testing
     // API seeds (`./ports/inbound-jobs.ts`).
     { port: "inbound-jobs", load: () => import("./ports/inbound-jobs") },
+    // Personal content at the connector boundary (ADR-0243): the audience a
+    // delivery reaches, the sink decision, disclosure and authorization
+    // offers, which the kernel asks through `lib/execution/personal-delivery.ts`.
+    { port: "personal-delivery", load: () => import("./ports/personal-delivery") },
   ],
   // The per-channel capability wording an IM-bound run is told.
   prompts: () => import("./prompts"),

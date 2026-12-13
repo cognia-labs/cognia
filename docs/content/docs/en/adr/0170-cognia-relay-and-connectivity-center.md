@@ -138,7 +138,7 @@ operator's action (`wrangler deploy` in `services/signaling-server/worker`).
   introducing hosted TURN, the Signaling Relay data lane carries bounded,
   credit-flow-controlled multiplexed byte streams (`relayMux: true` in `hello`;
   `crates/cognia-companion-connectivity/src/signaling/relay_mux.rs` and
-  `lib/connectivity/relay-mux.ts`) for `cognia.terminal`, `cognia.worker`, and
+  `lib/tauri/relay-mux.ts`) for `cognia.terminal`, `cognia.worker`, and
   degraded-FPS `cognia.rfb` (capped at 4 FPS / 8 MiB/min, with a viewer banner
   guiding upgrades to Cloudflared, Dev Tunnels, or Tailscale). Limits enforce
   16 max concurrent streams, 16 KiB chunks, 128 KiB initial window credits, and

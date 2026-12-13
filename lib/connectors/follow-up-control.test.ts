@@ -2,6 +2,7 @@ import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-type
 import type { ExecutionRun, ExecutionRunBinding } from "@/types/execution/run"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 import {
+  FOLLOW_UP_CONTROL_RECOVERY_REASON,
   LarkFollowUpControlDispatchError,
   maybeHandleLarkFollowUpControl,
   maybeHandleRunControlFollowUp,
@@ -274,6 +275,13 @@ describe("Lark follow-up controls", () => {
         enqueue: jest.fn(),
       })
     ).rejects.toBeInstanceOf(LarkFollowUpControlDispatchError)
+  })
+
+  it("names the recovery reason the bus stores, spelled as existing job rows hold it", () => {
+    expect(FOLLOW_UP_CONTROL_RECOVERY_REASON).toBe("lark_follow_up_control_failed")
+    expect(new LarkFollowUpControlDispatchError(new Error("x")).recoveryReason).toBe(
+      FOLLOW_UP_CONTROL_RECOVERY_REASON
+    )
   })
 })
 

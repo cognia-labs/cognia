@@ -7,8 +7,16 @@ jest.mock("@/hooks/scheduler/use-live-scheduled-task", () => ({
   useLiveScheduledTask: (id: string | null | undefined) => liveTask(id),
 }))
 // The code block is a Shiki renderer; its contents are not what is under test.
+// The app's highlight themes reach it as an input (ADR-0250 §14).
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
+}))
 jest.mock("@/components/ai-elements/code-block", () => ({
-  CodeBlock: ({ code }: { code: string }) => <pre data-testid="code-block">{code}</pre>,
+  CodeBlock: ({ code, themes }: { code: string; themes: readonly string[] }) => (
+    <pre data-testid="code-block" data-themes={themes.join(" ")}>
+      {code}
+    </pre>
+  ),
 }))
 
 import {
@@ -104,5 +112,6 @@ describe("ScheduledTaskApprovalPreview", () => {
     )
     expect(screen.getByTestId("schedule-approval-raw")).not.toHaveAttribute("open")
     expect(screen.getByTestId("code-block")).toHaveTextContent('"taskId": "t1"')
+    expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 })

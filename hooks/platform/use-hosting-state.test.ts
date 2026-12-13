@@ -23,7 +23,6 @@ jest.mock("@/lib/tauri/close-behavior", () => ({
 
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 import { __resetHostModeForTests } from "@/lib/tauri/host-mode"
-import { useAccountStore } from "@/stores/account/account-store"
 
 import { useHostingState } from "./use-hosting-state"
 
@@ -33,7 +32,6 @@ beforeEach(() => {
   remoteActiveMock.mockReturnValue(false)
   __resetHostModeForTests()
   __resetTopicsForTesting()
-  useAccountStore.setState({ locked: false })
 })
 
 describe("useHostingState", () => {
@@ -83,7 +81,8 @@ describe("useHostingState", () => {
       wakeAssertionActive: false,
       wakeAssertionError: "IOPMAssertionCreateWithName failed: -536870212",
     })
-    useAccountStore.setState({ locked: true })
+    // The account store publishes its lock; the hook never imports the store.
+    publishTopic("account.locked", true)
     const { result } = renderHook(() => useHostingState())
 
     await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting-blocked"))
@@ -96,7 +95,7 @@ describe("useHostingState", () => {
     ])
 
     act(() => {
-      useAccountStore.setState({ locked: false })
+      publishTopic("account.locked", false)
       publishTopic("scheduler.readiness", { initialized: false })
     })
     expect(result.current.effectiveStatus).toBe("hosting-blocked")
@@ -114,5 +113,15 @@ describe("useHostingState", () => {
       "recovery-safe-mode",
       "wake-assertion-unavailable",
     ])
+  })
+
+  it("reads the account as unlocked until the account store publishes its lock", async () => {
+    invokeMock.mockResolvedValue({ enabled: true, bootHidden: false })
+    const { result } = renderHook(() => useHostingState())
+    await waitFor(() => expect(result.current.effectiveStatus).toBe("hosting"))
+    expect(result.current.blockers).toEqual([])
+
+    act(() => publishTopic("account.locked", true))
+    expect(result.current.blockers).toEqual([{ kind: "account-locked" }])
   })
 })

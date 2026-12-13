@@ -11,8 +11,16 @@ import type { AcpPermissionOption } from "@/types/agent/external-agent"
 
 import { ToolApprovalDialog, type ToolApprovalRequest } from "./tool-approval-dialog"
 
+// The app's highlight themes reach the vendored block as an input (ADR-0250 §14).
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
+}))
 jest.mock("@/components/ai-elements/code-block", () => ({
-  CodeBlock: ({ code }: { code: string }) => <pre data-testid="code-block">{code}</pre>,
+  CodeBlock: ({ code, themes }: { code: string; themes: readonly string[] }) => (
+    <pre data-testid="code-block" data-themes={themes.join(" ")}>
+      {code}
+    </pre>
+  ),
 }))
 
 const wrap = (ui: React.ReactNode) => (
@@ -80,6 +88,7 @@ describe("ToolApprovalDialog (ACP variant)", () => {
     expect(screen.getByText("Write a file to disk")).toBeInTheDocument()
     expect(screen.getByText("Low Risk")).toBeInTheDocument()
     expect(screen.getByTestId("code-block").textContent).toContain('"path": "/tmp/file.txt"')
+    expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 
   it("invokes onApprove with always-allow flag when checkbox is checked", () => {

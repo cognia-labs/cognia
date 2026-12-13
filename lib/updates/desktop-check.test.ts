@@ -1,4 +1,11 @@
 /** @jest-environment jsdom */
+const mockReadUpdateCenterSettings = jest.fn(() => ({
+  catalogUrl: undefined as string | undefined,
+}))
+jest.mock("./runtime", () => ({
+  readUpdateCenterSettings: () => mockReadUpdateCenterSettings(),
+}))
+
 import { checkDesktopUpdateCandidate } from "./desktop-check"
 import type { CatalogEntry } from "./catalog-types"
 
@@ -21,6 +28,34 @@ function desktopEntry(overrides: Partial<CatalogEntry> = {}): CatalogEntry {
 }
 
 describe("checkDesktopUpdateCandidate (HU-10)", () => {
+  it("reads the catalog URL from the Update Center settings unless the caller names one", async () => {
+    mockReadUpdateCenterSettings.mockReturnValueOnce({
+      catalogUrl: "https://catalog.example/settings.json",
+    })
+    const fetchCatalog = jest.fn(async () => ({ status: "ok" as const, entries: [] }))
+    const deps = {
+      appVersion: "1.0.0",
+      osFamily: () => "windows" as const,
+      fetchCatalog,
+      checkNative: async () => null,
+    }
+    await checkDesktopUpdateCandidate(OPTIONS, deps)
+    expect(fetchCatalog).toHaveBeenLastCalledWith(expect.anything(), {
+      catalogUrl: "https://catalog.example/settings.json",
+      platform: "windows",
+    })
+    mockReadUpdateCenterSettings.mockClear()
+    await checkDesktopUpdateCandidate(OPTIONS, {
+      ...deps,
+      catalogUrl: "https://catalog.example/override.json",
+    })
+    expect(mockReadUpdateCenterSettings).not.toHaveBeenCalled()
+    expect(fetchCatalog).toHaveBeenLastCalledWith(expect.anything(), {
+      catalogUrl: "https://catalog.example/override.json",
+      platform: "windows",
+    })
+  })
+
   it("excludes a revoked native fallback release using the signed catalog policy", async () => {
     const result = await checkDesktopUpdateCandidate(OPTIONS, {
       appVersion: "1.0.0",

@@ -38,6 +38,7 @@ import type {
 } from "@/types/memory/governance"
 import { preserveRevisionIfTextChanges } from "./memories"
 import { activeDatabaseName, getDb, onActiveDatabaseChange } from "./schema"
+import { registerDatabaseCacheReset } from "./database-cache-reset"
 
 export interface MemoryOperationBinding {
   /** `TrustedMemoryCaller.principalId` — namespaces the operation id. */
@@ -281,6 +282,10 @@ if (typeof onActiveDatabaseChange === "function") {
     __resetMemoryOperationsForDatabase(prevName)
   })
 }
+
+// A database restored under the same name (the database test fixture) fires no
+// active-database change, so the caches are dropped through this reset too.
+registerDatabaseCacheReset((db) => __resetMemoryOperationsForDatabase(db.name))
 
 export function markMemoryOperationInFlight(key: string, requestHash = ""): () => void {
   const cacheKey = scopedOperationCacheKey(key)

@@ -44,7 +44,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { useConversationOverride } from "@/hooks/connectors/use-conversation-overrides"
+import { useConversationRoomRoster } from "@/hooks/connectors/use-conversation-overrides"
 import { useClientLiveQuery } from "@/hooks/data"
 import { useTeamMemberRoles, useTeamMembers } from "@/hooks/use-team-members"
 import { roomKindOf } from "@/lib/chat/room/kind"
@@ -55,7 +55,6 @@ import {
 } from "@/lib/chat/room/participants"
 import { MAX_ROSTER_PARTICIPANTS } from "@/lib/chat/room-roster"
 import type { SpeakerSource } from "@/lib/chat/speaker"
-import { roomRosterForDisplay } from "@/lib/connectors/room-roster"
 import { deterministicColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { cn } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat"
@@ -95,11 +94,10 @@ export function RoomParticipantsChip({
   const members = useTeamMembers(teamId)
   const roles = useTeamMemberRoles(teamId)
   const memberships = useSharedRoomMemberships(kind === "shared" ? session.id : null)
-  const override = useConversationOverride(
-    kind === "im" ? session.platformBinding?.conversationKey : null
+  const imRoster = useConversationRoomRoster(
+    kind === "im" ? session.platformBinding?.conversationKey : null,
+    session.platformBinding?.platform
   )
-  const platform = session.platformBinding?.platform
-  const storedRoster = override?.roomRoster
   const messages = useChatStore((state) => state.sessions[session.id]?.messages)
   const memberActivity = useUIStore((state) => state.memberActivity)
 
@@ -114,21 +112,11 @@ export function RoomParticipantsChip({
         members,
         roles,
         memberships,
-        imRoster: roomRosterForDisplay(platform, storedRoster) ?? null,
+        imRoster: imRoster ?? null,
         messages: (messages ?? []) as unknown as readonly SpeakerSource[],
         activityFor: (id) => memberActivity[`${session.id}::${id}`],
       }),
-    [
-      kind,
-      members,
-      roles,
-      memberships,
-      platform,
-      storedRoster,
-      messages,
-      memberActivity,
-      session.id,
-    ]
+    [kind, members, roles, memberships, imRoster, messages, memberActivity, session.id]
   )
 
   // A partial IM roster may list fewer people than the room holds; the count

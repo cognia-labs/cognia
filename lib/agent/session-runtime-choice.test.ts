@@ -200,6 +200,8 @@ describe("preferredFirstEngine", () => {
     mockHasClaudeCodeKey.mockReturnValue(true)
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
     expect(mockGetActiveAccount).not.toHaveBeenCalled()
+    // The settings store is read behind account-environment's default, not here.
+    expect(mockHasClaudeCodeKey).toHaveBeenCalledWith(undefined)
   })
 
   it("picks the Cognia loop on a device signed in to neither", async () => {

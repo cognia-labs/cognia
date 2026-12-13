@@ -38,6 +38,7 @@ import { pruneNotificationDelivery } from "@/lib/db/notification-delivery-retent
 import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
 import { getDb } from "@/lib/db/schema"
+import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
 import { pruneProviderCostOlderThan } from "@/lib/db/provider-cost-daily"
@@ -419,7 +420,6 @@ export async function pruneSettledHostStateActions(now: number = Date.now()): Pr
   const db = getDb()
   const days = policyForTable("hostStateActions")?.retentionPolicy.days ?? 30
   const cutoff = now - days * MS_PER_DAY
-  const { hostStateActionHasPendingWork } = await import("@/lib/sync/host-state-store")
   return db.hostStateActions
     .where("updatedAt")
     .below(cutoff)

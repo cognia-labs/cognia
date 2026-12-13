@@ -8,6 +8,16 @@
  */
 
 import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contribution"
+import { discordContribution } from "./discord/contribution"
 import { larkContribution } from "./lark/contribution"
+import { matrixContribution } from "./matrix/contribution"
+import { qqOfficialContribution } from "./qq-official/contribution"
+import { slackContribution } from "./slack/contribution"
 
-export const CONNECTOR_VENDORS: readonly ConnectorVendorContribution[] = [larkContribution]
+export const CONNECTOR_VENDORS: readonly ConnectorVendorContribution[] = [
+  larkContribution,
+  slackContribution,
+  discordContribution,
+  matrixContribution,
+  qqOfficialContribution,
+]

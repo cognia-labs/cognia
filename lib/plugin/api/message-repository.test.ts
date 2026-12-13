@@ -1,7 +1,7 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { getDb } from "./schema"
-import { createDbTestFixture } from "./test-fixture"
-import { messageRepository } from "./plugin-bridge"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { messageRepository } from "./message-repository"
 import { effectivePersonalMarks } from "@/lib/execution/personal-marks"
 import {
   invalidateTranscriptRuntime,

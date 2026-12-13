@@ -131,8 +131,12 @@ jest.mock("@/hooks/chat/use-person-agents", () => ({
   usePersonAgents: () => personAgentsMock(),
 }))
 jest.mock("./person-agent-chip", () => ({
-  PersonAgentChip: (props: { dense?: boolean }) => (
-    <div data-testid="person-agent-chip" data-dense={props.dense ? "true" : undefined} />
+  PersonAgentChip: (props: { dense?: boolean; appDefaultModel?: unknown }) => (
+    <div
+      data-testid="person-agent-chip"
+      data-dense={props.dense ? "true" : undefined}
+      data-app-default-model={JSON.stringify(props.appDefaultModel)}
+    />
   ),
 }))
 
@@ -403,6 +407,11 @@ describe("BottomToolbar — session-kind branching", () => {
     try {
       render(<BottomToolbar session={session} />)
       expect(screen.getByTestId("person-agent-chip")).toBeInTheDocument()
+      // The chip resolves a model-less conversation on the default this toolbar reads.
+      expect(screen.getByTestId("person-agent-chip")).toHaveAttribute(
+        "data-app-default-model",
+        JSON.stringify({ defaultModel: mockDefaultModel })
+      )
       expect(screen.queryByTestId("agent-runtime-selector")).toBeNull()
     } finally {
       personAgentsMock.mockReturnValue({ agents: null, refresh: async () => undefined })

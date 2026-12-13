@@ -55,6 +55,11 @@ jest.mock("./principal/login-link", () => ({
 jest.mock("./principal/unbound", () => ({
   handleUnresolvedPrincipal: jest.fn(async () => undefined),
 }))
+jest.mock("./card", () => ({
+  buildLarkA2UICard: jest.fn(async () => ({
+    content: JSON.stringify({ body: { elements: [{ tag: "button", text: "share" }] } }),
+  })),
+}))
 jest.mock("./surface-schedule", () => ({
   startLarkSurfaceSweep: jest.fn(),
   startBindRequestExpirySweep: jest.fn(),
@@ -80,6 +85,8 @@ import { handleUnresolvedPrincipal } from "./principal/unbound"
 import { attachSignInToFeishuPrincipals, unlinkSelfBoundPrincipals } from "./principal/login-link"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
 import type { StatusView } from "@/lib/connectors/commands/render"
+import type { OutboundRequest, PlatformAdapter } from "@/types/connectors"
+import { buildLarkA2UICard } from "./card"
 
 function event(overrides: {
   channel?: "private" | "group"
@@ -319,5 +326,173 @@ describe("larkContribution", () => {
         row()
       )
     ).rejects.toThrow(/adapter_operation_unsupported/)
+  })
+
+  describe("personal delivery (ADR-0243)", () => {
+    const personal = larkContribution.personalDelivery!
+    const adapter = (capabilities: string[] = ["send.ephemeral"]) =>
+      ({ id: "lark-1", meta: { type: "lark", capabilities } }) as unknown as PlatformAdapter
+    const input = (overrides: { remoteUserId?: string; capabilities?: string[] } = {}) => ({
+      adapter: adapter(overrides.capabilities),
+      conversationKey: "lark:lark-1:oc_group",
+      conversation: {
+        platform: "lark" as const,
+        adapterId: "lark-1",
+        remoteChatId: "oc_group",
+        threadId: undefined,
+      },
+      person: {
+        kind: "platform" as const,
+        platform: "lark",
+        adapterId: "lark-1",
+        remoteUserId: overrides.remoteUserId ?? "ou_person",
+      },
+      segments: [{ type: "text" as const, text: "hello" }],
+      metadata: { idempotencyKey: "k" },
+    })
+
+    it("reads the recipient of an ephemeral request it narrowed", () => {
+      const request = {
+        conversationRef: { platform: "lark", adapterId: "lark-1" },
+        segments: [],
+        metadata: { idempotencyKey: "k", larkEphemeral: { recipientOpenId: "ou_person" } },
+      } as unknown as OutboundRequest
+      expect(personal.requestAudience!("lark-1", request)).toEqual({
+        kind: "person",
+        person: {
+          kind: "platform",
+          platform: "lark",
+          adapterId: "lark-1",
+          remoteUserId: "ou_person",
+        },
+      })
+      expect(
+        personal.requestAudience!("lark-1", { ...request, metadata: { idempotencyKey: "k" } })
+      ).toBeUndefined()
+    })
+
+    it("narrows a text answer to an ephemeral card in the group", async () => {
+      await expect(personal.narrowInConversation!(input())).resolves.toEqual({
+        conversationKey: "lark:lark-1:oc_group",
+        request: {
+          conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "oc_group" },
+          segments: [
+            {
+              type: "card",
+              card: {
+                kind: "lark",
+                payload: {
+                  schema: "2.0",
+                  body: { elements: [{ tag: "markdown", content: "hello" }] },
+                },
+              },
+            },
+          ],
+          metadata: { idempotencyKey: "k", larkEphemeral: { recipientOpenId: "ou_person" } },
+        },
+      })
+    })
+
+    it("draws no ephemeral card without the capability, an open id or all-text content", async () => {
+      await expect(
+        personal.narrowInConversation!(input({ capabilities: [] }))
+      ).resolves.toBeUndefined()
+      await expect(
+        personal.narrowInConversation!(input({ remoteUserId: "on_union" }))
+      ).resolves.toBeUndefined()
+      await expect(
+        personal.narrowInConversation!({
+          ...input(),
+          segments: [{ type: "image", url: "https://x" } as never],
+        })
+      ).resolves.toBeUndefined()
+    })
+
+    it("sends a direct message to an open id and to nothing else", async () => {
+      await expect(personal.narrowToDirect!(input())).resolves.toEqual({
+        conversationKey: "lark:lark-1:ou_person",
+        request: {
+          conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "ou_person" },
+          segments: [{ type: "text", text: "hello" }],
+          metadata: { idempotencyKey: "k" },
+        },
+      })
+      await expect(
+        personal.narrowToDirect!(input({ remoteUserId: "on_union" }))
+      ).resolves.toBeUndefined()
+    })
+
+    it("adds disclosure buttons to the ephemeral card it drew", async () => {
+      const card = {
+        type: "card" as const,
+        card: { kind: "lark", payload: { body: { elements: [{ tag: "markdown" }] } } },
+      }
+      const request = {
+        conversationRef: { platform: "lark", adapterId: "lark-1" },
+        segments: [card],
+        metadata: { idempotencyKey: "k", larkEphemeral: { recipientOpenId: "ou_person" } },
+      } as unknown as OutboundRequest
+      const surface = { rootId: "root", components: {}, dataModel: {} }
+      await expect(
+        personal.appendPrivateSurface!({
+          adapterId: "lark-1",
+          conversationKey: "lark:lark-1:oc_group",
+          surfaceId: "personal_disclosure:r1",
+          surface,
+          request,
+        })
+      ).resolves.toBe(true)
+      expect(buildLarkA2UICard).toHaveBeenCalledWith({
+        adapterId: "lark-1",
+        conversationKey: "lark:lark-1:oc_group",
+        surfaceId: "personal_disclosure:r1",
+        surface,
+      })
+      expect(card.card.payload.body.elements).toEqual([
+        { tag: "markdown" },
+        { tag: "button", text: "share" },
+      ])
+    })
+
+    it("leaves a request it did not draw to the framework and refuses a broken ephemeral one", async () => {
+      const base = {
+        adapterId: "lark-1",
+        conversationKey: "lark:lark-1:ou_person",
+        surfaceId: "s",
+        surface: { rootId: "root", components: {}, dataModel: {} },
+      }
+      await expect(
+        personal.appendPrivateSurface!({
+          ...base,
+          request: {
+            conversationRef: { platform: "lark", adapterId: "lark-1" },
+            segments: [],
+            metadata: { idempotencyKey: "k" },
+          } as unknown as OutboundRequest,
+        })
+      ).resolves.toBe(false)
+      await expect(
+        personal.appendPrivateSurface!({
+          ...base,
+          request: {
+            conversationRef: { platform: "lark", adapterId: "lark-1" },
+            segments: [{ type: "text", text: "x" }],
+            metadata: { idempotencyKey: "k", larkEphemeral: { recipientOpenId: "ou_person" } },
+          } as unknown as OutboundRequest,
+        })
+      ).rejects.toThrow("PERSONAL_DISCLOSURE_EPHEMERAL_CARD_REQUIRED")
+    })
+  })
+
+  it("re-reads rosters from before revision 1 and shows them as partial without a count", () => {
+    expect(larkContribution.roomRoster?.staleBefore).toBe(1)
+    expect(
+      larkContribution.roomRoster?.legacyDisplay?.({
+        tier: "full",
+        members: [{ remoteUserId: "ou_a" }],
+        memberCount: 3,
+        readAt: 7,
+      })
+    ).toEqual({ tier: "partial", members: [{ remoteUserId: "ou_a" }], readAt: 7 })
   })
 })

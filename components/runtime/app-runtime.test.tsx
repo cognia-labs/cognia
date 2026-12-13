@@ -108,6 +108,7 @@ function expectNoPluginHosts(markup: string) {
 const renderRuntime = () =>
   renderToStaticMarkup(
     <AppRuntime
+      companionBoot={<div data-testid="platform-companion-boot" />}
       shell={
         <div data-testid="platform-shell">
           <main>page content</main>
@@ -223,6 +224,17 @@ describe("AppRuntime boot boundaries", () => {
     expect(renderRuntime().split('data-testid="prompt-overrides-initializer"')).toHaveLength(2)
     mockAccount = "locked"
     expect(renderRuntime()).not.toContain('data-testid="prompt-overrides-initializer"')
+  })
+
+  // The frame builds the companion boot host (its providers are the initializer
+  // shell's); the runtime only places it, once, in the unlocked runtime.
+  it("mounts the companion boot host it is handed once, and only in the unlocked runtime", () => {
+    expect(renderRuntime().split('data-testid="platform-companion-boot"')).toHaveLength(2)
+    mockAccount = "locked"
+    expect(renderRuntime()).not.toContain('data-testid="platform-companion-boot"')
+    mockAccount = "open"
+    mockPathname = "/tray-panel"
+    expect(renderRuntime()).not.toContain('data-testid="platform-companion-boot"')
   })
 
   it("mounts the account sync host once, and only in the unlocked runtime", () => {

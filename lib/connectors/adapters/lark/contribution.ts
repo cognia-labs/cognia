@@ -7,8 +7,12 @@
  */
 
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
+import type { ConversationRoomRoster } from "@/lib/db/connector-types"
 import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contribution"
 import { LARK_CAPS } from "./capability"
+
+/** A Lark open id, the only id an ephemeral card or a direct message can address. */
+const LARK_OPEN_ID = /^ou_[A-Za-z0-9_-]+$/
 
 /** A Lark direct chat, including a topic opened inside one. */
 function isPrivateConversation(event: NormalizedInboundEvent): boolean {
@@ -430,6 +434,104 @@ export const larkContribution: ConnectorVendorContribution = {
       (await import("./principal/login-link")).attachSignInToFeishuPrincipals(input),
     unlinkSelfBound: async (input) =>
       (await import("./principal/login-link")).unlinkSelfBoundPrincipals(input),
+  },
+  // ADR-0243: a group answer narrowed to one person goes as an ephemeral card
+  // only they see when every segment is text, else as a direct message.
+  personalDelivery: {
+    requestAudience: (adapterId, request) => {
+      const ephemeral = request.metadata?.larkEphemeral
+      return ephemeral
+        ? {
+            kind: "person",
+            person: {
+              kind: "platform",
+              platform: "lark",
+              adapterId,
+              remoteUserId: ephemeral.recipientOpenId,
+            },
+          }
+        : undefined
+    },
+    narrowInConversation: async ({ adapter, conversation, person, segments, metadata }) => {
+      if (
+        !adapter.meta.capabilities.includes("send.ephemeral") ||
+        !LARK_OPEN_ID.test(person.remoteUserId)
+      )
+        return undefined
+      // Ephemeral supports cards only. Preserve all content; attachments require a DM.
+      const text = segments.map((segment) =>
+        segment.type === "text"
+          ? segment.text
+          : segment.type === "markdown"
+            ? segment.md
+            : undefined
+      )
+      if (!text.every((value) => value !== undefined)) return undefined
+      const { buildConversationKey } = await import("@/types/connectors/event")
+      return {
+        conversationKey: buildConversationKey("lark", adapter.id, conversation.remoteChatId),
+        request: {
+          conversationRef: {
+            platform: "lark",
+            adapterId: adapter.id,
+            channelId: conversation.remoteChatId,
+          },
+          segments: [
+            {
+              type: "card",
+              card: {
+                kind: "lark",
+                payload: {
+                  schema: "2.0",
+                  body: { elements: [{ tag: "markdown", content: text.join("\n\n") }] },
+                },
+              },
+            },
+          ],
+          metadata: { ...metadata, larkEphemeral: { recipientOpenId: person.remoteUserId } },
+        },
+      }
+    },
+    narrowToDirect: async ({ adapter, person, segments, metadata }) => {
+      if (!LARK_OPEN_ID.test(person.remoteUserId)) return undefined
+      const { buildConversationKey } = await import("@/types/connectors/event")
+      return {
+        conversationKey: buildConversationKey("lark", adapter.id, person.remoteUserId),
+        request: {
+          conversationRef: {
+            platform: "lark",
+            adapterId: adapter.id,
+            channelId: person.remoteUserId,
+          },
+          segments,
+          metadata,
+        },
+      }
+    },
+    // The disclosure buttons join the ephemeral card itself, which is the
+    // only message its person sees.
+    appendPrivateSurface: async ({ adapterId, conversationKey, surfaceId, surface, request }) => {
+      if (!request.metadata.larkEphemeral) return false
+      const { buildLarkA2UICard } = await import("./card")
+      const card = await buildLarkA2UICard({ adapterId, conversationKey, surfaceId, surface })
+      const actions = JSON.parse(card.content) as { body: { elements: unknown[] } }
+      const first = request.segments[0]
+      if (first?.type !== "card" || first.card.kind !== "lark")
+        throw new Error("PERSONAL_DISCLOSURE_EPHEMERAL_CARD_REQUIRED")
+      const payload = first.card.payload as { body: { elements: unknown[] } }
+      payload.body.elements.push(...actions.body.elements)
+      return true
+    },
+  },
+  // Rosters read before revision 1 counted only human members, so the count
+  // understates the room: show the list as partial until it is read again.
+  roomRoster: {
+    staleBefore: 1,
+    legacyDisplay: (roster: ConversationRoomRoster) => ({
+      tier: "partial",
+      members: roster.members,
+      readAt: roster.readAt,
+    }),
   },
   runPresentation: {
     // The milestone is a result card (state header, elapsed / details footer)

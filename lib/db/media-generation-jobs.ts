@@ -17,7 +17,6 @@ import {
   type MediaGenerationJobRow,
   type VideoJobStatus,
 } from "@/lib/ai/media/video-jobs/types"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { LibraryItemGeneratedVideo } from "./files-library-types"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 
@@ -26,9 +25,22 @@ type StoredMediaGenerationJobRow = MediaGenerationJobRow & { downloadClaimToken?
 /** Settled statuses the retention sweep prunes whatever the job made. */
 const PRUNABLE_VIDEO_JOB_STATUSES: readonly VideoJobStatus[] = ["failed", "cancelled", "timed_out"]
 
-function scopeMatches(scope: MediaJobWriteScope | undefined): boolean {
+/**
+ * What the store needs from above the data layer. The account a write is
+ * scoped to is the account kernel's answer (`getActiveAccountId`), which the
+ * store's owner passes in: the data layer does not import the account kernel.
+ */
+export interface DexieMediaJobStoreDeps {
+  /** The account this runtime serves now. */
+  activeAccountId(): string
+}
+
+function scopeMatches(
+  scope: MediaJobWriteScope | undefined,
+  activeAccountId: DexieMediaJobStoreDeps["activeAccountId"]
+): boolean {
   if (!scope) return true
-  if (scope.accountId !== undefined && getActiveAccountId() !== scope.accountId) return false
+  if (scope.accountId !== undefined && activeAccountId() !== scope.accountId) return false
   return (
     activeDatabaseName() === scope.databaseName && activeDatabaseEpoch() === scope.databaseEpoch
   )
@@ -39,13 +51,14 @@ async function guarded(
   from: VideoJobStatus,
   to: VideoJobStatus,
   patch: Partial<MediaGenerationJobRow>,
-  options?: MediaJobTransitionOptions
+  options: MediaJobTransitionOptions | undefined,
+  activeAccountId: DexieMediaJobStoreDeps["activeAccountId"]
 ): Promise<MediaGenerationJobRow | undefined> {
-  if (!scopeMatches(options?.scope)) return undefined
+  if (!scopeMatches(options?.scope, activeAccountId)) return undefined
   const db = getDb()
   if (options?.scope && db.name !== options.scope.databaseName) return undefined
   return db.transaction("rw", db.mediaGenerationJobs, async () => {
-    if (!scopeMatches(options?.scope)) return undefined
+    if (!scopeMatches(options?.scope, activeAccountId)) return undefined
     const row = (await db.mediaGenerationJobs.get(id)) as StoredMediaGenerationJobRow | undefined
     if (!row || row.status !== from) return undefined
     if (
@@ -69,20 +82,22 @@ async function guarded(
   })
 }
 
-export function createDexieMediaJobStore(): MediaJobStore {
+export function createDexieMediaJobStore({
+  activeAccountId,
+}: DexieMediaJobStoreDeps): MediaJobStore {
   return {
     captureScope(): MediaJobWriteScope {
       return {
         databaseName: activeDatabaseName(),
         databaseEpoch: activeDatabaseEpoch(),
-        accountId: getActiveAccountId(),
+        accountId: activeAccountId(),
       }
     },
     isScopeActive(scope) {
-      return scopeMatches(scope)
+      return scopeMatches(scope, activeAccountId)
     },
     async hasActiveClaim(id, claimToken, scope) {
-      if (!scopeMatches(scope)) return false
+      if (!scopeMatches(scope, activeAccountId)) return false
       const db = getDb()
       if (scope && db.name !== scope.databaseName) return false
       const row = (await db.mediaGenerationJobs.get(id)) as StoredMediaGenerationJobRow | undefined
@@ -95,10 +110,10 @@ export function createDexieMediaJobStore(): MediaJobStore {
       return getDb().mediaGenerationJobs.get(id)
     },
     transition(id, from, to, patch = {}, options) {
-      return guarded(id, from, to, patch, options)
+      return guarded(id, from, to, patch, options, activeAccountId)
     },
     update(id, status, patch, options) {
-      return guarded(id, status, status, patch, options)
+      return guarded(id, status, status, patch, options, activeAccountId)
     },
     async listDue(status, now) {
       return getDb()
@@ -106,10 +121,15 @@ export function createDexieMediaJobStore(): MediaJobStore {
         .between([status, -Infinity], [status, now], true, true)
         .toArray()
     },
-    async listByStatus(status) {
-      return getDb().mediaGenerationJobs.where("status").equals(status).toArray()
-    },
+    listByStatus: listVideoJobsByStatus,
   }
+}
+
+/** Every job in `status`, for readers that write nothing (Files lists succeeded jobs). */
+export async function listVideoJobsByStatus(
+  status: VideoJobStatus
+): Promise<MediaGenerationJobRow[]> {
+  return getDb().mediaGenerationJobs.where("status").equals(status).toArray()
 }
 
 /** Jobs a conversation started, newest first. */

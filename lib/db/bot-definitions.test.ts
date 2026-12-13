@@ -2,6 +2,8 @@
 
 import "fake-indexeddb/auto"
 
+import { PLUGIN_BOT_TRIGGER_ID_MAX_LENGTH } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+
 import {
   BotDefinitionError,
   assertBotDefinitionShape,
@@ -56,6 +58,19 @@ describe("assertBotDefinitionShape", () => {
       })
     expect(() => shaped("t".repeat(64))).not.toThrow()
     expect(() => shaped("t".repeat(65))).toThrow(/at most 64 characters/)
+  })
+
+  it("takes the cap from the plugin contract, not a copy of it", () => {
+    const shaped = (id: string) =>
+      assertBotDefinitionShape({
+        executor: "workflow",
+        workflow: "wf",
+        triggers: [{ id, kind: "manual" }],
+      })
+    expect(() => shaped("t".repeat(PLUGIN_BOT_TRIGGER_ID_MAX_LENGTH))).not.toThrow()
+    expect(() => shaped("t".repeat(PLUGIN_BOT_TRIGGER_ID_MAX_LENGTH + 1))).toThrow(
+      `at most ${PLUGIN_BOT_TRIGGER_ID_MAX_LENGTH} characters`
+    )
   })
 
   it("requires the executor's own target", () => {

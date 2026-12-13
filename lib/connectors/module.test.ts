@@ -12,6 +12,7 @@ describe("the connectors manifest", () => {
       "conversation-channel",
       "identity-principal-links",
       "inbound-jobs",
+      "personal-delivery",
     ])
     const { port } = (await connectors.provides![0]!.load()) as {
       port: { claimsBinding: unknown }
@@ -52,5 +53,24 @@ describe("the connectors manifest", () => {
     expect(typeof port.findJobForRun).toBe("function")
     expect(typeof port.continueJob).toBe("function")
     expect(typeof port.seedRunningJob).toBe("function")
+  })
+
+  it("provides the connector personal-delivery boundary the kernel asks (ADR-0243)", async () => {
+    const personal = connectors.provides!.find(
+      (provision) => provision.port === "personal-delivery"
+    )
+    const { port } = (await personal!.load()) as {
+      port: Record<
+        "resolveAudience" | "checkSink" | "offerToolDisclosure" | "offerAuthorization",
+        unknown
+      >
+    }
+    for (const method of [
+      "resolveAudience",
+      "checkSink",
+      "offerToolDisclosure",
+      "offerAuthorization",
+    ] as const)
+      expect(typeof port[method]).toBe("function")
   })
 })

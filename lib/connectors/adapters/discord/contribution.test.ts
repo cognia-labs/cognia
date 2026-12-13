@@ -1,0 +1,17 @@
+/** @jest-environment node */
+import { discordContribution } from "./contribution"
+
+describe("discordContribution", () => {
+  it("re-reads rosters from before revision 1 and drops their guild-wide count", () => {
+    expect(discordContribution.platform).toBe("discord")
+    expect(discordContribution.roomRoster?.staleBefore).toBe(1)
+    expect(
+      discordContribution.roomRoster?.legacyDisplay?.({
+        tier: "partial",
+        members: [{ remoteUserId: "owner", role: "owner" }],
+        memberCount: 10_000,
+        readAt: 5,
+      })
+    ).toEqual({ tier: "partial", members: [{ remoteUserId: "owner", role: "owner" }], readAt: 5 })
+  })
+})

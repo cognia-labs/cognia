@@ -55,13 +55,11 @@ import { ToolCallsChart } from "@/components/context-workbench/session-usage/too
 import { useSessionReport } from "@/hooks/analysis/use-session-report"
 import {
   useSessionContextWindow,
+  useSessionWindowModel,
   type SessionContextWindow,
 } from "@/hooks/chat/use-session-context-window"
 import { useSessionCostRank } from "@/hooks/usage/use-session-cost-rank"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
-import { useSettingsStore } from "@/stores/settings"
 import { useAgentContextWindow } from "@/components/chat/composer/hooks/use-agent-context-window"
 import { rankToolCounts, type SessionReport } from "@/lib/analysis/session-report"
 import type { SessionUsageSummary } from "@/lib/usage/session-analytics"
@@ -94,23 +92,13 @@ export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps)
   const reportMeta = useMemo(() => ({ title: session.title }), [session.title])
   const { report, loading } = useSessionReport(session.id, reportMeta)
   const character = useOptionalCharacter(session.characterId)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const builtIn = resolveEffectiveBuiltInModelSelection({
-    session,
-    character,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
-  })
+  const windowModel = useSessionWindowModel(session, character)
   const agentContextWindow = useAgentContextWindow(session as ChatSession)
-  const effectiveModelId = builtIn.autoRequested
-    ? (builtIn.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
-    : (builtIn.model ?? ANTHROPIC_DEFAULT_MODEL)
   const context = useSessionContextWindow({
     sessionId: session.id,
     messages,
-    modelId: effectiveModelId,
-    providerId: builtIn.provider,
+    modelId: windowModel.modelId,
+    providerId: windowModel.providerId,
     overrideMaxTokens: agentContextWindow?.maxTokens,
     preferOverrideMaxTokens: agentContextWindow?.source === "cognia",
   })

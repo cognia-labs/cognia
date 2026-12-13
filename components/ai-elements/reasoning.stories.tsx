@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 import { useTranslations } from "next-intl"
 import { expect, userEvent, within } from "storybook/test"
+import { streamdownPlugins } from "@/components/chat/markdown/streamdown-plugins"
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./reasoning"
 
 const meta = {
@@ -27,7 +28,9 @@ const meta = {
       <div className="w-96 max-w-full">
         <Reasoning {...args}>
           <ReasoningTrigger>{t("more")}</ReasoningTrigger>
-          <ReasoningContent>{t("confirm")}</ReasoningContent>
+          <ReasoningContent streamdownProps={{ plugins: streamdownPlugins }}>
+            {t("confirm")}
+          </ReasoningContent>
         </Reasoning>
       </div>
     )

@@ -101,7 +101,7 @@ jest.mock("@/stores/chat/session-store", () => ({
   },
 }))
 
-jest.mock("@/lib/db", () => ({
+jest.mock("./message-repository", () => ({
   db: {
     messages: {
       hook: (type: "creating" | "updating" | "deleting", fn?: unknown) => {

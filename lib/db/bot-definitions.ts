@@ -11,13 +11,15 @@ import { nanoid } from "nanoid"
 
 import { getDb } from "@/lib/db/schema"
 import type { BotDefinitionRow, LocalBotExecutor } from "@/lib/db/bot-types"
+// The contract package owns the Bot shape; `@/types/plugin/plugin-bot` only
+// re-exports it, and is the plugin subsystem's, which the data layer sits below.
 import {
   PLUGIN_BOT_TRIGGER_ID_MAX_LENGTH,
   type PluginBotCompositionRequestV1,
   type PluginBotPolicyV1,
   type PluginBotRequirementsV1,
   type PluginBotTriggerDef,
-} from "@/types/plugin/plugin-bot"
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 export interface CreateBotDefinitionInput {
   name: string

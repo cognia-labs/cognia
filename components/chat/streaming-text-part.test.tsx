@@ -67,7 +67,7 @@ import {
 import {
   selectStreamdownPlugins,
   streamdownPlugins,
-} from "@/components/ai-elements/streamdown-plugins"
+} from "@/components/chat/markdown/streamdown-plugins"
 import type { MessageMarkdownOptions } from "@/types/appearance"
 import { chatCodeThemeInputs } from "@/lib/shiki/chat-code-themes"
 import { clearAllLinkMatchers, registerLinkMatcher } from "@/lib/plugin/api/link-matchers"

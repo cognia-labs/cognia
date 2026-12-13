@@ -8,7 +8,7 @@
 
 import type { Artifact, CanvasDocument } from "@/types/artifact/artifact"
 import type { MediaGenerationJobRow } from "@/lib/ai/media/video-jobs/types"
-import { createDexieMediaJobStore, generatedVideoRecord } from "@/lib/db/media-generation-jobs"
+import { generatedVideoRecord, listVideoJobsByStatus } from "@/lib/db/media-generation-jobs"
 import { getDb } from "@/lib/db/schema"
 import { getSessionsByIds } from "@/lib/db/sessions"
 import { listLibraryItems } from "@/lib/db/files-library-items"
@@ -305,7 +305,7 @@ export async function loadFilesSources(options: {
     listAllSessionAssets(),
     listLibraryAssets(),
     listLibraryItems(),
-    createDexieMediaJobStore().listByStatus("succeeded"),
+    listVideoJobsByStatus("succeeded"),
     options.workspace ? getDb().codeAdoptionTurns.toArray() : Promise.resolve([]),
   ])
   const workspaceFiles = options.workspace

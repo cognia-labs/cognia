@@ -258,7 +258,8 @@ async function installSessionWriteHook(set: SetState, get: GetState): Promise<vo
   if (sessionWriteHookInstalled) return
   sessionWriteHookInstalled = true
   try {
-    const { db } = await import("@/lib/db")
+    const { getDb } = await import("@/lib/db/schema")
+    const db = getDb()
     const refresh = (primaryKey: unknown) => {
       const id = typeof primaryKey === "string" ? primaryKey : null
       if (!id) return

@@ -93,7 +93,6 @@ import { dexieAdapter } from "@/lib/data-hooks/dexie-adapter"
 import { ExposeTestGlobals } from "@/lib/dev/expose-test-globals"
 import { ModuleEffectsHost } from "@/components/providers/initializers/module-effects-host"
 import { LightweightRouteShell } from "@/components/runtime/lightweight-route-shell"
-import { PlatformCompanionBoot } from "@/components/runtime/platform-companion-boot"
 
 // Defer heavy post-boot background hosts and idle-null modals out of the root
 // layout chunk so initial shell paint and secondary Tauri overlays stay lean.
@@ -216,13 +215,19 @@ installVectorRuntimeAdapters()
  * the platform shell belongs to the shell layer, which this foundation runtime
  * may not import (ADR-0250 §14). The lightweight branch renders the bare route
  * (`children`); only the full runtime renders `shell`.
+ *
+ * `companionBoot` is the platform-exclusive companion and sync boot host, built
+ * by the same frame for the same reason: its providers are the initializer
+ * shell's. Only the full runtime mounts it, where it always stood.
  */
 export function AppRuntime({
   children,
   shell,
+  companionBoot,
 }: {
   children: React.ReactNode
   shell: React.ReactNode
+  companionBoot: React.ReactNode
 }) {
   return (
     <ThemeProvider
@@ -396,7 +401,7 @@ export function AppRuntime({
                             <WebDavStartupPromptProvider>{null}</WebDavStartupPromptProvider>
                             <CompanionEventBridgeProvider>{null}</CompanionEventBridgeProvider>
                             <CanvasBridgeProvider>{null}</CanvasBridgeProvider>
-                            <PlatformCompanionBoot />
+                            {companionBoot}
                             <AllowedRootsSyncProvider>
                               <A2UIDispatchProvider>
                                 {/* Global, single-instance built-in A2UI action handling

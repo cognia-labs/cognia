@@ -6,6 +6,7 @@ import { useEffect } from "react"
 import { useTranslations } from "next-intl"
 
 import { isTauri } from "@/lib/tauri"
+import { getDeviceId } from "@/lib/device/device-identity"
 import {
   maybeUploadToWebDav as maybeUploadShared,
   runScheduledBackupOnce,
@@ -81,6 +82,7 @@ export function BackupSchedulerProvider({ children }: { children: React.ReactNod
     const stop = startBackupScheduler({
       filesystem: tauriBackupFilesystem(),
       messages,
+      deviceId: getDeviceId,
       log: (_level, message) => console.warn("scheduled backup tick failed", message),
     })
     return () => {
@@ -97,6 +99,7 @@ export async function runOnce(): Promise<boolean> {
   return runScheduledBackupOnce({
     filesystem: tauriBackupFilesystem(),
     messages: activeMessages ?? (await fallbackMessages()),
+    deviceId: getDeviceId,
   })
 }
 

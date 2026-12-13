@@ -42,7 +42,7 @@ const REVIEWED_WRITES: Record<string, number> = {
   "lib/data/import-merge.ts": 1,
   "lib/db/messages.ts": 10,
   "lib/db/outbound-jobs.ts": 1,
-  "lib/db/plugin-bridge.ts": 2,
+  "lib/plugin/api/message-repository.ts": 2,
   "lib/dev/expose-test-globals.tsx": 2,
   "lib/execution/personal-disclosure.ts": 1,
   "lib/headless/person-agent/index.ts": 2,
@@ -221,7 +221,7 @@ it("pins each Host producer and every canonical persistence form to marking", ()
       "toolCallExecutionRunId(event.sessionId, frame.turnId, frame.attemptId)",
     ],
     "lib/db/outbound-jobs.ts": ["personalMarkVersion: 1"],
-    "lib/db/plugin-bridge.ts": [
+    "lib/plugin/api/message-repository.ts": [
       "const current = await dexie.messages.get(messageId)",
       "patch.metadata = await personalMessageMetadata(messageId, meta, current.metadata",
     ],

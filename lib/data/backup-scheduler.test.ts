@@ -17,10 +17,9 @@ const mockAppendHistory = jest.fn(async (_input?: unknown) => undefined)
 const mockGetLatestSuccessful = jest.fn(async (): Promise<unknown> => undefined)
 const mockBuildPackage = jest.fn()
 const mockBuildStream = jest.fn()
-const mockDeviceMetadata = jest.fn<Promise<{ id: string } | null>, []>(async () => null)
-jest.mock("@/lib/device/device-identity", () => ({
-  getDeviceMetadata: () => mockDeviceMetadata(),
-}))
+// The host's per-install device id, injected as `deviceId` (the device module
+// sits above this runtime, which never imports it).
+const mockDeviceId = jest.fn<Promise<string | null>, []>(async () => null)
 jest.mock("./build-stream", () => ({
   buildBackupStream: (...args: unknown[]) => mockBuildStream(...args),
 }))
@@ -127,7 +126,7 @@ const pkg = {
 
 beforeEach(() => {
   mockDatabase = { name: "account-a" }
-  mockDeviceMetadata.mockReset().mockResolvedValue(null)
+  mockDeviceId.mockReset().mockResolvedValue(null)
   jest.clearAllMocks()
   mockGetSettings.mockResolvedValue({
     backupAutoSchedule: {
@@ -165,7 +164,7 @@ it("prunes earlier processes' backups using the persisted headless installation 
     for (let restart = 1; restart <= 3; restart++) {
       // Neither the DB object nor the memory-backed device cache survives restart.
       mockDatabase = { name: "account-a" }
-      mockDeviceMetadata.mockResolvedValue({ id: `process-${restart}` })
+      mockDeviceId.mockResolvedValue(`process-${restart}`)
       const filesystem = createNodeBackupFilesystem(await getServeInstallationId(home))
       if (restart === 2) {
         const prejoin = defaultExportFileName(
@@ -186,6 +185,7 @@ it("prunes earlier processes' backups using the persisted headless installation 
           filesystem,
           messages,
           now: () => new Date(2026, 10, restart),
+          deviceId: mockDeviceId,
         })
       ).resolves.toBe(true)
       const expected = intervalFileName(new Date(2026, 10, restart), filesystem.installationId)
@@ -513,20 +513,53 @@ it("isolates scheduled files and retention for different installations of the sa
     yield new TextEncoder().encode('{"manifest":{}}')
   })
   try {
-    mockDeviceMetadata.mockResolvedValue({ id: "device-one" })
-    expect(await runScheduledBackupOnce({ filesystem, messages, now: () => now })).toBe(true)
+    mockDeviceId.mockResolvedValue("device-one")
+    expect(
+      await runScheduledBackupOnce({ filesystem, messages, now: () => now, deviceId: mockDeviceId })
+    ).toBe(true)
     const first = intervalFileName(now, "device-one")
     const oldFirst = defaultExportFileName(old, "encrypted", "device-one")
     await fs.writeFile(path.join(root, oldFirst), "first device older backup")
-    mockDeviceMetadata.mockResolvedValue({ id: "device-two" })
+    mockDeviceId.mockResolvedValue("device-two")
     const second = intervalFileName(now, "device-two")
     const oldSecond = defaultExportFileName(old, "encrypted", "device-two")
     await fs.writeFile(path.join(root, oldSecond), "second device older backup")
-    expect(await runScheduledBackupOnce({ filesystem, messages, now: () => now })).toBe(true)
+    expect(
+      await runScheduledBackupOnce({ filesystem, messages, now: () => now, deviceId: mockDeviceId })
+    ).toBe(true)
     expect(await filesystem.readDirNames(root)).toEqual(
       expect.arrayContaining([first, oldFirst, second])
     )
     await expect(fs.stat(path.join(root, oldSecond))).rejects.toMatchObject({ code: "ENOENT" })
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+it("names no device in the owner when the host injects no usable device id", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cognia-backup-no-device-"))
+  const now = new Date(2026, 10, 10, 12)
+  const filesystem = createNodeBackupFilesystem()
+  mockGetSettings.mockResolvedValue({
+    backupAutoSchedule: { enabled: true, intervalDays: 1, dirPath: root, retainCount: 5 },
+  })
+  mockBuildStream.mockImplementation(async function* () {
+    yield new TextEncoder().encode('{"manifest":{}}')
+  })
+  try {
+    const hosts: Array<(() => Promise<string | null>) | undefined> = [
+      undefined,
+      async () => null,
+      async () => "",
+    ]
+    for (const deviceId of hosts) {
+      expect(await runScheduledBackupOnce({ filesystem, messages, now: () => now, deviceId })).toBe(
+        true
+      )
+      expect(await filesystem.readDirNames(root)).toEqual([intervalFileName(now)])
+      // The same owner writes the same name; start the next host from an empty directory.
+      await filesystem.remove(path.join(root, intervalFileName(now)))
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

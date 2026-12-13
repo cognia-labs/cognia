@@ -27,10 +27,15 @@ jest.mock("@/hooks/data", () => ({
 
 let mockOverride: unknown = undefined
 const mockOverrideKeys: Array<string | null | undefined> = []
+// The roster hook reads the row and shows it the way its platform says, with
+// the real per-platform display rule.
 jest.mock("@/hooks/connectors/use-conversation-overrides", () => ({
-  useConversationOverride: (key: string | null | undefined) => {
+  useConversationRoomRoster: (key: string | null | undefined, platform: string | undefined) => {
     mockOverrideKeys.push(key)
-    return key ? mockOverride : undefined
+    const { roomRosterForDisplay } = jest.requireActual("@/lib/connectors/room-roster")
+    return key
+      ? roomRosterForDisplay(platform, (mockOverride as { roomRoster?: unknown })?.roomRoster)
+      : undefined
   },
 }))
 

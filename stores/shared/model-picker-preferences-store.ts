@@ -4,6 +4,10 @@
 // Entries are stored as `${providerId}:${modelId}` strings so the picker can
 // resolve them against whichever providers/groups are currently visible and
 // silently ignore models that were disabled or removed.
+//
+// The shared model picker (`components/shared/model-select.tsx`) is its only
+// reader and writer, so it lives beside that picker in the foundation layer:
+// every surface that offers the picker shares one list (ADR-0250 §14).
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"

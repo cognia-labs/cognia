@@ -19,6 +19,7 @@ import { toast } from "sonner"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
+import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { notify } from "./runtime"
 
 const fixture = createDbTestFixture()
@@ -64,6 +65,10 @@ it("withholds a foreign person's notification from the local feed and toast", as
     expect.objectContaining({ executionRunId: run.id, receiptAttemptId: expect.any(String) })
   )
   expect(row?.title).toMatch(/private|私密/)
+  // The replacement is the personal sink's own withheld notice.
+  expect(
+    ["en", "zh-CN"].map((locale) => resolvePersonalNoticeI18n(locale).personalDelivery(false))
+  ).toContain(row?.title)
   expect(toast.info).not.toHaveBeenCalledWith("PRIVATE_TITLE", expect.anything())
 })
 

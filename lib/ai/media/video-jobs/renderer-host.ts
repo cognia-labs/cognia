@@ -311,7 +311,7 @@ export async function readRendererVideo(content: VideoJobContent): Promise<Blob>
 
 export function createRendererVideoJobHost(deps: RendererVideoJobHostDeps = {}): VideoJobHost {
   const describe = deps.describe ?? describeVideo
-  const store = createDexieMediaJobStore()
+  const store = createDexieMediaJobStore({ activeAccountId: getActiveAccountId })
   return {
     store,
     now: deps.now ?? (() => Date.now()),

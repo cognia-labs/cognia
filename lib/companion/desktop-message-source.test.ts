@@ -6,7 +6,7 @@ import "fake-indexeddb/auto"
 import { waitFor } from "@testing-library/react"
 
 import type { MediaResponse } from "@/lib/headless/types"
-import { messageRepository } from "@/lib/db"
+import { messageRepository } from "@/lib/plugin/api/message-repository"
 import { getDb } from "@/lib/db/schema"
 import { __resetSearchIndexerForTesting } from "@/lib/chat/search/indexer"
 import * as messageMedia from "@/lib/db/message-media"
@@ -2226,5 +2226,24 @@ describe("locateTranscriptMessage (F6)", () => {
       pairedReader: "owner",
     })
     expect(missing).toEqual({ found: false, revision: 7 })
+  })
+})
+
+describe("searchSessionHistory (F6 / F16)", () => {
+  it("runs the Host's history search with the shared-session read check", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const search = jest.fn(async (_payload: unknown, _options: unknown) => ({ hits: [] }))
+      jest.doMock("@/lib/chat/search/host-history-search", () => ({
+        handleHostChatHistorySearch: search,
+      }))
+      const [{ searchSessionHistory }, { assertSharedSessionRead }] = await Promise.all([
+        import("./desktop-message-source"),
+        import("@/lib/collab/shared-session-access"),
+      ])
+      const payload = { query: "pnpm", pairedReader: "owner" }
+      await expect(searchSessionHistory(payload)).resolves.toEqual({ hits: [] })
+      expect(search).toHaveBeenCalledWith(payload, { assertSessionRead: assertSharedSessionRead })
+    })
+    jest.dontMock("@/lib/chat/search/host-history-search")
   })
 })

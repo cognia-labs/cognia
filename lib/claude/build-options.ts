@@ -746,7 +746,9 @@ export interface BuildOptionsContext {
    * passed to the memory module's context contributions as `hostDeps.memory`:
    * with `memoryUserMessage` set and memory enabled (not temporary), they
    * recall the user's memories and this workspace's mined claims into the
-   * `memory` and `continuity` slots. Built by `tryBuildMemoryDeps`.
+   * `memory` and `continuity` slots. Built by `tryBuildMemoryDeps`; the
+   * memory module applies personal visibility for this run's session and
+   * execution run (`hostDeps.memoryVisibility`) before anything is recalled.
    * Undefined → no memory recall.
    */
   memoryDeps?: import("@cognia/memory/runtime/apply-memory-context").ApplyMemoryContextDeps
@@ -1475,16 +1477,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       personalContextReadersDigest ??= result.visibilityDigest
     return result.messages[0].text
   }
-  let personalMemoryDeps = ctx.memoryDeps
-  if (personalMemoryDeps) {
-    const { withPersonalMemoryVisibility } = await import("@/lib/memory/runtime/build-deps")
-    personalMemoryDeps = withPersonalMemoryVisibility(
-      personalMemoryDeps,
-      historySessionId,
-      historyRunId
-    )
-  }
-  const memoryReaders = personalMemoryDeps
+  // The memory module narrows every candidate leg to what this Host identity
+  // may read (`hostDeps.memoryVisibility`), inside its own context
+  // contributions; this run only records which readers that recall served.
+  const memoryReaders = ctx.memoryDeps
     ? await preparePersonalHistory(historySessionId, [], { executionRunId: historyRunId })
     : undefined
   const twinReaders =
@@ -3034,7 +3030,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
               }
             : {}),
           twinInjectSource: ctx.twinInjectSource,
-          memory: personalMemoryDeps,
+          memory: ctx.memoryDeps,
+          memoryVisibility: ctx.memoryDeps
+            ? { sessionId: historySessionId, executionRunId: historyRunId }
+            : undefined,
           memoryQuery: ctx.memoryUserMessage,
           memoryScope: ctx.memoryDeps
             ? { targetAgentId: ctx.targetAgentId, branch: ctx.memoryBranch, path: ctx.memoryPath }
@@ -5877,7 +5876,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   ) {
     // Native allowedTools grants auto-approval; only tools restricts inventory.
     // Keep an unlocked aside below the parent's allow ceiling as well.
-    const { SDK_CORE_TOOL_NAMES } = await import("@/lib/skills/recording/tool-catalog")
+    const { SDK_CORE_TOOL_NAMES } = await import("@/lib/tools/sdk-core-tools")
     const candidates = Array.isArray(opts.claudeAgentSdk?.tools)
       ? opts.claudeAgentSdk.tools
       : SDK_CORE_TOOL_NAMES

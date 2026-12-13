@@ -59,8 +59,8 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { hasWebCompanionTarget, isHostOutboundQueueEnabled } from "@/lib/platform/web-companion"
 import { isPlaceholderRuntimeTargetId } from "@/lib/runtime/runtime-target"
+import { useMobileRuntimeMode } from "@/lib/runtime/standalone-mode"
 import { useChatStore } from "@/stores/chat"
-import { useSettingsStore } from "@/stores/settings"
 import { markShareFinished, parseShareId } from "@/lib/capacitor/share-intent"
 import {
   readSharedFile,
@@ -192,7 +192,7 @@ function ShareTargetPageInner() {
   const router = useRouter()
   const params = useSearchParams()
   const platform = usePlatform()
-  const mobileRuntimeMode = useSettingsStore((s) => s.settings?.mobileRuntimeMode)
+  const mobileRuntimeMode = useMobileRuntimeMode()
   const runtimeTarget = useRuntimeSnapshot().target
   const hasActiveHostTarget =
     Boolean(runtimeTarget?.id) && !isPlaceholderRuntimeTargetId(runtimeTarget?.id)

@@ -3,7 +3,7 @@
  * selected account/target database, never from association metadata or a URL.
  */
 import type { CogniaDB } from "@/lib/db/schema"
-import { isTerminalRunStatus } from "@/types/execution/run"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import { isAgentTraceSpanActive } from "@cognia/agent-trace/emitter"
 
 export interface PerformanceExecutionContext {

@@ -14,7 +14,7 @@ import type { ComponentProps } from "react"
 import { memo } from "react"
 import { useTranslations } from "next-intl"
 
-import { CodeBlock } from "./code-block"
+import { CodeBlock, type CodeBlockThemes } from "./code-block"
 
 export type AgentProps = ComponentProps<"div">
 
@@ -74,9 +74,11 @@ export const AgentTools = memo(({ className, ...props }: AgentToolsProps) => (
 
 export type AgentToolProps = ComponentProps<typeof AccordionItem> & {
   tool: Tool
+  /** Light and dark highlight themes for the schema, from the caller. */
+  themes: CodeBlockThemes
 }
 
-export const AgentTool = memo(({ className, tool, value, ...props }: AgentToolProps) => {
+export const AgentTool = memo(({ className, tool, themes, value, ...props }: AgentToolProps) => {
   const t = useTranslations("aiElements.agent")
   const schema = "jsonSchema" in tool && tool.jsonSchema ? tool.jsonSchema : tool.inputSchema
   const description = typeof tool.description === "string" ? tool.description : t("noDescription")
@@ -88,7 +90,7 @@ export const AgentTool = memo(({ className, tool, value, ...props }: AgentToolPr
       </AccordionTrigger>
       <AccordionContent className="px-3 pb-3">
         <div className="rounded-md bg-muted/50">
-          <CodeBlock code={JSON.stringify(schema, null, 2)} language="json" />
+          <CodeBlock code={JSON.stringify(schema, null, 2)} language="json" themes={themes} />
         </div>
       </AccordionContent>
     </AccordionItem>
@@ -98,14 +100,16 @@ export const AgentTool = memo(({ className, tool, value, ...props }: AgentToolPr
 export type AgentOutputProps = ComponentProps<"div"> & {
   schema: string
   label?: string
+  /** Light and dark highlight themes for the schema, from the caller. */
+  themes: CodeBlockThemes
 }
 
 export const AgentOutput = memo(
-  ({ className, schema, label = "Output Schema", ...props }: AgentOutputProps) => (
+  ({ className, schema, label = "Output Schema", themes, ...props }: AgentOutputProps) => (
     <div className={cn("space-y-2", className)} {...props}>
       <span className="font-medium text-muted-foreground text-sm">{label}</span>
       <div className="rounded-md bg-muted/50">
-        <CodeBlock code={schema} language="typescript" />
+        <CodeBlock code={schema} language="typescript" themes={themes} />
       </div>
     </div>
   )

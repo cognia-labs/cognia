@@ -847,7 +847,7 @@ class GoalRuntime {
  * Broadcast a goal status snapshot to companion WebSocket subscribers
  * (mobile) as a `goal://status` Tauri event so a remote watcher sees
  * pause / resume / stop transitions live. Mirrors `emitMessageEvent` in
- * `lib/db/plugin-bridge.ts`: lazy Tauri import so the web build stays
+ * `lib/plugin/api/message-repository.ts`: lazy Tauri import so the web build stays
  * decoupled; failures are swallowed (the Dexie write already succeeded).
  */
 async function emitGoalStatus(goal: Goal | null): Promise<void> {

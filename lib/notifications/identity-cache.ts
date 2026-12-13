@@ -9,21 +9,29 @@
 // account's DB) and fully by `primeNotificationScope` — so the synchronous
 // read below is already correct by the time a journal append needs it.
 //
-// It imports NOTHING from `lib/` so `lib/db/schema.ts` can call the setter at
-// activation time without creating a schema→notifications→schema cycle.
+// It imports nothing from `lib/` but the dependency-free topic store, so
+// `lib/db/schema.ts` can call the setter at activation time without creating a
+// schema→notifications→schema cycle. Every write is mirrored onto the
+// `notifications.identity` topic (`types/notifications/events.ts`), which layers
+// below notifications read instead of importing this module.
+
+import { clearTopic, publishTopic } from "@/lib/runtime/topics"
+import type { NotificationIdentityTopic } from "@/types/notifications/events"
 
 /** The resolved notification identity — namespace + account + authority host. */
-export interface NotificationIdentity {
-  namespaceId: string
-  accountId: string
-  authorityHostId: string
-}
+export type NotificationIdentity = NotificationIdentityTopic
 
 let _identity: NotificationIdentity | null = null
 
+function store(identity: NotificationIdentity | null): void {
+  _identity = identity
+  if (identity) publishTopic("notifications.identity", identity)
+  else clearTopic("notifications.identity")
+}
+
 /** Full prime — `resolveNotificationScope` writes all three fields. */
 export function setNotificationIdentity(identity: NotificationIdentity): void {
-  _identity = identity
+  store(identity)
 }
 
 /**
@@ -35,11 +43,11 @@ export function setNotificationIdentity(identity: NotificationIdentity): void {
  * async — it is not part of the scopeKey — so it keeps its prior/default value.
  */
 export function setNotificationNamespaceAccount(namespaceId: string, localAccountId: string): void {
-  _identity = {
+  store({
     namespaceId,
     accountId: localAccountId,
     authorityHostId: _identity?.authorityHostId ?? "unknown",
-  }
+  })
 }
 
 /** The primed identity, or `null` before any activation/prime. */
@@ -49,5 +57,5 @@ export function getNotificationIdentity(): NotificationIdentity | null {
 
 /** Test hook — reset the cache between suites. */
 export function __resetNotificationIdentityForTesting(): void {
-  _identity = null
+  store(null)
 }

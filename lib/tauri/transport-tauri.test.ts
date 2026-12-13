@@ -1,6 +1,9 @@
+jest.mock("@/lib/diagnostics/bus", () => ({ dispatchHostDiagnostic: jest.fn() }))
+
 import { TauriTransport } from "./transport-tauri"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
 
 const mockedInvoke = invoke as jest.MockedFunction<typeof invoke>
 const mockedListen = listen as jest.MockedFunction<typeof listen>
@@ -326,6 +329,10 @@ describe("TauriTransport", () => {
 
       // Subsequent unsubscribe must not throw / call any unlisten.
       expect(() => unsub()).not.toThrow()
+      // The lost channel is Host transport state, raised with Host provenance.
+      expect(dispatchHostDiagnostic).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "eventChannelLost", source: "tauri" })
+      )
     })
   })
 })

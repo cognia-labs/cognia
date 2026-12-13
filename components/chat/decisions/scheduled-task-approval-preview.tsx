@@ -18,6 +18,7 @@ import { useLocale, useTranslations } from "next-intl"
 import { AlertTriangleIcon } from "lucide-react"
 
 import { CodeBlock } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { ItemStatusBadge, KindPlate } from "@/components/scheduler/kind-visuals"
 import { TriggerPreview } from "@/components/scheduler/trigger-preview"
 import { useLiveScheduledTask } from "@/hooks/scheduler/use-live-scheduled-task"
@@ -278,7 +279,11 @@ export function ScheduledTaskApprovalPreview({
           {t("rawArguments")}
         </summary>
         <div className="mt-2">
-          <CodeBlock code={JSON.stringify(input, null, 2) ?? ""} language="json" />
+          <CodeBlock
+            code={JSON.stringify(input, null, 2) ?? ""}
+            language="json"
+            themes={CHAT_CODE_BLOCK_THEMES}
+          />
         </div>
       </details>
     </div>

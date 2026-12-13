@@ -11,7 +11,11 @@
  *     UI re-renders on plugin enable / disable.
  */
 
-import { PluginThemesBridge, __resetThemesBridgeForTesting } from "./themes-bridge"
+import {
+  PluginThemesBridge,
+  __resetThemesBridgeForTesting,
+  themeColorCssVar,
+} from "./themes-bridge"
 import {
   __resetThemeRegistryForTesting,
   getPluginTheme,
@@ -99,6 +103,14 @@ beforeEach(() => {
   __resetThemeRegistryForTesting()
   __resetThemesBridgeForTesting()
   mockReadTextFile.mockReset()
+})
+
+describe("themeColorCssVar", () => {
+  it("names the custom property the token catalog declares, falling back to kebab case", () => {
+    expect(themeColorCssVar("chart1")).toBe("--chart-1")
+    expect(themeColorCssVar("primaryForeground")).toBe("--primary-foreground")
+    expect(themeColorCssVar("someExtraToken")).toBe("--some-extra-token")
+  })
 })
 
 describe("PluginThemesBridge.registerPluginThemes", () => {

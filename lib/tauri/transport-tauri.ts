@@ -1,5 +1,4 @@
 "use client"
-import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
@@ -7,7 +6,7 @@ import { createDiagnostic } from "@cognia/diagnostics"
 import type { Transport, TransportCallOptions } from "./transport-types"
 import { localInvocation } from "./local-environment-commands"
 import { safeUnlisten } from "./safe-unlisten"
-import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
+import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
 
 /**
  * Production transport for desktop Tauri mode.
@@ -126,14 +125,12 @@ export class TauriTransport implements Transport {
         // Deduped per event name by the notifier, so a boot that registers
         // twenty dead subscriptions produces one counted row, not twenty.
         // Listener setup failure is Host transport state, never run output.
-        dispatchDiagnostic(
+        dispatchHostDiagnostic(
           createDiagnostic("eventChannelLost", {
             source: "tauri",
             message: err instanceof Error ? err.message : String(err),
             meta: { extra: { event } },
-          }),
-          undefined,
-          explicitHostPersonalSinkContext("background-service")
+          })
         )
       }
     )

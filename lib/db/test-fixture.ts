@@ -117,16 +117,18 @@ export function createDbTestFixture(options: DbTestFixtureOptions = {}): DbTestF
   }
 
   const resetDatabaseCaches = async (db: CogniaDB) => {
-    const [messages, egress, marks, memoryOps] = await Promise.all([
+    const [messages, egress, marks, registered] = await Promise.all([
       import("./messages"),
       import("@/lib/execution/personal-egress"),
       import("@/lib/execution/personal-marks"),
-      import("./memory-operations"),
+      // Modules above the data layer (memory's operation ledger) register
+      // their resets rather than being imported here.
+      import("./database-cache-reset"),
     ])
     marks.__resetPersonalMarksForDatabase?.(db)
     egress.__resetPersonalEgressForDatabase?.(db)
     messages.__resetMessageSnapshotsForDatabase?.(db)
-    memoryOps.__resetMemoryOperationsForDatabase?.(db.name)
+    registered.resetRegisteredDatabaseCaches(db)
   }
 
   const deleteCurrentDatabase = async () => {

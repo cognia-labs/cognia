@@ -5,7 +5,12 @@
 import "fake-indexeddb/auto"
 import { renderHook, waitFor } from "@testing-library/react"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
-import { useConversationOverride, useConversationOverrides } from "./use-conversation-overrides"
+import {
+  useConversationOverride,
+  useConversationOverrides,
+  useConversationRoomRoster,
+} from "./use-conversation-overrides"
+import { ROOM_ROSTER_REVISION } from "@/lib/connectors/room-roster"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 
 beforeEach(async () => {
@@ -46,6 +51,48 @@ describe("useConversationOverride", () => {
 
   it("returns undefined when the key is null", async () => {
     const { result } = renderHook(() => useConversationOverride(null))
+    await waitFor(() => {
+      expect(result.current).toBeUndefined()
+    })
+  })
+})
+
+describe("useConversationRoomRoster", () => {
+  const members = [{ remoteUserId: "ou_a" }, { remoteUserId: "ou_b", displayName: "Bo" }]
+
+  it("returns a current roster as stored", async () => {
+    await getDb().conversationOverrides.put(
+      makeRow({
+        conversationKey: "lark:lark-1:oc_room",
+        roomRoster: { tier: "full", members, readAt: 1, revision: ROOM_ROSTER_REVISION },
+      })
+    )
+    const { result } = renderHook(() => useConversationRoomRoster("lark:lark-1:oc_room", "lark"))
+    await waitFor(() => {
+      expect(result.current).toEqual({
+        tier: "full",
+        members,
+        readAt: 1,
+        revision: ROOM_ROSTER_REVISION,
+      })
+    })
+  })
+
+  it("shows a legacy roster the way its platform says", async () => {
+    await getDb().conversationOverrides.put(
+      makeRow({
+        conversationKey: "discord:d-1:channel",
+        roomRoster: { tier: "partial", members, memberCount: 10_000, readAt: 1 },
+      })
+    )
+    const { result } = renderHook(() => useConversationRoomRoster("discord:d-1:channel", "discord"))
+    await waitFor(() => {
+      expect(result.current).toEqual({ tier: "partial", members, readAt: 1 })
+    })
+  })
+
+  it("returns undefined without a conversation", async () => {
+    const { result } = renderHook(() => useConversationRoomRoster(null, "lark"))
     await waitFor(() => {
       expect(result.current).toBeUndefined()
     })

@@ -89,9 +89,10 @@ jest.mock("@/stores/chat", () => ({
     }),
   },
 }))
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (sel: (s: { settings: { mobileRuntimeMode?: string } }) => unknown) =>
-    sel({ settings: { mobileRuntimeMode: mockMobileRuntimeMode } }),
+// The page reads the chosen mode through the runtime module's hook; nothing
+// else on this page loads that module (or the settings store behind it).
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  useMobileRuntimeMode: () => mockMobileRuntimeMode,
 }))
 
 const setDraftMock: jest.Mock = jest.fn(async () => undefined)

@@ -8,8 +8,14 @@ jest.mock("@/lib/git/commands", () => ({
 }))
 // Keep content as plain text nodes (shiki doesn't run in jsdom); the view's
 // fallback renders the raw line so authorship + content stay assertable.
+const highlightCode = jest.fn((..._args: unknown[]) => null)
 jest.mock("@/components/ai-elements/code-block", () => ({
-  highlightCode: () => null,
+  highlightCode: (...args: unknown[]) => highlightCode(...args),
+}))
+// The app's highlight themes reach the vendored highlighter as an input
+// (ADR-0250 §14).
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
 }))
 
 function bl(lineNumber: number, hash: string, author: string, content: string): GitBlameLine {
@@ -38,6 +44,14 @@ describe("BlameView", () => {
     render(<BlameView rootDir="/repo" path="a.ts" />)
     expect(screen.getByTestId("blame-loading")).toBeInTheDocument()
     expect(await screen.findByTestId("blame-line-1")).toBeInTheDocument()
+    await waitFor(() =>
+      expect(highlightCode).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        ["app-light", "app-dark"],
+        expect.any(Function)
+      )
+    )
     expect(screen.getByTestId("blame-line-3")).toBeInTheDocument()
     expect(screen.getByText("line one")).toBeInTheDocument()
     expect(screen.getByText("line three")).toBeInTheDocument()

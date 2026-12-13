@@ -8,8 +8,10 @@ import {
   migrateResourceSessionBinding,
   resourceWorkbenchSessionId,
   surfaceBindingForContextResource,
+  surfaceBindingKey,
   type ResourceSessionCreateResult,
 } from "./resource-session"
+import { surfaceBindingKey as persistedSurfaceBindingKey } from "@/lib/db/surface-binding-key"
 
 describe("resource workbench sessions", () => {
   it("creates one embedded persistent session per resource", async () => {
@@ -499,4 +501,10 @@ it("recognizes replacement primary ids without treating additional or other-reso
   expect(
     isPrimaryResourceWorkbenchSessionId(binding, "resource-workbench:session:other#primary:1")
   ).toBe(false)
+})
+
+describe("surfaceBindingKey", () => {
+  it("is the data layer's persisted key, not a second derivation", () => {
+    expect(surfaceBindingKey).toBe(persistedSurfaceBindingKey)
+  })
 })

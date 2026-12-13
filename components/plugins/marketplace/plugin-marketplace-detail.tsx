@@ -35,6 +35,7 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { InstallButton } from "../_shared/install-button"
 import { PluginVersionBadge } from "../_shared/plugin-version-badge"
 import { PluginDependencyPanel } from "../_shared/plugin-dependency-panel"
@@ -382,7 +383,11 @@ function RawManifestSection({ entry }: { entry: DetailEntry }) {
           </DialogHeader>
           <ScrollArea className="flex-1 min-h-0">
             <div className="p-4">
-              <CodeBlock code={JSON.stringify(manifest, null, 2)} language="json">
+              <CodeBlock
+                code={JSON.stringify(manifest, null, 2)}
+                language="json"
+                themes={CHAT_CODE_BLOCK_THEMES}
+              >
                 <CodeBlockHeader>
                   <CodeBlockTitle>
                     <CodeIcon className="size-3.5" />

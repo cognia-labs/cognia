@@ -4,7 +4,7 @@
  *
  * Why this exists: code blocks are highlighted in several places —
  *   - streaming text, via Streamdown's `@streamdown/code` plugin
- *     (`components/ai-elements/streamdown-plugins.ts`)
+ *     (`components/chat/markdown/streamdown-plugins.ts`)
  *   - finalized chat messages, via `components/chat/renderers/code-block.tsx`
  *   - tool-approval / blame surfaces, via `components/ai-elements/code-block.tsx`
  *

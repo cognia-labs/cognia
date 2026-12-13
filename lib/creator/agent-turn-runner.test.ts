@@ -45,6 +45,7 @@ import {
   CreatorPiiBlockedError,
   createCreatorTurnRunner,
 } from "./agent-turn-runner"
+import { SDK_CORE_TOOL_NAMES } from "@/lib/tools/sdk-core-tools"
 
 function request(
   overrides: Partial<Parameters<ReturnType<typeof createCreatorTurnRunner>>[0]> = {}
@@ -72,6 +73,12 @@ function sentOptions(call = 0) {
 function sentSessionId(call = 0) {
   return mockRun.mock.calls[call][0] as string
 }
+
+describe("CREATOR_AGENT_TOOLS", () => {
+  it("names only tools the agent SDK provides itself", () => {
+    for (const tool of CREATOR_AGENT_TOOLS) expect(SDK_CORE_TOOL_NAMES).toContain(tool)
+  })
+})
 
 describe("createCreatorTurnRunner", () => {
   it("returns the assistant text", async () => {

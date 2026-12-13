@@ -14,7 +14,7 @@ import "katex/dist/katex.min.css"
 import { createMathPlugin } from "@streamdown/math"
 import type { PluginConfig, StreamdownProps } from "streamdown"
 
-import { selectStreamdownPlugins } from "@/components/ai-elements/streamdown-plugins"
+import { selectStreamdownPlugins } from "./streamdown-plugins"
 import type { MessageMarkdownOptions } from "@/types/appearance"
 
 import { resolveChatMarkdownConfig, type ChatMarkdownConfig } from "./chat-markdown-config"

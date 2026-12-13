@@ -27,7 +27,7 @@ import {
 
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
-import { messageRepository } from "@/lib/db"
+import { messageRepository } from "@/lib/plugin/api/message-repository"
 import { getDb } from "@/lib/db/schema"
 import { MAX_MEDIA_RESPONSE_BYTES, type RuntimeBridge } from "@/lib/headless/types"
 import type {
@@ -1198,6 +1198,17 @@ export async function readTranscriptTurnMessages(
       : {}),
     hasMore,
   }
+}
+
+/**
+ * Full-text history search from a paired device whose local Dexie only holds a
+ * bounded recent window (F6 / F16). The Host searches its whole history; a
+ * shared conversation stays invisible unless the reader passes the same
+ * shared-session read check every paired transcript read here applies.
+ */
+export async function searchSessionHistory(payload: unknown) {
+  const { handleHostChatHistorySearch } = await import("@/lib/chat/search/host-history-search")
+  return handleHostChatHistorySearch(payload, { assertSessionRead: assertSharedSessionRead })
 }
 
 export interface SessionMessageLocation {

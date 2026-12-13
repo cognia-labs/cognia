@@ -3,7 +3,7 @@ import oneLight from "shiki/themes/one-light.mjs"
 import oneDark from "shiki/themes/one-dark-pro.mjs"
 import githubLight from "shiki/themes/github-light-default.mjs"
 import githubDark from "shiki/themes/github-dark-default.mjs"
-import type { ChatCodeThemePair } from "@/lib/chat/code-theme"
+import { CHAT_CODE_THEME, type ChatCodeThemePair } from "@/lib/chat/code-theme"
 import { defaultThemeColors } from "@/lib/appearance/theme-token-catalog"
 import {
   adjustForegroundLightnessToTarget,
@@ -79,3 +79,12 @@ export function chatCodeThemeInputs(
   const resolve = (id: string): ChatCodeThemeInput => readableThemes.get(id) ?? (id as BundledTheme)
   return [resolve(theme.light), resolve(theme.dark)]
 }
+
+/**
+ * The default pair's registrations, which every AI Elements code block draws
+ * with (tool approvals, manifests, blame, config previews). The vendored block
+ * takes its themes as an input instead of importing them, so the foundation
+ * layer it lives in never reaches this module (ADR-0250 §14).
+ */
+export const CHAT_CODE_BLOCK_THEMES: readonly [ChatCodeThemeInput, ChatCodeThemeInput] =
+  chatCodeThemeInputs(CHAT_CODE_THEME)

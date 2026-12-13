@@ -15,7 +15,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { RuntimeTargetRegistry } from "@/lib/runtime/target-registry"
 import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
-import { getNotificationIdentity } from "@/lib/notifications/identity-cache"
+import { readTopic } from "@/lib/runtime/topics"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
 import { saveSettings } from "@/lib/db/settings"
 import { installHostStateSync } from "@/lib/sync/host-state-service"
@@ -48,11 +48,10 @@ jest.mock("@/lib/tauri/transport-companion", () => ({
   ...jest.requireActual("@/lib/tauri/transport-companion"),
   loadCompanionConfig: jest.fn(() => null),
 }))
-jest.mock("@/lib/notifications/identity-cache", () => ({
-  ...jest.requireActual("@/lib/notifications/identity-cache"),
-  getNotificationIdentity: jest.fn(
-    jest.requireActual("@/lib/notifications/identity-cache").getNotificationIdentity
-  ),
+// The cleanup target reads the notification identity from its topic.
+jest.mock("@/lib/runtime/topics", () => ({
+  ...jest.requireActual("@/lib/runtime/topics"),
+  readTopic: jest.fn(jest.requireActual("@/lib/runtime/topics").readTopic),
 }))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -403,7 +402,7 @@ describe("paired mirror cleanup policy", () => {
 
   it("returns an unknown render key without throwing and refuses an empty confirmation binding", async () => {
     await seedHistory(1)
-    jest.mocked(getNotificationIdentity).mockImplementationOnce(() => {
+    jest.mocked(readTopic).mockImplementationOnce(() => {
       throw new Error("runtime identity unavailable")
     })
     expect(getCleanupTargetKey()).toBe("")

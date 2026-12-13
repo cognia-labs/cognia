@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { FileSlidersIcon } from "lucide-react"
 
 import { StructuredConfigEditor } from "@/components/common/structured-config-editor"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { parseGatewayConfig } from "@/lib/gateway/config-schema"
 
 import type { GatewayPanelContext } from "../gateway-section"
@@ -28,6 +29,7 @@ export function GatewayCustomPanel({ ctx }: { ctx: GatewayPanelContext }) {
         validate={parseGatewayConfig}
         onApply={ctx.replace}
         filename="cognia-gateway"
+        codeThemes={CHAT_CODE_BLOCK_THEMES}
       />
     </GatewayPanelSection>
   )

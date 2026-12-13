@@ -9,12 +9,12 @@ type State = { settings: Record<string, unknown> }
 const mockState: { current: State } = { current: { settings: {} } }
 const mockToast = { error: jest.fn() }
 
-jest.mock("@/stores/settings", () => {
-  const useSettingsStore = (selector: (state: State) => unknown) => selector(mockState.current)
-  return { useSettingsStore }
-})
+const mockUseRouterFusionSettings = jest.fn(() =>
+  normalizeRouterFusionSettings(mockState.current.settings.routerFusion)
+)
 jest.mock("@/lib/router-fusion/settings/save-router-fusion-settings", () => ({
   saveRouterFusionSettings: jest.fn(),
+  useRouterFusionSettings: () => mockUseRouterFusionSettings(),
 }))
 jest.mock("sonner", () => ({
   toast: { error: (...args: unknown[]) => mockToast.error(...args) },

@@ -7,9 +7,12 @@
  * goes through here, so nothing ever persists half an object.
  *
  * Not on any send path: the settings UI imports it, and the boot initializer
- * loads it dynamically only when a breaker event has to be written.
+ * loads it dynamically only when a breaker event has to be written. A
+ * component that renders the settings reads them through
+ * `useRouterFusionSettings`, the same normalized shape this writer saves.
  */
 
+import { useMemo } from "react"
 import {
   normalizeRouterFusionSettings,
   type RouterFusionSettings,
@@ -18,6 +21,12 @@ import { useSettingsStore } from "@/stores/settings"
 
 export function currentRouterFusionSettings(): RouterFusionSettings {
   return normalizeRouterFusionSettings(useSettingsStore.getState().settings?.routerFusion)
+}
+
+/** The persisted settings, normalized; re-renders when the stored object changes. */
+export function useRouterFusionSettings(): RouterFusionSettings {
+  const stored = useSettingsStore((state) => state.settings?.routerFusion)
+  return useMemo(() => normalizeRouterFusionSettings(stored), [stored])
 }
 
 export async function saveRouterFusionSettings(

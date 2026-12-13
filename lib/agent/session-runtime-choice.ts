@@ -262,12 +262,12 @@ export function resetPreferredFirstEngine(): void {
 
 async function detectFirstEngine(): Promise<BuiltinEngine> {
   try {
-    const [{ getActiveAccount }, { hasClaudeCodeKey }, { useSettingsStore }] = await Promise.all([
+    const [{ getActiveAccount }, { hasClaudeCodeKey }] = await Promise.all([
       import("@/lib/subscription/core/transport"),
       import("@/lib/ai/agent/execution/account-environment"),
-      import("@/stores/settings/settings-store"),
     ])
-    if (hasClaudeCodeKey(useSettingsStore.getState().settings)) return "claude-agent-sdk"
+    // With no settings passed, the check reads the hydrated settings store.
+    if (hasClaudeCodeKey()) return "claude-agent-sdk"
     const active = await getActiveAccount("anthropic")
     return active.activeAccountId ? "claude-agent-sdk" : "ai-sdk"
   } catch {

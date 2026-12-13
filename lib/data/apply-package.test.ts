@@ -4,7 +4,7 @@
 // non-`id`-keyed tables (workspaceApprovals / sessionState / ttsProviderKeys).
 
 import "fake-indexeddb/auto"
-import { applyBackupPackage } from "./apply-package"
+import { applyBackupPackage, applyCollection } from "./apply-package"
 import {
   captureDatabaseScope,
   getDb,
@@ -12,7 +12,7 @@ import {
   __resetDbForTesting,
   type DatabaseScopeSnapshot,
 } from "@/lib/db/schema"
-import type { BackupPackageV3, BackupPayloadV3 } from "./types"
+import { emptySummary, type BackupPackageV3, type BackupPayloadV3 } from "./types"
 import { buildBackupPackage } from "./build-package"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { getSettings, saveSettings } from "@/lib/db/settings"
@@ -22,6 +22,7 @@ import {
 } from "@/lib/settings/provider-secret-store"
 import { resolveBuiltInSkillSessionBinding } from "@/lib/skills/built-in/context"
 import { assertLarkActingIdentity } from "@/lib/auth-providers/feishu/cli/acting-identity"
+import { ACCOUNT_SYNC_TABLES, type CoreTableName } from "@/lib/data-governance/table-catalog"
 
 function pkg(payload: BackupPayloadV3): BackupPackageV3 {
   return {
@@ -2740,5 +2741,59 @@ describe("Artifact Apps (ADR-0261)", () => {
       title: "Old Deleted Chat",
     })
     expect(resurrectedSummary.added.sessions).toBe(1)
+  })
+})
+
+describe("applyCollection — Account Sync field clocks", () => {
+  const skip = { mergeStrategy: "skip" as const, includeSessions: true, includeApiKey: false }
+  function memoryTable() {
+    const rows = new Map<string, { id: string }>()
+    return {
+      rows,
+      get: async (id: string) => rows.get(id),
+      put: async (row: { id: string }) => {
+        rows.set(row.id, row)
+      },
+    }
+  }
+
+  it("skips a tombstoned row of a table the data catalog marks account-synced", async () => {
+    expect(ACCOUNT_SYNC_TABLES.has("sessions")).toBe(true)
+    const bulkGet = jest.fn(async (keys: [string, string][]) =>
+      keys.map(([table, rowId]) => ({ table, rowId, fields: {}, tombstone: "t" }))
+    )
+    const table = memoryTable()
+    const result = emptySummary()
+    await applyCollection({
+      rows: [{ id: "gone" }],
+      table,
+      kind: "sessions",
+      opts: skip,
+      summary: result,
+      idPrefix: "",
+      syncFieldClocks: { bulkGet } as never,
+    })
+    expect(bulkGet).toHaveBeenCalledWith([["sessions", "gone"]])
+    expect(table.rows.size).toBe(0)
+    expect(result.skipped).toEqual({ sessions: 1 })
+  })
+
+  it("never reads field clocks for a table account sync does not carry", async () => {
+    expect(ACCOUNT_SYNC_TABLES.has("workflows" as CoreTableName)).toBe(false)
+    const bulkGet = jest.fn(async (keys: [string, string][]) => keys.map(() => undefined))
+    const table = memoryTable()
+    const result = emptySummary()
+    await applyCollection({
+      rows: [{ id: "kept" }],
+      table,
+      kind: "workflows",
+      opts: skip,
+      summary: result,
+      idPrefix: "",
+      syncFieldClocks: { bulkGet } as never,
+    })
+    expect(bulkGet).not.toHaveBeenCalled()
+    expect(table.rows.has("kept")).toBe(true)
+    expect(result.added).toEqual({ workflows: 1 })
   })
 })

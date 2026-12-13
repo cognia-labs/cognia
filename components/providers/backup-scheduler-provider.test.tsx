@@ -38,7 +38,17 @@ jest.mock("@/lib/webdav/passphrase-cache", () => ({
   getSyncPassphrase: () => syncPass,
 }))
 
-import { maybeUploadToWebDav } from "./backup-scheduler-provider"
+jest.mock("@/lib/data/backup-scheduler", () => ({
+  ...jest.requireActual("@/lib/data/backup-scheduler"),
+  runScheduledBackupOnce: jest.fn(async () => true),
+}))
+jest.mock("@/lib/headless/i18n", () => ({
+  loadMessageResolver: async () => (key: string) => key,
+}))
+
+import { runScheduledBackupOnce } from "@/lib/data/backup-scheduler"
+import { getDeviceId } from "@/lib/device/device-identity"
+import { maybeUploadToWebDav, runOnce } from "./backup-scheduler-provider"
 
 const pkg = {
   version: "3.0",
@@ -103,5 +113,14 @@ describe("maybeUploadToWebDav", () => {
       expect.objectContaining({ success: false, encryption: "passphrase", errorMessage: "boom" })
     )
     expect(saveSettingsMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("runOnce", () => {
+  it("names the backup's owner with the device module's per-install id", async () => {
+    await expect(runOnce()).resolves.toBe(true)
+    expect(runScheduledBackupOnce).toHaveBeenCalledWith(
+      expect.objectContaining({ deviceId: getDeviceId })
+    )
   })
 })

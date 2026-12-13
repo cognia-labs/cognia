@@ -2,7 +2,7 @@
 // base DB keeps Host mirrors after disconnect. Preview and deletion share this
 // policy, including the guard used by the canonical session cascade.
 import type { CogniaDB } from "@/lib/db/schema"
-import { surfaceBindingKey } from "@/lib/context-workbench/resource-session"
+import { surfaceBindingKey } from "@/lib/db/surface-binding-key"
 import { companionSyncTablesForSources } from "@/lib/data-governance/table-catalog"
 import type { CleanupOwnership } from "./cleanup-target"
 

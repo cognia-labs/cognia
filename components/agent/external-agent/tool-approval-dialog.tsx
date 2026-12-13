@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { CodeBlock } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import {
   Dialog,
   DialogContent,
@@ -372,7 +373,11 @@ export function ToolApprovalDialog({
           <div className="space-y-2">
             <h4 className="text-sm font-medium">{t("parameters")}</h4>
             <div className="rounded-md bg-muted/50">
-              <CodeBlock code={JSON.stringify(request.args, null, 2)} language="json" />
+              <CodeBlock
+                code={JSON.stringify(request.args, null, 2)}
+                language="json"
+                themes={CHAT_CODE_BLOCK_THEMES}
+              />
             </div>
           </div>
 

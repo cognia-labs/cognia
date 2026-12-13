@@ -694,6 +694,21 @@ describe("Theme API", () => {
       expect(typeof cleanup).toBe("function")
     })
 
+    // The plugin host maps keys with the themes bridge's catalog mapping, so a
+    // chart token reaches the custom property the stylesheet reads.
+    it("writes each key to the custom property the token catalog names", () => {
+      const api = createThemeAPI(testPluginId)
+      const setProperty = jest.fn()
+      const mockElement = {
+        style: { getPropertyValue: jest.fn(() => ""), setProperty, removeProperty: jest.fn() },
+      } as unknown as HTMLElement
+
+      api.applyScopedColors(mockElement, { chart1: "#123456", primary: "#ff0000" })
+
+      expect(setProperty).toHaveBeenCalledWith("--chart-1", "#123456")
+      expect(setProperty).toHaveBeenCalledWith("--primary", "#ff0000")
+    })
+
     it("should restore original styles on cleanup", () => {
       const api = createThemeAPI(testPluginId)
 

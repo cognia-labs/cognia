@@ -4,6 +4,18 @@ import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
 
 import { PersonAgentChip } from "./person-agent-chip"
 
+// Records how the chip resolves a conversation with no model of its own.
+const mockPersonDefaultModel = jest.fn()
+jest.mock("@/lib/chat/person-agent-choice", () => {
+  const actual = jest.requireActual("@/lib/chat/person-agent-choice")
+  return {
+    ...actual,
+    personDefaultModel: (...args: Parameters<typeof actual.personDefaultModel>) => {
+      mockPersonDefaultModel(...args)
+      return actual.personDefaultModel(...args)
+    },
+  }
+})
 // Passthrough i18n: assertions read raw keys plus the interpolated values.
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
@@ -85,6 +97,7 @@ function renderChip(overrides: Partial<React.ComponentProps<typeof PersonAgentCh
   const onStartConversation = jest.fn(async () => undefined)
   render(
     <PersonAgentChip
+      appDefaultModel={null}
       agents={agents}
       refresh={refresh}
       session={served}
@@ -197,6 +210,24 @@ describe("PersonAgentChip", () => {
     )
     expect(screen.getByTestId("person-agent-no-execution")).toBeInTheDocument()
     expect(screen.queryByTestId("person-agent-start-claude-agent-acp")).toBeNull()
+  })
+
+  it("resolves a conversation with no model of its own against the app default it is handed", () => {
+    renderChip({
+      session: {},
+      appDefaultModel: { defaultModel: "ark-pro", defaultProvider: "ark" },
+    })
+    expect(mockPersonDefaultModel).toHaveBeenCalledWith(
+      agents,
+      {},
+      expect.objectContaining({ model: "ark-pro", provider: "ark" })
+    )
+    // The served model it settles on keeps the turn from being refused.
+    expect(screen.queryByTestId("person-agent-problem")).toBeNull()
+    mockPersonDefaultModel.mockClear()
+    renderChip()
+    // A conversation with its own model never consults the app default.
+    expect(mockPersonDefaultModel).not.toHaveBeenCalled()
   })
 
   it("p6g leaves the month out when the Host keeps no ledger, and goes icon-only when dense", () => {

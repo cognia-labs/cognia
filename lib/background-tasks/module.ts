@@ -25,6 +25,9 @@ export default defineHostModule({
     "lib/background-tasks/squad-handoff-outbox.ts",
     "lib/background-tasks/wake-policy.ts",
   ],
+  // The renderer's background run registry, which the kernel's child-run
+  // launcher keeps in step when a parked external job settles.
+  provides: [{ port: "background-runs", load: () => import("./ports/background-runs") }],
   // Job ends reach a conversation the Host keeps through the Host's own
   // automated turn. A window consumes the same supervisor events in
   // `BackgroundTaskInitializer` and delivers through its chat controller's

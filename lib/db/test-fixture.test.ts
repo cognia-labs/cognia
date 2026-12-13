@@ -304,4 +304,19 @@ describe("createRecreatedDbTestFixture", () => {
       await fixture.dispose()
     }
   })
+
+  it("runs every registered per-database cache reset on restore", async () => {
+    const { registerDatabaseCacheReset } = await import("./database-cache-reset")
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const reset = jest.fn()
+    const unregister = registerDatabaseCacheReset(reset)
+    try {
+      await fixture.restore()
+      expect(reset).toHaveBeenCalledWith(getDb())
+    } finally {
+      unregister()
+      await fixture.dispose()
+    }
+  })
 })

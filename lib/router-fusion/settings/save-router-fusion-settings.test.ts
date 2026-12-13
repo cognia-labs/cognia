@@ -1,16 +1,23 @@
+/** @jest-environment jsdom */
 const mockSave = jest.fn(async (..._args: unknown[]) => undefined)
 let mockSettings: Record<string, unknown> | null = null
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: {
-    getState: () => ({ settings: mockSettings, save: (...args: unknown[]) => mockSave(...args) }),
-  },
-}))
+jest.mock("@/stores/settings", () => {
+  const state = () => ({ settings: mockSettings, save: (...args: unknown[]) => mockSave(...args) })
+  return {
+    useSettingsStore: Object.assign(
+      (selector: (current: ReturnType<typeof state>) => unknown) => selector(state()),
+      { getState: state }
+    ),
+  }
+})
 
+import { renderHook } from "@testing-library/react"
 import { DEFAULT_ROUTER_FUSION_SETTINGS } from "@cognia/router-fusion/settings/settings"
 
 import {
   currentRouterFusionSettings,
   saveRouterFusionSettings,
+  useRouterFusionSettings,
 } from "./save-router-fusion-settings"
 
 describe("saveRouterFusionSettings", () => {
@@ -54,5 +61,26 @@ describe("saveRouterFusionSettings", () => {
       chat: { trippedAt: 1, reason: "internal" },
       utilityLedger: { trippedAt: 2, reason: "db_unavailable" },
     })
+  })
+})
+
+describe("useRouterFusionSettings", () => {
+  beforeEach(() => {
+    mockSettings = null
+  })
+
+  it("renders the stored settings in the shape the writer saves, and keeps it while they stay put", () => {
+    const { result, rerender } = renderHook(() => useRouterFusionSettings())
+    expect(result.current).toEqual(DEFAULT_ROUTER_FUSION_SETTINGS)
+    const routerFusion = { enabled: true, defaultDataClass: "restricted", breakerThreshold: 999 }
+    mockSettings = { routerFusion }
+    rerender()
+    const first = result.current
+    expect(first.enabled).toBe(true)
+    expect(first.defaultDataClass).toBe("restricted")
+    // A malformed persisted value falls back to the default, as the writer does.
+    expect(first.breakerThreshold).toBe(3)
+    rerender()
+    expect(result.current).toBe(first)
   })
 })

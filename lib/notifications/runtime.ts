@@ -16,7 +16,7 @@ import type { NotificationInput, NotificationRecord } from "@/types/notification
 import { captureNotificationStore, type ScopedNotificationStore } from "@/lib/db/notifications"
 import { notify as notifyCore, type NotifyDeps, type NotifyHostOptions } from "./notify"
 import { createImDeliver } from "./im-deliver"
-import { resolveScheduledNoticeI18n } from "@/lib/connectors/scheduled-notice-i18n"
+import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { resolvePreferences } from "./preferences"
 import {
   dispatchNotificationCommand,
@@ -407,7 +407,7 @@ export async function notify(input: NotificationInput, host: NotifyHostOptions):
           /* An unavailable receipt or identity cannot release local content. */
         }
         if (allowed) return record
-        const notice = resolveScheduledNoticeI18n(
+        const notice = resolvePersonalNoticeI18n(
           useSettingsStore.getState().settings?.language
         ).personalDelivery(false)
         return {

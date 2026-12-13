@@ -6,7 +6,7 @@ import type { ThemeRegistration } from "shiki"
 import { defaultThemeColors } from "@/lib/appearance/theme-token-catalog"
 import { isColorParsable, wcagContrast } from "@/lib/appearance/contrast"
 import { CHAT_CODE_THEME } from "@/lib/chat/code-theme"
-import { chatCodeThemeInputs } from "./chat-code-themes"
+import { CHAT_CODE_BLOCK_THEMES, chatCodeThemeInputs } from "./chat-code-themes"
 
 describe("chatCodeThemeInputs", () => {
   describe.each([
@@ -75,5 +75,13 @@ describe("chatCodeThemeInputs", () => {
       "light-plus",
       "dark-plus",
     ])
+  })
+})
+
+describe("CHAT_CODE_BLOCK_THEMES", () => {
+  it("is the default pair's corrected registrations, shared with every engine", () => {
+    const [light, dark] = chatCodeThemeInputs(CHAT_CODE_THEME)
+    expect(CHAT_CODE_BLOCK_THEMES[0]).toBe(light)
+    expect(CHAT_CODE_BLOCK_THEMES[1]).toBe(dark)
   })
 })

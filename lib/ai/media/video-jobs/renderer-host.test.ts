@@ -220,6 +220,12 @@ describe("renderer video job host", () => {
     })
   })
 
+  it("scopes its store's writes to the account kernel's active account", async () => {
+    const { getActiveAccountId } = await import("@/lib/accounts/active-account-id")
+    const host = createRendererVideoJobHost({ describe: async () => ({}) })
+    expect(host.store.captureScope!().accountId).toBe(getActiveAccountId())
+  })
+
   it("reads provider settings from the settings store", () => {
     expect(createRendererVideoJobHost().getSnapshot()).toMatchObject({ defaultProvider: "google" })
     expect(currentVideoGenerationSettings()).toEqual({ agentTool: true, providerId: "google" })

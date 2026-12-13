@@ -110,6 +110,8 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
+import { publishTopic } from "@/lib/runtime/topics"
+import type {} from "@/types/account/events"
 import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import {
   flushPendingAccountWrites,
@@ -2212,6 +2214,13 @@ function activateSelectedDatabase(localAccountId: string, targetId?: string): vo
 }
 
 export const useAccountStore = createAccountStore()
+
+// The lock state is a topic as well (`types/account/events.ts`), so a layer
+// below the account (the hosting predicate) reads it without importing this
+// store (ADR-0250 §14). The topic drops a repeated value, so only real changes
+// reach its readers.
+publishTopic("account.locked", useAccountStore.getState().locked)
+useAccountStore.subscribe((state) => publishTopic("account.locked", state.locked))
 
 /**
  * ADR-0059 T-B3 — unlock a local account for a HEADLESS HOST process (the

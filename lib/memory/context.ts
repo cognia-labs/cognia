@@ -13,8 +13,12 @@
  *
  * Both run only when the caller passed memory deps and a memory query
  * (`hostDeps.memory`, `hostDeps.memoryQuery`), and both narrow what they read
- * to the agent's memory policy. Every recalled item is PII-checked by the
- * memory runtime; the kernel gate checks the section again.
+ * to the agent's memory policy. Before either reads anything, the caller's
+ * deps are wrapped once per turn in the personal visibility check for the
+ * turn's Host identity (`hostDeps.memoryVisibility`), so every candidate leg
+ * and every injected memory's marks follow the run that consumes them. Every
+ * recalled item is PII-checked by the memory runtime; the kernel gate checks
+ * the section again.
  */
 
 import type { ContextContribution, ContextTurnContext } from "@/lib/modules/manifest-types"
@@ -27,8 +31,17 @@ import type { PersonalMemoryContextDeps } from "./runtime/build-deps"
 
 declare module "@/lib/modules/manifest-types" {
   interface ContextHostDepsMap {
-    /** The memory store and retriever the caller resolved for this turn. */
-    memory: PersonalMemoryContextDeps
+    /**
+     * The memory store and retriever the caller resolved for this turn, before
+     * personal visibility: the contributions apply it themselves.
+     */
+    memory: ApplyMemoryContextDeps
+    /**
+     * The Host identity the turn reads personal memory as: the consuming
+     * session and execution run whose readers each candidate must admit, and
+     * whose run receives the injected memories' personal marks.
+     */
+    memoryVisibility: { sessionId?: string; executionRunId?: string }
     /**
      * The turn's text for memory recall. The caller leaves it out when the
      * text may not be embedded, and recall then does not run.
@@ -47,11 +60,34 @@ export interface RecallHandoff {
 
 const RECALL_DEADLINE_MS = 15_000
 
+/**
+ * One visibility-wrapped deps per turn, keyed by the turn's `hostDeps` (a new
+ * object for every collection), so `recall`, `continuity` and the reranker
+ * share the source marks the first candidate read collected.
+ */
+const personalDepsByTurn = new WeakMap<object, Promise<PersonalMemoryContextDeps>>()
+
+function personalMemoryDeps(
+  hostDeps: ContextTurnContext["hostDeps"],
+  deps: ApplyMemoryContextDeps
+): Promise<PersonalMemoryContextDeps> {
+  let wrapped = personalDepsByTurn.get(hostDeps)
+  if (!wrapped) {
+    const visibility = hostDeps.memoryVisibility ?? {}
+    wrapped = import("./runtime/build-deps").then(({ withPersonalMemoryVisibility }) =>
+      withPersonalMemoryVisibility(deps, visibility.sessionId, visibility.executionRunId)
+    )
+    personalDepsByTurn.set(hostDeps, wrapped)
+  }
+  return wrapped
+}
+
 /** The run's memory inputs, or `null` when the caller did not ask for memory. */
 async function memoryInputs(ctx: ContextTurnContext) {
-  const deps = ctx.hostDeps.memory
+  const rawDeps = ctx.hostDeps.memory
   const query = ctx.hostDeps.memoryQuery
-  if (!deps || !query?.trim()) return null
+  if (!rawDeps || !query?.trim()) return null
+  const deps = await personalMemoryDeps(ctx.hostDeps, rawDeps)
   const config = resolveMemoryConfig(ctx.settings?.memory)
   const scope = ctx.hostDeps.memoryScope ?? {}
   const projectId = ctx.session?.projectId ?? ctx.activeProject?.id

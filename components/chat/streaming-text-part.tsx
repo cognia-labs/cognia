@@ -361,7 +361,7 @@ export function createStreamingComponents(
     //
     // Two deliberate omissions:
     //   - `code` / `pre` stay with `@streamdown/code` (theme-aligned in
-    //     `ai-elements/streamdown-plugins.ts`) so incremental highlighting
+    //     `chat/markdown/streamdown-plugins.ts`) so incremental highlighting
     //     survives.
     // Raw HTML is parsed by Streamdown and then constrained by the shared
     // chat sanitization policy supplied to `MessageResponse` below.

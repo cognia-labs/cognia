@@ -24,7 +24,6 @@ import { encryptSnapshotBody, webdavSnapshotName } from "@/lib/data/destinations
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { getDb } from "@/lib/db/schema"
-import { getDeviceMetadata } from "@/lib/device/device-identity"
 import { sha256Hex } from "./crypto"
 import { normalizedBackupPath, withBackupLock } from "./backup-write-lock"
 import {
@@ -123,6 +122,12 @@ export interface ScheduledBackupOptions {
   filesystem: BackupFilesystem | null
   messages: ScheduledBackupMessages
   now?: () => Date
+  /**
+   * This device's per-install id (`getDeviceId`, `lib/device/device-identity.ts`),
+   * which names the backup's owner when `filesystem` names no installation.
+   * Injected like the filesystem: the device module sits above this runtime.
+   */
+  deviceId?: () => Promise<string | null>
 }
 
 /** One complete interval-scheduler iteration. */
@@ -181,7 +186,8 @@ async function runIntervalBackup(
 
   try {
     if (!passphrase) throw new Error(opts.messages.autoKeyUnavailable)
-    const installationId = opts.filesystem.installationId ?? (await getDeviceMetadata())?.id
+    const installationId =
+      opts.filesystem.installationId ?? ((await opts.deviceId?.()) || undefined)
     assertActive()
     const fileTime = opts.now?.() ?? new Date()
     const fileName = defaultExportFileName(fileTime, "encrypted", installationId).replace(

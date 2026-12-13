@@ -13,6 +13,22 @@ const mockAudit = jest.fn(async (_event: unknown) => undefined)
 jest.mock("@/lib/db/memory-governance", () => ({
   appendMemoryAuditEvent: (event: unknown) => mockAudit(event),
 }))
+// The personal visibility wrapper owns marking injected memories, as the real
+// one does; its candidate filtering is pinned in `runtime/build-deps.test.ts`.
+const mockMarkInjected = jest.fn(async (_ids: readonly string[]) => undefined)
+const mockWithVisibility = jest.fn(
+  (deps: ApplyMemoryContextDeps, _sessionId?: string, _executionRunId?: string) => ({
+    ...deps,
+    markInjectedMemories: mockMarkInjected,
+  })
+)
+jest.mock("./runtime/build-deps", () => ({
+  withPersonalMemoryVisibility: (
+    deps: ApplyMemoryContextDeps,
+    sessionId?: string,
+    executionRunId?: string
+  ) => mockWithVisibility(deps, sessionId, executionRunId),
+}))
 
 import { contributions, type RecallHandoff } from "./context"
 
@@ -67,7 +83,7 @@ const recallResult = {
   withheldCount: 0,
   budget: { limit: 800, used: 300, truncated: false },
   degraded: false,
-  snapshot: { status: "prepared" },
+  snapshot: { status: "prepared", memoryRefs: [{ id: "m1" }] },
 }
 
 const continuityResult = {
@@ -83,6 +99,8 @@ beforeEach(() => {
   mockApplyMemory.mockReset()
   mockApplyContinuity.mockReset()
   mockAudit.mockClear()
+  mockMarkInjected.mockClear()
+  mockWithVisibility.mockClear()
 })
 
 it("declares recall and continuity as turn sections in their slots, continuity after recall", () => {
@@ -98,25 +116,16 @@ it("declares recall and continuity as turn sections in their slots, continuity a
 
 describe("recall", () => {
   it("marks only the snapshot's injected facts and procedures before returning context", async () => {
-    const markInjectedMemories = jest.fn(async () => undefined)
     mockApplyMemory.mockResolvedValue({
       ...recallResult,
       snapshot: { memoryRefs: [{ id: "fact" }, { id: "procedure" }] },
     })
-    await recall.produce(
-      turn({
-        hostDeps: { memory: { ...memoryDeps(), markInjectedMemories }, memoryQuery: "releases" },
-      })
-    )
-    expect(markInjectedMemories).toHaveBeenCalledWith(["fact", "procedure"])
+    await recall.produce(turn({ hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } }))
+    expect(mockMarkInjected).toHaveBeenCalledWith(["fact", "procedure"])
     mockApplyMemory.mockResolvedValue({ ...recallResult, systemPromptSection: null })
-    markInjectedMemories.mockClear()
-    await recall.produce(
-      turn({
-        hostDeps: { memory: { ...memoryDeps(), markInjectedMemories }, memoryQuery: "releases" },
-      })
-    )
-    expect(markInjectedMemories).not.toHaveBeenCalled()
+    mockMarkInjected.mockClear()
+    await recall.produce(turn({ hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } }))
+    expect(mockMarkInjected).not.toHaveBeenCalled()
   })
 
   it("withholds context when its personal marks cannot commit", async () => {
@@ -124,15 +133,9 @@ describe("recall", () => {
       ...recallResult,
       snapshot: { memoryRefs: [{ id: "fact" }] },
     })
-    const markInjectedMemories = jest.fn(async () => {
-      throw new Error("mark unavailable")
-    })
+    mockMarkInjected.mockRejectedValueOnce(new Error("mark unavailable"))
     await expect(
-      recall.produce(
-        turn({
-          hostDeps: { memory: { ...memoryDeps(), markInjectedMemories }, memoryQuery: "releases" },
-        })
-      )
+      recall.produce(turn({ hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } }))
     ).rejects.toThrow("mark unavailable")
   })
 
@@ -157,7 +160,7 @@ describe("recall", () => {
         withheldCount: 0,
         budget: recallResult.budget,
         degraded: false,
-        snapshot: { status: "prepared" },
+        snapshot: { status: "prepared", memoryRefs: [{ id: "m1" }] },
       },
     })
     const input = mockApplyMemory.mock.calls[0][0]
@@ -248,15 +251,11 @@ describe("continuity", () => {
     prior === undefined ? turn({ settings: on }) : { ...turn({ settings: on }), prior }
 
   it("marks only claims actually assembled into project continuity", async () => {
-    const markInjectedMemories = jest.fn(async () => undefined)
     mockApplyContinuity.mockResolvedValue(continuityResult)
     await continuity.produce(
-      turn({
-        settings: on,
-        hostDeps: { memory: { ...memoryDeps(), markInjectedMemories }, memoryQuery: "releases" },
-      })
+      turn({ settings: on, hostDeps: { memory: memoryDeps(), memoryQuery: "releases" } })
     )
-    expect(markInjectedMemories).toHaveBeenCalledWith(["c1"])
+    expect(mockMarkInjected).toHaveBeenCalledWith(["c1"])
   })
 
   it("borrows what recall left unspent and reports the claims", async () => {
@@ -303,5 +302,67 @@ describe("continuity", () => {
       )
     ).toBeNull()
     expect(mockApplyContinuity).not.toHaveBeenCalled()
+  })
+})
+
+describe("personal visibility", () => {
+  const on = {
+    memory: { enableProjectContinuity: true },
+  } as unknown as ContextTurnContext["settings"]
+
+  it("wraps the caller's deps once per turn for its Host identity, shared by recall and continuity", async () => {
+    mockApplyMemory.mockResolvedValue(recallResult)
+    mockApplyContinuity.mockResolvedValue(continuityResult)
+    const raw = memoryDeps()
+    const ctx = turn({
+      settings: on,
+      hostDeps: {
+        memory: raw,
+        memoryQuery: "what did we decide about releases?",
+        memoryVisibility: { sessionId: "s1", executionRunId: "run-1" },
+      },
+    })
+    await recall.produce(ctx)
+    await continuity.produce({ ...ctx, prior: { limit: 800, used: 300 } })
+    expect(mockWithVisibility).toHaveBeenCalledTimes(1)
+    expect(mockWithVisibility).toHaveBeenCalledWith(raw, "s1", "run-1")
+    const wrapped = mockWithVisibility.mock.results[0].value
+    expect(mockApplyContinuity.mock.calls[0][0].deps).toBe(wrapped)
+  })
+
+  it("reads every recall candidate through the visibility-wrapped deps", async () => {
+    mockApplyMemory.mockResolvedValue(recallResult)
+    mockWithVisibility.mockImplementationOnce((deps) => ({
+      ...deps,
+      markInjectedMemories: mockMarkInjected,
+      // The wrapper withholds the global memory this Host identity may not read.
+      loadCandidates: async () => [{ id: "w", scope: "workspace" }] as never,
+    }))
+    await recall.produce(turn())
+    const scoped = mockApplyMemory.mock.calls[0][0].deps as ApplyMemoryContextDeps
+    expect((await scoped.loadCandidates({})).map((memory) => memory.id)).toEqual(["w"])
+  })
+
+  it("wraps each turn afresh, without an identity when the caller named none", async () => {
+    mockApplyMemory.mockResolvedValue(recallResult)
+    const raw = memoryDeps()
+    await recall.produce(
+      turn({
+        hostDeps: { memory: raw, memoryQuery: "q", memoryVisibility: { sessionId: "s1" } },
+      })
+    )
+    await recall.produce(turn({ hostDeps: { memory: raw, memoryQuery: "q" } }))
+    expect(mockWithVisibility.mock.calls).toEqual([
+      [raw, "s1", undefined],
+      [raw, undefined, undefined],
+    ])
+  })
+
+  it("recalls nothing when the visibility wrapper cannot be applied", async () => {
+    mockWithVisibility.mockImplementationOnce(() => {
+      throw new Error("visibility unavailable")
+    })
+    await expect(recall.produce(turn())).rejects.toThrow("visibility unavailable")
+    expect(mockApplyMemory).not.toHaveBeenCalled()
   })
 })

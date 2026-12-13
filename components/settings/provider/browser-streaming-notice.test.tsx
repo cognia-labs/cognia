@@ -9,23 +9,26 @@ import { BrowserStreamingNotice } from "./browser-streaming-notice"
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
 let standalone = true
+const mockUseMobileRuntimeMode = jest.fn(() => "standalone")
 jest.mock("@/lib/runtime/standalone-mode", () => ({
   isStandaloneChatMode: () => standalone,
-}))
-
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) =>
-    selector({ settings: { mobileRuntimeMode: "standalone" } }),
+  useMobileRuntimeMode: () => mockUseMobileRuntimeMode(),
 }))
 
 beforeEach(() => {
   standalone = true
+  mockUseMobileRuntimeMode.mockClear()
 })
 
 describe("BrowserStreamingNotice", () => {
   // A paired phone runs every turn through the desktop sidecar, so the
   // browser's CORS rules have nothing to do with it. The old mobile page gave
   // this advice unconditionally and was simply wrong on a paired device.
+  it("subscribes to the mobile runtime mode, the one setting that flips the answer", () => {
+    render(<BrowserStreamingNotice providerId="openai" />)
+    expect(mockUseMobileRuntimeMode).toHaveBeenCalled()
+  })
+
   it("renders nothing when chat does not run in this webview", () => {
     standalone = false
     const { container } = render(<BrowserStreamingNotice providerId="openai" />)

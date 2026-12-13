@@ -4,6 +4,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { z } from "zod"
 
+import type { CodeBlockThemes } from "@/components/ai-elements/code-block"
+
 import { StructuredConfigEditor } from "./structured-config-editor"
 
 const downloadBlob = jest.fn()
@@ -15,7 +17,11 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 jest.mock("@/components/ai-elements/code-block", () => ({
-  CodeBlock: ({ code }: { code: string }) => <pre data-testid="preview">{code}</pre>,
+  CodeBlock: ({ code, themes }: { code: string; themes: readonly string[] }) => (
+    <pre data-testid="preview" data-themes={themes.join(" ")}>
+      {code}
+    </pre>
+  ),
   CodeBlockActions: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   CodeBlockCopyButton: () => <button type="button">copy</button>,
   CodeBlockFilename: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
@@ -24,6 +30,9 @@ jest.mock("@/components/ai-elements/code-block", () => ({
 }))
 
 const schema = z.object({ name: z.string().min(1), enabled: z.boolean() }).strict()
+
+/** The caller's highlight themes: this foundation editor imports none (ADR-0250 §14). */
+const CODE_THEMES: CodeBlockThemes = ["github-light", "github-dark"]
 
 function setup(
   options: {
@@ -39,6 +48,7 @@ function setup(
       validate={(value) => schema.parse(value)}
       onApply={onApply}
       filename="gateway-config"
+      codeThemes={CODE_THEMES}
       disabled={options.disabled}
     />
   )
@@ -47,6 +57,11 @@ function setup(
 
 describe("StructuredConfigEditor", () => {
   beforeEach(() => downloadBlob.mockReset())
+
+  it("highlights its preview with the themes its caller passes", () => {
+    setup()
+    expect(screen.getByTestId("preview")).toHaveAttribute("data-themes", "github-light github-dark")
+  })
 
   it("keeps invalid drafts visible and applies only validated values", async () => {
     const user = userEvent.setup()
@@ -102,6 +117,7 @@ describe("StructuredConfigEditor", () => {
         }}
         onApply={jest.fn()}
         filename="gateway-config"
+        codeThemes={CODE_THEMES}
       />
     )
 
@@ -152,6 +168,7 @@ describe("StructuredConfigEditor", () => {
         validate={(value) => schema.parse(value)}
         onApply={jest.fn()}
         filename="gateway-config"
+        codeThemes={CODE_THEMES}
       />
     )
     await waitFor(() =>
@@ -185,6 +202,7 @@ describe("StructuredConfigEditor", () => {
         validate={(value) => schema.parse(value)}
         onApply={onApply}
         filename="gateway-config"
+        codeThemes={CODE_THEMES}
         disabled
       />
     )

@@ -37,7 +37,7 @@ export const AXIS_ONLY_LEGACY_MODE_IDS: readonly string[] = ["general", "plan", 
 /**
  * Read-only SDK core tools Minimal is allowed to offer.
  *
- * Pinned to real names from `lib/skills/recording/tool-catalog.ts`; an invented
+ * Pinned to real names from `lib/tools/sdk-core-tools.ts`; an invented
  * name would make the preset silently inert rather than restrictive.
  */
 export const MINIMAL_TOOL_SET: readonly string[] = ["Read", "Glob", "Grep"]

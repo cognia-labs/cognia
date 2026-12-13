@@ -21,6 +21,7 @@ import { colorForHash } from "@/lib/git/lane-palette"
 import { languageFromPath } from "@/lib/git/language-map"
 import { getShikiLanguage } from "@/lib/artifacts/constants"
 import { highlightCode } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { gitBlame } from "@/lib/git/commands"
 import { useGitRead } from "@/hooks/git/use-git-read"
 import { ReadError } from "./read-error"
@@ -74,9 +75,14 @@ export function BlameView({ rootDir, path, rev }: BlameViewProps) {
     const code = lines.map((l) => l.content).join("\n")
     // Set tokens only via async paths (the highlight callback, or a microtask
     // for a cache hit) — never synchronously inside the effect body.
-    const initial = highlightCode(code, shikiLang as BundledLanguage, (res) => {
-      if (alive) setTokenLines(res.tokens)
-    })
+    const initial = highlightCode(
+      code,
+      shikiLang as BundledLanguage,
+      CHAT_CODE_BLOCK_THEMES,
+      (res) => {
+        if (alive) setTokenLines(res.tokens)
+      }
+    )
     if (initial) queueMicrotask(() => alive && setTokenLines(initial.tokens))
     return () => {
       alive = false

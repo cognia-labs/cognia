@@ -5,6 +5,7 @@ import { __resetHeadlessRuntimesForTesting } from "../registry"
 import type { HeadlessRuntimeContext } from "../types"
 import { startBackupScheduler } from "@/lib/data/backup-scheduler"
 import { resolveBackupHostFilesystem } from "@/lib/data/backup-host-filesystem"
+import { getDeviceId } from "@/lib/device/device-identity"
 
 const stop = jest.fn()
 jest.mock("@/lib/data/backup-scheduler", () => ({
@@ -57,6 +58,9 @@ it("boots the shared backup scheduler with the Node host filesystem and translat
   expect(mockStart).toHaveBeenCalledWith(
     expect.objectContaining({
       filesystem,
+      // The device module's per-install id, injected: the data layer's
+      // scheduler does not import it.
+      deviceId: getDeviceId,
       messages: {
         missingDestination: "translated:settings.data.webdav.startup.scheduledMissingDestination",
         autoKeyUnavailable: "translated:settings.data.webdav.startup.autoKeyUnavailable",

@@ -1,12 +1,17 @@
 import "fake-indexeddb/auto"
-import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  LEGACY_COGNIA_DB_NAME,
+} from "@/lib/db/schema"
 import { isTauri } from "@/lib/platform/detect"
 import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { RuntimeTargetRegistry } from "@/lib/runtime/target-registry"
-import { getCleanupTargetKey, readCleanupOwnership } from "./cleanup-target"
+import { publishTopic } from "@/lib/runtime/topics"
+import { cleanupDatabaseName, getCleanupTargetKey, readCleanupOwnership } from "./cleanup-target"
 
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -93,3 +98,16 @@ it.each(["missing", "unreadable", "wrong-database", "wrong-pointer"])(
     }
   }
 )
+
+it("takes the active namespace from the notifications.identity topic", () => {
+  activateAccountDatabase("storage-topic")
+  expect(cleanupDatabaseName()).toBe("cognia-account-storage-topic-encrypted-v1")
+  publishTopic("notifications.identity", {
+    namespaceId: "cognia-account-storage-topic-target-host-encrypted-v1",
+    accountId: "storage-topic",
+    authorityHostId: "device",
+  })
+  expect(cleanupDatabaseName()).toBe("cognia-account-storage-topic-target-host-encrypted-v1")
+  clearAccountDatabaseSelection()
+  expect(cleanupDatabaseName()).toBe(LEGACY_COGNIA_DB_NAME)
+})

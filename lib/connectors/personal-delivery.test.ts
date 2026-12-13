@@ -95,6 +95,20 @@ it("proves the adapter peer, never infers a person from a group key", async () =
   })
 })
 
+it("proves no audience on a platform whose vendor contributes no personal delivery", async () => {
+  const resolvePersonalAudience = jest.fn(async () => ({ kind: "group" as const }))
+  adapters.set("tg", {
+    id: "tg",
+    meta: { type: "telegram", capabilities: [] },
+    resolvePersonalAudience,
+  } as unknown as PlatformAdapter)
+  expect(await resolveConnectorSinkAudience("tg", "telegram:tg:chat")).toEqual({
+    kind: "unknown",
+    label: "connector:tg",
+  })
+  expect(resolvePersonalAudience).not.toHaveBeenCalled()
+})
+
 it("allows a matching p2p recipient and narrows a group reply into one recipient-only card", async () => {
   const a = adapter()
   const context = await marked()

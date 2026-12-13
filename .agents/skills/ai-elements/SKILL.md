@@ -24,8 +24,12 @@ the contract; upstream documentation is reference, not an overwrite target.
    state orchestration in a first-party wrapper under `components/<feature>/`.
    Edit the vendored primitive only when the reusable primitive itself is
    wrong or lacks a necessary extension point.
-3. **Reuse Cognia integration seams.** Markdown and reasoning use
-   `components/ai-elements/streamdown-plugins.ts`; tool states flow through the
+3. **Reuse Cognia integration seams.** Markdown and reasoning take their
+   Streamdown plugins from `components/chat/markdown/streamdown-plugins.ts`,
+   and `CodeBlock` its highlight themes from
+   `lib/shiki/chat-code-themes.ts` (`CHAT_CODE_BLOCK_THEMES`), both passed in
+   by the caller so the vendored primitives import no app module (ADR-0250
+   §14); tool states flow through the
    chat message-part renderers; styling uses semantic tokens and `cn()`.
    Preserve static-export compatibility and client boundaries.
 4. **Wire user-facing text.** New labels, aria text, placeholders, and errors

@@ -47,13 +47,7 @@ import type { MediaModelGrant } from "@/lib/connectors/media-model-gate"
 import { updateAdapterConfigSection, type AdapterInstancePatch } from "@/lib/db/adapter-instances"
 import { getDb } from "@/lib/db/schema"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
-import {
-  confirmQQGroupLink,
-  findCandidateUnionGroups,
-  listConfirmedQQGroupLinks,
-  unlinkQQGroupLink,
-  type CandidateQQGroupLink,
-} from "@/lib/connectors/adapters/qq-official/group-links"
+import { connectorGroupLinks, type ConnectorGroupLinkCandidate } from "@/lib/connectors/group-links"
 import type {
   AdapterInstanceRow,
   ConversationOverrideRow,
@@ -199,7 +193,7 @@ const EMPTY_CHARACTERS: Character[] = []
 const EMPTY_TEAMS: Team[] = []
 const EMPTY_ADAPTERS: AdapterInstanceRow[] = []
 const EMPTY_QQ_GROUP_LINKS: {
-  candidates: CandidateQQGroupLink[]
+  candidates: ConnectorGroupLinkCandidate[]
   confirmed: QQGroupLinkRecord[]
 } = { candidates: [], confirmed: [] }
 
@@ -395,6 +389,8 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     [conversationKey]
   )
   const isQQOfficial = platform === "qq-official"
+  // QQ-12 links come from the platform's vendor contribution, never an adapter import.
+  const groupLinks = connectorGroupLinks(platform)
   const isPrivateChat = conversationState?.deliveryTarget?.address.scopeKind === "private"
   const showGroupControls = !isPrivateChat
 
@@ -436,18 +432,19 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   const [qqLinkError, setQqLinkError] = useState<string | null>(null)
   const qqGroupLinkData = useLiveQuery(
     async () => {
-      if (typeof window === "undefined" || !isQQOfficial || isPrivateChat) {
+      if (typeof window === "undefined" || !isQQOfficial || !groupLinks || isPrivateChat) {
         return EMPTY_QQ_GROUP_LINKS
       }
       const [candidates, confirmed] = await Promise.all([
-        findCandidateUnionGroups(conversationKey).catch(() => []),
-        listConfirmedQQGroupLinks(conversationKey).catch(() => []),
+        groupLinks.candidates(conversationKey).catch(() => []),
+        groupLinks.list(conversationKey).catch(() => []),
       ])
       return { candidates, confirmed }
     },
     [
       conversationKey,
       isQQOfficial,
+      groupLinks,
       isPrivateChat,
       conversationState?.qqUnionGroupOpenId,
       qqLinkRevision,
@@ -455,11 +452,12 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     EMPTY_QQ_GROUP_LINKS
   )
 
-  const handleConfirmQQGroupLink = async (candidate: CandidateQQGroupLink) => {
+  const handleConfirmQQGroupLink = async (candidate: ConnectorGroupLinkCandidate) => {
+    if (!groupLinks) return
     setQqLinkBusyKey(candidate.conversationKey)
     setQqLinkError(null)
     try {
-      await confirmQQGroupLink({
+      await groupLinks.confirm({
         primaryConversationKey: conversationKey,
         linkedConversationKey: candidate.conversationKey,
         unionGroupOpenId: candidate.unionGroupOpenId,
@@ -478,6 +476,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   }
 
   const handleUnlinkQQGroupLink = async (link: QQGroupLinkRecord) => {
+    if (!groupLinks) return
     const peerKey =
       link.primaryConversationKey === conversationKey
         ? link.linkedConversationKey
@@ -485,7 +484,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     setQqLinkBusyKey(peerKey)
     setQqLinkError(null)
     try {
-      await unlinkQQGroupLink(link.primaryConversationKey, link.linkedConversationKey)
+      await groupLinks.unlink(link.primaryConversationKey, link.linkedConversationKey)
       setQqLinkRevision((n) => n + 1)
     } catch (err) {
       setQqLinkError(

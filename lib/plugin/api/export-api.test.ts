@@ -58,7 +58,7 @@ jest.mock("@/stores/project/project-store", () => ({
   },
 }))
 
-jest.mock("@/lib/db", () => ({
+jest.mock("./message-repository", () => ({
   messageRepository: {
     getBySessionId: jest.fn(() => Promise.resolve(mockMessages)),
   },

@@ -50,14 +50,14 @@ jest.mock("./chat-store", () => ({
  * refreshes the cache. Captured here so a test can fire it.
  */
 const sessionHooks: Record<string, (...args: unknown[]) => void> = {}
-jest.mock("@/lib/db", () => ({
-  db: {
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
     sessions: {
       hook: (name: string, handler: (...args: unknown[]) => void) => {
         sessionHooks[name] = handler
       },
     },
-  },
+  }),
 }))
 
 jest.mock("@/lib/plugin/security/computer-use-active-settings", () => ({

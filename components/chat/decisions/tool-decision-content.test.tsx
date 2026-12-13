@@ -11,6 +11,19 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
+// The app's highlight themes reach the vendored code block as an input
+// (ADR-0250 §14); the block's Shiki rendering is not what is under test.
+jest.mock("@/lib/shiki/chat-code-themes", () => ({
+  CHAT_CODE_BLOCK_THEMES: ["app-light", "app-dark"],
+}))
+jest.mock("@/components/ai-elements/code-block", () => ({
+  CodeBlock: ({ code, themes }: { code: string; themes: readonly string[] }) => (
+    <pre data-testid="code-block" data-themes={themes.join(" ")}>
+      {code}
+    </pre>
+  ),
+}))
+
 jest.mock("@/components/chat/decisions/scheduled-task-approval-preview", () => ({
   isScheduleApprovalTool: (name: string) =>
     ["scheduler_create_task", "scheduler_delete_task"].includes(name),
@@ -183,6 +196,14 @@ describe("<ToolDecisionContent /> · external agent payloads", () => {
       />
     )
     expect(screen.getByTestId("approval-bash-extra")).toHaveTextContent("600000")
+    expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
+  })
+
+  it("highlights the generic fallback with the app's code themes", () => {
+    render(
+      <ToolDecisionContent approval={approval({ toolName: "unknown_tool", input: { a: 1 } })} />
+    )
+    expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 
   it("falls back to the call's title — never a bare {} — when no arguments arrived", () => {

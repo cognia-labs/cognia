@@ -175,7 +175,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/working-set.ts": "stored-message-read:1",
   "lib/ai/agent/execution/delegation/dispatch-agent-handler.ts": "preparePersonalDerivedHistory:1",
   "lib/claude/build-options.ts":
-    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:engineSession:9;resume:forkFromSessionId:2;resume:resumeSessionId:2;withPersonalMemoryVisibility:1;withPersonalRerankerVisibility:1",
+    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;resume:engineSession:9;resume:forkFromSessionId:2;resume:resumeSessionId:2;withPersonalRerankerVisibility:1",
   "lib/ai/agent/execution/sidecar-client.ts":
     "listMessages:1;preparePersonalHistory:1;resume:engineSession:6;resume:expectedRuntimeSessionId:2;resume:forkFromSessionId:1;resume:initialConversation:6;resume:resumeSessionId:1",
   "lib/ai/agent/execution/permissions/command-judge.ts": "complete:1",
@@ -209,7 +209,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/db/memory-governance.ts": "stored-message-read:1",
   "lib/db/messages.ts": "resume:engineSession:1;stored-message-read:17",
   "lib/db/mobile-outbound-queue.ts": "stored-message-read:1",
-  "lib/db/plugin-bridge.ts": "stored-message-read:6",
+  "lib/plugin/api/message-repository.ts": "stored-message-read:6",
   "lib/db/project-scope.ts": "resume:engineSession:2",
   "lib/db/resource-workbench-sessions.ts": "resume:engineSession:8",
   "lib/db/sessions.ts": "resume:engineSession:16",
@@ -245,6 +245,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/memory/agent-tools.ts":
     "preparePersonalDerivedHistory:1;preparePersonalHistory:2;stored-message-read:2",
   "lib/memory/backfill/backfill-service.ts": "listMessages:1;preparePersonalHistory:1",
+  "lib/memory/context.ts": "withPersonalMemoryVisibility:1",
   "lib/memory/lifecycle/job-worker.ts": "listMessages:1;preparePersonalHistory:1",
   "lib/memory/lifecycle/revalidate-claim.ts": "stored-message-read:3",
   "lib/memory/retrieval-domain.ts": "withPersonalMemoryVisibility:1",
@@ -789,7 +790,7 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   "lib/claude/build-options.ts": [
     "preparePersonalHistory",
     "preparePersonalDerivedHistory",
-    "withPersonalMemoryVisibility",
+    "memoryVisibility: ctx.memoryDeps",
     "personalContextReadersDigest",
   ],
   "lib/plugin/api/agent-turn.ts": [
@@ -811,6 +812,8 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
     "addPersonalMarksToRun",
   ],
   "lib/memory/context.ts": [
+    "withPersonalMemoryVisibility",
+    "hostDeps.memoryVisibility",
     "deps.markInjectedMemories",
     "result.snapshot.memoryRefs",
     "result.claims",

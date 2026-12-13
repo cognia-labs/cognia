@@ -26,6 +26,7 @@ import {
   TerminalStatus,
 } from "@/components/ai-elements/terminal"
 import { CodeBlock } from "@/components/ai-elements/code-block"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import {
   Sandbox,
   SandboxTabContent,
@@ -186,7 +187,7 @@ export const CodeExecutionPanel = memo(function CodeExecutionPanel({
             </SandboxTabsList>
           </SandboxTabsBar>
           <SandboxTabContent value="input" className="p-3">
-            <CodeBlock code={code} language={highlightedLanguage} />
+            <CodeBlock code={code} language={highlightedLanguage} themes={CHAT_CODE_BLOCK_THEMES} />
           </SandboxTabContent>
           <SandboxTabContent value="output">
             <Terminal

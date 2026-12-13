@@ -48,7 +48,10 @@ import {
 
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { assertPersonalSink, isPersonalSinkWithheldError } from "@/lib/execution/personal-sink"
-import { resolveConnectorSinkAudience } from "@/lib/connectors/personal-delivery"
+import {
+  offerPersonalToolDisclosure,
+  resolveConnectorSinkAudience,
+} from "@/lib/execution/personal-delivery"
 import { classifyRisk } from "@/lib/policy/risk/classify-risk"
 import { isOutboundToolId, normalizeToolId } from "@/lib/policy/risk/outbound-tools"
 
@@ -401,7 +404,6 @@ async function enforcePersonalToolCall(
     const check = options.personalSink ?? assertPersonalSink
     const context = { sessionId: request.sessionId, executionRunId: options.executionRunId }
     if (!options.personalSink) {
-      const { offerPersonalToolDisclosure } = await import("@/lib/connectors/personal-disclosure")
       const source = personalSinkHost.personalSinkContextForRun(
         context,
         "fixed connector tool disclosure"

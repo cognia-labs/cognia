@@ -21,6 +21,7 @@ import { useTranslations } from "next-intl"
 import { CheckIcon, TriangleAlertIcon } from "lucide-react"
 
 import { StructuredConfigEditor } from "@/components/common/structured-config-editor"
+import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -605,6 +606,7 @@ export function DeploymentWizard({
               onApply={(target) => setState(deploymentFormFromTarget(target))}
               filename={`${state.id || "deployment-target"}.deployment-target`}
               disabled={submitting}
+              codeThemes={CHAT_CODE_BLOCK_THEMES}
             />
           </TabsContent>
         </Tabs>

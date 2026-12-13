@@ -88,7 +88,7 @@ export function createExportAPI(pluginId: string): PluginExportAPI {
     exportSession: async (sessionId: string, options: ExportOptions): Promise<ExportResult> => {
       const { getPluginEventHooks } = await import("../messaging/hooks-system")
       const { useSessionStore } = await import("@/stores/chat/session-store")
-      const { messageRepository } = await import("@/lib/db")
+      const { messageRepository } = await import("./message-repository")
       const hooks = getPluginEventHooks()
       // Plugin host: announce session export start. The pipeline always emits
       // a matching complete (success/failure) below.

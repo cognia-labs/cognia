@@ -832,9 +832,10 @@ async function settleBackgroundTaskRowIfPresent(
     // Outbox update is best-effort when the backgroundTasks table is unused.
   }
   try {
-    const { settleWaitingRendererBackgroundRun } =
-      await import("@/lib/background-tasks/renderer-subagent-registry")
-    settleWaitingRendererBackgroundRun(childId, patch)
+    // The run registry is the background-tasks module's, reached through its
+    // port; with no provider there is no in-memory run to keep in step.
+    const runs = await loadPort("background-runs")
+    runs?.settleWaiting(childId, patch)
   } catch {
     // In-memory registry sync is best-effort outside renderer runtime.
   }

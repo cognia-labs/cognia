@@ -1,7 +1,6 @@
 // Provider identity, SDK compatibility, and Anthropic model registration.
 
 import type { CcswitchAgentId, CcswitchProvider } from "@/types/ccswitch"
-import type { AppSettings } from "@cognia/agent-config-types"
 import { ANTHROPIC_FALLBACK_MODEL_ID } from "@cognia/provider-types/built-in-provider-catalog"
 import type {
   ProviderModelDiscoveryEntry,
@@ -36,29 +35,6 @@ export function canSwitchProvider(provider: CcswitchProvider): boolean {
     !provider.providerType &&
     (!!provider.apiKey?.trim() || isOfficialClaudeProvider(provider))
   )
-}
-
-/** Per-turn credentials survive a sidecar restart and override inherited OAuth. */
-export function ccswitchApiKeyEnv(
-  settings:
-    | Pick<AppSettings, "activeProviderId" | "apiKey" | "apiBaseUrl" | "providerSettings">
-    | null
-    | undefined
-): Record<string, string> | null {
-  if (
-    !/^ccswitch:claude(?:-desktop)?:/.test(settings?.activeProviderId ?? "") ||
-    !settings?.apiKey?.trim()
-  )
-    return null
-  return {
-    ANTHROPIC_API_KEY: settings.apiKey.trim(),
-    ANTHROPIC_BASE_URL: settings.apiBaseUrl?.trim() || "",
-    ANTHROPIC_CUSTOM_HEADERS: Object.entries(
-      settings.providerSettings?.anthropic?.customHeaders ?? {}
-    )
-      .map(([name, value]) => `${name}: ${value}`)
-      .join("\n"),
-  }
 }
 
 /** Human-readable suffix per tier, appended to the provider name for the model

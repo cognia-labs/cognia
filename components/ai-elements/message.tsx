@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button"
 import { ButtonGroup, ButtonGroupText } from "@/components/ui/button-group"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { streamdownPlugins } from "./streamdown-plugins"
 import type { UIMessage } from "ai"
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import type { ComponentProps, HTMLAttributes, ReactElement } from "react"
@@ -263,12 +262,18 @@ export const MessageBranchPage = ({ className, ...props }: MessageBranchPageProp
   )
 }
 
-export type MessageResponseProps = ComponentProps<typeof Streamdown>
+/**
+ * The plugin set is the caller's (the chat's comes from
+ * `components/chat/markdown/streamdown-plugins.ts`), so this vendored renderer
+ * imports no app module above the foundation layer (ADR-0250 §14).
+ */
+export type MessageResponseProps = ComponentProps<typeof Streamdown> & {
+  plugins: NonNullable<ComponentProps<typeof Streamdown>["plugins"]>
+}
 
 export const MessageResponse = memo(({ className, ...props }: MessageResponseProps) => (
   <Streamdown
     className={cn("size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0", className)}
-    plugins={streamdownPlugins}
     {...props}
   />
 ))

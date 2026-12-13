@@ -10,8 +10,6 @@
 // changed, boot skips all 6 seeders and the 4-table publication reconciliation
 // scan entirely.
 
-import { BUILT_IN_PRESET_IDS } from "@/lib/presets/built-ins"
-import { BUILT_IN_SKILL_CATALOG } from "@/lib/skills/built-in-catalog"
 import {
   buildBuiltInWorkflowTemplates,
   seedBuiltInWorkflowTemplates,
@@ -19,9 +17,9 @@ import {
 import { BUILTIN_GOAL_TEMPLATES, seedGoalTemplates } from "@/lib/goal/seed-templates"
 import { getBuiltinCharacterPack } from "./builtin-character-pack"
 import { seedBuiltInCharacters } from "./characters"
-import { seedBuiltInPresets } from "./prompt-presets"
+import { builtInPresetSeedRevision, seedBuiltInPresets } from "./prompt-presets"
 import { CURRENT_SCHEMA_VERSION, getDb, type CogniaDB } from "./schema"
-import { seedBuiltInSkills } from "./skills"
+import { builtInSkillSeedRevision, seedBuiltInSkills } from "./skills"
 import { seedBuiltInTeams } from "./teams"
 
 /** Marker row stored in `storageLayout` once built-ins & publications are reconciled. */
@@ -62,10 +60,10 @@ export function computeBuiltInSeedFingerprint(): string {
   const parts = [
     `schema:${CURRENT_SCHEMA_VERSION}`,
     charsPart,
-    `skills:${BUILT_IN_SKILL_CATALOG.map(
-      (s) => `${s.id}:${s.canonicalId}:${s.delivery}:${s.resourceManifest?.length ?? 0}`
-    ).join(",")}`,
-    `presets:${[...BUILT_IN_PRESET_IDS].join(",")}`,
+    // A seeder in the data layer reports what it seeds; the fingerprint takes
+    // that from the seeder rather than reading the catalog itself.
+    builtInSkillSeedRevision(),
+    builtInPresetSeedRevision(),
     `workflows:${buildBuiltInWorkflowTemplates()
       .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
       .join(",")}`,

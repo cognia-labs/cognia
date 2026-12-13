@@ -1,3 +1,4 @@
+import { PlatformCompanionBoot } from "@/components/providers/platform-companion-boot"
 import { AppRuntime } from "@/components/runtime/app-runtime"
 import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
 import { PlatformShell } from "@/components/shell/platform-shell"
@@ -14,11 +15,13 @@ import { PlatformShell } from "@/components/shell/platform-shell"
  * (docs/plans/2026-12-03-frontend-route-entry-split.md).
  *
  * Composed here, in the app layer, because the runtime is a foundation module
- * that may not import the shell (ADR-0250 §14).
+ * that may not import the shell (ADR-0250 §14). The platform companion boot
+ * host is the initializer shell's, so it is handed over the same way.
  */
 export function AppFrame({ children }: { children: React.ReactNode }) {
   return (
     <AppRuntime
+      companionBoot={<PlatformCompanionBoot />}
       shell={
         <PlatformShell>
           <SurfaceAvailabilityBoundary>{children}</SurfaceAvailabilityBoundary>

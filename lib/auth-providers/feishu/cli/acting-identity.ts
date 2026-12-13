@@ -128,7 +128,8 @@ async function offerLink(
   if (!sessionId || !executionRunId) return
   const { binding } = await resolveBuiltInSkillSessionBinding(sessionId)
   if (!binding?.conversationKey || binding.adapterId !== adapterId) return
-  const { offerDelegatedAuthorization } = await import("@/lib/connectors/delegated-authorization")
+  // The link goes out through the connectors' personal-delivery boundary.
+  const { offerDelegatedAuthorization } = await import("@/lib/execution/personal-delivery")
   // A link that cannot be issued (no relay registered) leaves the plain refusal.
   await offerDelegatedAuthorization({
     adapterId,

@@ -38,8 +38,17 @@ jest.mock("@/hooks/usage/use-session-cost-rank", () => ({
   useSessionCostRank: (...args: unknown[]) => rankMock(...args),
 }))
 const refresh = jest.fn()
+const mockWindowModel = jest.fn((..._args: unknown[]) => ({
+  modelId: "claude-opus-4-1",
+  providerId: "anthropic",
+}))
+const mockWindowInput = jest.fn((_input: unknown) => undefined)
 jest.mock("@/hooks/chat/use-session-context-window", () => ({
-  useSessionContextWindow: () => context(),
+  useSessionContextWindow: (input: unknown) => {
+    mockWindowInput(input)
+    return context()
+  },
+  useSessionWindowModel: (...args: unknown[]) => mockWindowModel(...args),
 }))
 const jumpMock = jest.fn(() => true)
 jest.mock("@/stores/chat/chat-viewport-store", () => ({
@@ -201,5 +210,18 @@ describe("SessionUsagePanel", () => {
     expect(screen.queryByTestId("insights-sheet")).toBeNull()
     fireEvent.click(screen.getByTestId("session-usage-open-report"))
     expect(screen.getByTestId("insights-sheet")).toBeInTheDocument()
+  })
+
+  it("measures the window against the conversation's effective built-in model", () => {
+    reportState.value = report([row(1)])
+    render(<SessionUsagePanel session={session} messages={[]} />)
+    expect(mockWindowModel).toHaveBeenLastCalledWith(session, undefined)
+    expect(mockWindowInput).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "s1",
+        modelId: "claude-opus-4-1",
+        providerId: "anthropic",
+      })
+    )
   })
 })

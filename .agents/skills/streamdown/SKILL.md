@@ -10,9 +10,10 @@ description: >-
 # Streamdown in Cognia
 
 Streamdown and all four plugins are already installed. The shared integration
-is `components/ai-elements/streamdown-plugins.ts`; assistant messages and
+is `components/chat/markdown/streamdown-plugins.ts`; assistant messages and
 reasoning render it through `components/ai-elements/message.tsx` and
-`reasoning.tsx`.
+`reasoning.tsx`, which take the plugins as a required prop from their caller
+(`MessageResponse` `plugins`, `ReasoningContent` `streamdownProps.plugins`).
 
 ## Workflow
 

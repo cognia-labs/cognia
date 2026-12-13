@@ -1,7 +1,6 @@
 import { liveQuery } from "dexie"
 import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
 import { getDb, LEGACY_COGNIA_DB_NAME } from "@/lib/db/schema"
-import { getNotificationIdentity } from "@/lib/notifications/identity-cache"
 import { isCapacitor, isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import {
   getActiveRuntimeTargetContext,
@@ -12,6 +11,8 @@ import {
   encryptedRuntimeTargetDatabaseName,
   RuntimeTargetRegistry,
 } from "@/lib/runtime/target-registry"
+import { readTopic } from "@/lib/runtime/topics"
+import type {} from "@/types/notifications/events"
 
 export interface CleanupOwnership {
   kind: "local" | "session-rows" | "host-managed" | "unknown"
@@ -21,10 +22,19 @@ export interface CleanupOwnership {
 const UNKNOWN: CleanupOwnership = { kind: "unknown", revision: "" }
 let cached: { binding: string; ownership: CleanupOwnership } | undefined
 
+/**
+ * The notification scope identity (active namespace and its account), or
+ * null before the first prime. The notifications kernel publishes it on the
+ * `notifications.identity` topic; storage sits below it and never imports it.
+ */
+function activationIdentity() {
+  return readTopic("notifications.identity") ?? null
+}
+
 export function cleanupDatabaseName(): string {
   // schema.ts primes this synchronously on every DB activation. Reading it
   // never opens Dexie, including during a React render or static prerender.
-  return getNotificationIdentity()?.namespaceId ?? LEGACY_COGNIA_DB_NAME
+  return activationIdentity()?.namespaceId ?? LEGACY_COGNIA_DB_NAME
 }
 
 function bindingKey(): string {
@@ -32,7 +42,7 @@ function bindingKey(): string {
 }
 
 function nativeOwnership(): CleanupOwnership | undefined {
-  const identity = getNotificationIdentity()
+  const identity = activationIdentity()
   // Desktop base DBs also contain persisted HostState mirrors. Only rows with
   // established local session ownership may be cleaned, even after disconnect.
   if (
@@ -52,7 +62,7 @@ export async function readCleanupOwnership(databaseName: string): Promise<Cleanu
   if (databaseName !== cleanupDatabaseName()) return UNKNOWN
   const native = nativeOwnership()
   if (native) return native
-  const identity = getNotificationIdentity()
+  const identity = activationIdentity()
   if (
     isCapacitor() &&
     identity &&

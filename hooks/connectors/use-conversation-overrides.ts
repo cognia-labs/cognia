@@ -14,9 +14,11 @@
  * `trigger` partial that carries quiet hours / muted / cooldownMs.
  */
 
+import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
-import type { ConversationOverrideRow } from "@/lib/db/connector-types"
+import type { ConversationOverrideRow, ConversationRoomRoster } from "@/lib/db/connector-types"
+import { roomRosterForDisplay } from "@/lib/connectors/room-roster"
 
 export function useConversationOverride(
   conversationKey: string | null | undefined
@@ -27,6 +29,19 @@ export function useConversationOverride(
     }
     return getDb().conversationOverrides.where("conversationKey").equals(conversationKey).first()
   }, [conversationKey])
+}
+
+/**
+ * The member list an IM room's platform last reported, ready to show: a
+ * roster stored by an older, wrong read is shown the way its platform says
+ * until the host reads it again (ADR-0177 batch 4).
+ */
+export function useConversationRoomRoster(
+  conversationKey: string | null | undefined,
+  platform: string | undefined
+): ConversationRoomRoster | undefined {
+  const stored = useConversationOverride(conversationKey)?.roomRoster
+  return useMemo(() => roomRosterForDisplay(platform, stored), [platform, stored])
 }
 
 export function useConversationOverrides(adapterId?: string | null): ConversationOverrideRow[] {

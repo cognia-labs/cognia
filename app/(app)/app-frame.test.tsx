@@ -13,7 +13,13 @@ jest.mock("@/components/runtime/surface-availability-boundary", () => ({
     return null
   },
 }))
+jest.mock("@/components/providers/platform-companion-boot", () => ({
+  PlatformCompanionBoot: function PlatformCompanionBoot() {
+    return null
+  },
+}))
 
+import { PlatformCompanionBoot } from "@/components/providers/platform-companion-boot"
 import { AppRuntime } from "@/components/runtime/app-runtime"
 import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
 import { PlatformShell } from "@/components/shell/platform-shell"
@@ -36,5 +42,12 @@ describe("AppFrame", () => {
     expect(shell.type).toBe(PlatformShell)
     expect(shell.props.children.type).toBe(SurfaceAvailabilityBoundary)
     expect(shell.props.children.props.children).toBe(page)
+  })
+
+  // The companion boot host's providers are the initializer shell's, which the
+  // foundation runtime may not import either.
+  it("hands the runtime the platform companion boot host", () => {
+    const companionBoot = AppFrame({ children: <main>content</main> }).props.companionBoot
+    expect(companionBoot.type).toBe(PlatformCompanionBoot)
   })
 })

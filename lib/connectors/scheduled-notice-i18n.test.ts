@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { formatScheduledSlot, resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
 
 describe("resolveScheduledNoticeI18n", () => {
@@ -16,6 +17,15 @@ describe("resolveScheduledNoticeI18n", () => {
     expect(resolveScheduledNoticeI18n("en").personalDelivery(false)).toContain("withheld")
     expect(resolveScheduledNoticeI18n("zh-CN").personalDelivery(true)).toContain("私下发送")
     expect(resolveScheduledNoticeI18n("zh-CN").personalDelivery(false)).toContain("停止发送")
+  })
+  it("carries the personal sink's own notices, so IM and the Notification Center agree", () => {
+    for (const locale of ["en", "zh-CN", "zh", "fr-FR"]) {
+      const scheduled = resolveScheduledNoticeI18n(locale)
+      const personal = resolvePersonalNoticeI18n(locale)
+      expect(scheduled.personalDelivery(false)).toBe(personal.personalDelivery(false))
+      expect(scheduled.personalDelivery(true)).toBe(personal.personalDelivery(true))
+      expect(scheduled.personalKeepPrivate).toBe(personal.personalKeepPrivate)
+    }
   })
   it("resolves every locale tag the app can persist", () => {
     for (const locale of ["zh-CN", "zh", "zh-Hans"]) {
