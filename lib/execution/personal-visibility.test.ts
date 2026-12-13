@@ -12,6 +12,7 @@ import {
   preparePersonalDerivedHistory,
   prepareOwnerHistory,
   prepareOwnerDerivedHistory,
+  prepareDerivedHistoryViews,
   preparePairedHistory,
   projectPersonalSessionHistory,
   samePersonForHost,
@@ -555,6 +556,47 @@ it("explicit owner UI reads retain legacy owner content but still withhold a kno
   })
   expect(joined.withheldMessageIds).toEqual(["legacy-seed"])
   expect(joined.messages[0].text).not.toContain("owner's old seed")
+})
+
+// F01/A01: a picker shows its owner one view of a conversation title and stages
+// the other for a model. Both come from one read of the conversation's history
+// and must equal what the two separate preparations give.
+it("derives the owner and model views of a title together, each as its own preparation would", async () => {
+  const db = getDb()
+  await db.sessions.bulkPut([
+    { id: "views-plain", title: "Plain", createdAt: 1, updatedAt: 1 },
+    { id: "views-foreign", title: "Foreign", createdAt: 1, updatedAt: 1 },
+  ] as never)
+  await db.messages.put({
+    id: "views-foreign-row",
+    sessionId: "views-foreign",
+    role: "user",
+    createdAt: 1,
+    parts: [{ type: "text", text: "theirs" }],
+    metadata: { personalMarks: [{ person: other, source: "test", markedAt: 1 }] },
+  } as never)
+  for (const sessionId of ["views-plain", "views-foreign"]) {
+    const title = [{ id: sessionId, text: `title of ${sessionId}` }]
+    const views = await prepareDerivedHistoryViews(title, { sessionId })
+    const owner = await prepareOwnerDerivedHistory(title, { sessionId })
+    const personal = await preparePersonalDerivedHistory(undefined, title, {
+      sessionId,
+      legacyOwnerArtifact: true,
+    })
+    expect(views.owner).toEqual(owner)
+    expect(views.personal).toEqual(personal)
+  }
+  const plain = await prepareDerivedHistoryViews([{ id: "t", text: "Plain" }], {
+    sessionId: "views-plain",
+  })
+  // The owner may read their own conversation's title; an unadmitted model may not.
+  expect(plain.owner.messages[0].text).toBe("Plain")
+  expect(plain.personal.withheldMessageIds).toEqual(["t"])
+  const foreign = await prepareDerivedHistoryViews([{ id: "t", text: "Foreign" }], {
+    sessionId: "views-foreign",
+  })
+  // Someone else's content withholds the title from its owner too.
+  expect(foreign.owner.withheldMessageIds).toEqual(["t"])
 })
 
 it("P1 plugin history cannot inherit a local person's reader authority", async () => {

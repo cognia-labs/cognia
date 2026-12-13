@@ -47,6 +47,16 @@ export type ChatResultKind = "tool"
 /** Characters of the output kept on the row for matching and for the row's second line. */
 export const RESULT_PREVIEW_MAX_CHARS = 400
 
+/**
+ * Characters of the title kept on the row.
+ *
+ * A title is a label — the file read, the command run — but it is lifted from
+ * the tool's input, and a `prompt` or a heredoc command can be tens of KB. Kept
+ * whole, it was stored twice (title and haystack) and shipped whole to a paired
+ * device with every candidate list.
+ */
+export const RESULT_TITLE_MAX_CHARS = 200
+
 export interface ChatResultIndexRow {
   /** `${messageId}:${partIndex}` — stable across re-projection of one message. */
   resultId: string
@@ -118,11 +128,9 @@ function titleFromInput(input: unknown): string {
   return ""
 }
 
-function clampPreview(text: string): string {
+function clampFlat(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim()
-  return flat.length <= RESULT_PREVIEW_MAX_CHARS
-    ? flat
-    : `${flat.slice(0, RESULT_PREVIEW_MAX_CHARS)}…`
+  return flat.length <= max ? flat : `${flat.slice(0, max)}…`
 }
 
 function row(input: Omit<ChatResultIndexRow, "searchText">): ChatResultIndexRow {
@@ -165,8 +173,8 @@ export function projectMessageResults(message: StoredMessage): ChatResultIndexRo
         resultId: `${message.id}:${index}`,
         kind: "tool",
         toolName,
-        title: titleFromInput(part.input) || toolName,
-        preview: clampPreview(output),
+        title: clampFlat(titleFromInput(part.input), RESULT_TITLE_MAX_CHARS) || toolName,
+        preview: clampFlat(output, RESULT_PREVIEW_MAX_CHARS),
         bytes: output.length,
       })
     )
@@ -236,62 +244,154 @@ export async function setChatResultIndexState(
   })
 }
 
-/**
- * The newest results, newest-first.
- *
- * This is the whole `^` picker: an index walk with a limit, no scan and no
- * scoring. `[createdAt+resultId]` is a total order for the same reason
- * `chatSearchText` needs one — several results routinely share a millisecond,
- * and paging on the timestamp alone would re-read or skip the tied rows.
- */
-export async function loadNewestChatResults(limit: number): Promise<ChatResultIndexRow[]> {
-  if (limit <= 0) return []
-  return getDb().chatResultIndex.orderBy("[createdAt+resultId]").reverse().limit(limit).toArray()
+/** A position in the newest-first walk: the last row a page returned. */
+export interface ChatResultCursor {
+  createdAt: number
+  resultId: string
+}
+
+export interface ChatResultPageQuery {
+  /** Matched pre-lowercased against each row's `searchText`; empty lists the newest. */
+  needle?: string
+  /** Rows to return, at most. */
+  limit: number
+  /**
+   * Which matching rows the caller may use, decided page by page INSIDE the
+   * walk. Filtering after a fixed-size read let newer rows the caller would
+   * drop (another workspace, a subagent transcript) fill the read and hide
+   * the one row it wanted.
+   */
+  accept?: (
+    rows: readonly ChatResultIndexRow[]
+  ) => readonly ChatResultIndexRow[] | Promise<readonly ChatResultIndexRow[]>
+  /** Start strictly older than this position (a previous page's `next`). */
+  before?: ChatResultCursor
+  /** Only rows created at or after this instant; the walk stops at the first older row. */
+  after?: number
+  /** Rows read before the walk gives up and says so. */
+  scanLimit?: number
+  /**
+   * End a full page on an instant boundary: keep the rest of the rows that
+   * share the last row's `createdAt`, and resume strictly before it. For a
+   * caller that pages by timestamp — several results of one message share its
+   * instant, and a page ending inside them would make the next one either skip
+   * or repeat them.
+   */
+  wholeInstants?: boolean
+  signal?: AbortSignal
 }
 
 /**
- * Newest results whose haystack contains `needle`.
- *
- * Paged newest-first and stopped as soon as the page is full, so a matching
- * recent result never costs a walk of the account's history. `needle` is
- * matched pre-lowercased against the row's own `searchText`.
+ * Why fewer than `limit` rows came back although more might match:
+ * the scan budget ran out, or the walk reached the oldest row while the
+ * backfill has not projected older history yet.
  */
-export async function searchChatResults(
-  needle: string,
-  limit: number,
-  { scanLimit = 5_000 }: { scanLimit?: number } = {}
-): Promise<ChatResultIndexRow[]> {
-  if (limit <= 0) return []
+export type ChatResultShortfall = "scan-budget" | "indexing"
+
+export interface ChatResultPage {
+  rows: ChatResultIndexRow[]
+  /** Where an older page starts. Absent once the walk has passed every row it could match. */
+  next?: ChatResultCursor
+  shortfall?: ChatResultShortfall
+}
+
+/** Rows read per step of the walk. */
+const RESULT_WALK_PAGE = 200
+
+/** Default bound on rows read by one search, so a needle matching nothing stays cheap. */
+export const RESULT_SCAN_LIMIT = 5_000
+
+/**
+ * Newest results matching `needle` that `accept` keeps, newest first.
+ *
+ * One reader for the `^` picker, the agent's history tool and a paired
+ * device's host query. It walks `[createdAt+resultId]` — a total order, since
+ * several results routinely share a millisecond — and stops as soon as the
+ * page is full, so a matching recent result never costs a walk of the whole
+ * history. Where it stopped is returned as `next`, so the caller can page on
+ * without skipping or repeating a row, and a stop for any reason other than a
+ * full page is named in `shortfall` rather than passed off as "nothing more".
+ */
+export async function searchChatResultPage({
+  needle = "",
+  limit,
+  accept,
+  before,
+  after,
+  scanLimit = RESULT_SCAN_LIMIT,
+  wholeInstants = false,
+  signal,
+}: ChatResultPageQuery): Promise<ChatResultPage> {
+  if (limit <= 0) return { rows: [] }
   const lowered = needle.toLocaleLowerCase()
-  if (!lowered) return loadNewestChatResults(limit)
-  const out: ChatResultIndexRow[] = []
+  const table = getDb().chatResultIndex
+  const rows: ChatResultIndexRow[] = []
+  let cursor: ChatResultCursor | undefined = before
   let scanned = 0
-  const PAGE = 500
-  let cursor: [number, string] | null = null
+  // The instant a full page is being closed on, with `wholeInstants`.
+  let closing: number | undefined
   for (;;) {
-    const table = getDb().chatResultIndex.orderBy("[createdAt+resultId]")
-    const page: ChatResultIndexRow[] = cursor
-      ? await getDb()
-          .chatResultIndex.where("[createdAt+resultId]")
-          .below(cursor)
-          .reverse()
-          .limit(PAGE)
-          .toArray()
-      : await table.reverse().limit(PAGE).toArray()
-    if (page.length === 0) return out
-    for (const row of page) {
-      scanned++
-      if (row.searchText.includes(lowered)) {
-        out.push(row)
-        if (out.length >= limit) return out
+    // Closing an instant reads past the budget: the rows left are one
+    // message's results, not a walk of the history.
+    const want =
+      closing === undefined ? Math.min(RESULT_WALK_PAGE, scanLimit - scanned) : RESULT_WALK_PAGE
+    if (want <= 0) return { rows, ...(cursor ? { next: cursor } : {}), shortfall: "scan-budget" }
+    signal?.throwIfAborted()
+    const page = await (
+      cursor
+        ? table.where("[createdAt+resultId]").below([cursor.createdAt, cursor.resultId])
+        : table.orderBy("[createdAt+resultId]")
+    )
+      .reverse()
+      .limit(want)
+      .toArray()
+    signal?.throwIfAborted()
+    scanned += page.length
+    const inRange = after === undefined ? page : page.filter((row) => row.createdAt >= after)
+    const matched = lowered ? inRange.filter((row) => row.searchText.includes(lowered)) : inRange
+    const kept = accept && matched.length > 0 ? await accept(matched) : matched
+    const keptIds = new Set(kept.map((row) => row.resultId))
+    for (const row of matched) {
+      if (closing !== undefined && row.createdAt < closing) {
+        return { rows, next: { createdAt: closing, resultId: "" } }
+      }
+      if (!keptIds.has(row.resultId)) continue
+      rows.push(row)
+      if (rows.length >= limit && closing === undefined) {
+        if (!wholeInstants) {
+          return { rows, next: { createdAt: row.createdAt, resultId: row.resultId } }
+        }
+        closing = row.createdAt
       }
     }
-    // A bound, not a correctness rule: without it a needle that matches nothing
-    // walks every result ever produced on a keystroke.
-    if (scanned >= scanLimit || page.length < PAGE) return out
-    const last = page[page.length - 1]
-    cursor = [last.createdAt, last.resultId]
+    if (closing !== undefined) {
+      // The history ran out, or reached the floor, inside the instant.
+      if (page.length < want || inRange.length < page.length) return { rows }
+      if (page[page.length - 1]!.createdAt < closing) {
+        return { rows, next: { createdAt: closing, resultId: "" } }
+      }
+    }
+    // Below the floor: everything newer was read, and the backfill (newest
+    // first) has necessarily projected it.
+    if (inRange.length < page.length) return { rows }
+    if (page.length < want) {
+      return (await indexStillBackfilling(after)) ? { rows, shortfall: "indexing" } : { rows }
+    }
+    const last = page[page.length - 1]!
+    cursor = { createdAt: last.createdAt, resultId: last.resultId }
   }
+}
+
+/**
+ * Whether rows older than what the index holds may still arrive.
+ *
+ * The backfill projects history newest first, so once it is complete — or has
+ * reached below `after` — an empty walk means there is nothing more to find.
+ */
+async function indexStillBackfilling(after: number | undefined): Promise<boolean> {
+  const state = await getChatResultIndexState()
+  if (state.complete) return false
+  return after === undefined || state.oldestProjectedAt === null || state.oldestProjectedAt > after
 }
 
 export async function countChatResults(): Promise<number> {

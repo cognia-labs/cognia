@@ -1,6 +1,7 @@
 import type { EntityMentionCandidate } from "./entity-sources"
 import {
   SESSION_REFERENCE_BODY_MAX_CHARS,
+  SESSION_REFERENCE_TITLE_MAX_CHARS,
   sessionReferenceSearch,
   sessionReferenceSnapshot,
   clampReferenceBody,
@@ -167,6 +168,14 @@ describe("wireCandidate", () => {
     )
     expect(wire).not.toHaveProperty("insertText")
     expect(wire.id).toBe("s1#m1")
+  })
+
+  // F06: a row's label, lifted from a long tool input or prompt, is cut rather
+  // than shipped whole with every candidate list.
+  it("cuts a long title to a label", () => {
+    const wire = wireCandidate(candidate({ entityKind: "result", title: "y".repeat(52_000) }))
+    expect(wire.title.length).toBe(SESSION_REFERENCE_TITLE_MAX_CHARS + 1)
+    expect(wire.title.endsWith("…")).toBe(true)
   })
 })
 

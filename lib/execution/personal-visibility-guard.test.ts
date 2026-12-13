@@ -155,9 +155,10 @@ const REVIEWED_SITES: Record<string, string> = {
     "buildHandoffContext:2;listMessages:1;preparePersonalDerivedHistory:1;preparePersonalHistory:1;resume:engineSession:1",
   "lib/chat/handoff-context.ts": "buildHandoffContext:2",
   "lib/chat/import-handoff-session.ts": "buildHandoffContext:1;stored-message-read:1",
-  "lib/chat/mentions/entity-sources.ts": "preparePersonalDerivedHistory:1;stored-message-read:1",
+  "lib/chat/mentions/entity-sources.ts":
+    "prepareDerivedHistoryViews:1;preparePersonalDerivedHistory:1;stored-message-read:2",
   "lib/chat/mentions/entity-transcript.ts": "preparePersonalHistory:1",
-  "lib/chat/mentions/message-reference.ts": "preparePersonalHistory:3;stored-message-read:4",
+  "lib/chat/mentions/message-reference.ts": "preparePersonalHistory:1;stored-message-read:5",
   "lib/chat/mentions/prompt-reference.ts": "preparePersonalHistory:2;stored-message-read:2",
   "lib/chat/mentions/result-reference.ts": "preparePersonalHistory:1;stored-message-read:1",
   "lib/chat/mirror-truncate.ts": "stored-message-read:1",
@@ -242,7 +243,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/issues/ai-issue-assist.ts": "complete:5",
   "lib/media/agent-tools.ts": "listMessages:2;preparePersonalHistory:1",
   "lib/memory/agent-tools.ts":
-    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;stored-message-read:6",
+    "preparePersonalDerivedHistory:1;preparePersonalHistory:2;stored-message-read:2",
   "lib/memory/backfill/backfill-service.ts": "listMessages:1;preparePersonalHistory:1",
   "lib/memory/lifecycle/job-worker.ts": "listMessages:1;preparePersonalHistory:1",
   "lib/memory/lifecycle/revalidate-claim.ts": "stored-message-read:3",
@@ -412,6 +413,7 @@ const HISTORY_CALLS = new Set([
   "preparePersonalDerivedHistory",
   "prepareOwnerHistory",
   "prepareOwnerDerivedHistory",
+  "prepareDerivedHistoryViews",
   "preparePairedHistory",
   "withholdForReaders",
   "prepareCliPersonalHistory",
@@ -828,6 +830,7 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   "lib/chat/mentions/entity-transcript.ts": ["preparePersonalHistory"],
   "lib/chat/mentions/entity-sources.ts": [
     "preparePersonalDerivedHistory",
+    "prepareDerivedHistoryViews",
     "personalSessionReferenceTitle",
     "legacyOwnerArtifact: true",
   ],

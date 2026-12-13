@@ -23,6 +23,12 @@ export interface SearchCache<T> {
   /** Synchronous peek: the last resolved value, or `undefined`. */
   peek(): T | undefined
   clear(): void
+  /**
+   * Clear it and leave the registry. For a cache whose owner is done with it —
+   * a short-lived per-context cache — so the registry does not keep every one
+   * ever made (and their loaders' closures) for the life of the tab.
+   */
+  dispose(): void
 }
 
 export interface SearchCacheOptions {
@@ -38,29 +44,43 @@ export function createSearchCache<T>(
   let value: T | undefined
   let resolvedAt = 0
   let inflight: Promise<T> | null = null
+  // Bumped by every clear. A load started before a clear must not write its
+  // (older) answer over the newer load's, whichever of the two settles last.
+  let generation = 0
 
   const cache: SearchCache<T> = {
     async get() {
       if (value !== undefined && now() - resolvedAt < ttlMs) return value
       if (inflight) return inflight
-      inflight = loader()
+      const started = generation
+      const load: Promise<T> = loader()
         .then((next) => {
-          value = next
-          resolvedAt = now()
+          if (generation === started) {
+            value = next
+            resolvedAt = now()
+          }
           return next
         })
         .finally(() => {
-          inflight = null
+          // Only its own slot: a load from before a clear must not drop the
+          // newer one that is still running.
+          if (inflight === load) inflight = null
         })
-      return inflight
+      inflight = load
+      return load
     },
     peek() {
       return value !== undefined && now() - resolvedAt < ttlMs ? value : undefined
     },
     clear() {
+      generation += 1
       value = undefined
       resolvedAt = 0
       inflight = null
+    },
+    dispose() {
+      cache.clear()
+      registry.delete(cache)
     },
   }
   registry.add(cache)
@@ -70,6 +90,11 @@ export function createSearchCache<T>(
 /** Drop every provider cache — called when the dialog opens. */
 export function invalidateGlobalSearchCaches(): void {
   for (const cache of registry) cache.clear()
+}
+
+/** Test-only: how many caches the registry holds. */
+export function __globalSearchCacheCountForTesting(): number {
+  return registry.size
 }
 
 /** Test-only: forget the caches created so far. */

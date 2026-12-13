@@ -6,7 +6,8 @@ import { putChatSearchText } from "@/lib/db/chat-search-text"
 import { invalidateResidentCorpus } from "@/lib/chat/search/engine"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import { frameSteer } from "@/lib/chat/steer"
-import { ENTITY_MENTION_RESULT_LIMIT } from "./entity-sources"
+import { ENTITY_MENTION_RESULT_LIMIT, entitySelectionFrom } from "./entity-sources"
+import { invalidateEntityMentionCaches } from "./entity-cache"
 import { REFERENCE_PREAMBLE_OMITTED_NOTE } from "./message-reference"
 import {
   PROMPT_TITLE_MAX,
@@ -14,9 +15,27 @@ import {
   promptFingerprint,
   promptReferenceText,
   readPromptRecord,
-  searchOwnPrompts,
+  searchOwnPrompts as searchOwnPromptsPage,
   typedPromptOf,
 } from "./prompt-reference"
+
+/** The candidates of one search, for the assertions that are only about them. */
+async function searchOwnPrompts(...args: Parameters<typeof searchOwnPromptsPage>) {
+  return (await searchOwnPromptsPage(...args)).candidates
+}
+
+// Counts the title reads; everything else is the real module.
+const mockTitleViewReads: { sessionId?: string }[] = []
+jest.mock("@/lib/execution/personal-visibility", () => {
+  const actual = jest.requireActual("@/lib/execution/personal-visibility")
+  return {
+    ...actual,
+    prepareDerivedHistoryViews: (messages: unknown, source: { sessionId?: string } = {}) => {
+      mockTitleViewReads.push(source)
+      return actual.prepareDerivedHistoryViews(messages, source)
+    },
+  }
+})
 
 // The streaming slice of the chat store is not what this suite is about, and
 // importing it mounts the whole store.
@@ -111,7 +130,61 @@ it("withholds marked prompt words and independently derived conversation titles"
   const candidates = await searchOwnPrompts("", {})
   expect(candidates).toHaveLength(1)
   expect(candidates[0].insertText).toBe("[Withheld: personal content of Host owner]")
-  expect(JSON.stringify(candidates)).not.toMatch(/private typed words|private conversation title/)
+  expect(JSON.stringify(candidates)).not.toMatch(/private typed words/)
+  // The owner reads their own conversation's title on the row; nothing staged
+  // from it carries the title.
+  expect(candidates[0].subtitle).toContain("private conversation title")
+  const staged = entitySelectionFrom(candidates[0], (await promptReferenceText("s1#private")) ?? "")
+  expect(JSON.stringify(staged)).not.toMatch(/private typed words|private conversation title/)
+})
+
+it("stages the conversation as a model may read it, not as the row shows it", async () => {
+  await seedSession({ id: "s1", title: "private conversation title" })
+  await seedMessage({ id: "open", text: "plain words" })
+  const [row] = await searchOwnPrompts("", {})
+  const staged = entitySelectionFrom(row, (await promptReferenceText("s1#open")) ?? "")
+  expect(staged.subtitle).toMatch(/^\[Withheld: personal content of Host owner\] · /)
+})
+
+// A06: a conversation from before workspaces existed is listed with the query
+// empty, so a query naming it finds it too.
+it("finds a pre-workspace conversation's prompt by what it says from inside a workspace", async () => {
+  await seedSession({ id: "legacy", projectId: "" })
+  await seedMessage({ id: "kw", sessionId: "legacy", projectId: "", text: "globalkeyword here" })
+  expect((await searchOwnPrompts("", { projectId: "p" })).map((r) => r.id)).toEqual(["legacy#kw"])
+  expect((await searchOwnPrompts("globalkeyword", { projectId: "p" })).map((r) => r.id)).toEqual([
+    "legacy#kw",
+  ])
+})
+
+// A08: the index also matches attachment names and the labels of what a turn
+// referenced; the words put back in the draft must say what was searched for.
+it("offers a prompt only when its words hold what was searched for", async () => {
+  await seedSession({ id: "s1" })
+  await seedMessage({
+    id: "named",
+    parts: [
+      { type: "text", text: "summarize this" },
+      { type: "file", filename: "quarterly-kestrel.pdf", mediaType: "application/pdf" },
+    ],
+  })
+  await getDb().chatSearchText.update("named", { text: "summarize this quarterly-kestrel.pdf" })
+  await seedMessage({ id: "said", text: "the kestrel report", createdAt: 2 })
+  invalidateResidentCorpus()
+  expect((await searchOwnPrompts("kestrel", {})).map((r) => r.id)).toEqual(["s1#said"])
+})
+
+// F02: the conversation titles a list shows are read once each, for the rows
+// shown — not once while listing and again while building rows.
+it("reads each conversation's title once per list", async () => {
+  await seedSession({ id: "s1" })
+  for (let i = 0; i < 12; i++) {
+    await seedMessage({ id: `m${i}`, text: `prompt ${i}`, createdAt: i })
+  }
+  invalidateEntityMentionCaches()
+  mockTitleViewReads.length = 0
+  await searchOwnPrompts("", {})
+  expect(mockTitleViewReads.filter((source) => source.sessionId === "s1")).toHaveLength(1)
 })
 
 describe("typedPromptOf", () => {
@@ -226,8 +299,10 @@ describe("searchOwnPrompts — recent", () => {
     expect(rows[0]).toMatchObject({
       entityKind: "prompt",
       title: "tag the release then push",
-      // The owner-owned title still has no admitted consuming reader in this picker.
-      subtitle: "[Withheld: personal content of Host owner] · 2026-09-02",
+      // A01: the row names the conversation as its owner reads it; the staged
+      // chip carries it as a model that was never admitted to it may.
+      subtitle: "Release prep · 2026-09-02",
+      referenceSubtitle: "[Withheld: personal content of Host owner] · 2026-09-02",
       href: "/?session=s1&message=new",
       sourceSessionId: "s1",
       // The words exactly, for putting back in the composer.

@@ -54,6 +54,7 @@ import {
   FileCode2Icon,
   GitBranchIcon,
   FileIcon,
+  HistoryIcon,
   ListPlusIcon,
   MessageCircleMoreIcon,
   MessagesSquareIcon,
@@ -95,6 +96,7 @@ import { useEntityMentionSearch } from "@/hooks/chat/use-entity-mention-search"
 import type {
   EntityMentionCandidate,
   EntityMentionContext,
+  EntityMentionCoverage,
 } from "@/lib/chat/mentions/entity-sources"
 import type { RemoteDocRef } from "@/lib/docs-providers"
 import type { WorkspaceEntry } from "@/lib/files/types"
@@ -1186,6 +1188,9 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
         {trigger?.kind === "entity" && entitySearch.reach === "device-copy" ? (
           <EntityDeviceCopyNotice />
         ) : null}
+        {trigger?.kind === "entity" && entitySearch.settled && entitySearch.coverage ? (
+          <EntityCoverageNotice coverage={entitySearch.coverage} />
+        ) : null}
         {trigger?.kind === "entity" && offersInsertText ? <EntityInsertHint /> : null}
         {trigger?.kind === "doc" && docSearch.hostSupported && docSearch.accounts?.length ? (
           <div className="flex items-center gap-2 border-t bg-muted/15 px-3 py-2 text-[11px] leading-4 text-muted-foreground">
@@ -2104,6 +2109,26 @@ function EntityDeviceCopyNotice() {
     >
       <CloudOffIcon aria-hidden className="mt-px size-3.5 shrink-0" />
       <span>{t("entityDeviceCopy")}</span>
+    </div>
+  )
+}
+
+/**
+ * Why the list may be missing records that exist: the history is still being
+ * indexed (the list refreshes as it is), or the read stopped at its budget
+ * (a more specific query reaches further).
+ */
+function EntityCoverageNotice({ coverage }: { coverage: EntityMentionCoverage }) {
+  const t = useTranslations("chat.composer.popover")
+  return (
+    <div
+      className="flex items-start gap-2 border-t bg-muted/15 px-3 py-2 text-[11px] leading-4 text-muted-foreground"
+      data-testid="composer-entity-coverage"
+      data-coverage={coverage}
+      role="status"
+    >
+      <HistoryIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span>{t(coverage === "indexing" ? "entityIndexing" : "entityPartial")}</span>
     </div>
   )
 }

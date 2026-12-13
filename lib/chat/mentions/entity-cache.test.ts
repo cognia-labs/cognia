@@ -10,6 +10,7 @@ import type {
   EntityMentionSource,
 } from "./entity-sources"
 import type { EntitySelectionKind } from "@/types/artifact/artifact"
+import { __globalSearchCacheCountForTesting } from "@/lib/global-search/cache"
 
 function row(id: string): EntityMentionCandidate {
   return { entityKind: "memory", id, title: id, searchText: id }
@@ -140,5 +141,26 @@ describe("invalidateEntityMentionCaches", () => {
     await loadEntityCandidates(source, { sessionId: "s2" })
     invalidateEntityMentionCaches()
     expect(__entityMentionCacheKeysForTests()).toEqual([])
+  })
+
+  // F03: the panel invalidates on every open. The caches it dropped used to
+  // stay in the shared registry, one more per open, for the life of the tab.
+  it("leaves no cache behind across many panel opens", async () => {
+    const source = countingSource()
+    const before = __globalSearchCacheCountForTesting()
+    for (let open = 0; open < 200; open++) {
+      await loadEntityCandidates(source, { sessionId: `s${open % 3}` })
+      invalidateEntityMentionCaches()
+    }
+    expect(__globalSearchCacheCountForTesting()).toBe(before)
+  })
+
+  it("leaves no cache behind for an evicted context", async () => {
+    const source = countingSource()
+    const before = __globalSearchCacheCountForTesting()
+    for (let i = 0; i < ENTITY_CACHE_MAX_KEYS * 5; i++) {
+      await loadEntityCandidates(source, { sessionId: `s${i}` })
+    }
+    expect(__globalSearchCacheCountForTesting() - before).toBe(ENTITY_CACHE_MAX_KEYS)
   })
 })

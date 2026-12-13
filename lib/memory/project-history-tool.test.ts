@@ -81,12 +81,47 @@ function resultRow(overrides: Partial<ChatResultIndexRow> = {}): ChatResultIndex
   }
 }
 
+/**
+ * A result index over these rows, honouring the reader's contract: the time
+ * range and the caller's `accept` inside the walk, newest first, the limit
+ * (extended to the end of the last instant with `wholeInstants`), and a `next`
+ * cursor when rows were left. Every row "matches" — what the needle selects is
+ * the reader's own suite's concern.
+ */
+function resultIndex(rows: ChatResultIndexRow[]): ProjectHistoryToolDeps["searchResults"] {
+  return async ({ limit, accept, before, after, wholeInstants }) => {
+    const ordered = [...rows].sort(
+      (a, b) => b.createdAt - a.createdAt || (a.resultId < b.resultId ? 1 : -1)
+    )
+    const inRange = ordered.filter(
+      (row) =>
+        (before === undefined ||
+          row.createdAt < before.createdAt ||
+          (row.createdAt === before.createdAt && row.resultId < before.resultId)) &&
+        (after === undefined || row.createdAt >= after)
+    )
+    const kept = [...(accept ? await accept(inRange) : inRange)]
+    if (kept.length <= limit) return { rows: kept }
+    const last = kept[limit - 1]!
+    if (!wholeInstants) {
+      return {
+        rows: kept.slice(0, limit),
+        next: { createdAt: last.createdAt, resultId: last.resultId },
+      }
+    }
+    const page = kept.filter((row, index) => index < limit || row.createdAt === last.createdAt)
+    return page.length === kept.length
+      ? { rows: page }
+      : { rows: page, next: { createdAt: last.createdAt, resultId: "" } }
+  }
+}
+
 function makeDeps(overrides: Partial<ProjectHistoryToolDeps> = {}): ProjectHistoryToolDeps {
   return {
     resolveProjectId: async () => PROJECT,
     drainIndex: async () => {},
     searchMessages: async () => searchOutcome([]),
-    searchResults: async () => [],
+    searchResults: resultIndex([]),
     getSessions: async (ids) => ids.map((id) => session({ id })),
     locateMessage: async () => "s-1",
     canReadMessage: async () => true,
@@ -116,13 +151,13 @@ describe("personal history gates", () => {
               snippet: { text: "private snippet", positions: [] },
             },
           ]),
-        searchResults: async () => [
+        searchResults: resultIndex([
           resultRow({
             toolName: "PrivateTool",
             title: "private result title",
             preview: "private result",
           }),
-        ],
+        ]),
       }),
       { ...ctx, executionRunId: "host-run" }
     )
@@ -283,7 +318,7 @@ describe("result leg — the gates the index does not provide", () => {
     const result = await runProjectHistorySearch(
       { queries: ["pnpm"], scope: "results" },
       makeDeps({
-        searchResults: async () => rows,
+        searchResults: resultIndex(rows),
         getSessions: async (ids) => ids.map((id) => sessions[id]),
       }),
       ctx
@@ -354,7 +389,7 @@ describe("result leg — the gates the index does not provide", () => {
     const result = await runProjectHistorySearch(
       { queries: ["pnpm"], scope: "results" },
       makeDeps({
-        searchResults: async () => [resultRow({ preview: "mailed someone@example.com" })],
+        searchResults: resultIndex([resultRow({ preview: "mailed someone@example.com" })]),
       }),
       ctx
     )
@@ -370,7 +405,7 @@ describe("result leg — the gates the index does not provide", () => {
     expect(hits).toHaveLength(1)
     const result = await runProjectHistorySearch(
       { queries: ["pnpm"], scope: "results", after: 3_000 },
-      makeDeps({ searchResults: async () => [resultRow({ createdAt: 2_000 })] }),
+      makeDeps({ searchResults: resultIndex([resultRow({ createdAt: 2_000 })]) }),
       ctx
     )
     if (!result.ok) throw new Error("expected success")
@@ -378,10 +413,99 @@ describe("result leg — the gates the index does not provide", () => {
   })
 })
 
+// A05: the workspace, the session gate and the time range are applied inside
+// the index walk, and a walk that stopped with rows left says so.
+describe("result leg — reading and paging", () => {
+  const inWorkspace = (i: number, over: Partial<ChatResultIndexRow> = {}) =>
+    resultRow({ resultId: `m${i}:0`, messageId: `m${i}`, createdAt: i, ...over })
+
+  it("finds the one in-workspace result behind newer results from other workspaces", async () => {
+    const rows = [
+      ...Array.from({ length: 37 }, (_, i) => inWorkspace(100 + i, { projectId: "elsewhere" })),
+      inWorkspace(1),
+    ]
+    const result = await runProjectHistorySearch(
+      { queries: ["pnpm"], scope: "results" },
+      makeDeps({ searchResults: resultIndex(rows) }),
+      ctx
+    )
+    if (!result.ok) throw new Error("expected success")
+    expect(result.hits.map((hit) => (hit as ProjectHistoryResultHit).resultId)).toEqual(["m1:0"])
+    expect(result.coverage).toBe("complete")
+  })
+
+  it("does not call a full page complete, and reaches older results with before", async () => {
+    const rows = Array.from({ length: 38 }, (_, i) => inWorkspace(i + 1))
+    const first = await runProjectHistorySearch(
+      { queries: ["pnpm"], scope: "results" },
+      makeDeps({ searchResults: resultIndex(rows) }),
+      ctx
+    )
+    if (!first.ok) throw new Error("expected success")
+    expect(first.coverage).toBe("partial")
+    const older = await runProjectHistorySearch(
+      { queries: ["pnpm"], scope: "results", before: 31 },
+      makeDeps({ searchResults: resultIndex(rows) }),
+      ctx
+    )
+    if (!older.ok) throw new Error("expected success")
+    expect(older.hits.length).toBeGreaterThan(0)
+    expect(older.hits.every((hit) => hit.createdAt < 31)).toBe(true)
+  })
+
+  it("pages through every result once, however many share one message's instant", async () => {
+    const rows = [
+      ...Array.from({ length: 20 }, (_, i) => inWorkspace(i + 1)),
+      // One message with five results, all at its instant.
+      ...Array.from({ length: 5 }, (_, i) =>
+        resultRow({ resultId: `batch:${i}`, messageId: "batch", createdAt: 10 })
+      ),
+    ]
+    const seen: string[] = []
+    let before: number | undefined
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await runProjectHistorySearch(
+        {
+          queries: ["pnpm"],
+          scope: "results",
+          maxHits: 6,
+          diversifySessions: false,
+          ...(before !== undefined ? { before } : {}),
+        },
+        makeDeps({ searchResults: resultIndex(rows) }),
+        ctx
+      )
+      if (!page.ok) throw new Error("expected success")
+      seen.push(...page.hits.map((hit) => (hit as ProjectHistoryResultHit).resultId))
+      if (page.coverage === "complete") break
+      expect(page.pagination?.nextBefore).toBeDefined()
+      before = page.pagination!.nextBefore
+    }
+    expect(new Set(seen)).toEqual(new Set(rows.map((row) => row.resultId)))
+  })
+})
+
+// F02: a conversation's title is read once per call, however many hits it has.
+describe("conversation titles", () => {
+  it("reads each conversation's title once per call", async () => {
+    const readSessionTitle = jest.fn(async () => "Earlier conversation")
+    await runProjectHistorySearch(
+      { queries: ["pnpm"], scope: "messages" },
+      makeDeps({
+        readSessionTitle,
+        searchMessages: async () =>
+          searchOutcome(Array.from({ length: 12 }, (_, i) => ({ messageId: `m-${i}` }))),
+      }),
+      ctx
+    )
+    expect(readSessionTitle).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("scope", () => {
   it("runs only the requested leg", async () => {
     const searchMessages = jest.fn(async () => searchOutcome([{ messageId: "m-1" }]))
-    const searchResults = jest.fn(async () => [resultRow()])
+    const searchResults = jest.fn(resultIndex([resultRow()]))
     await runProjectHistorySearch(
       { queries: ["pnpm"], scope: "messages" },
       makeDeps({ searchMessages, searchResults }),
@@ -404,7 +528,7 @@ describe("scope", () => {
       { queries: ["pnpm"] },
       makeDeps({
         searchMessages: async () => searchOutcome([{ messageId: "m-1" }]),
-        searchResults: async () => [resultRow()],
+        searchResults: resultIndex([resultRow()]),
       }),
       ctx
     )
@@ -467,7 +591,7 @@ describe("the soft time budget", () => {
       clock += PROJECT_HISTORY_TIME_BUDGET_MS
       return searchOutcome([{ messageId: "m-1" }])
     })
-    const searchResults = jest.fn(async () => [resultRow()])
+    const searchResults = jest.fn(resultIndex([resultRow()]))
     const result = await runProjectHistorySearch(
       { queries: ["pnpm", "workspaces"] },
       makeDeps({ searchMessages, searchResults, now: () => clock }),
@@ -588,7 +712,7 @@ describe("evidence recorded for the source chips", () => {
     const recordEvidence = jest.fn()
     await runProjectHistorySearch(
       { queries: ["pnpm"], scope: "results" },
-      makeDeps({ recordEvidence, searchResults: async () => [resultRow()] }),
+      makeDeps({ recordEvidence, searchResults: resultIndex([resultRow()]) }),
       ctx
     )
     expect(recordEvidence.mock.calls[0][0][0]).toMatchObject({

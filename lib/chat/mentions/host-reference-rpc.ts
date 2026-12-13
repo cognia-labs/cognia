@@ -107,11 +107,18 @@ export function parseSessionReferenceSnapshotRequest(
 }
 
 /**
+ * Longest a candidate's title runs on the wire. A title is a row's label; the
+ * record itself is read on pick, so a label lifted from a long tool input or
+ * prompt is cut here rather than shipped whole with every candidate list.
+ */
+export const SESSION_REFERENCE_TITLE_MAX_CHARS = 200
+
+/**
  * A candidate as it crosses the wire.
  *
  * `insertText` is dropped rather than cut when it is too long: putting half of
  * an old prompt back into the draft would send words the user never wrote as a
- * whole. The row can still be referenced.
+ * whole. The row can still be referenced. The title, a label, is cut.
  */
 export function wireCandidate(candidate: EntityMentionCandidate): SessionReferenceWireCandidate {
   const insertText =
@@ -120,7 +127,10 @@ export function wireCandidate(candidate: EntityMentionCandidate): SessionReferen
       : undefined
   return {
     id: candidate.id,
-    title: candidate.title,
+    title:
+      candidate.title.length <= SESSION_REFERENCE_TITLE_MAX_CHARS
+        ? candidate.title
+        : `${candidate.title.slice(0, SESSION_REFERENCE_TITLE_MAX_CHARS)}…`,
     ...(candidate.subtitle ? { subtitle: candidate.subtitle } : {}),
     ...(candidate.href ? { href: candidate.href } : {}),
     ...(candidate.sourceSessionId ? { sourceSessionId: candidate.sourceSessionId } : {}),
@@ -141,10 +151,11 @@ export async function sessionReferenceSearch(
 ): Promise<SessionReferenceSearchResponse> {
   const request = parseSessionReferenceSearchRequest(payload)
   const { localHistoryReference } = await import("./entity-sources")
-  const candidates = await localHistoryReference(request.kind).search(request.query.trim(), {
+  const answer = await localHistoryReference(request.kind).search(request.query.trim(), {
     projectId: request.projectId ?? null,
     sessionId: request.sessionId ?? null,
   })
+  const candidates = Array.isArray(answer) ? answer : answer.candidates
   return { candidates: candidates.slice(0, ENTITY_MENTION_RESULT_LIMIT).map(wireCandidate) }
 }
 

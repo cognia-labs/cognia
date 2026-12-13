@@ -57,7 +57,7 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
   const [
     { searchChatHistory },
     { drainSearchIndex },
-    { searchChatResults },
+    { searchChatResultPage },
     { formatMessageWindow, readMessageWindowRows },
     { getDb },
   ] = await Promise.all([
@@ -97,7 +97,7 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
       await drainSearchIndex(undefined, { backfill: false })
     },
     searchMessages: (query) => searchChatHistory(query),
-    searchResults: (needle, limit) => searchChatResults(needle, limit),
+    searchResults: (query) => searchChatResultPage(query),
     getSessions: (ids) => getDb().sessions.bulkGet(ids as string[]),
     locateMessage: async (messageId) => {
       const row = await getDb().messages.get(messageId)

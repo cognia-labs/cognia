@@ -1,5 +1,10 @@
 import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { StoredMessage } from "@cognia/agent-config-types"
+import {
+  markMessagesDirty,
+  markMessagesRemoved,
+  scheduleSearchIndexDrain,
+} from "@/lib/chat/search/indexer"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
@@ -12,6 +17,12 @@ import { runSyncHandler } from "./base"
  * so a freshly paired client doesn't pull every historical line — older turns
  * are paged on demand via `session_timeline` / `session_turn_messages`, and
  * full-text search across older Host history uses `session_history_search` (F16).
+ *
+ * Every applied row and tombstone is handed to the search indexer once it is
+ * committed. These writes bypass the message store that queues local edits, so
+ * without this a database whose backfill had finished kept offering — in
+ * `@msg:`, `^` and backlinks, and in the device's own fallback search — records
+ * the host had deleted, and never offered the ones it had added.
  */
 export function syncMessages(transport: Transport, cursor: SyncCursor): Promise<SyncOutcome> {
   return runSyncHandler<StoredMessage>(
@@ -31,6 +42,21 @@ export function syncMessages(transport: Transport, cursor: SyncCursor): Promise<
           }))
           await db.messages.bulkPut(merged)
         })
+        const bySession = new Map<string, string[]>()
+        for (const row of rows) {
+          const ids = bySession.get(row.sessionId)
+          if (ids) ids.push(row.id)
+          else bySession.set(row.sessionId, [row.id])
+        }
+        for (const [sessionId, ids] of bySession) markMessagesDirty(sessionId, ids)
+      },
+      applyDeletes: async (ids, assertCurrent) => {
+        await getDb().messages.bulkDelete(ids)
+        assertCurrent()
+        markMessagesRemoved(ids)
+        // A removal does not arm the indexer's trailing drain by itself, and a
+        // delta of tombstones alone queues nothing else.
+        if (typeof window !== "undefined") scheduleSearchIndexDrain()
       },
     },
     transport,

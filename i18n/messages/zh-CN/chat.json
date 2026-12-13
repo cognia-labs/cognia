@@ -821,6 +821,7 @@
       "entityDeviceCopy": "连不上主机，这里只列出本设备已同步的内容，也就是每个对话最近的部分。",
       "entityEmpty": "「{title}」没有可读内容，可能已被删除。",
       "entityFailed": "读取「{title}」失败：{reason}",
+      "entityIndexing": "较早的历史还在建立索引，完成后列表会自动更新。",
       "entityInsertAction": "把「{title}」填回输入框",
       "entityInsertHint": "填入原文",
       "entityKinds": {
@@ -835,6 +836,7 @@
         "session": "对话",
         "teammate": "小队成员"
       },
+      "entityPartial": "只读取了最近的一部分历史。输入更具体的内容可以找到更早的记录。",
       "entityReferenceHint": "引用",
       "entityStaged": "已把「{title}」附加到下一条消息。",
       "entityTitle": "引用一条记录",

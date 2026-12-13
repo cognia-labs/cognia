@@ -11,9 +11,18 @@ jest.mock("@/lib/chat/search/indexer", () => ({
   drainSearchIndex: jest.fn(async () => undefined),
   markSessionDirty: jest.fn(),
 }))
-jest.mock("@/lib/db/chat-result-index", () => ({ searchChatResults: jest.fn(async () => []) }))
+jest.mock("@/lib/db/chat-result-index", () => ({
+  searchChatResultPage: jest.fn(async () => ({ rows: [] })),
+}))
 import { searchChatHistory } from "@/lib/chat/search/engine"
-import { searchChatResults } from "@/lib/db/chat-result-index"
+import { searchChatResultPage, type ChatResultIndexRow } from "@/lib/db/chat-result-index"
+
+/** The result index answering with these rows, through the caller's own gate. */
+function resultIndexOf(rows: readonly unknown[]) {
+  return async ({ accept }: { accept?: (rows: readonly ChatResultIndexRow[]) => unknown }) => ({
+    rows: (accept ? await accept(rows as ChatResultIndexRow[]) : rows) as ChatResultIndexRow[],
+  })
+}
 
 const mockRecordEvidence = jest.fn()
 jest.mock("@/lib/chat/history-evidence-registry", () => ({
@@ -52,7 +61,7 @@ function makeDeps(overrides: Partial<ProjectHistoryToolDeps> = {}): ProjectHisto
     resolveProjectId: async () => "ws1",
     drainIndex: async () => {},
     searchMessages: async () => ({ results: [], moreOlderHistory: false, indexIncomplete: false }),
-    searchResults: async () => [],
+    searchResults: async () => ({ rows: [] }),
     getSessions: async () => [],
     locateMessage: async () => null,
     canReadMessage: async () => true,
@@ -127,7 +136,7 @@ describe("personal recall consumption", () => {
     jest
       .mocked(searchChatHistory)
       .mockResolvedValue({ results: [], moreOlderHistory: false, indexIncomplete: false })
-    jest.mocked(searchChatResults).mockResolvedValue([])
+    jest.mocked(searchChatResultPage).mockResolvedValue({ rows: [] })
     await getDb().sessions.bulkPut([
       { id: "s1", projectId: "ws1", title: "Reader" },
       { id: "source", projectId: "ws1", title: "Source" },
@@ -178,19 +187,21 @@ describe("personal recall consumption", () => {
           indexIncomplete: false,
         } as never)
       if (leg === "results")
-        jest.mocked(searchChatResults).mockResolvedValue([
-          {
-            resultId: "result",
-            messageId: "anchor",
-            sessionId: "source",
-            projectId: "ws1",
-            title: "release",
-            preview: "pnpm release",
-            createdAt: 1,
-            toolName: "read",
-            bytes: 10,
-          },
-        ] as never)
+        jest.mocked(searchChatResultPage).mockImplementation(
+          resultIndexOf([
+            {
+              resultId: "result",
+              messageId: "anchor",
+              sessionId: "source",
+              projectId: "ws1",
+              title: "release",
+              preview: "pnpm release",
+              createdAt: 1,
+              toolName: "read",
+              bytes: 10,
+            },
+          ] as never)
+        )
       const result = await toolFamily.run(
         "project_history_search",
         leg === "expand" ? { expand: ["anchor"] } : { queries: ["pnpm"], scope: leg },

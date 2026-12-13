@@ -1,4 +1,5 @@
 import {
+  __globalSearchCacheCountForTesting,
   __resetGlobalSearchCachesForTesting,
   createSearchCache,
   invalidateGlobalSearchCaches,
@@ -56,5 +57,58 @@ describe("createSearchCache", () => {
     invalidateGlobalSearchCaches()
     expect(a.peek()).toBeUndefined()
     expect(b.peek()).toBeUndefined()
+  })
+
+  // F04: a clear while a load was running, then a new load. The old one
+  // settling last used to overwrite the new answer, and its `finally` dropped
+  // the newer in-flight load too.
+  it("never lets a load from before a clear overwrite the newer answer", async () => {
+    const resolvers: ((value: string) => void)[] = []
+    const loader = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const cache = createSearchCache(loader)
+    const old = cache.get()
+    cache.clear()
+    const fresh = cache.get()
+    resolvers[1]!("new")
+    await expect(fresh).resolves.toBe("new")
+    resolvers[0]!("old")
+    await expect(old).resolves.toBe("old")
+    expect(cache.peek()).toBe("new")
+    await expect(cache.get()).resolves.toBe("new")
+    expect(loader).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps sharing the newer load when an older one settles first", async () => {
+    const resolvers: ((value: string) => void)[] = []
+    const loader = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvers.push(resolve)
+        })
+    )
+    const cache = createSearchCache(loader)
+    void cache.get()
+    cache.clear()
+    const fresh = cache.get()
+    resolvers[0]!("old")
+    await Promise.resolve()
+    // Still in flight: a second caller joins it instead of starting a third.
+    const joined = cache.get()
+    resolvers[1]!("new")
+    await expect(fresh).resolves.toBe("new")
+    await expect(joined).resolves.toBe("new")
+    expect(loader).toHaveBeenCalledTimes(2)
+  })
+
+  // F03: short-lived caches were cleared but never left the registry.
+  it("dispose takes a cache out of the registry", () => {
+    const before = __globalSearchCacheCountForTesting()
+    for (let i = 0; i < 100; i++) createSearchCache(async () => i).dispose()
+    expect(__globalSearchCacheCountForTesting()).toBe(before)
   })
 })

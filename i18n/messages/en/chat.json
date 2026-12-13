@@ -821,6 +821,7 @@
       "entityDeviceCopy": "Couldn’t reach your host, so this list covers only what this device has synced — the recent part of each conversation.",
       "entityEmpty": "“{title}” has nothing to read — it may have been deleted.",
       "entityFailed": "Could not read “{title}”: {reason}",
+      "entityIndexing": "Still indexing older history — this list updates as it finishes.",
       "entityInsertAction": "Put “{title}” back in the message",
       "entityInsertHint": "insert the text",
       "entityKinds": {
@@ -835,6 +836,7 @@
         "session": "conversation",
         "teammate": "teammate"
       },
+      "entityPartial": "Only the most recent part of history was read. Type more of what you’re looking for to reach further back.",
       "entityReferenceHint": "reference",
       "entityStaged": "Attached “{title}” to your next message.",
       "entityTitle": "Reference a record",

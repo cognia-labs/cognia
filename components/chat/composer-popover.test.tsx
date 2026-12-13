@@ -58,6 +58,7 @@ beforeEach(() => {
     loading: false,
     error: null,
     reach: null,
+    coverage: null,
     settled: true,
   })
 })
@@ -319,6 +320,7 @@ describe("ComposerPopover — reference modes", () => {
       loading: false,
       error: null,
       reach: null,
+      coverage: null,
       settled: true,
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
@@ -346,6 +348,7 @@ describe("ComposerPopover — reference modes", () => {
       loading: false,
       error: null,
       reach: "device-copy" as const,
+      coverage: null,
       settled: true,
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
@@ -364,6 +367,37 @@ describe("ComposerPopover — reference modes", () => {
     jest.mocked(useEntityMentionSearch).mockReturnValue({ ...state, reach: null })
     mount("entity")
     expect(screen.queryByTestId("composer-entity-device-copy")).toBeNull()
+  })
+
+  // A07/A04: a short or empty list says how much history it was drawn from,
+  // rather than reading as "there is nothing more".
+  it.each([
+    ["indexing", "entityIndexing"],
+    ["partial", "entityPartial"],
+  ] as const)("says the list was drawn from %s history", (coverage, key) => {
+    const state = {
+      source: { entityKind: "message" as const, prefix: "msg:", snapshot: jest.fn() },
+      items: [],
+      loading: false,
+      error: null,
+      reach: null,
+      coverage,
+      settled: true,
+    }
+    jest.mocked(useEntityMentionSearch).mockReturnValue(state)
+    const view = mount("entity", {}, "kestrel")
+    expect(screen.getByTestId("composer-entity-coverage")).toHaveTextContent(key)
+    view.unmount()
+
+    // Not for an answer to an earlier query.
+    jest.mocked(useEntityMentionSearch).mockReturnValue({ ...state, settled: false })
+    const pending = mount("entity", {}, "kestrel")
+    expect(screen.queryByTestId("composer-entity-coverage")).toBeNull()
+    pending.unmount()
+
+    jest.mocked(useEntityMentionSearch).mockReturnValue({ ...state, coverage: null })
+    mount("entity", {}, "kestrel")
+    expect(screen.queryByTestId("composer-entity-coverage")).toBeNull()
   })
 })
 
@@ -761,6 +795,7 @@ describe("ComposerPopover — a record taken as text", () => {
       loading: false,
       error: null,
       reach: null,
+      coverage: null,
       settled: true,
     })
     return setup({ kind: "entity", namespace: "prompt:", query: "", tokenStart: 0, tokenEnd: 8 })
@@ -775,6 +810,7 @@ describe("ComposerPopover — a record taken as text", () => {
       loading: true,
       error: null,
       reach: null,
+      coverage: null,
       settled: false,
     })
     const { ref, onPick } = setup({

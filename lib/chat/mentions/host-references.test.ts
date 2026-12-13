@@ -154,11 +154,11 @@ describe("the host client", () => {
       ],
     }))
     const rows = await client.search("message", "tag", { projectId: "p1", sessionId: null })
-    expect(call).toHaveBeenCalledWith(SESSION_REFERENCE_SEARCH_COMMAND, {
-      kind: "message",
-      query: "tag",
-      projectId: "p1",
-    })
+    expect(call).toHaveBeenCalledWith(
+      SESSION_REFERENCE_SEARCH_COMMAND,
+      { kind: "message", query: "tag", projectId: "p1" },
+      undefined
+    )
     expect(rows).toEqual([
       {
         entityKind: "message",
@@ -302,6 +302,16 @@ describe("the host client", () => {
     })
   })
 
+  // F05: a replaced query stops waiting on the host instead of finishing.
+  it("hands the query's abort signal to the transport", async () => {
+    const { call, client } = transportAnswering(() => ({ candidates: [] }))
+    const controller = new AbortController()
+    await client.search("message", "tag", { signal: controller.signal })
+    expect(call).toHaveBeenCalledWith(SESSION_REFERENCE_SEARCH_COMMAND, expect.anything(), {
+      signal: controller.signal,
+    })
+  })
+
   it("rebuilds a wire row without inventing fields it did not carry", () => {
     expect(candidateFromWire("result", { id: "m1:0", title: "grep" })).toEqual({
       entityKind: "result",
@@ -359,6 +369,23 @@ describe("routing", () => {
         candidates: [row("local")],
         reach: "device-copy",
       })
+    })
+
+    it("does not read the copy for a query that was abandoned", async () => {
+      const controller = new AbortController()
+      __setHostHistoryReferenceClientForTests(
+        fakeHost({
+          search: jest.fn(async () => {
+            controller.abort()
+            return Promise.reject(new Error("aborted"))
+          }),
+        })
+      )
+      const local = fakeLocal()
+      await expect(
+        searchHistoryReferences("message", "q", { signal: controller.signal }, local)
+      ).rejects.toThrow("aborted")
+      expect(local.search).not.toHaveBeenCalled()
     })
 
     it("lets a failing copy fail the search after the host already did", async () => {

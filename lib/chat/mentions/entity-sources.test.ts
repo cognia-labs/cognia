@@ -33,22 +33,60 @@ import {
   preparePersonalDerivedHistory,
   prepareOwnerDerivedHistory,
 } from "@/lib/execution/personal-visibility"
-jest.mock("@/lib/execution/personal-visibility", () => ({
-  prepareOwnerDerivedHistory: jest.fn(async (messages: unknown[]) => ({
+jest.mock("@/lib/execution/personal-visibility", () => {
+  const owner = jest.fn(async (messages: unknown[], _options?: unknown) => ({
     messages,
     readers: [],
     withheldMessageIds: [],
     visibilityDigest: "owner",
-  })),
-  preparePersonalDerivedHistory: jest.fn(
-    async <T extends { id: string }>(_sessionId: string | undefined, messages: readonly T[]) => ({
+  }))
+  const personal = jest.fn(
+    async <T extends { id: string }>(
+      _sessionId: string | undefined,
+      messages: readonly T[],
+      _options?: unknown
+    ) => ({
       messages: [...messages],
       readers: [],
       withheldMessageIds: [],
       visibilityDigest: "test",
     })
-  ),
-}))
+  )
+  return {
+    prepareOwnerDerivedHistory: owner,
+    preparePersonalDerivedHistory: personal,
+    // The two views in one read, as the real one derives them: exactly what the
+    // two separate preparations with `legacyOwnerArtifact: true` give.
+    prepareDerivedHistoryViews: jest.fn(
+      async (messages: { id: string }[], source: { sessionId?: string } = {}) => {
+        const views = { ...source, legacyOwnerArtifact: true as const }
+        return {
+          owner: await owner(messages, views as never),
+          personal: await personal(undefined, messages, views as never),
+        }
+      }
+    ),
+  }
+})
+
+/** Withhold these conversations' titles from one view, by id rather than by call order. */
+function withholdTitles(view: "owner" | "personal", ids: readonly string[]): void {
+  const fn =
+    view === "owner"
+      ? jest.mocked(prepareOwnerDerivedHistory)
+      : jest.mocked(preparePersonalDerivedHistory)
+  const hidden = "[Withheld: personal content of Host owner]"
+  fn.mockImplementation((async (...args: unknown[]) => {
+    const messages = (view === "owner" ? args[0] : args[1]) as { id: string; text: string }[]
+    const withheld = messages.filter((m) => ids.includes(m.id)).map((m) => m.id)
+    return {
+      messages: messages.map((m) => (withheld.includes(m.id) ? { ...m, text: hidden } : m)),
+      readers: [],
+      withheldMessageIds: withheld,
+      visibilityDigest: withheld.length ? "private" : view,
+    }
+  }) as never)
+}
 
 // The `@chat:` source reaches these through `await import(...)`, so the mocks
 // keep Dexie out of this suite while still exercising the real `load()` body —
@@ -74,20 +112,60 @@ jest.mock("@/stores/artifact/artifact-store", () => ({
   useArtifactStore: { getState: () => artifactState },
 }))
 
+// The stored message rows `@msg:` reads the referable body from. Each row the
+// index scan or the engine hands out is stored with its text as the body,
+// unless a test stores something else under the same id.
+const storedMessages = new Map<string, { id: string; sessionId: string; parts: unknown[] }>()
+function storeIndexedMessage(row: { messageId: string; sessionId: string; text?: string }) {
+  if (storedMessages.has(row.messageId)) return
+  storedMessages.set(row.messageId, {
+    id: row.messageId,
+    sessionId: row.sessionId,
+    parts: [{ type: "text", text: row.text ?? "" }],
+  })
+}
+
 // Same for `@msg:`, which reaches the ADR-0099 engine rather than a table.
 const searchChatHistoryMock = jest.fn()
 jest.mock("@/lib/chat/search/engine", () => ({
-  filterPersonalAsideParents: (...args: unknown[]) =>
-    jest.requireActual("@/lib/chat/search/engine").filterPersonalAsideParents(...args),
-  searchChatHistory: (...args: unknown[]) => searchChatHistoryMock(...args),
+  searchChatHistory: async (...args: unknown[]) => {
+    const outcome = await searchChatHistoryMock(...args)
+    for (const hit of outcome?.results ?? [])
+      storeIndexedMessage({ ...hit, text: hit.snippet?.text })
+    return outcome
+  },
 }))
+// The search index's rows, newest first, walked through the real cursor rule.
 const loadNewestMock = jest.fn()
+let searchIndexComplete = true
 jest.mock("@/lib/db/chat-search-text", () => ({
-  loadNewestChatSearchText: (limit: number) => loadNewestMock(limit),
+  getChatSearchState: async () => ({ complete: searchIndexComplete }),
+  scanOlderChatSearchText: async (
+    before: number | { createdAt: number; messageId: string },
+    visit: (row: { messageId: string; createdAt: number }) => boolean
+  ) => {
+    const rows = [...((await loadNewestMock(Number.MAX_SAFE_INTEGER)) ?? [])] as {
+      messageId: string
+      sessionId: string
+      createdAt: number
+      text: string
+    }[]
+    rows.sort((a, b) => b.createdAt - a.createdAt || (a.messageId < b.messageId ? 1 : -1))
+    const [at, id] =
+      typeof before === "number" ? [before, ""] : [before.createdAt, before.messageId]
+    for (const row of rows) {
+      if (row.createdAt > at || (row.createdAt === at && row.messageId >= id)) continue
+      storeIndexedMessage(row)
+      if (visit(row) === false) return
+    }
+  },
 }))
 const bulkGetMock = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ sessions: { bulkGet: (ids: string[]) => bulkGetMock(ids) } }),
+  getDb: () => ({
+    sessions: { bulkGet: (ids: string[]) => bulkGetMock(ids) },
+    messages: { bulkGet: async (ids: string[]) => ids.map((id) => storedMessages.get(id)) },
+  }),
 }))
 jest.mock("@/lib/chat/search/pending-rows", () => ({ pendingSearchRows: () => [] }))
 const drainMock = jest.fn(async (..._args: unknown[]) => ({}))
@@ -112,11 +190,23 @@ jest.mock("./prompt-reference", () => ({
 let hostProfile = "web-standalone"
 jest.mock("@/lib/platform/capabilities", () => ({ detectHostProfile: () => hostProfile }))
 
+// The result index's rows, newest first, behind a reader that keeps the real
+// one's contract: needle, then the caller's `accept`, then the limit.
 const loadNewestResultsMock = jest.fn()
-const searchResultsMock = jest.fn()
+const resultPageQueries: { needle?: string; limit: number }[] = []
 jest.mock("@/lib/db/chat-result-index", () => ({
-  loadNewestChatResults: (n: number) => loadNewestResultsMock(n),
-  searchChatResults: (q: string, n: number) => searchResultsMock(q, n),
+  searchChatResultPage: async (query: {
+    needle?: string
+    limit: number
+    accept?: (rows: { searchText: string }[]) => unknown
+  }) => {
+    resultPageQueries.push({ needle: query.needle, limit: query.limit })
+    const all = ((await loadNewestResultsMock()) ?? []) as { searchText: string }[]
+    const needle = (query.needle ?? "").toLowerCase()
+    const matched = needle ? all.filter((r) => r.searchText.includes(needle)) : all
+    const kept = (query.accept ? await query.accept(matched) : matched) as unknown[]
+    return { rows: kept.slice(0, query.limit) }
+  },
 }))
 
 const EXPECTED_PREFIXES: Record<EntitySelectionKind, string> = {
@@ -160,7 +250,15 @@ function candidate(over: Partial<EntityMentionCandidate> = {}): EntityMentionCan
 
 beforeEach(() => {
   __resetEntityMentionSourcesForTests()
+  // Also drops the title views read by an earlier test.
+  invalidateEntityMentionCaches()
+  storedMessages.clear()
+  searchIndexComplete = true
+  resultPageQueries.length = 0
+  withholdTitles("owner", [])
+  withholdTitles("personal", [])
   jest.mocked(preparePersonalDerivedHistory).mockClear()
+  jest.mocked(prepareOwnerDerivedHistory).mockClear()
 })
 
 it("strips private titles and tool subtitles when a staged body is withheld", () => {
@@ -178,24 +276,52 @@ it("strips private titles and tool subtitles when a staged body is withheld", ()
   expect(JSON.stringify(selection)).not.toMatch(/private title|PrivateTool|private snippet/)
 })
 
-it("checks a conversation title independently of its bounded transcript", async () => {
+// A01: the owner reads their own conversation's title — the picker is labelled
+// and searched by it — while what a staged reference carries is the view a
+// model that was never admitted to it may read.
+it("labels a conversation by its owner's view and stages the model's view", async () => {
   listSessionsMock.mockResolvedValue([
     { id: "private-session", title: "private title", updatedAt: 1 },
   ])
-  jest.mocked(preparePersonalDerivedHistory).mockResolvedValueOnce({
-    messages: [{ id: "private-session", text: "[Withheld: personal content of Host owner]" }],
-    readers: [],
-    withheldMessageIds: ["private-session"],
-    visibilityDigest: "private",
-  } as never)
-  const source = getEntityMentionSource("session")!
-  const candidates = await source.load!({})
-  expect(JSON.stringify(candidates)).not.toContain("private title")
-  expect(candidates[0].title).toContain("[Withheld: personal content of Host owner]")
+  withholdTitles("personal", ["private-session"])
+  const source = getEntityMentionSourceByPrefix("chat:")!
+  const [row] = await searchCandidates(source, "private", {})
+  expect(row.title).toBe("private title")
+  const staged = entitySelectionFrom(row, "body")
+  expect(staged.title).toBe("[Withheld: personal content of Host owner]")
+  expect(JSON.stringify(staged)).not.toContain("private title")
   expect(preparePersonalDerivedHistory).toHaveBeenCalledWith(
     undefined,
     [{ id: "private-session", text: "private title" }],
     { sessionId: "private-session", legacyOwnerArtifact: true }
+  )
+})
+
+it("never shows a title withheld even from its owner", async () => {
+  listSessionsMock.mockResolvedValue([
+    { id: "foreign", title: "someone else's", updatedAt: 1 },
+    { id: "plain", title: "mine", updatedAt: 1 },
+  ])
+  // Withheld from the owner means withheld from any model too.
+  withholdTitles("owner", ["foreign"])
+  withholdTitles("personal", ["foreign"])
+  const source = getEntityMentionSourceByPrefix("chat:")!
+  const rows = await searchCandidates(source, "", {})
+  expect(JSON.stringify(rows)).not.toContain("someone else's")
+  expect(rows.map((r) => r.title)).toContain("mine")
+})
+
+// F01: a title costs a read of the conversation's whole history, so a list
+// reads titles only for the rows it shows, and once per conversation.
+it("reads titles only for the conversations it shows, once each", async () => {
+  listSessionsMock.mockResolvedValue(
+    Array.from({ length: 40 }, (_, i) => ({ id: `s${i}`, title: `T${i}`, updatedAt: i }))
+  )
+  const source = getEntityMentionSourceByPrefix("chat:")!
+  await searchCandidates(source, "", {})
+  await searchCandidates(source, "", {})
+  expect(jest.mocked(prepareOwnerDerivedHistory).mock.calls.length).toBe(
+    ENTITY_MENTION_RESULT_LIMIT
   )
 })
 
@@ -778,10 +904,10 @@ describe("@msg: candidates", () => {
 
   it("keeps the newest list inside the active workspace", async () => {
     loadNewestMock.mockResolvedValue([
-      { messageId: "a", sessionId: "sa", projectId: "p", role: "user", createdAt: 0, text: "x" },
-      { messageId: "b", sessionId: "sb", projectId: "q", role: "user", createdAt: 0, text: "x" },
+      { messageId: "a", sessionId: "sa", projectId: "p", role: "user", createdAt: 3, text: "x" },
+      { messageId: "b", sessionId: "sb", projectId: "q", role: "user", createdAt: 2, text: "x" },
       // Pre-isolation rows carry no workspace stamp and must stay reachable.
-      { messageId: "c", sessionId: "sc", projectId: "", role: "user", createdAt: 0, text: "x" },
+      { messageId: "c", sessionId: "sc", projectId: "", role: "user", createdAt: 1, text: "x" },
     ])
     bulkGetMock.mockImplementation(async (ids: string[]) =>
       ids.map((id) => ({
@@ -845,8 +971,110 @@ describe("@msg: candidates", () => {
       moreOlderHistory: false,
     })
     const rows = await searchCandidates(source(), "restack", {})
-    expect(searchChatHistoryMock.mock.calls[0][0].limit).toBe(ENTITY_MENTION_RESULT_LIMIT)
-    expect(rows).toHaveLength(30)
+    expect(searchChatHistoryMock.mock.calls[0][0].limit).toBe(ENTITY_MENTION_RESULT_LIMIT * 2)
+    expect(rows).toHaveLength(ENTITY_MENTION_RESULT_LIMIT)
+  })
+
+  // A03: the conversation being composed in is left out by the engine, before
+  // its limit, so a busy one cannot take every slot.
+  it("leaves the current conversation out inside the engine's query", async () => {
+    await searchCandidates(source(), "restack", { sessionId: "here", projectId: "p" })
+    expect(searchChatHistoryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ excludeSessionIds: ["here"], includeUnscoped: true }),
+      expect.anything()
+    )
+  })
+
+  // A08: the index also matches a turn's reasoning and the labels of what it
+  // referenced; a reference stages neither.
+  it("offers only messages whose referable content holds the words searched for", async () => {
+    storedMessages.set("reasoning-only", {
+      id: "reasoning-only",
+      sessionId: "s1",
+      parts: [{ type: "reasoning", text: "restack plan" }],
+    })
+    storedMessages.set("mixed", {
+      id: "mixed",
+      sessionId: "s1",
+      parts: [
+        { type: "reasoning", text: "restack plan" },
+        { type: "text", text: "Done." },
+      ],
+    })
+    storedMessages.set("said", {
+      id: "said",
+      sessionId: "s1",
+      parts: [{ type: "text", text: "We should RESTACK the\nbranch." }],
+    })
+    searchChatHistoryMock.mockResolvedValue({
+      results: ["reasoning-only", "mixed", "said"].map((messageId) => hit({ messageId })),
+      moreOlderHistory: false,
+    })
+    const rows = await searchCandidates(source(), "restack", {})
+    expect(rows.map((r) => r.id)).toEqual(["s1#said"])
+    expect(rows[0].subtitle).toContain("RESTACK the branch")
+  })
+
+  it("leaves a reasoning-only turn out of the newest list", async () => {
+    loadNewestMock.mockResolvedValue([
+      {
+        messageId: "think",
+        sessionId: "s1",
+        projectId: "",
+        role: "assistant",
+        createdAt: 2,
+        text: "x",
+      },
+      {
+        messageId: "say",
+        sessionId: "s1",
+        projectId: "",
+        role: "assistant",
+        createdAt: 1,
+        text: "x",
+      },
+    ])
+    storedMessages.set("think", {
+      id: "think",
+      sessionId: "s1",
+      parts: [{ type: "reasoning", text: "x" }],
+    })
+    const rows = await searchCandidates(source(), "", {})
+    expect(rows.map((r) => r.id)).toEqual(["s1#say"])
+  })
+
+  // A04: the newest rows can all belong to conversations the list never offers.
+  it("pages the newest list past rows it cannot offer", async () => {
+    loadNewestMock.mockResolvedValue([
+      ...Array.from({ length: 100 }, (_, i) => ({
+        messageId: `other${String(i).padStart(3, "0")}`,
+        sessionId: "elsewhere",
+        projectId: "q",
+        role: "user",
+        createdAt: 100 + i,
+        text: "x",
+      })),
+      { messageId: "mine", sessionId: "s1", projectId: "p", role: "user", createdAt: 1, text: "x" },
+    ])
+    bulkGetMock.mockImplementation(async (ids: string[]) =>
+      ids.map((id) => ({ id, title: id, projectId: id === "elsewhere" ? "q" : "p" }))
+    )
+    const page = await searchEntityMentionCandidates(source(), "", { projectId: "p" })
+    expect(page.candidates.map((r) => r.id)).toEqual(["s1#mine"])
+    expect(page.coverage).toBeUndefined()
+  })
+
+  // A07: an empty or short list drawn from a half-built index says so.
+  it("says the newest list was drawn from an index still being built", async () => {
+    searchIndexComplete = false
+    const page = await searchEntityMentionCandidates(source(), "", {})
+    expect(page.coverage).toBe("indexing")
+    searchChatHistoryMock.mockResolvedValue({
+      results: [],
+      moreOlderHistory: false,
+      indexIncomplete: true,
+    })
+    expect((await searchEntityMentionCandidates(source(), "restack", {})).coverage).toBe("indexing")
   })
 })
 
@@ -931,7 +1159,6 @@ describe("@result: candidates", () => {
   beforeEach(() => {
     invalidateEntityMentionCaches()
     loadNewestResultsMock.mockReset().mockResolvedValue([])
-    searchResultsMock.mockReset().mockResolvedValue([])
     bulkGetMock
       .mockReset()
       .mockImplementation(async (ids: string[]) => ids.map((id) => ({ id, title: id })))
@@ -957,16 +1184,25 @@ describe("@result: candidates", () => {
   it("lists the newest results for an empty query", async () => {
     loadNewestResultsMock.mockResolvedValue([resultRow()])
     const rows = await searchCandidates(source(), "", {})
-    expect(loadNewestResultsMock).toHaveBeenCalled()
-    expect(searchResultsMock).not.toHaveBeenCalled()
+    expect(resultPageQueries).toEqual([{ needle: "", limit: ENTITY_MENTION_RESULT_LIMIT }])
     expect(rows[0]).toMatchObject({ entityKind: "result", id: "m1:1", title: "/tmp/a.txt" })
   })
 
   it("searches the index for a non-empty query", async () => {
-    searchResultsMock.mockResolvedValue([resultRow()])
+    loadNewestResultsMock.mockResolvedValue([resultRow()])
     await searchCandidates(source(), "grep", {})
-    expect(searchResultsMock).toHaveBeenCalledWith("grep", expect.any(Number))
-    expect(loadNewestResultsMock).not.toHaveBeenCalled()
+    expect(resultPageQueries).toEqual([{ needle: "grep", limit: ENTITY_MENTION_RESULT_LIMIT }])
+  })
+
+  // A04: what the list may offer is decided inside the index walk, so newer
+  // results from another workspace cannot fill the read.
+  it("lets the index walk decide the workspace and the conversations offered", async () => {
+    loadNewestResultsMock.mockResolvedValue([
+      ...Array.from({ length: 40 }, (_, i) => resultRow({ resultId: `q${i}`, projectId: "q" })),
+      resultRow({ resultId: "mine", projectId: "p" }),
+    ])
+    const rows = await searchCandidates(source(), "", { projectId: "p" })
+    expect(rows.map((r) => r.id)).toEqual(["mine"])
   })
 
   // A row says what it is about to inline; a 2 MB file read and a one-line
@@ -1065,7 +1301,6 @@ describe("history sources on a paired device", () => {
     __setHostHistoryReferenceClientForTests(host)
     searchChatHistoryMock.mockReset()
     searchOwnPromptsMock.mockReset()
-    searchResultsMock.mockReset()
     loadNewestMock.mockReset()
     loadNewestResultsMock.mockReset()
     promptReferenceTextMock.mockReset()
@@ -1104,7 +1339,7 @@ describe("history sources on a paired device", () => {
 
     expect(searchChatHistoryMock).not.toHaveBeenCalled()
     expect(searchOwnPromptsMock).not.toHaveBeenCalled()
-    expect(searchResultsMock).not.toHaveBeenCalled()
+    expect(resultPageQueries).toEqual([])
     expect(loadNewestMock).not.toHaveBeenCalled()
     expect(loadNewestResultsMock).not.toHaveBeenCalled()
     expect(promptReferenceTextMock).not.toHaveBeenCalled()
@@ -1291,14 +1526,7 @@ describe("scoped aside mention discovery", () => {
     "matches owner-visible aside titles in %s while independently filtering the staged title",
     async (prefix) => {
       const hidden = "[Withheld: personal content of Host owner]"
-      for (const id of ["parent", "aside"]) {
-        jest.mocked(preparePersonalDerivedHistory).mockResolvedValueOnce({
-          messages: [{ id, text: hidden }],
-          readers: [],
-          withheldMessageIds: [id],
-          visibilityDigest: "private",
-        } as never)
-      }
+      withholdTitles("personal", ["parent", "aside"])
       const results = await offer(
         [parent, aside],
         prefix,
@@ -1317,12 +1545,7 @@ describe("scoped aside mention discovery", () => {
   )
 
   it("keeps an aside out when its parent's derived title is withheld", async () => {
-    jest.mocked(prepareOwnerDerivedHistory).mockResolvedValueOnce({
-      messages: [{ id: "parent", text: "[Withheld: personal content of Host owner]" }],
-      withheldMessageIds: ["parent"],
-      readers: [],
-      visibilityDigest: "private",
-    } as never)
+    withholdTitles("owner", ["parent"])
     const results = await offer([parent, aside], "chat:")
     expect(results.map((c) => c.id)).not.toContain("aside")
   })

@@ -120,6 +120,18 @@ export interface ChatSearchQuery {
   before?: number
   /** User-facing discovery only; agent/history-tool callers keep the closed default. */
   includeScopedAsides?: boolean
+  /**
+   * With `projectId`, also keep conversations that carry no workspace — the
+   * rows written before workspaces existed, which the composer's pickers list
+   * in every workspace. Agent callers keep the strict scope.
+   */
+  includeUnscoped?: boolean
+  /**
+   * Conversations to leave out — the one being composed in. Applied with the
+   * other session filters, before the limit, so leaving one out never leaves
+   * the page short while other matches exist.
+   */
+  excludeSessionIds?: readonly string[]
 }
 
 export interface ChatSearchDeps {
@@ -424,6 +436,8 @@ export async function searchChatHistory(
     after,
     before,
     includeScopedAsides = false,
+    includeUnscoped = false,
+    excludeSessionIds,
   }: ChatSearchQuery,
   overrides: Partial<ChatSearchDeps> & ScoreOptions = {}
 ): Promise<ChatSearchOutcome> {
@@ -445,6 +459,12 @@ export async function searchChatHistory(
     if (before !== undefined && row.createdAt >= before) return false
     return true
   }
+
+  const excludedSessionIds = new Set(excludeSessionIds ?? [])
+  const matchesWorkspace = (session: ChatSession): boolean =>
+    projectId === undefined ||
+    (session.projectId ?? "") === projectId ||
+    (includeUnscoped && !session.projectId)
 
   const matchesArchiveScope = (session: ChatSession): boolean => {
     if (effectiveArchivedFilter === "all") return true
@@ -563,8 +583,7 @@ export async function searchChatHistory(
 
       const candidates = [...evalSessions.values()]
       const exposed = filterExposedSessions(candidates, "global-search").filter(
-        (s) =>
-          matchesArchiveScope(s) && (projectId === undefined || (s.projectId ?? "") === projectId)
+        (s) => matchesArchiveScope(s) && matchesWorkspace(s)
       )
       const asideParents = includeScopedAsides
         ? await filterPersonalAsideParents(exposed, candidates)
@@ -574,8 +593,9 @@ export async function searchChatHistory(
         ...(includeScopedAsides ? withScopedAsides(asideParents, candidates).map((s) => s.id) : []),
       ])
       for (const row of newlyLoaded) {
-        if (batchEligible.has(row.id)) eligibleSessionIds.add(row.id)
-        else ineligibleSessionIds.add(row.id)
+        if (batchEligible.has(row.id) && !excludedSessionIds.has(row.id)) {
+          eligibleSessionIds.add(row.id)
+        } else ineligibleSessionIds.add(row.id)
       }
     }
 

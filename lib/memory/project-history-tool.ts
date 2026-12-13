@@ -52,7 +52,11 @@ import { buildExpandedKeywordQuery } from "@cognia/rag/keyword-expansion"
 import { hasNoLeakingPii } from "@cognia/redact"
 
 import type { ChatSearchOutcome, ChatSearchQuery } from "@/lib/chat/search/engine"
-import type { ChatResultIndexRow } from "@/lib/db/chat-result-index"
+import type {
+  ChatResultIndexRow,
+  ChatResultPage,
+  ChatResultPageQuery,
+} from "@/lib/db/chat-result-index"
 import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { wrapUntrusted } from "@/lib/external-bridge/untrusted"
 import type { MessageSpan } from "@/lib/chat/mentions/message-reference"
@@ -145,7 +149,7 @@ export function projectHistoryToolEntries(): ModuleToolEntry[] {
           before: {
             type: "integer",
             description:
-              "Only hits strictly before this instant (use `pagination.nextBefore` to page deeper into older history).",
+              "Only hits strictly before this instant (use `pagination.nextBefore` to page deeper into older history; a following page can repeat a hit already returned, so match on messageId / resultId).",
           },
           diversifySessions: {
             type: "boolean",
@@ -264,7 +268,8 @@ export interface ProjectHistoryToolDeps {
    */
   drainIndex: () => Promise<void>
   searchMessages: (query: ChatSearchQuery) => Promise<ChatSearchOutcome>
-  searchResults: (needle: string, limit: number) => Promise<ChatResultIndexRow[]>
+  /** The result index's one reader (`searchChatResultPage`). */
+  searchResults: (query: ChatResultPageQuery) => Promise<ChatResultPage>
   getSessions: (ids: readonly string[]) => Promise<Array<ChatSession | undefined>>
   /** The session a message belongs to, or null when the message is gone. */
   locateMessage: (messageId: string) => Promise<string | null>
@@ -407,6 +412,44 @@ function selectWithSessionDiversity<T extends { hit: { sessionId: string; create
 }
 
 /**
+ * Where the next page starts: the newest instant below which something matched
+ * and was not returned.
+ *
+ * That is the oldest hit returned, unless a result walk stopped with older
+ * rows unread (`resultFrontier`: the walk ends on an instant boundary, so every
+ * result at or after it was read) or a hit newer than the oldest one returned
+ * was trimmed by the per-leg cap (re-read from the instant after it, as one
+ * message's hits share its timestamp). Taking the newest of those means a
+ * following page can repeat a hit already returned, but never skips one.
+ * Diversified pages pass no trimmed hits: skipping a verbose conversation's
+ * extra hits is what diversification is for.
+ *
+ * Never at or above the call's own `before`, so paging always moves on — when
+ * one instant holds more matches than a page, the rest of that instant is the
+ * one thing a following page cannot reach.
+ */
+function pageBoundary({
+  surfaced,
+  dropped,
+  resultFrontier,
+  before,
+}: {
+  surfaced: readonly ProjectHistoryHit[]
+  dropped: readonly ProjectHistoryHit[]
+  resultFrontier: number | undefined
+  before: number | undefined
+}): number | undefined {
+  const candidates = [
+    surfaced.length > 0 ? Math.min(...surfaced.map((hit) => hit.createdAt)) : undefined,
+    resultFrontier,
+    dropped.length > 0 ? Math.max(...dropped.map((hit) => hit.createdAt)) + 1 : undefined,
+  ].filter((value): value is number => value !== undefined)
+  if (candidates.length === 0) return undefined
+  const boundary = Math.max(...candidates)
+  return before !== undefined && boundary >= before ? before - 1 : boundary
+}
+
+/**
  * Is this session allowed to answer an agent-driven history search?
  *
  * The three conditions are the message leg's, restated so the result leg
@@ -476,6 +519,18 @@ export async function runProjectHistorySearch(
   // per-leg cap and the PII gate apply to both by construction — a chip can
   // never cite something the model was not shown.
   const hits: Array<{ hit: ProjectHistoryHit; evidence: ProjectHistoryEvidence }> = []
+  // A conversation's title is read once per call, however many of its messages
+  // match: each read walks the conversation's whole history for the marks its
+  // title may carry.
+  const sessionTitles = new Map<string, Promise<string>>()
+  const sessionTitleOf = (sessionId: string): Promise<string> => {
+    let title = sessionTitles.get(sessionId)
+    if (!title) {
+      title = deps.readSessionTitle(sessionId, context)
+      sessionTitles.set(sessionId, title)
+    }
+    return title
+  }
   const seenMessages = new Set<string>()
   const seenResults = new Set<string>()
   let withheldCount = 0
@@ -511,7 +566,7 @@ export async function runProjectHistorySearch(
           withheldCount++
           continue
         }
-        const sessionTitle = await deps.readSessionTitle(result.sessionId, context)
+        const sessionTitle = await sessionTitleOf(result.sessionId)
         const snippet = clip(result.snippet.text)
         // The title rides along in the payload, so it goes through the same
         // gate the body does — titles are derived from user prose.
@@ -570,91 +625,111 @@ export async function runProjectHistorySearch(
   }
 
   // ── Result leg ─────────────────────────────────────────────────────────
-  // `searchChatResults` has neither a project filter nor an exposure gate, and
-  // its `projectId` lives on the row rather than on the session. Both are
-  // applied here.
+  // The workspace, the session gate and the time range are applied INSIDE the
+  // index walk. Read first and filtered after, a fixed-size read of the newest
+  // results account-wide came back empty whenever newer results from other
+  // workspaces filled it — and said "complete" — and `before` could never
+  // reach past it. A result row's `projectId` lives on the row, and a
+  // pre-isolation row (`projectId: ""`) never matches a real workspace id.
+  //
+  // This is a DELIBERATE divergence from the `^` picker in
+  // `lib/chat/mentions/entity-sources.ts`, which shows unscoped rows: that is
+  // a USER choosing a result they can see, this is an AGENT searching on its
+  // own initiative. Different trust levels, different defaults. Please do not
+  // "fix" this to match.
+  //
+  // `resultFrontier` is where a walk stopped with older rows unread, so the
+  // page boundary handed back can never skip them.
+  let resultFrontier: number | undefined
   if (queries && scope !== "messages") {
     const rows: Array<{ row: ChatResultIndexRow; query: string }> = []
+    const admitted = new Map<string, boolean>()
+    const admit = async (
+      candidates: readonly ChatResultIndexRow[]
+    ): Promise<readonly ChatResultIndexRow[]> => {
+      const scoped = candidates.filter(
+        (row) => row.projectId === projectId && !seenResults.has(row.resultId)
+      )
+      const unknown = [...new Set(scoped.map((row) => row.sessionId))].filter(
+        (id) => !admitted.has(id)
+      )
+      if (unknown.length > 0) {
+        const sessions = await deps.getSessions(unknown)
+        for (const [index, id] of unknown.entries()) {
+          // The security gate the plan flagged: a `chatResultIndex` row carries
+          // no session kind, so without this a subagent's or a workbench's
+          // tool output would be readable through a channel that rejects it on
+          // the message leg.
+          admitted.set(id, sessionAdmits(sessions[index], projectId))
+        }
+      }
+      return scoped.filter((row) => admitted.get(row.sessionId) === true)
+    }
     for (const query of queries) {
       if (outOfTime()) {
         if (!capped.includes("results")) capped.push("results")
         break
       }
-      let page: ChatResultIndexRow[]
+      let page: ChatResultPage
       try {
-        page = await deps.searchResults(query.toLocaleLowerCase(), PER_QUERY_LIMIT)
+        page = await deps.searchResults({
+          needle: query.toLocaleLowerCase(),
+          limit: Math.max(PER_QUERY_LIMIT, maxHits),
+          accept: admit,
+          // `nextBefore` is a timestamp; a page ending inside one message's
+          // results would make the next page skip or repeat the rest.
+          wholeInstants: true,
+          ...(before !== undefined ? { before: { createdAt: before, resultId: "" } } : {}),
+          ...(after !== undefined ? { after } : {}),
+        })
       } catch (error) {
         return refuse("search_failed", error instanceof Error ? error.message : String(error))
       }
-      for (const row of page) {
+      if (page.shortfall === "indexing") indexing = true
+      if (page.next) {
+        partial = true
+        resultFrontier = Math.max(resultFrontier ?? -Infinity, page.next.createdAt)
+      }
+      for (const row of page.rows) {
         if (seenResults.has(row.resultId)) continue
-        // Exact match, and a pre-isolation row (`projectId: ""`) never matches
-        // a real workspace id, so those are dropped rather than treated as
-        // "belongs to every project".
-        //
-        // This is a DELIBERATE divergence from the `@result:` picker in
-        // `lib/chat/mentions/entity-sources.ts`, which shows unscoped rows:
-        // that is a USER choosing a result they can see, this is an AGENT
-        // searching on its own initiative. Different trust levels, different
-        // defaults. Please do not "fix" this to match.
-        if (row.projectId !== projectId) continue
-        if (after !== undefined && row.createdAt < after) continue
-        if (before !== undefined && row.createdAt >= before) continue
         seenResults.add(row.resultId)
         rows.push({ row, query })
       }
     }
 
-    if (rows.length > 0) {
-      let sessions: Array<ChatSession | undefined>
-      try {
-        sessions = await deps.getSessions([...new Set(rows.map((entry) => entry.row.sessionId))])
-      } catch (error) {
-        return refuse("search_failed", error instanceof Error ? error.message : String(error))
+    for (const { row, query } of rows) {
+      if (!(await deps.canReadMessage(row.messageId, context))) {
+        withheldCount++
+        continue
       }
-      const byId = new Map<string, ChatSession>()
-      for (const session of sessions) {
-        if (session) byId.set(session.id, session)
+      const preview = clip(row.preview)
+      if (!hasNoLeakingPii(`${row.title}\n${preview}`)) {
+        withheldCount++
+        continue
       }
-      for (const { row, query } of rows) {
-        // The security gate the plan flagged: a `chatResultIndex` row carries
-        // no session kind, so without this a subagent's or a workbench's tool
-        // output would be readable through a channel that rejects it on the
-        // message leg.
-        if (!sessionAdmits(byId.get(row.sessionId), projectId)) continue
-        if (!(await deps.canReadMessage(row.messageId, context))) {
-          withheldCount++
-          continue
-        }
-        const preview = clip(row.preview)
-        if (!hasNoLeakingPii(`${row.title}\n${preview}`)) {
-          withheldCount++
-          continue
-        }
-        hits.push({
-          hit: {
-            kind: "result",
-            sessionId: row.sessionId,
-            messageId: row.messageId,
-            resultId: row.resultId,
-            toolName: row.toolName,
-            title: row.title,
-            createdAt: row.createdAt,
-            preview: wrapUntrusted(preview),
-            bytes: row.bytes,
-            matchedQuery: query,
-          },
-          evidence: {
-            id: row.resultId,
-            kind: "result",
-            sessionId: row.sessionId,
-            messageId: row.messageId,
-            title: `${row.toolName}: ${row.title}`,
-            snippet: preview,
-            createdAt: row.createdAt,
-          },
-        })
-      }
+      hits.push({
+        hit: {
+          kind: "result",
+          sessionId: row.sessionId,
+          messageId: row.messageId,
+          resultId: row.resultId,
+          toolName: row.toolName,
+          title: row.title,
+          createdAt: row.createdAt,
+          preview: wrapUntrusted(preview),
+          bytes: row.bytes,
+          matchedQuery: query,
+        },
+        evidence: {
+          id: row.resultId,
+          kind: "result",
+          sessionId: row.sessionId,
+          messageId: row.messageId,
+          title: `${row.toolName}: ${row.title}`,
+          snippet: preview,
+          createdAt: row.createdAt,
+        },
+      })
     }
   }
 
@@ -711,7 +786,7 @@ export async function runProjectHistorySearch(
         kind: "message",
         sessionId,
         messageId,
-        title: await deps.readSessionTitle(sessionId, context),
+        title: await sessionTitleOf(sessionId),
         snippet: clip(transcript),
         createdAt: session?.updatedAt ?? 0,
       })
@@ -733,10 +808,19 @@ export async function runProjectHistorySearch(
       : "complete"
 
   const distinctSessions = new Set(surfaced.map((hit) => hit.sessionId)).size
-  const oldestSurfacedAt =
-    surfaced.length > 0
-      ? surfaced.reduce((min, hit) => Math.min(min, hit.createdAt), surfaced[0]!.createdAt)
-      : undefined
+  const nextBefore =
+    coverage === "complete"
+      ? undefined
+      : pageBoundary({
+          surfaced,
+          dropped: diversifySessions
+            ? []
+            : [...messageHits, ...resultHits]
+                .filter((entry) => !carried.includes(entry))
+                .map((entry) => entry.hit),
+          resultFrontier,
+          before,
+        })
 
   return {
     ok: true,
@@ -746,9 +830,7 @@ export async function runProjectHistorySearch(
     withheldCount,
     pagination: {
       distinctSessions,
-      ...(coverage !== "complete" && oldestSurfacedAt !== undefined
-        ? { nextBefore: oldestSurfacedAt }
-        : {}),
+      ...(nextBefore !== undefined ? { nextBefore } : {}),
     },
     budget: {
       timeBudgetMs: PROJECT_HISTORY_TIME_BUDGET_MS,

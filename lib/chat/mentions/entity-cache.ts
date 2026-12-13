@@ -23,6 +23,7 @@
  */
 
 import { createSearchCache, type SearchCache } from "@/lib/global-search/cache"
+import { onActiveDatabaseChange } from "@/lib/db/schema"
 import type {
   EntityMentionCandidate,
   EntityMentionContext,
@@ -84,7 +85,7 @@ export function loadEntityCandidates(
     while (entries.size > ENTITY_CACHE_MAX_KEYS) {
       const oldest = entries.keys().next()
       if (oldest.done) break
-      entries.get(oldest.value)?.cache.clear()
+      entries.get(oldest.value)?.cache.dispose()
       entries.delete(oldest.value)
     }
   }
@@ -100,8 +101,30 @@ export function loadEntityCandidates(
  * to wait for a TTL to see it.
  */
 export function invalidateEntityMentionCaches(): void {
-  for (const entry of entries.values()) entry.cache.clear()
+  // Disposed, not just cleared: every entry is dropped here, and a cleared one
+  // would stay in the shared registry for the life of the tab.
+  for (const entry of entries.values()) entry.cache.dispose()
   entries.clear()
+  for (const listener of invalidationListeners) listener()
+}
+
+const invalidationListeners = new Set<() => void>()
+
+/**
+ * Drop something a source memoizes for the picking session whenever the lists
+ * are dropped — a per-row projection too costly to recompute per keystroke
+ * (`@chat:`'s title views) must not outlive the lists it was made for.
+ */
+export function onEntityMentionCachesInvalidated(listener: () => void): () => void {
+  invalidationListeners.add(listener)
+  return () => {
+    invalidationListeners.delete(listener)
+  }
+}
+
+// Another account's or Host's database: nothing read from the last one applies.
+if (typeof onActiveDatabaseChange === "function") {
+  onActiveDatabaseChange(() => invalidateEntityMentionCaches())
 }
 
 /** Test-only: the live key set, for asserting eviction. */

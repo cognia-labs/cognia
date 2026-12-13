@@ -48,7 +48,11 @@ import { wrapUntrustedRecord } from "@/lib/web/untrusted-content"
 // detector's path: `entity-cache` pulls only `lib/global-search/cache.ts`,
 // which imports nothing at all. A dynamic import here would buy nothing and
 // would make the test reset below unable to drop the caches synchronously.
-import { invalidateEntityMentionCaches, loadEntityCandidates } from "./entity-cache"
+import {
+  invalidateEntityMentionCaches,
+  loadEntityCandidates,
+  onEntityMentionCachesInvalidated,
+} from "./entity-cache"
 
 /**
  * Characters kept from one referenced record.
@@ -73,6 +77,12 @@ export interface EntityMentionCandidate {
   referenceTitle?: string
   /** Second line on the row and on the chip — status, scope, counts. */
   subtitle?: string
+  /**
+   * The second line a staged reference carries, when the row's names
+   * something only its owner may read — the conversation a `@prompt:` row was
+   * sent in. The staged chip travels with the message; the row does not.
+   */
+  referenceSubtitle?: string
   /** In-app route the staged chip links back to, when the kind has one. */
   href?: string
   /**
@@ -105,7 +115,17 @@ export interface EntityMentionSearchPage {
    * because "no matches" from a fragment reads as "it was never said".
    */
   reach?: "device-copy"
+  /**
+   * The answer is not everything there is: `"indexing"` — the history search
+   * index is still being built, so older history is missing until it is (the
+   * panel asks again as it grows); `"partial"` — the list stopped reading at
+   * its budget before it was full. Without it, a short list read as "there is
+   * nothing else".
+   */
+  coverage?: EntityMentionCoverage
 }
+
+export type EntityMentionCoverage = "indexing" | "partial"
 
 /** What a source needs to know about where the composer is. */
 export interface EntityMentionContext {
@@ -113,6 +133,12 @@ export interface EntityMentionContext {
   projectId?: string | null
   /** The conversation being composed in — `@artifact:` and `@chat:` use it. */
   sessionId?: string | null
+  /**
+   * Aborted once the query this search answers is no longer the one typed.
+   * The index walks and the host request stop on it instead of running on for
+   * an answer nobody will read.
+   */
+  signal?: AbortSignal
 }
 
 export interface EntityMentionSource {
@@ -142,6 +168,22 @@ export interface EntityMentionSource {
    * implements {@link search} instead. Exactly one of the two is required.
    */
   load?(ctx: EntityMentionContext): Promise<EntityMentionCandidate[]>
+  /**
+   * Turn {@link load} rows that matched into the rows the panel shows, for a
+   * source whose labels cost too much to compute for its whole list.
+   *
+   * `@chat:` lists every conversation, but a conversation's title as its owner
+   * may read it takes a read of that conversation's whole history. So its list
+   * matches on the stored titles and only the rows about to be shown are
+   * projected — in order, a page at a time, until the panel is full. A row
+   * whose projection no longer matches the query is dropped (a title withheld
+   * from its owner must not be findable by its words), and so may a row the
+   * source decides not to offer after all.
+   */
+  present?(
+    candidates: readonly EntityMentionCandidate[],
+    ctx: EntityMentionContext
+  ): Promise<EntityMentionCandidate[]>
   /**
    * Candidates matching `query` (already trimmed; may be empty = "recent").
    *
@@ -390,7 +432,9 @@ export function entitySelectionFrom(
     comment: "",
     capturedAt,
     ...(fingerprint != null ? { fingerprint } : {}),
-    ...(!withheld && candidate.subtitle ? { subtitle: candidate.subtitle } : {}),
+    ...(!withheld && (candidate.referenceSubtitle ?? candidate.subtitle)
+      ? { subtitle: candidate.referenceSubtitle ?? candidate.subtitle }
+      : {}),
     ...(candidate.href ? { href: candidate.href } : {}),
     ...(candidate.sourceSessionId ? { sourceSessionId: candidate.sourceSessionId } : {}),
   }
@@ -530,7 +574,21 @@ export async function searchEntityMentionCandidates(
   query: string,
   ctx: EntityMentionContext
 ): Promise<EntityMentionSearchPage> {
-  if (!source.search) return { candidates: take(await loadEntityCandidates(source, ctx), query) }
+  if (!source.search) {
+    const listed = await loadEntityCandidates(source, ctx)
+    if (!source.present) return { candidates: take(listed, query) }
+    const matched = listed.filter((c) => matches(c, query))
+    const shown: EntityMentionCandidate[] = []
+    for (
+      let at = 0;
+      at < matched.length && shown.length < ENTITY_MENTION_RESULT_LIMIT;
+      at += ENTITY_MENTION_RESULT_LIMIT
+    ) {
+      const page = await source.present(matched.slice(at, at + ENTITY_MENTION_RESULT_LIMIT), ctx)
+      shown.push(...page.filter((c) => matches(c, query)))
+    }
+    return { candidates: shown.slice(0, ENTITY_MENTION_RESULT_LIMIT) }
+  }
   const answer = await source.search(query, ctx)
   return Array.isArray(answer) ? { candidates: answer } : answer
 }
@@ -578,7 +636,8 @@ function messageCandidate(input: MessageCandidateInput): EntityMentionCandidate 
 }
 
 /**
- * Titles of the conversations a list surface may show, keyed by id.
+ * Titles of the conversations a list surface may show, keyed by id — as the
+ * person looking at the list may read them.
  *
  * The two index-backed sources read rows (`chatSearchText`, `chatResultIndex`)
  * that know nothing about session exposure or archiving, so without this the
@@ -588,15 +647,45 @@ function messageCandidate(input: MessageCandidateInput): EntityMentionCandidate 
  * the same two rules inside the engine (`lib/chat/search/engine.ts`).
  */
 export async function listableSessionTitles(
-  sessionIds: readonly string[]
-): Promise<Map<string, string>> {
-  const references = await listableSessionReferences(sessionIds)
-  return new Map([...references].map(([id, ref]) => [id, ref.title]))
+  sessionIds: readonly string[],
+  ctx: EntityMentionContext = {}
+): Promise<Map<string, SessionTitleViews>> {
+  const references = await listableSessionReferences(sessionIds, ctx)
+  return new Map(
+    [...references].map(([id, ref]) => [
+      id,
+      { title: ref.title, referenceTitle: ref.referenceTitle },
+    ])
+  )
 }
 
+/** A conversation's title as its owner reads it, and as a staged reference carries it. */
+export interface SessionTitleViews {
+  title: string
+  referenceTitle: string
+}
+
+/**
+ * A conversation's title two ways: as its owner may read it, which labels the
+ * row and is what their query matches, and as a model that has not been
+ * admitted to it may read it, which is what a staged reference carries.
+ *
+ * They differ. A model may never read a conversation's title until a run
+ * admits it, so the second is almost always withheld — and labelling the
+ * owner's own picker with it (as this did) showed every ordinary conversation
+ * as "[Withheld: …]" and made none findable by its name.
+ */
 interface SessionReferenceTitle {
   title: string
-  referenceTitle?: string
+  referenceTitle: string
+  /** Withheld even from its owner: someone else's content is in it. */
+  ownerWithheld: boolean
+}
+
+/** A conversation a list may offer, with the parent an aside is labelled by. */
+interface ListedReferenceSession {
+  session: import("@cognia/agent-config-types").ChatSession
+  parent?: import("@cognia/agent-config-types").ChatSession
 }
 
 async function listableSessionReferences(
@@ -604,8 +693,38 @@ async function listableSessionReferences(
   ctx: EntityMentionContext = {},
   scopedAsides = false
 ): Promise<Map<string, SessionReferenceTitle>> {
+  const listed = await loadListedSessions(sessionIds, ctx, scopedAsides)
+  const titles = new Map<string, SessionReferenceTitle>()
+  await Promise.all(
+    listed.map(async (entry) => {
+      const presented = await presentReferenceSession(entry)
+      if (presented) titles.set(entry.session.id, presented)
+    })
+  )
+  return titles
+}
+
+/**
+ * Which of these conversations a list may offer, without reading a title.
+ *
+ * For a list whose rows are labelled by something else — a tool result by
+ * what it was about — the conversation only has to be offerable.
+ */
+export async function listedSessionIds(
+  sessionIds: readonly string[],
+  ctx: EntityMentionContext = {}
+): Promise<Set<string>> {
+  const listed = await loadListedSessions(sessionIds, ctx, false)
+  return new Set(listed.map((entry) => entry.session.id))
+}
+
+async function loadListedSessions(
+  sessionIds: readonly string[],
+  ctx: EntityMentionContext,
+  scopedAsides: boolean
+): Promise<ListedReferenceSession[]> {
   const unique = [...new Set(sessionIds)]
-  if (unique.length === 0) return new Map()
+  if (unique.length === 0) return []
   const { getDb } = await import("@/lib/db/schema")
   const rows = (await getDb().sessions.bulkGet(unique)).filter((s) => s !== undefined)
   if (scopedAsides) {
@@ -622,78 +741,123 @@ async function listableSessionReferences(
       rows.push(...(await getDb().sessions.bulkGet(parentIds)).filter((s) => s !== undefined))
     }
   }
-  const titles = await referenceSessionTitles(rows, ctx, scopedAsides)
-  return new Map([...titles].filter(([id]) => unique.includes(id)))
+  const wanted = new Set(unique)
+  return (await listableReferenceSessions(rows, ctx, scopedAsides)).filter(({ session }) =>
+    wanted.has(session.id)
+  )
 }
 
-/** Scope and title attribution are shared by title and index-backed pickers. */
-async function referenceSessionTitles(
+/** How a result page that came back short says so. */
+function resultCoverage(
+  shortfall: import("@/lib/db/chat-result-index").ChatResultShortfall | undefined
+): EntityMentionCoverage | undefined {
+  if (shortfall === "scan-budget") return "partial"
+  return shortfall
+}
+
+/**
+ * The conversations a reference list may offer, before any title is read.
+ *
+ * Exposure, archiving, workspace scope and the conversation being composed in
+ * decide it; none of them needs a conversation's history, so a list of every
+ * session costs one table read. Scoped asides ride on an exposed parent and are
+ * labelled by it.
+ */
+async function listableReferenceSessions(
   rows: readonly import("@cognia/agent-config-types").ChatSession[],
   ctx: EntityMentionContext,
   scopedAsides: boolean
-): Promise<Map<string, SessionReferenceTitle>> {
+): Promise<ListedReferenceSession[]> {
   const { filterExposedSessions, withScopedAsides } = await import("@/lib/chat/session-exposure")
-  const { filterPersonalAsideParents } = await import("@/lib/chat/search/engine")
   const exposed = filterExposedSessions(rows, "global-search").filter(
     (s) =>
       (!scopedAsides || !s.platformBinding) &&
       s.archivedAt == null &&
       (!ctx.projectId || !s.projectId || s.projectId === ctx.projectId)
   )
-  const ordinaryTitles = new Map(
-    await Promise.all(
-      exposed.map(async (s) => [s.id, await personalSessionReferenceTitle(s)] as const)
-    )
-  )
-  // A withheld parent title must not reveal its children through a second list.
-  const parents = scopedAsides ? await filterPersonalAsideParents(exposed, rows) : exposed
-  const visible = scopedAsides ? withScopedAsides(parents, rows) : exposed
-  const titles = new Map<string, SessionReferenceTitle>()
-  for (const session of exposed) {
-    if (session.id !== ctx.sessionId)
-      titles.set(session.id, { title: ordinaryTitles.get(session.id)! })
-  }
-  for (const session of visible) {
-    if (session.id === ctx.sessionId || titles.has(session.id)) continue
-    const title = await personalSessionReferenceTitle(session)
+  const byId = new Map(exposed.map((s) => [s.id, s]))
+  const visible = scopedAsides ? withScopedAsides(exposed, rows) : exposed
+  return visible.flatMap((session) => {
+    if (session.id === ctx.sessionId) return []
+    if (byId.has(session.id)) return [{ session }]
     const parentId =
       session.surfaceBinding?.kind === "session" ? session.surfaceBinding.sessionId : undefined
-    const parentTitle = parentId ? ordinaryTitles.get(parentId) : undefined
-    if (parentTitle) {
-      const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
-      const t = await getRuntimeTranslator("globalSearch")
-      const parent = rows.find((s) => s.id === parentId)!
-      const [displayTitle, displayParent] = await Promise.all([
-        personalSessionReferenceTitle(session, true),
-        personalSessionReferenceTitle(parent, true),
-      ])
-      titles.set(session.id, {
-        title: `${displayTitle} · ${t("sideChatOf", { title: displayParent })}`,
-        referenceTitle: `${title} · ${t("sideChatOf", { title: parentTitle })}`,
-      })
-    }
-  }
-  return titles
+    const parent = parentId ? byId.get(parentId) : undefined
+    return parent ? [{ session, parent }] : []
+  })
 }
 
+/**
+ * The titles a listed conversation is shown and staged under, or null when it
+ * must not be offered: an aside whose parent's title is withheld from its owner
+ * would otherwise reveal that parent through a second list.
+ */
+async function presentReferenceSession({
+  session,
+  parent,
+}: ListedReferenceSession): Promise<SessionReferenceTitle | null> {
+  const own = await personalSessionReferenceTitle(session)
+  if (!parent) return own
+  const of = await personalSessionReferenceTitle(parent)
+  if (of.ownerWithheld) return null
+  const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
+  const t = await getRuntimeTranslator("globalSearch")
+  return {
+    title: `${own.title} · ${t("sideChatOf", { title: of.title })}`,
+    referenceTitle: `${own.referenceTitle} · ${t("sideChatOf", { title: of.referenceTitle })}`,
+    ownerWithheld: own.ownerWithheld,
+  }
+}
+
+/** The session behind each listed `@chat:` row, for {@link EntityMentionSource.present}. */
+const listedSessions = new WeakMap<EntityMentionCandidate, ListedReferenceSession>()
+
+/**
+ * Title views read during this picking session, by conversation and version.
+ *
+ * Each one reads the conversation's whole history (a title can summarize any
+ * turn), and a picker asks again on every keystroke. Dropped with the candidate
+ * lists when the panel opens or the database changes (`entity-cache.ts`), so a
+ * mark added since is seen on the next pick.
+ */
+const sessionTitleViews = new Map<string, Promise<SessionReferenceTitle>>()
+const SESSION_TITLE_VIEWS_MAX = 256
+onEntityMentionCachesInvalidated(() => sessionTitleViews.clear())
+
 /** A title can summarize private turns outside a bounded transcript window. */
-async function personalSessionReferenceTitle(
-  session: {
-    id: string
-    title: string
-  },
-  ownerDisplay = false
-): Promise<string> {
-  const { preparePersonalDerivedHistory, prepareOwnerDerivedHistory } =
-    await import("@/lib/execution/personal-visibility")
-  const messages = [{ id: session.id, text: session.title || session.id }]
-  const history = ownerDisplay
-    ? await prepareOwnerDerivedHistory(messages, { sessionId: session.id })
-    : await preparePersonalDerivedHistory(undefined, messages, {
-        sessionId: session.id,
-        legacyOwnerArtifact: true,
-      })
-  return history.messages[0].text
+function personalSessionReferenceTitle(session: {
+  id: string
+  title: string
+  updatedAt?: number
+}): Promise<SessionReferenceTitle> {
+  const key = [session.id, session.updatedAt ?? "", session.title].join("\u0000")
+  const known = sessionTitleViews.get(key)
+  if (known) return known
+  const views = (async (): Promise<SessionReferenceTitle> => {
+    const { prepareDerivedHistoryViews } = await import("@/lib/execution/personal-visibility")
+    // One read of the conversation's history for both views; each is exactly
+    // what `prepareOwnerDerivedHistory` / `preparePersonalDerivedHistory` with
+    // `legacyOwnerArtifact: true` would give.
+    const { owner, personal } = await prepareDerivedHistoryViews(
+      [{ id: session.id, text: session.title || session.id }],
+      { sessionId: session.id }
+    )
+    return {
+      title: owner.messages[0].text,
+      referenceTitle: personal.messages[0].text,
+      ownerWithheld: owner.withheldMessageIds.length > 0,
+    }
+  })()
+  sessionTitleViews.set(key, views)
+  views.catch(() => {
+    if (sessionTitleViews.get(key) === views) sessionTitleViews.delete(key)
+  })
+  while (sessionTitleViews.size > SESSION_TITLE_VIEWS_MAX) {
+    const oldest = sessionTitleViews.keys().next()
+    if (oldest.done) break
+    sessionTitleViews.delete(oldest.value)
+  }
+  return views
 }
 
 /**
@@ -716,9 +880,192 @@ async function flushSearchIndex(): Promise<void> {
 
 /** How one history kind reads THIS device's database, whatever device it is. */
 export interface LocalHistoryReference {
-  search(query: string, ctx: EntityMentionContext): Promise<EntityMentionCandidate[]>
+  search(
+    query: string,
+    ctx: EntityMentionContext
+  ): Promise<EntityMentionCandidate[] | EntityMentionSearchPage>
   snapshot(id: string): Promise<string | null>
   fingerprint(id: string): Promise<string | null>
+}
+
+/**
+ * Index rows a recent list reads, at most, before it says it stopped short.
+ *
+ * The newest rows can all belong to other workspaces, to the conversation being
+ * composed in, or to conversations a list never offers. The list keeps paging
+ * past them — this far, then it shows what it found and says older history was
+ * not read, rather than claiming there is nothing.
+ */
+export const RECENT_REFERENCE_SCAN_BUDGET = 2_000
+
+/** Rows read per page of a recent list, enough to fill it from one page usually. */
+const RECENT_REFERENCE_PAGE = ENTITY_MENTION_RESULT_LIMIT * 3
+
+/** A message `@msg:` may offer, with the conversation title and the excerpt it is listed under. */
+interface ListableMessage {
+  sessionId: string
+  messageId: string
+  role: string
+  createdAt: number
+  title: SessionReferenceTitle
+  excerpt: string
+}
+
+function pickMessageKey(row: {
+  sessionId: string
+  messageId: string
+  role: string
+  createdAt: number
+}): Pick<ListableMessage, "sessionId" | "messageId" | "role" | "createdAt"> {
+  return {
+    sessionId: row.sessionId,
+    messageId: row.messageId,
+    role: row.role,
+    createdAt: row.createdAt,
+  }
+}
+
+/**
+ * The body a `@msg:` reference to each message would stage, whitespace
+ * collapsed — keyed by message id, absent when there is nothing to stage.
+ *
+ * The search index matches more than a reference carries: a turn's reasoning,
+ * the labels of what it referenced. A row found only through those staged
+ * nothing (a reasoning-only turn) or something without the words the person
+ * searched for, so the list is decided on this, not on the index text.
+ */
+async function referableMessageBodies(
+  rows: readonly { sessionId: string; messageId: string }[]
+): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map()
+  const [{ getDb }, { projectMessageBody }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("./message-reference"),
+  ])
+  const stored = await getDb().messages.bulkGet(rows.map((row) => row.messageId))
+  const bodies = new Map<string, string>()
+  for (const [index, message] of stored.entries()) {
+    if (!message || message.sessionId !== rows[index]!.sessionId) continue
+    const body = projectMessageBody(message.parts).replace(/\s+/g, " ").trim()
+    if (body) bodies.set(message.id, body)
+  }
+  return bodies
+}
+
+/** The newest messages `@msg:` may offer here, newest first, and whether it read them all. */
+async function recentListableMessages(ctx: EntityMentionContext): Promise<{
+  rows: ListableMessage[]
+  coverage?: EntityMentionCoverage
+}> {
+  const { getChatSearchState, scanOlderChatSearchText } = await import("@/lib/db/chat-search-text")
+  const shown: ListableMessage[] = []
+  let cursor: number | { createdAt: number; messageId: string } = Number.MAX_SAFE_INTEGER
+  let examined = 0
+  let exhausted = false
+  while (shown.length < ENTITY_MENTION_RESULT_LIMIT) {
+    if (examined >= RECENT_REFERENCE_SCAN_BUDGET) break
+    ctx.signal?.throwIfAborted()
+    const page: import("@/lib/db/chat-search-text").ChatSearchTextRow[] = []
+    await scanOlderChatSearchText(cursor, (row) => {
+      examined++
+      page.push(row)
+      return page.length < RECENT_REFERENCE_PAGE && examined < RECENT_REFERENCE_SCAN_BUDGET
+    })
+    if (page.length === 0) {
+      exhausted = true
+      break
+    }
+    const titles = await listableSessionReferences(
+      page.map((row) => row.sessionId),
+      ctx,
+      true
+    )
+    const bodies = await referableMessageBodies(page.filter((row) => titles.has(row.sessionId)))
+    for (const row of page) {
+      const title = titles.get(row.sessionId)
+      const body = bodies.get(row.messageId)
+      if (title && body && shown.length < ENTITY_MENTION_RESULT_LIMIT) {
+        shown.push({ ...pickMessageKey(row), title, excerpt: body })
+      }
+    }
+    if (page.length < RECENT_REFERENCE_PAGE && examined < RECENT_REFERENCE_SCAN_BUDGET) {
+      exhausted = true
+      break
+    }
+    const last = page[page.length - 1]!
+    cursor = { createdAt: last.createdAt, messageId: last.messageId }
+  }
+  if (shown.length >= ENTITY_MENTION_RESULT_LIMIT) return { rows: shown }
+  if (!exhausted) return { rows: shown, coverage: "partial" }
+  return (await getChatSearchState()).complete
+    ? { rows: shown }
+    : { rows: shown, coverage: "indexing" }
+}
+
+/**
+ * Engine hits `@msg:` may offer: in a listable conversation, and with the
+ * words searched for in what the reference would stage.
+ *
+ * The engine is asked for twice the page, because a hit that matched only a
+ * turn's reasoning or a reference label is dropped here; when that leaves the
+ * page short of a full engine answer, the list says it is partial.
+ */
+async function searchListableMessages(
+  query: string,
+  ctx: EntityMentionContext
+): Promise<{ rows: ListableMessage[]; coverage?: EntityMentionCoverage }> {
+  const [{ searchChatHistory }, { pendingSearchRows }, { buildSnippet }] = await Promise.all([
+    import("@/lib/chat/search/engine"),
+    import("@/lib/chat/search/pending-rows"),
+    import("@/lib/chat/search/snippet"),
+  ])
+  const asked = ENTITY_MENTION_RESULT_LIMIT * 2
+  const outcome = await searchChatHistory(
+    {
+      query,
+      limit: asked,
+      ...(ctx.projectId ? { projectId: ctx.projectId, includeUnscoped: true } : {}),
+      // Left out by the engine, before its limit: filtered afterwards, a
+      // busy current conversation took every slot and the page came back
+      // empty while matches elsewhere existed.
+      ...(ctx.sessionId ? { excludeSessionIds: [ctx.sessionId] } : {}),
+      // One hit per conversation would hide the second half of an exchange
+      // in the very conversation the user is aiming at — the opposite of
+      // what a message-level reference is for.
+      collapseBySession: false,
+      includeScopedAsides: true,
+    },
+    { pendingRows: pendingSearchRows, ...(ctx.signal ? { signal: ctx.signal } : {}) }
+  )
+  const needle = query.trim().toLowerCase()
+  const bodies = await referableMessageBodies(outcome.results)
+  const referable = outcome.results.filter((hit) =>
+    bodies.get(hit.messageId)?.toLowerCase().includes(needle)
+  )
+  const titles = await listableSessionReferences(
+    referable.map((hit) => hit.sessionId),
+    ctx,
+    true
+  )
+  const rows: ListableMessage[] = []
+  for (const hit of referable) {
+    const title = titles.get(hit.sessionId)
+    if (!title || rows.length >= ENTITY_MENTION_RESULT_LIMIT) continue
+    rows.push({
+      ...pickMessageKey(hit),
+      title,
+      excerpt: buildSnippet(bodies.get(hit.messageId)!, needle).text,
+    })
+  }
+  // A full page needs no note: more matches are the person's cue to narrow
+  // the query. A short one that stopped before the engine ran out does.
+  const short = rows.length < ENTITY_MENTION_RESULT_LIMIT
+  const coverage: EntityMentionCoverage | undefined = outcome.indexIncomplete
+    ? "indexing"
+    : short && (outcome.moreOlderHistory || outcome.results.length >= asked)
+      ? "partial"
+      : undefined
+  return { rows, ...(coverage ? { coverage } : {}) }
 }
 
 const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReference> = {
@@ -729,9 +1076,7 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
     // match a conversation by its TITLE. Finding the conversation where a thing
     // was discussed is the whole reason a person reaches for a reference.
     async search(query, ctx) {
-      const { pendingSearchRows } = await import("@/lib/chat/search/pending-rows")
       const { messageRefId } = await import("./message-reference")
-      const scope = ctx.projectId ? { projectId: ctx.projectId } : {}
 
       // Short queries do not reach the engine: one letter would scan the whole
       // resident haystack. The empty-query case is not a search at all — it is
@@ -740,64 +1085,25 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
 
       await flushSearchIndex()
 
-      if (query.length === 0) {
-        const { loadNewestChatSearchText } = await import("@/lib/db/chat-search-text")
-        const rows = await loadNewestChatSearchText(ENTITY_MENTION_RESULT_LIMIT * 3)
-        const titles = await listableSessionReferences(
-          rows.map((row) => row.sessionId),
-          ctx,
-          true
-        )
-        return rows
-          .filter((row) => titles.has(row.sessionId))
-          .slice(0, ENTITY_MENTION_RESULT_LIMIT)
-          .map((row) =>
-            messageCandidate({
-              sessionId: row.sessionId,
-              messageId: row.messageId,
-              sessionTitle: titles.get(row.sessionId)!.title,
-              referenceTitle: titles.get(row.sessionId)!.referenceTitle,
-              role: row.role,
-              createdAt: row.createdAt,
-              excerpt: row.text,
-              refId: messageRefId(row.sessionId, row.messageId),
-            })
-          )
-      }
-
-      const { searchChatHistory } = await import("@/lib/chat/search/engine")
-      const outcome = await searchChatHistory(
-        {
-          query,
-          limit: ENTITY_MENTION_RESULT_LIMIT,
-          ...scope,
-          // One hit per conversation would hide the second half of an exchange
-          // in the very conversation the user is aiming at — the opposite of
-          // what a message-level reference is for.
-          collapseBySession: false,
-          includeScopedAsides: true,
-        },
-        { pendingRows: pendingSearchRows }
-      )
-      const titles = await listableSessionReferences(
-        outcome.results.map((hit) => hit.sessionId),
-        ctx,
-        true
-      )
-      return outcome.results
-        .filter((hit) => titles.has(hit.sessionId))
-        .map((hit) =>
+      const listed =
+        query.length === 0
+          ? await recentListableMessages(ctx)
+          : await searchListableMessages(query, ctx)
+      return {
+        candidates: listed.rows.map((row) =>
           messageCandidate({
-            sessionId: hit.sessionId,
-            messageId: hit.messageId,
-            sessionTitle: titles.get(hit.sessionId)!.title,
-            referenceTitle: titles.get(hit.sessionId)!.referenceTitle,
-            role: hit.role,
-            createdAt: hit.createdAt,
-            excerpt: hit.snippet.text,
-            refId: messageRefId(hit.sessionId, hit.messageId),
+            sessionId: row.sessionId,
+            messageId: row.messageId,
+            sessionTitle: row.title.title,
+            referenceTitle: row.title.referenceTitle,
+            role: row.role,
+            createdAt: row.createdAt,
+            excerpt: row.excerpt,
+            refId: messageRefId(row.sessionId, row.messageId),
           })
-        )
+        ),
+        ...(listed.coverage ? { coverage: listed.coverage } : {}),
+      }
     },
     async snapshot(id) {
       const { readMessageReference, parseMessageRefId } = await import("./message-reference")
@@ -839,22 +1145,31 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
   },
   result: {
     async search(query, ctx) {
-      const { loadNewestChatResults, searchChatResults } =
-        await import("@/lib/db/chat-result-index")
-      // Over-fetch, then filter by workspace: `projectId` is on the row, but a
-      // second compound index just for this would buy nothing at these sizes,
-      // and a pre-isolation row (`projectId: ""`) must stay reachable.
+      const { searchChatResultPage } = await import("@/lib/db/chat-result-index")
       await flushSearchIndex()
-      const rows = (
-        query
-          ? await searchChatResults(query, ENTITY_MENTION_RESULT_LIMIT * 3)
-          : await loadNewestChatResults(ENTITY_MENTION_RESULT_LIMIT * 3)
-      ).filter((r) => !ctx.projectId || !r.projectId || r.projectId === ctx.projectId)
-      const titles = await listableSessionTitles(rows.map((r) => r.sessionId))
-      return rows
-        .filter((r) => titles.has(r.sessionId))
-        .slice(0, ENTITY_MENTION_RESULT_LIMIT)
-        .map((r) => ({
+      // Workspace and listability are decided inside the walk, page by page:
+      // filtered after a fixed-size read, newer results from other workspaces
+      // or from conversations the picker never offers filled the read and hid
+      // the one result that was eligible. A pre-isolation row
+      // (`projectId: ""`) stays reachable from every workspace.
+      const page = await searchChatResultPage({
+        needle: query,
+        limit: ENTITY_MENTION_RESULT_LIMIT,
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+        accept: async (rows) => {
+          const scoped = rows.filter(
+            (r) => !ctx.projectId || !r.projectId || r.projectId === ctx.projectId
+          )
+          const listed = await listedSessionIds(
+            scoped.map((r) => r.sessionId),
+            { projectId: ctx.projectId ?? null }
+          )
+          return scoped.filter((r) => listed.has(r.sessionId))
+        },
+      })
+      const coverage = resultCoverage(page.shortfall)
+      return {
+        candidates: page.rows.map((r) => ({
           entityKind: "result" as const,
           // The row id already encodes its message and part; carrying it whole
           // is what lets `snapshot` re-read the live body instead of trusting
@@ -865,7 +1180,9 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
           href: `/?session=${encodeURIComponent(r.sessionId)}&message=${encodeURIComponent(r.messageId)}`,
           sourceSessionId: r.sessionId,
           searchText: r.searchText,
-        }))
+        })),
+        ...(coverage ? { coverage } : {}),
+      }
     },
     async snapshot(id) {
       const { resultBodyText } = await import("./result-reference")
@@ -898,6 +1215,34 @@ export function localHistoryReference(kind: HistoryReferenceKind): LocalHistoryR
 }
 
 /**
+ * A host's candidate with the labels a staged reference carries.
+ *
+ * The wire carries a row's labels as its owner reads them: the conversation
+ * title of a `@msg:` row, the subtitle naming a `@prompt:` row's conversation.
+ * What a staged chip carries instead is decided here, by this device, with
+ * the same rule the host applies to its own rows.
+ */
+async function withReferenceLabels(c: EntityMentionCandidate): Promise<EntityMentionCandidate> {
+  const label =
+    c.entityKind === "message" && c.referenceTitle === undefined
+      ? ("referenceTitle" as const)
+      : c.entityKind === "prompt" && c.subtitle && c.referenceSubtitle === undefined
+        ? ("referenceSubtitle" as const)
+        : null
+  if (!label) return c
+  const { preparePersonalDerivedHistory } = await import("@/lib/execution/personal-visibility")
+  const view = await preparePersonalDerivedHistory(
+    undefined,
+    [{ id: c.id, text: label === "referenceTitle" ? c.title : c.subtitle! }],
+    {
+      sessionId: c.sourceSessionId,
+      legacyOwnerArtifact: true,
+    }
+  )
+  return { ...c, [label]: view.messages[0].text }
+}
+
+/**
  * A history source that reads where the history actually is.
  *
  * On the host — the desktop, the headless brain, a standalone browser — that
@@ -920,28 +1265,14 @@ function historyReferenceSource(
     async search(query, ctx) {
       const { searchHistoryReferences } = await import("./host-references")
       const result = await searchHistoryReferences(kind, query, ctx, local)
-      if (kind !== "message") return result
-      const candidates = result.candidates.filter(
-        (c) => !ctx.sessionId || c.sourceSessionId !== ctx.sessionId
-      )
+      if (kind === "result") return result
+      const candidates =
+        kind === "message"
+          ? result.candidates.filter((c) => !ctx.sessionId || c.sourceSessionId !== ctx.sessionId)
+          : result.candidates
       return {
         ...result,
-        candidates: await Promise.all(
-          candidates.map(async (c) => {
-            if (c.referenceTitle !== undefined) return c
-            const { preparePersonalDerivedHistory } =
-              await import("@/lib/execution/personal-visibility")
-            const title = await preparePersonalDerivedHistory(
-              undefined,
-              [{ id: c.id, text: c.title }],
-              {
-                sessionId: c.sourceSessionId,
-                legacyOwnerArtifact: true,
-              }
-            )
-            return { ...c, referenceTitle: title.messages[0].text }
-          })
-        ),
+        candidates: await Promise.all(candidates.map((c) => withReferenceLabels(c))),
       }
     },
     async snapshot(candidate) {
@@ -1080,25 +1411,42 @@ function registerBuiltinEntityMentionSources(): void {
   registerEntityMentionSource({
     entityKind: "session",
     prefix: "chat:",
+    // Every conversation, matched on its stored title; only the rows about to
+    // be shown read their history to learn the titles they are shown and staged
+    // under (`present`). Reading it for every conversation on each pick was the
+    // whole account's history per panel open.
     async load(ctx) {
       const { listSessions } = await import("@/lib/db/sessions")
-      const rows = await listSessions()
-      const titles = await referenceSessionTitles(rows, ctx, true)
-      const visible = rows.filter((s) => titles.has(s.id))
-      return Promise.all(
-        visible.map(async (s) => {
-          const { title, referenceTitle } = titles.get(s.id)!
+      const listed = await listableReferenceSessions(await listSessions(), ctx, true)
+      return listed.map((entry) => {
+        const { session, parent } = entry
+        const candidate: EntityMentionCandidate = {
+          entityKind: "session",
+          id: session.id,
+          title: session.title || session.id,
+          subtitle: new Date(session.updatedAt).toISOString().slice(0, 10),
+          href: `/?session=${encodeURIComponent(session.id)}`,
+          searchText: haystack(session.title, parent?.title, session.id),
+        }
+        listedSessions.set(candidate, entry)
+        return candidate
+      })
+    },
+    async present(candidates) {
+      const shown = await Promise.all(
+        candidates.map(async (candidate) => {
+          const entry = listedSessions.get(candidate)
+          const presented = entry ? await presentReferenceSession(entry) : null
+          if (!presented) return null
           return {
-            entityKind: "session" as const,
-            id: s.id,
-            title,
-            ...(referenceTitle ? { referenceTitle } : {}),
-            subtitle: new Date(s.updatedAt).toISOString().slice(0, 10),
-            href: `/?session=${encodeURIComponent(s.id)}`,
-            searchText: haystack(title, s.id),
+            ...candidate,
+            title: presented.title,
+            referenceTitle: presented.referenceTitle,
+            searchText: haystack(presented.title, candidate.id),
           }
         })
       )
+      return shown.filter((c): c is NonNullable<typeof c> => c !== null)
     },
     async snapshot(candidate) {
       const { getSessionTranscriptText } = await import("./entity-transcript")

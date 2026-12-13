@@ -28,8 +28,18 @@
  * is the words alone.
  */
 
-import type { EntityMentionCandidate, EntityMentionContext } from "./entity-sources"
-import { ENTITY_MENTION_RESULT_LIMIT, listableSessionTitles } from "./entity-sources"
+import type {
+  EntityMentionCandidate,
+  EntityMentionContext,
+  EntityMentionCoverage,
+  EntityMentionSearchPage,
+  SessionTitleViews,
+} from "./entity-sources"
+import {
+  ENTITY_MENTION_RESULT_LIMIT,
+  listableSessionTitles,
+  listedSessionIds,
+} from "./entity-sources"
 import { contentFingerprint } from "./content-fingerprint"
 import {
   REFERENCE_PREAMBLE_OMITTED_NOTE,
@@ -166,20 +176,25 @@ export async function promptFingerprint(refId: string): Promise<string | null> {
   return record ? `${record.createdAt}:${contentFingerprint(promptReferenceBody(record))}` : null
 }
 
-/** One `@prompt:` row. Titled by the words, because they are what a person recognises. */
+/**
+ * One `@prompt:` row. Titled by the words, because they are what a person
+ * recognises, and subtitled by the conversation as its owner reads it; a
+ * staged chip carries the conversation as a model may read it.
+ */
 export function promptCandidate(
   record: PromptRecord,
-  sessionTitle: string
+  sessionTitle: SessionTitleViews
 ): EntityMentionCandidate {
   const date = new Date(record.createdAt).toISOString().slice(0, 10)
   return {
     entityKind: "prompt",
     id: messageRefId(record.sessionId, record.messageId),
     title: selectionTitleFor(record.text, PROMPT_TITLE_MAX),
-    subtitle: `${sessionTitle} · ${date}`,
+    subtitle: `${sessionTitle.title} · ${date}`,
+    referenceSubtitle: `${sessionTitle.referenceTitle} · ${date}`,
     href: `/${messagePermalinkQuery({ sessionId: record.sessionId, messageId: record.messageId })}`,
     sourceSessionId: record.sessionId,
-    searchText: `${record.text} ${sessionTitle}`.toLocaleLowerCase(),
+    searchText: `${record.text} ${sessionTitle.title}`.toLocaleLowerCase(),
     insertText: record.text,
   }
 }
@@ -187,7 +202,6 @@ export function promptCandidate(
 interface PromptHit {
   sessionId: string
   messageId: string
-  sessionTitle: string
 }
 
 /** The same words, however they were spaced, are one prompt. */
@@ -196,95 +210,155 @@ function promptIdentity(text: string): string {
 }
 
 /**
+ * The prompts a list offers, gathered hit by hit until the page is full.
+ *
+ * A hit counts once its canonical row is the user's own words, visible to
+ * them, not a repeat of words already listed, and — for a query — contains
+ * what was searched for. The index matches more than the words (attachment
+ * names, the labels of what a turn referenced), and a row found only through
+ * those would put words back in the draft that do not say what the person
+ * searched for.
+ */
+class PromptCollector {
+  readonly records: PromptRecord[] = []
+  private readonly seen = new Set<string>()
+
+  constructor(private readonly needle: string) {}
+
+  get full(): boolean {
+    return this.records.length >= ENTITY_MENTION_RESULT_LIMIT
+  }
+
+  async add(hits: readonly PromptHit[]): Promise<void> {
+    if (hits.length === 0 || this.full) return
+    const { getDb } = await import("@/lib/db/schema")
+    const rows = (await getDb().messages.bulkGet(hits.map((hit) => hit.messageId))) as (
+      PromptMessageRow | undefined
+    )[]
+    for (const [index, hit] of hits.entries()) {
+      if (this.full) return
+      // A row the index knows and Dexie does not (the turn is still being
+      // written) has no words to offer yet.
+      const canonical = rows[index]
+      if (!canonical || !promptRecordOf(canonical, hit.sessionId)) continue
+      const history = await preparePersonalHistory(undefined, [canonical])
+      const record = promptRecordOf(history.messages[0], hit.sessionId)
+      if (!record) continue
+      const identity = promptIdentity(record.text)
+      if (this.needle && !identity.toLowerCase().includes(this.needle)) continue
+      if (this.seen.has(identity)) continue
+      this.seen.add(identity)
+      this.records.push(record)
+    }
+  }
+}
+
+/**
  * Candidates for `@prompt:` — the newest prompts for an empty query, the
  * engine's ranked `user` hits otherwise.
  *
  * The caller owns the short-query floor and the index flush, as it does for
  * `@msg:`; this reads rows and applies the rules that are the prompt's own.
+ * Conversation titles are read once, for the rows actually listed.
  */
 export async function searchOwnPrompts(
   query: string,
   ctx: EntityMentionContext
-): Promise<EntityMentionCandidate[]> {
-  const wanted = ENTITY_MENTION_RESULT_LIMIT * PROMPT_CANDIDATE_OVERFETCH
-  const hits = query
-    ? await rankedPromptHits(query, ctx, wanted)
-    : await recentPromptHits(ctx, wanted)
-  if (hits.length === 0) return []
-
-  const { getDb } = await import("@/lib/db/schema")
-  const rows = (await getDb().messages.bulkGet(hits.map((hit) => hit.messageId))) as (
-    PromptMessageRow | undefined
-  )[]
-  const seen = new Set<string>()
-  const candidates: EntityMentionCandidate[] = []
-  const titles = await listableSessionTitles(hits.map((hit) => hit.sessionId))
-  for (const [index, hit] of hits.entries()) {
-    if (candidates.length >= ENTITY_MENTION_RESULT_LIMIT) break
-    // A row the index knows and Dexie does not (the turn is still being
-    // written) has no words to offer yet.
-    const canonical = rows[index]
-    if (!canonical || !promptRecordOf(canonical, hit.sessionId)) continue
-    const history = await preparePersonalHistory(undefined, [canonical])
-    const record = promptRecordOf(history.messages[0], hit.sessionId)
-    if (!record) continue
-    const identity = promptIdentity(record.text)
-    if (seen.has(identity)) continue
-    seen.add(identity)
-    candidates.push(promptCandidate(record, titles.get(hit.sessionId) ?? "Conversation"))
-  }
-  return candidates
+): Promise<EntityMentionSearchPage> {
+  const collector = new PromptCollector(query.trim().toLowerCase())
+  const coverage = query
+    ? await collectRankedPrompts(query, ctx, collector)
+    : await collectRecentPrompts(ctx, collector)
+  const scope = { projectId: ctx.projectId ?? null }
+  const titles = await listableSessionTitles(
+    collector.records.map((record) => record.sessionId),
+    scope
+  )
+  const candidates = collector.records.flatMap((record) => {
+    const title = titles.get(record.sessionId)
+    return title === undefined ? [] : [promptCandidate(record, title)]
+  })
+  return { candidates, ...(coverage ? { coverage } : {}) }
 }
 
-async function rankedPromptHits(
+async function collectRankedPrompts(
   query: string,
   ctx: EntityMentionContext,
-  wanted: number
-): Promise<PromptHit[]> {
+  collector: PromptCollector
+): Promise<EntityMentionCoverage | undefined> {
   const [{ searchChatHistory }, { pendingSearchRows }] = await Promise.all([
     import("@/lib/chat/search/engine"),
     import("@/lib/chat/search/pending-rows"),
   ])
+  const asked = ENTITY_MENTION_RESULT_LIMIT * PROMPT_CANDIDATE_OVERFETCH
   const outcome = await searchChatHistory(
     {
       query,
-      limit: wanted,
+      limit: asked,
       roles: ["user"],
       // The same prompt in two conversations is two hits, and which one is the
       // better match is the engine's call, not a per-conversation cap's.
       collapseBySession: false,
-      ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+      // The recent list's scope, not a stricter one: a conversation from
+      // before workspaces existed is listed when the query is empty, so it is
+      // found when the query names it.
+      ...(ctx.projectId ? { projectId: ctx.projectId, includeUnscoped: true } : {}),
     },
-    { pendingRows: pendingSearchRows }
+    { pendingRows: pendingSearchRows, ...(ctx.signal ? { signal: ctx.signal } : {}) }
   )
-  return outcome.results.map((hit) => ({
-    sessionId: hit.sessionId,
-    messageId: hit.messageId,
-    sessionTitle: hit.sessionTitle || hit.sessionId,
-  }))
+  await collector.add(outcome.results)
+  if (outcome.indexIncomplete) return "indexing"
+  return !collector.full && (outcome.moreOlderHistory || outcome.results.length >= asked)
+    ? "partial"
+    : undefined
 }
 
-async function recentPromptHits(ctx: EntityMentionContext, wanted: number): Promise<PromptHit[]> {
-  const { scanOlderChatSearchText } = await import("@/lib/db/chat-search-text")
-  const rows: { sessionId: string; messageId: string }[] = []
+/**
+ * The newest prompts, read page by page so rows from conversations the list
+ * never offers cannot fill the read and hide an offerable one behind them.
+ */
+async function collectRecentPrompts(
+  ctx: EntityMentionContext,
+  collector: PromptCollector
+): Promise<EntityMentionCoverage | undefined> {
+  const { getChatSearchState, scanOlderChatSearchText } = await import("@/lib/db/chat-search-text")
+  const page = ENTITY_MENTION_RESULT_LIMIT * PROMPT_CANDIDATE_OVERFETCH
+  let cursor: number | { createdAt: number; messageId: string } = Number.MAX_SAFE_INTEGER
   let examined = 0
-  await scanOlderChatSearchText(Number.MAX_SAFE_INTEGER, (row) => {
-    examined++
-    // A pre-isolation row (`projectId: ""`) stays reachable from inside a
-    // workspace, as it does for `@msg:`.
-    if (
-      row.role === "user" &&
-      (!ctx.projectId || !row.projectId || row.projectId === ctx.projectId)
-    ) {
-      rows.push({ sessionId: row.sessionId, messageId: row.messageId })
+  for (;;) {
+    if (collector.full) return undefined
+    if (examined >= PROMPT_RECENT_SCAN_BUDGET) return "partial"
+    ctx.signal?.throwIfAborted()
+    const read: { sessionId: string; messageId: string; createdAt: number }[] = []
+    const hits: PromptHit[] = []
+    await scanOlderChatSearchText(cursor, (row) => {
+      examined++
+      read.push(row)
+      // A pre-isolation row (`projectId: ""`) stays reachable from inside a
+      // workspace, as it does for `@msg:`.
+      if (
+        row.role === "user" &&
+        (!ctx.projectId || !row.projectId || row.projectId === ctx.projectId)
+      ) {
+        hits.push({ sessionId: row.sessionId, messageId: row.messageId })
+      }
+      return hits.length < page && examined < PROMPT_RECENT_SCAN_BUDGET
+    })
+    const last = read[read.length - 1]
+    if (!last) {
+      return (await getChatSearchState()).complete ? undefined : "indexing"
     }
-    return rows.length < wanted && examined < PROMPT_RECENT_SCAN_BUDGET
-  })
-  // The index rows know nothing about exposure or archiving; the engine path
-  // applies both itself.
-  const titles = await listableSessionTitles(rows.map((row) => row.sessionId))
-  return rows.flatMap((row) => {
-    const sessionTitle = titles.get(row.sessionId)
-    return sessionTitle === undefined ? [] : [{ ...row, sessionTitle }]
-  })
+    // The index rows know nothing about exposure or archiving; the engine path
+    // applies both itself.
+    const listed = await listedSessionIds(
+      hits.map((hit) => hit.sessionId),
+      { projectId: ctx.projectId ?? null }
+    )
+    await collector.add(hits.filter((hit) => listed.has(hit.sessionId)))
+    if (hits.length < page && examined < PROMPT_RECENT_SCAN_BUDGET) {
+      if (collector.full) return undefined
+      return (await getChatSearchState()).complete ? undefined : "indexing"
+    }
+    cursor = { createdAt: last.createdAt, messageId: last.messageId }
+  }
 }

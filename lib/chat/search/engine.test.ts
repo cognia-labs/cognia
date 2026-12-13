@@ -196,6 +196,47 @@ describe("searchChatHistory", () => {
     expect(outcome.results.map((r) => r.messageId)).toEqual(["b"])
   })
 
+  // A06: a person picking a reference sees conversations from before
+  // workspaces existed in the recent list; a query must find them too.
+  it("keeps unscoped conversations in a workspace search when asked", async () => {
+    const corpus = [
+      row("needle a", { messageId: "a", sessionId: "sa" }),
+      row("needle b", { messageId: "b", sessionId: "sb", projectId: "" }),
+      row("needle c", { messageId: "c", sessionId: "sc" }),
+    ]
+    const sessions = [
+      session({ id: "sa", projectId: "p1" }),
+      session({ id: "sb", projectId: undefined }),
+      session({ id: "sc", projectId: "p2" }),
+    ]
+    const strict = await searchChatHistory(
+      { query: "needle", projectId: "p1" },
+      deps(corpus, sessions)
+    )
+    expect(strict.results.map((r) => r.messageId)).toEqual(["a"])
+    const widened = await searchChatHistory(
+      { query: "needle", projectId: "p1", includeUnscoped: true },
+      deps(corpus, sessions)
+    )
+    expect(widened.results.map((r) => r.messageId).sort()).toEqual(["a", "b"])
+  })
+
+  // A03: left out before the limit, so a busy excluded conversation cannot
+  // take every slot of the page.
+  it("leaves excluded conversations out before its limit", async () => {
+    const corpus = [
+      ...Array.from({ length: 30 }, (_, i) =>
+        row(`needle here ${i}`, { messageId: `h${i}`, sessionId: "here", createdAt: NOW - i })
+      ),
+      row("needle there", { messageId: "t", sessionId: "there", createdAt: NOW - 100 }),
+    ]
+    const outcome = await searchChatHistory(
+      { query: "needle", limit: 5, excludeSessionIds: ["here"] },
+      deps(corpus, [session({ id: "here" }), session({ id: "there" })])
+    )
+    expect(outcome.results.map((r) => r.messageId)).toEqual(["t"])
+  })
+
   it("treats a pre-isolation session with no projectId as the empty workspace", async () => {
     const outcome = await searchChatHistory(
       { query: "needle", projectId: "" },

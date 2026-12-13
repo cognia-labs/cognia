@@ -22,7 +22,7 @@ import {
   setChatSearchState,
   type ChatSearchTextRow,
 } from "./chat-search-text"
-import { getChatResultIndexState, loadNewestChatResults } from "./chat-result-index"
+import { getChatResultIndexState, searchChatResultPage } from "./chat-result-index"
 import { countMentionLinksFor, getMentionLinkState } from "./mention-links"
 import {
   activateAccountDatabase,
@@ -37,6 +37,10 @@ import {
 } from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "./test-fixture"
 import { invalidateResidentCorpus, searchChatHistory } from "@/lib/chat/search/engine"
+
+async function loadNewestChatResults(limit: number) {
+  return (await searchChatResultPage({ limit })).rows
+}
 
 // A cold open of the full schema chain crosses Jest's default 5s hook timeout
 // under coverage instrumentation. Mirrors the repo pattern for high-version

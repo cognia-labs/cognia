@@ -360,19 +360,64 @@ export function prepareOwnerDerivedHistory<T extends PersonalHistoryMessage>(
   return prepareDerivedHistory(undefined, messages, { ...source, legacyOwnerArtifact: true }, true)
 }
 
+interface DerivedHistorySource {
+  runIds?: readonly string[]
+  sessionId?: string
+  executionRunId?: string
+  legacyOwnerArtifact?: true
+  commitMarks?: boolean
+}
+
+/** What a derived artifact's sources say about whose content it may carry. */
+interface DerivedSourceMarks {
+  /** Marks every derived message inherits. */
+  marks: PersonalMarkV1[]
+  /** The sources' explicit marks, which a reader's disclosure check consults. */
+  knownMarks: PersonalMarkV1[]
+}
+
 async function prepareDerivedHistory<T extends PersonalHistoryMessage>(
   sessionId: string | undefined,
   messages: readonly T[],
-  source: {
-    runIds?: readonly string[]
-    sessionId?: string
-    executionRunId?: string
-    legacyOwnerArtifact?: true
-    commitMarks?: boolean
-  },
+  source: DerivedHistorySource,
   ownerRead = false
 ): ReturnType<typeof preparePersonalHistory<T>> {
   const db = getDb()
+  const derived = await deriveSourceMarks(db, source)
+  if (getDb() !== db) throw new Error("Personal history database changed")
+  return projectDerivedHistory(sessionId, messages, source, derived, ownerRead)
+}
+
+/**
+ * Both views of a derived artifact no run has admitted yet — what its owner may
+ * be shown and what a model may read — from ONE read of its sources.
+ *
+ * A picker labels a row with the first and stages the second. Asking for them
+ * separately read every message and run of the source conversation twice per
+ * row; for a list of conversations that is the whole history, twice.
+ */
+export async function prepareDerivedHistoryViews<T extends PersonalHistoryMessage>(
+  messages: readonly T[],
+  source: { runIds?: readonly string[]; sessionId?: string } = {}
+): Promise<{
+  owner: Awaited<ReturnType<typeof preparePersonalHistory<T>>>
+  personal: Awaited<ReturnType<typeof preparePersonalHistory<T>>>
+}> {
+  const db = getDb()
+  const views: DerivedHistorySource = { ...source, legacyOwnerArtifact: true }
+  const derived = await deriveSourceMarks(db, views)
+  if (getDb() !== db) throw new Error("Personal history database changed")
+  const [owner, personal] = await Promise.all([
+    projectDerivedHistory(undefined, messages, views, derived, true),
+    projectDerivedHistory(undefined, messages, views, derived, false),
+  ])
+  return { owner, personal }
+}
+
+async function deriveSourceMarks(
+  db: ReturnType<typeof getDb>,
+  source: DerivedHistorySource
+): Promise<DerivedSourceMarks> {
   const marksFromRuns: PersonalMarkV1[] = []
   let proven = !!source.runIds?.length
   for (const sourceId of source.runIds ?? []) {
@@ -459,7 +504,16 @@ async function prepareDerivedHistory<T extends PersonalHistoryMessage>(
             ]
       : []
   )
-  if (getDb() !== db) throw new Error("Personal history database changed")
+  return { marks, knownMarks: mergePersonalMarks(...explicitSourceMarks) }
+}
+
+function projectDerivedHistory<T extends PersonalHistoryMessage>(
+  sessionId: string | undefined,
+  messages: readonly T[],
+  source: DerivedHistorySource,
+  { marks, knownMarks }: DerivedSourceMarks,
+  ownerRead: boolean
+): ReturnType<typeof preparePersonalHistory<T>> {
   const marked = messages.map((message) => ({
     ...message,
     metadata: {
@@ -472,7 +526,6 @@ async function prepareDerivedHistory<T extends PersonalHistoryMessage>(
     },
   }))
   if (ownerRead) return prepareOwnerHistory(marked)
-  const knownMarks = mergePersonalMarks(...explicitSourceMarks)
   return prepareHistoryForReaders(
     sessionId,
     marked,

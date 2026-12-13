@@ -4,16 +4,17 @@ import type { StoredMessage } from "@cognia/agent-config-types"
 
 import {
   RESULT_PREVIEW_MAX_CHARS,
+  RESULT_TITLE_MAX_CHARS,
   countChatResults,
   deleteChatResultsForMessages,
   deleteChatResultsForSession,
   getChatResultIndexState,
-  loadNewestChatResults,
   projectMessageResults,
   putChatResultRows,
   reconcileSessionResults,
-  searchChatResults,
+  searchChatResultPage,
   setChatResultIndexState,
+  type ChatResultIndexRow,
 } from "./chat-result-index"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
@@ -30,6 +31,15 @@ function message(over: Partial<StoredMessage> = {}): StoredMessage {
     parts: [],
     ...over,
   } as StoredMessage
+}
+
+/** The newest rows, through the one reader. */
+async function loadNewestChatResults(limit: number): Promise<ChatResultIndexRow[]> {
+  return (await searchChatResultPage({ limit })).rows
+}
+
+async function searchChatResults(needle: string, limit: number): Promise<ChatResultIndexRow[]> {
+  return (await searchChatResultPage({ needle, limit })).rows
 }
 
 const tool = (name: string, input: unknown, output: unknown) => ({
@@ -115,6 +125,16 @@ describe("projectMessageResults", () => {
     expect(rows[0].bytes).toBe(5_000)
   })
 
+  // F06: a title lifted from a long prompt or heredoc must not be stored whole
+  // twice and shipped whole with every candidate list.
+  it("clamps a title lifted from a long input", () => {
+    const rows = projectMessageResults(
+      message({ parts: [tool("Task", { prompt: "word ".repeat(10_000) }, "done")] as never })
+    )
+    expect(rows[0].title.length).toBeLessThanOrEqual(RESULT_TITLE_MAX_CHARS + 1)
+    expect(rows[0].searchText.length).toBeLessThan(1_000)
+  })
+
   it("builds a lowercased haystack over name, title and preview", () => {
     const rows = projectMessageResults(
       message({ parts: [tool("Grep", { pattern: "TODO" }, "MATCHED")] as never })
@@ -197,7 +217,107 @@ describe("the result index table", () => {
     await putChatResultRows(
       Array.from({ length: 50 }, (_, i) => row({ resultId: `r${i}`, createdAt: i }))
     )
-    expect(await searchChatResults("read", 5)).toHaveLength(5)
+    const page = await searchChatResultPage({ needle: "read", limit: 5 })
+    expect(page.rows).toHaveLength(5)
+    expect(page.next).toEqual({ createdAt: 45, resultId: "r45" })
+    expect(page.shortfall).toBeUndefined()
+  })
+
+  // A04/A05: newer rows the caller drops must not fill the read and hide the
+  // one it wanted.
+  it("decides what the caller accepts inside the walk, past rows it drops", async () => {
+    await putChatResultRows([
+      row({ resultId: "mine", createdAt: 1, projectId: "p" }),
+      ...Array.from({ length: 600 }, (_, i) =>
+        row({ resultId: `other${i}`, createdAt: 10 + i, projectId: "q" })
+      ),
+    ])
+    const accept = jest.fn((rows: readonly ChatResultIndexRow[]) =>
+      rows.filter((r) => r.projectId === "p")
+    )
+    const page = await searchChatResultPage({ needle: "read", limit: 5, accept })
+    expect(page.rows.map((r) => r.resultId)).toEqual(["mine"])
+    expect(page.next).toBeUndefined()
+    // Page by page, not row by row.
+    expect(accept.mock.calls.length).toBeLessThan(10)
+  })
+
+  it("pages on from its cursor without skipping or repeating a row", async () => {
+    // Several results of one message share its timestamp.
+    await putChatResultRows(
+      Array.from({ length: 23 }, (_, i) =>
+        row({ resultId: `m${Math.floor(i / 4)}:${i % 4}`, createdAt: Math.floor(i / 4) })
+      )
+    )
+    const seen: string[] = []
+    let before: Awaited<ReturnType<typeof searchChatResultPage>>["next"]
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await searchChatResultPage({ needle: "read", limit: 5, before })
+      seen.push(...page.rows.map((r) => r.resultId))
+      if (!page.next) break
+      before = page.next
+    }
+    expect(seen).toHaveLength(23)
+    expect(new Set(seen).size).toBe(23)
+  })
+
+  // A caller paging by timestamp: one message's results share its instant.
+  it("ends a full page on an instant boundary when asked to", async () => {
+    await putChatResultRows([
+      ...Array.from({ length: 5 }, (_, i) => row({ resultId: `m3:${i}`, createdAt: 3 })),
+      ...Array.from({ length: 3 }, (_, i) => row({ resultId: `m2:${i}`, createdAt: 2 })),
+      row({ resultId: "m1:0", createdAt: 1 }),
+    ])
+    const first = await searchChatResultPage({ limit: 2, wholeInstants: true })
+    expect(first.rows.map((r) => r.resultId)).toEqual(["m3:4", "m3:3", "m3:2", "m3:1", "m3:0"])
+    expect(first.next).toEqual({ createdAt: 3, resultId: "" })
+    const second = await searchChatResultPage({ limit: 2, wholeInstants: true, before: first.next })
+    expect(second.rows.map((r) => r.createdAt)).toEqual([2, 2, 2])
+    const third = await searchChatResultPage({ limit: 2, wholeInstants: true, before: second.next })
+    expect(third.rows.map((r) => r.resultId)).toEqual(["m1:0"])
+    expect(third.next).toBeUndefined()
+  })
+
+  it("starts strictly before an instant and stops at the floor", async () => {
+    await putChatResultRows(
+      Array.from({ length: 10 }, (_, i) => row({ resultId: `r${i}`, createdAt: i }))
+    )
+    const page = await searchChatResultPage({
+      limit: 10,
+      before: { createdAt: 7, resultId: "" },
+      after: 3,
+    })
+    expect(page.rows.map((r) => r.createdAt)).toEqual([6, 5, 4, 3])
+    expect(page.next).toBeUndefined()
+    expect(page.shortfall).toBeUndefined()
+  })
+
+  it("says when the scan budget, not the history, ran out", async () => {
+    await putChatResultRows([
+      row({ resultId: "old", createdAt: 0, searchText: "needle" }),
+      ...Array.from({ length: 300 }, (_, i) =>
+        row({ resultId: `r${i}`, createdAt: 1 + i, searchText: "hay" })
+      ),
+    ])
+    const short = await searchChatResultPage({ needle: "needle", limit: 5, scanLimit: 250 })
+    expect(short.rows).toEqual([])
+    expect(short.shortfall).toBe("scan-budget")
+    const rest = await searchChatResultPage({ needle: "needle", limit: 5, before: short.next })
+    expect(rest.rows.map((r) => r.resultId)).toEqual(["old"])
+  })
+
+  it("says the index is still backfilling when the walk reached its oldest row", async () => {
+    await putChatResultRows([row()])
+    expect((await searchChatResultPage({ needle: "nothing", limit: 5 })).shortfall).toBe("indexing")
+    await setChatResultIndexState({ complete: true })
+    expect((await searchChatResultPage({ needle: "nothing", limit: 5 })).shortfall).toBeUndefined()
+  })
+
+  it("stops when its query is abandoned", async () => {
+    await putChatResultRows([row()])
+    const controller = new AbortController()
+    controller.abort()
+    await expect(searchChatResultPage({ limit: 5, signal: controller.signal })).rejects.toThrow()
   })
 
   // A stale result row is worse than a stale search projection: a stale hit

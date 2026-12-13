@@ -68,3 +68,46 @@ it.each([undefined, { note: "legacy" }])(
     }
   }
 )
+
+it("hands synced additions and tombstones to the search index once committed (A09)", async () => {
+  const { drainSearchIndex, __resetSearchIndexerForTesting } =
+    await import("@/lib/chat/search/indexer")
+  const db = getDb()
+  __resetSearchIndexerForTesting()
+  const text = (id: string, words: string) => ({
+    id,
+    sessionId: "paired-index",
+    role: "user" as const,
+    parts: [{ type: "text", text: words }],
+    createdAt: 10,
+  })
+  const gone = [text("gone-1", "kestrel gone one"), text("gone-2", "kestrel gone two")]
+  await db.messages.bulkPut(gone as never)
+  await db.chatSearchText.bulkPut(
+    gone.map((m) => ({
+      messageId: m.id,
+      sessionId: m.sessionId,
+      projectId: "",
+      role: m.role,
+      createdAt: m.createdAt,
+      text: m.parts[0]!.text,
+    }))
+  )
+  const call = jest.fn().mockResolvedValue({
+    rows: [text("new-1", "kestrel arrived one"), text("new-2", "kestrel arrived two")],
+    deleted_ids: gone.map((m) => m.id),
+    next_since: 11,
+  })
+  try {
+    expect(
+      (await syncMessages({ call, subscribe: () => () => {} } as Transport, { since: 10 })).ok
+    ).toBe(true)
+    await drainSearchIndex(undefined, { backfill: false })
+    const indexed = await db.chatSearchText.where("sessionId").equals("paired-index").toArray()
+    expect(indexed.map((row) => row.messageId).sort()).toEqual(["new-1", "new-2"])
+  } finally {
+    await db.messages.where("sessionId").equals("paired-index").delete()
+    await db.chatSearchText.where("sessionId").equals("paired-index").delete()
+    __resetSearchIndexerForTesting()
+  }
+})

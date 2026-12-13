@@ -296,7 +296,8 @@ export function createHostHistoryReferenceClient(
       }
       const response = await transport.call<unknown>(
         SESSION_REFERENCE_SEARCH_COMMAND,
-        request as unknown as Record<string, unknown>
+        request as unknown as Record<string, unknown>,
+        ctx.signal ? { signal: ctx.signal } : undefined
       )
       return parseSearchResponse(response).map((wire) => candidateFromWire(kind, wire))
     },
@@ -352,16 +353,24 @@ export async function searchHistoryReferences(
   ctx: EntityMentionContext,
   local: LocalHistoryReference
 ): Promise<EntityMentionSearchPage> {
-  if (!historyReferencesLiveOnHost()) return { candidates: await local.search(query, ctx) }
+  if (!historyReferencesLiveOnHost()) return asPage(await local.search(query, ctx))
   try {
     return { candidates: await hostClient().search(kind, query, ctx) }
   } catch (error) {
+    // Abandoned, not unreachable: nobody is waiting for the device's copy.
+    if (ctx.signal?.aborted) throw error
     loggers.chat.warn("history reference search could not reach the host", {
       entityKind: kind,
       err: reason(error),
     })
-    return { candidates: await local.search(query, ctx), reach: "device-copy" }
+    return { ...asPage(await local.search(query, ctx)), reach: "device-copy" }
   }
+}
+
+function asPage(
+  answer: EntityMentionCandidate[] | EntityMentionSearchPage
+): EntityMentionSearchPage {
+  return Array.isArray(answer) ? { candidates: answer } : answer
 }
 
 export async function snapshotHistoryReference(

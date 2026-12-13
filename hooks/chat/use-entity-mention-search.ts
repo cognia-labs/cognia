@@ -24,9 +24,11 @@ import {
   searchEntityMentionCandidates,
   type EntityMentionCandidate,
   type EntityMentionContext,
+  type EntityMentionCoverage,
   type EntityMentionSearchPage,
   type EntityMentionSource,
 } from "@/lib/chat/mentions/entity-sources"
+import { onSearchIndexProgress } from "@/lib/chat/search/indexer"
 
 /** Debounce before a local table scan runs. */
 export const ENTITY_SEARCH_DEBOUNCE_MS = 120
@@ -49,6 +51,12 @@ export interface EntityMentionSearchState {
   /** Where the listed candidates came from, when that is not the whole story. */
   reach: EntityMentionSearchPage["reach"] | null
   /**
+   * How much of the history the listed candidates were drawn from, when not
+   * all of it: still being indexed, or cut off by a read budget. Without it a
+   * short or empty list reads as "there is nothing more".
+   */
+  coverage: EntityMentionCoverage | null
+  /**
    * The listed candidates answer the query as it is NOW. False while a newer
    * query is debouncing or loading: the rows still on screen belong to the
    * previous one, and confirming one of them would reference a record the
@@ -70,6 +78,10 @@ export function useEntityMentionSearch({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reach, setReach] = useState<EntityMentionSearchState["reach"]>(null)
+  const [coverage, setCoverage] = useState<EntityMentionCoverage | null>(null)
+  // Bumped when the index projects more history while the answer on screen
+  // said it was still indexing, so the same query is asked again.
+  const [refresh, setRefresh] = useState(0)
   // The input the current `items` were computed for.
   const [answeredKey, setAnsweredKey] = useState<string | null>(null)
   // Which source the last effect run was for, so opening the panel (or
@@ -94,6 +106,7 @@ export function useEntityMentionSearch({
       setLoading(false)
       setError(null)
       setReach(null)
+      setCoverage(null)
       return
     }
     // The panel just opened on this source. Drop the cached candidate lists,
@@ -104,37 +117,54 @@ export function useEntityMentionSearch({
       lastSourceRef.current = source
       invalidateEntityMentionCaches()
     }
-    let cancelled = false
+    // Aborted when this query is replaced: the index walks and the host
+    // request stop, rather than finishing an answer nobody will read.
+    const controller = new AbortController()
     setLoading(true)
     setError(null)
     const handle = window.setTimeout(() => {
-      void searchEntityMentionCandidates(source, trimmed, { projectId, sessionId })
+      void searchEntityMentionCandidates(source, trimmed, {
+        projectId,
+        sessionId,
+        signal: controller.signal,
+      })
         .then((page) => {
-          if (cancelled) return
+          if (controller.signal.aborted) return
           setItems(page.candidates)
           setReach(page.reach ?? null)
+          setCoverage(page.coverage ?? null)
           setAnsweredKey(key)
           setLoading(false)
         })
         .catch((err: unknown) => {
-          if (cancelled) return
+          if (controller.signal.aborted) return
           loggers.chat.warn("entity mention search failed", {
             entityKind: source.entityKind,
             err: err instanceof Error ? err.message : String(err),
           })
           setItems([])
           setReach(null)
+          setCoverage(null)
           setAnsweredKey(key)
           setError(err instanceof Error ? err.message : String(err))
           setLoading(false)
         })
     }, ENTITY_SEARCH_DEBOUNCE_MS)
     return () => {
-      cancelled = true
+      controller.abort()
       window.clearTimeout(handle)
     }
-  }, [source, trimmed, key, projectId, sessionId])
+  }, [source, trimmed, key, projectId, sessionId, refresh])
   /* eslint-enable react-hooks/set-state-in-effect */
+
+  // While the answer on screen was drawn from a half-built index, each step of
+  // the backfill may add the record the person is looking for. Ask again then,
+  // for the query still typed — a newer query re-runs on its own.
+  const answeredIndexing = coverage === "indexing" && answeredKey === key
+  useEffect(() => {
+    if (!answeredIndexing) return
+    return onSearchIndexProgress(() => setRefresh((n) => n + 1))
+  }, [answeredIndexing])
 
   // Memoized for the same reason `use-remote-doc-search.ts` memoizes its own
   // return: `composer-popover.tsx` builds its candidate list in a `useMemo`
@@ -143,7 +173,7 @@ export function useEntityMentionSearch({
   // mid-typing.
   const settled = source !== null && answeredKey === key
   return useMemo(
-    () => ({ source, items, loading, error, reach, settled }),
-    [source, items, loading, error, reach, settled]
+    () => ({ source, items, loading, error, reach, coverage, settled }),
+    [source, items, loading, error, reach, coverage, settled]
   )
 }

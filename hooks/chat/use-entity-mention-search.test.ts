@@ -11,6 +11,15 @@ import {
 import type { EntitySelectionKind } from "@/types/artifact/artifact"
 import { ENTITY_SEARCH_DEBOUNCE_MS, useEntityMentionSearch } from "./use-entity-mention-search"
 
+// The index's progress signal, driven by hand.
+const progressListeners = new Set<() => void>()
+jest.mock("@/lib/chat/search/indexer", () => ({
+  onSearchIndexProgress: (listener: () => void) => {
+    progressListeners.add(listener)
+    return () => progressListeners.delete(listener)
+  },
+}))
+
 const CUSTOM = "custom" as EntitySelectionKind
 
 function candidate(id: string): EntityMentionCandidate {
@@ -72,7 +81,11 @@ describe("useEntityMentionSearch", () => {
     expect(search).not.toHaveBeenCalled()
     await flushDebounce()
     expect(search).toHaveBeenCalledTimes(1)
-    expect(search).toHaveBeenCalledWith("abc", { projectId: null, sessionId: null })
+    expect(search).toHaveBeenCalledWith("abc", {
+      projectId: null,
+      sessionId: null,
+      signal: expect.any(AbortSignal),
+    })
   })
 
   it("trims the query before handing it to the source", async () => {
@@ -90,7 +103,11 @@ describe("useEntityMentionSearch", () => {
       })
     )
     await flushDebounce()
-    expect(search).toHaveBeenCalledWith("", { projectId: "p1", sessionId: "s1" })
+    expect(search).toHaveBeenCalledWith("", {
+      projectId: "p1",
+      sessionId: "s1",
+      signal: expect.any(AbortSignal),
+    })
   })
 
   it("does not re-run when only the identity of the context object changes", async () => {
@@ -148,6 +165,57 @@ describe("useEntityMentionSearch", () => {
     await flushDebounce()
     await waitFor(() => expect(result.current.reach).toBeNull())
     expect(result.current.items).toEqual([candidate("a")])
+  })
+
+  // F05: the read behind a replaced query is stopped, not just ignored.
+  it("aborts the search of a query that was replaced", async () => {
+    let first: AbortSignal | undefined
+    search.mockImplementationOnce(async (_q: string, ctx: { signal: AbortSignal }) => {
+      first = ctx.signal
+      return new Promise(() => {})
+    })
+    const { rerender } = renderHook(
+      ({ query }) => useEntityMentionSearch({ namespace: "custom:", query, context: {} }),
+      { initialProps: { query: "a" } }
+    )
+    await flushDebounce()
+    expect(first?.aborted).toBe(false)
+    rerender({ query: "ab" })
+    expect(first?.aborted).toBe(true)
+  })
+
+  // A07: an answer drawn from a half-built index is asked again as the index
+  // grows, for the query still typed — and says how much it covers meanwhile.
+  it("asks again as the index grows while its answer said it was still indexing", async () => {
+    search
+      .mockResolvedValueOnce({ candidates: [], coverage: "indexing" })
+      .mockResolvedValueOnce({ candidates: [candidate("kestrel")] })
+    const { result } = renderHook(() =>
+      useEntityMentionSearch({ namespace: "custom:", query: "kes", context: {} })
+    )
+    await flushDebounce()
+    await waitFor(() => expect(result.current.coverage).toBe("indexing"))
+    expect(result.current.settled).toBe(true)
+    expect(progressListeners.size).toBe(1)
+    act(() => {
+      for (const listener of progressListeners) listener()
+    })
+    await flushDebounce()
+    await waitFor(() => expect(result.current.items).toEqual([candidate("kestrel")]))
+    expect(result.current.coverage).toBeNull()
+    expect(search).toHaveBeenCalledTimes(2)
+    // A complete answer stops listening.
+    expect(progressListeners.size).toBe(0)
+  })
+
+  it("does not listen for index progress once the answer covers everything", async () => {
+    search.mockResolvedValueOnce({ candidates: [], coverage: "partial" })
+    const { result } = renderHook(() =>
+      useEntityMentionSearch({ namespace: "custom:", query: "kes", context: {} })
+    )
+    await flushDebounce()
+    await waitFor(() => expect(result.current.coverage).toBe("partial"))
+    expect(progressListeners.size).toBe(0)
   })
 
   it("drops the device-copy notice when the next read fails outright", async () => {
