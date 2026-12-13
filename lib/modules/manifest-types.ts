@@ -41,7 +41,16 @@
  * `provides` and `requires` (M3) are read by `lib/modules/ports.ts` from the
  * host registry, and `prompts`, `capabilityContributions`, `tools` and
  * `context` (M3) by the prompt catalog, the send resolver and the tool
- * dispatcher, each from its own generated registry. Every other field is shape-checked by the gate and
+ * dispatcher, each from its own generated registry. `builtinSkills`,
+ * `taskExecutors`, `syncHandlers`, `hostWriteCommands`, `pluginApi` and
+ * `workflowNodes` are generated too and loaded by the built-in skill
+ * registry, the scheduler, the companion sync orchestrator, the paired-device
+ * write source, the plugin manager and the workflow node registry
+ * (`lib/skills/built-in/module-skills.ts`, `lib/scheduler/module-executors.ts`,
+ * `lib/sync/module-handlers.ts`, `lib/companion/module-write-commands.ts`,
+ * `lib/plugin/core/module-plugin-api.ts`, `lib/workflow/nodes/module-nodes.ts`).
+ * `stage` decides whether a module is active at all (`isActiveModule`).
+ * `flags`, `messages` and `settings.load` are shape-checked by the gate and
  * read by nothing yet.
  */
 
