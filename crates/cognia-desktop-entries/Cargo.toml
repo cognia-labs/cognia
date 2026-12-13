@@ -1,0 +1,54 @@
+# ADR-0261 §6 — managed OS entries for apps the desktop host launches: the
+# macOS `.app` shells in `~/Applications/Cognia Apps/` (a Windows Start-menu
+# writer drops in behind the same `EntryWriter` trait later), plus the
+# ownership receipts that make every create, replace and remove recoverable
+# after a crash. It knows nothing about Artifacts: `cognia-artifact-apps`
+# (domain layer) owns that policy, the limits and the Tauri commands, so this
+# crate has no `tauri` dependency and no `tauri-host` feature.
+[package]
+name = "cognia-desktop-entries"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Managed OS app entries (macOS .app shells) with crash-recoverable ownership receipts."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cognia_desktop_entries"
+path = "src/lib.rs"
+
+[dependencies]
+# `fs_atomic` for receipts (owner-only, no backup) and `process_probe` for a
+# bounded `codesign` run.
+cognia-core = { path = "../cognia-core" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+# Random per-entry ownership tokens.
+uuid = { workspace = true, features = ["v4"] }
+# `~/Applications` for the default managed root.
+dirs.workspace = true
+# NFC before a display name becomes a file name.
+unicode-normalization = "0.1"
+# Info.plist writing; already in the lock through the Tauri bundler.
+plist = "1.10"
+# PNG decode, resize and encode for the `.icns` elements. PNG only: the host
+# always hands over a PNG tile.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(unix)'.dependencies]
+# renamex_np / renameat2 for no-replace and exchange renames.
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# CFURL and CFString for LSRegisterURL and the bundle-id lookup.
+core-foundation = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

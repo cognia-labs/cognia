@@ -73,6 +73,10 @@ members = [
   # ADR-0224 A1. OS service definitions (launchd, systemd) for Cognia hosts:
   # the always-on server host and the desktop's durable terminal host.
   "crates/cognia-host-service",
+  # ADR-0261 §6. Managed OS app entries (the macOS `.app` shells in
+  # `~/Applications/Cognia Apps/`) and their crash-recoverable ownership
+  # receipts. Generic and Tauri-free; Artifact policy lives in the domain layer.
+  "crates/cognia-desktop-entries",
   # ADR-0196 P7. The companion core: state, listener, auth, canonical remote
   # execution, WebSocket planes, signaling, A2A and ACP.
   "crates/cognia-companion",

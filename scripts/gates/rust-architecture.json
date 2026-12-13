@@ -35,6 +35,7 @@
     "cognia-companion-security": "platform",
     "cognia-hooks": "platform",
     "cognia-browser-cookies": "platform",
+    "cognia-desktop-entries": "platform",
 
     "cognia-git": "domain",
     "cognia-github-runner": "domain",

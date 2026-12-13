@@ -2406,6 +2406,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognia-desktop-entries"
+version = "0.1.0"
+dependencies = [
+ "cognia-core",
+ "core-foundation 0.10.1",
+ "dirs 7.0.0",
+ "image",
+ "libc",
+ "log",
+ "parking_lot",
+ "plist",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
 name = "cognia-desktop-guest"
 version = "0.1.0"
 dependencies = [

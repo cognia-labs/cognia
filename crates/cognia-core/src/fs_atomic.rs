@@ -16,6 +16,10 @@
 //
 // The mtime check is voluntary — pass `expected_mtime: None` to disable it
 // (callers that build the file from scratch can skip it).
+//
+// `atomic_write_private_without_backup` is the third shape: layer 1 only, no
+// backup and no drift check, for recovery journals with a single writer
+// (the managed-entry receipts of `cognia-desktop-entries`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -211,6 +215,153 @@ pub fn atomic_write_private_with_mtime_check(
     contents: &[u8],
 ) -> Result<AtomicWriteResult, AtomicWriteError> {
     atomic_write_impl(plan, contents, fs::File::sync_all, true)
+}
+
+/// Owner-only atomic replace with no backup, for a recovery journal: each
+/// record supersedes the last, and a `.bak` beside it would read as a second,
+/// stale record. The caller must be the destination's only writer, so there
+/// is no drift check. A symlink at `path` is replaced, never written through.
+/// On Unix the parent directory is fsynced after the rename, so the record is
+/// durable before the caller acts on it.
+pub fn atomic_write_private_without_backup(
+    path: &Path,
+    contents: &[u8],
+    tmp_suffix: &str,
+) -> std::io::Result<()> {
+    write_without_backup(path, contents, tmp_suffix, fs::File::sync_all)
+}
+
+fn write_without_backup(
+    path: &Path,
+    contents: &[u8],
+    tmp_suffix: &str,
+    sync_file: impl FnOnce(&fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let lock = destination_lock(path)?;
+    let _guard = lock
+        .lock()
+        .map_err(|_| std::io::Error::other("atomic write destination lock is poisoned"))?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "atomic write destination is a directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let plan = AtomicWritePlan {
+        path: path.to_path_buf(),
+        expected_mtime: None,
+        tmp_suffix: tmp_suffix.to_owned(),
+        backup_suffix: String::new(),
+    };
+    let (tmp_path, mut file) = new_temporary_file(&plan, true)?;
+    let staged = file.write_all(contents).and_then(|()| sync_file(&file));
+    // Close before cleanup: some platforms refuse to remove an open file.
+    drop(file);
+    if let Err(error) = staged {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    sync_parent_directory(path)
+}
+
+/// The rename is only durable once its directory entry is; without this a
+/// power loss can bring back the previous record after the caller moved on.
+fn sync_parent_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(test)]
+mod without_backup_tests {
+    use super::*;
+
+    fn siblings(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn creates_and_replaces_without_leaving_a_backup_or_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("entry.json");
+        atomic_write_private_without_backup(&path, b"first", "receipt-tmp").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        atomic_write_private_without_backup(&path, b"second", "receipt-tmp").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(siblings(root.path()), vec!["entry.json".to_string()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaces_a_symlink_instead_of_writing_through_it() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside.json");
+        fs::write(&outside, b"untouched").unwrap();
+        let path = root.path().join("entry.json");
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        atomic_write_private_without_backup(&path, b"record", "receipt-tmp").unwrap();
+        assert!(!fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&path).unwrap(), b"record");
+        assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn refuses_a_directory_destination_and_leaves_nothing_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("entry.json");
+        fs::create_dir(&path).unwrap();
+        let error =
+            atomic_write_private_without_backup(&path, b"record", "receipt-tmp").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(siblings(root.path()), vec!["entry.json".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_the_previous_record_and_cleans_the_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("entry.json");
+        atomic_write_private_without_backup(&path, b"previous", "receipt-tmp").unwrap();
+        let error = write_without_backup(&path, b"next", "receipt-tmp", |_| {
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "disk full");
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+        assert_eq!(siblings(root.path()), vec!["entry.json".to_string()]);
+    }
 }
 
 fn private_new_file(path: &Path) -> std::io::Result<fs::File> {
