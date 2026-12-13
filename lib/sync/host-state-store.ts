@@ -40,7 +40,8 @@ import {
 import { isPlaceholderTitle } from "@/lib/ai/generation/run-title-task"
 import { instantSessionTitle } from "@/lib/chat/placeholder-title"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
+import { carryPromptPreamble, stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
+import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { stampOrganizationalWrite } from "@/lib/db/session-row-stamps"
 import { restampSessionOwnedRows, sessionOwnedRowTables } from "@/lib/db/project-scope"
 import {
@@ -2032,19 +2033,32 @@ async function persistBusinessProjection(
         throw new HostStateStoreError("host_state_message_not_found")
       }
       if (editPlan && editPlan.upserts.length > 0) await db.messages.bulkPut(editPlan.upserts)
+      // An edit is drafted from the typed text alone. The original's envelope
+      // and references go with it, as on the desktop
+      // (`hooks/chat/agent-chat-edit-regenerate.ts`): the snapshot the person
+      // approved, not one rebuilt from the records now.
+      const edited =
+        editPlan && branch?.kind === "edit" ? await db.messages.get(branch.editsMessageId) : null
+      const carried = edited ? carryPromptPreamble(edited.parts, action.action.text) : null
+      const text = typeof carried === "string" ? carried : action.action.text
       const instantTitle = instantSessionTitle(action.action.text)
       const message: StoredMessage = {
         id: action.action.messageId,
         sessionId: action.sessionId,
         ...(session?.projectId ? { projectId: session.projectId } : {}),
         role: "user",
-        parts: [{ type: "text", text: action.action.text }],
+        parts: [{ type: "text", text }],
         metadata: {
           hostState: {
             actionId: action.actionId,
             clientId: action.clientId,
             attachmentRefs: action.action.attachments,
           },
+          // What it was sent with, re-validated the way every replica's
+          // optimistic row is: the backlink index and the reference card read
+          // this row once the queue entry is gone.
+          ...(pickReferenceMetadata(action.action) ??
+            (edited ? pickReferenceMetadata(edited.metadata) : undefined)),
           // The replacement joins the original's group in the next slot.
           ...(editPlan ? { branchGroupId: editPlan.groupId, branchIndex: editPlan.index } : {}),
         },

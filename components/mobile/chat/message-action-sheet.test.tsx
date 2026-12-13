@@ -38,11 +38,16 @@ jest.mock("./message-text-selection-sheet", () => ({
     message,
     sessionId,
   }: {
-    message: { id: string } | null
+    message: { id: string; parts?: Array<{ text?: string }> } | null
     sessionId: string | null
   }) =>
     message ? (
-      <div data-testid="text-selection-sheet" data-message={message.id} data-session={sessionId} />
+      <div
+        data-testid="text-selection-sheet"
+        data-message={message.id}
+        data-session={sessionId}
+        data-text={message.parts?.[0]?.text}
+      />
     ) : null,
 }))
 jest.mock("@/components/chat/truncate-from-dialog", () => ({
@@ -93,7 +98,7 @@ const chatState = {
   toggleBookmark: jest.fn(),
   // Per-session slices — the branch row reads the TARGET session's status, not
   // the active one's, so the sheet can be opened on a background pane's message.
-  sessions: {} as Record<string, { status: string }>,
+  sessions: {} as Record<string, { status: string; messages?: UIMessage[] }>,
 }
 const mockSetReplyTo = jest.fn()
 jest.mock("@/stores/chat", () => ({
@@ -168,6 +173,7 @@ const messages = {
       editFailed: "Resend failed: {message}",
       editInputAria: "Edit message text",
       editResend: "Resend",
+      editKeepsReferences: "The references this message was sent with go along with the edit.",
       bookmark: "Bookmark",
       bookmarkRemove: "Remove bookmark",
       branchVariants: "Reply variants",
@@ -533,6 +539,25 @@ describe("MessageActionSheet", () => {
     expect(screen.queryByTestId("message-action-copy")).not.toBeInTheDocument()
   })
 
+  it("says the original's references go along with an edit, only when it has some", () => {
+    // Audit D03: the edit pane drafts from the typed text alone.
+    const cited = {
+      ...makeMessage("compare these"),
+      role: "user" as const,
+      metadata: { mentions: [{ kind: "entity", id: "session:s9", label: "Sprint" }] },
+    }
+    const { unmount } = renderSheet(cited, jest.fn(), { onEditResend: jest.fn() })
+    fireEvent.click(screen.getByTestId("message-action-edit"))
+    expect(screen.getByTestId("message-action-edit-references")).toHaveTextContent(
+      "The references this message was sent with go along with the edit."
+    )
+    unmount()
+
+    renderSheet({ ...makeMessage("plain"), role: "user" }, jest.fn(), { onEditResend: jest.fn() })
+    fireEvent.click(screen.getByTestId("message-action-edit"))
+    expect(screen.queryByTestId("message-action-edit-references")).toBeNull()
+  })
+
   it("resends the trimmed edited text and closes the sheet", async () => {
     const onEditResend = jest.fn().mockResolvedValue(undefined)
     const onOpenChange = jest.fn()
@@ -708,6 +733,44 @@ describe("MessageActionSheet", () => {
       const sheet = screen.getByTestId("text-selection-sheet")
       expect(sheet).toHaveAttribute("data-message", "m1")
       expect(sheet).toHaveAttribute("data-session", "s9")
+    })
+
+    it("offers no text to select on an image alone, which can still be shared", () => {
+      // Audit D08: the text sheet opened on it had nothing to select.
+      const image = {
+        id: "m1",
+        role: "assistant",
+        parts: [{ type: "file", mediaType: "image/png", url: "data:image/png;base64,AAAA" }],
+        metadata: { sessionId: "s9" },
+      } as UIMessage
+      renderSheet(image, jest.fn())
+      expect(screen.getByTestId("message-action-share")).toBeInTheDocument()
+      expect(screen.queryByTestId("message-action-select-text")).toBeNull()
+    })
+
+    it("hands the text sheet the reply as it is now, not as it was when opened", () => {
+      // Audit D09: opened mid-reply, the sheet kept the half it was opened on
+      // while the whole-message reference read the finished row.
+      const half = inSession("The first half")
+      chatState.sessions = { s9: { status: "streaming", messages: [half] } }
+      const view = renderSheet(half, jest.fn())
+      fireEvent.click(screen.getByTestId("message-action-select-text"))
+      expect(screen.getByTestId("text-selection-sheet")).toHaveAttribute(
+        "data-text",
+        "The first half"
+      )
+      chatState.sessions = {
+        s9: { status: "idle", messages: [inSession("The first half, and the rest.")] },
+      }
+      view.rerender(
+        <NextIntlClientProvider locale="en" messages={messages}>
+          <MessageActionSheet message={null} onOpenChange={jest.fn()} />
+        </NextIntlClientProvider>
+      )
+      expect(screen.getByTestId("text-selection-sheet")).toHaveAttribute(
+        "data-text",
+        "The first half, and the rest."
+      )
     })
 
     it("offers no text to select without words or a conversation", () => {

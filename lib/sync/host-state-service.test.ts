@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
 import "fake-indexeddb/auto"
+import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import { invalidateTranscriptRuntime } from "@/lib/chat/transcript/revision-events"
 jest.mock("@/lib/chat/transcript/revision-events", () => ({
   ...jest.requireActual("@/lib/chat/transcript/revision-events"),
@@ -6033,6 +6034,30 @@ describe("HostState Agent RPC dispatcher", () => {
       expect(sendPromptMock.mock.calls.at(-1)?.[1]).toBe("new words")
       const { armedBranchReply } = await import("@/lib/chat/branch-arming")
       expect(armedBranchReply("session-1", "turn-3")).toEqual({ turnId: "turn-3", owner: "u1b" })
+    })
+
+    it("sends an edit's new words with the original's envelope, as the desktop does", async () => {
+      // A phone edits from the typed text alone (audit D03).
+      const original = composeTurnText("compare", [{ kind: "references", text: "A vs B" }], {
+        nonce: "feedface04",
+      })
+      await seedRows([
+        { id: "u1", role: "user", parts: [{ type: "text", text: original.text }] },
+        { id: "u1b", role: "user", parts: [{ type: "text", text: "compare again" }] },
+      ])
+      prepareTranscriptRuntimeSendMock.mockResolvedValueOnce({ model: "sonnet", turnId: "turn-4" })
+
+      await createAgentRpcHostStateDispatcher()(
+        action({
+          kind: "message.enqueue",
+          messageId: "u1b",
+          text: "compare again",
+          attachments: [],
+          branch: { kind: "edit", editsMessageId: "u1" },
+        })
+      )
+
+      expect(sendPromptMock.mock.calls.at(-1)?.[1]).toBe(`${original.preamble}\n\ncompare again`)
     })
 
     it("never lets a plain send answer into a branch an earlier turn left armed", async () => {

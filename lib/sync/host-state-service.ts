@@ -98,6 +98,7 @@ import {
   type HostProjectIntent,
 } from "./host-state-project-writes"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
+import { carryPromptPreamble } from "@/lib/chat/prompt-preamble"
 import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-title"
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
@@ -331,15 +332,18 @@ async function resolveBranchTurnPrompt(
   } else {
     const carried = await resend.resendableAttachments(source.parts)
     unavailable = carried.unavailable
-    prompt =
+    const edited: SendContent =
       carried.blocks.length === 0
-        ? { content: text }
-        : {
-            content: text.trim()
-              ? [...carried.blocks, { type: "text" as const, text }]
-              : carried.blocks,
-            manifest: carried.manifest,
-          }
+        ? text
+        : text.trim()
+          ? [...carried.blocks, { type: "text" as const, text }]
+          : carried.blocks
+    // The typed text goes with the original's envelope too: the references
+    // the question was asked about, the snapshot the person approved.
+    prompt = {
+      content: carryPromptPreamble(source.parts, edited, carried.manifest.length),
+      ...(carried.blocks.length > 0 ? { manifest: carried.manifest } : {}),
+    }
   }
   if (unavailable.length > 0)
     loggers.sync.warn("[host-state] branched turn could not resend every file", {

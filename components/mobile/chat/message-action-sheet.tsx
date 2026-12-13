@@ -96,6 +96,8 @@ import { QuoteCardDialog } from "@/components/share/quote-card-dialog"
 import { TruncateFromDialog } from "@/components/chat/truncate-from-dialog"
 import { RestorePointDialog } from "@/components/chat/restore-point-dialog"
 import { messageModelIdOf } from "@/lib/chat/message-run-metadata"
+import { chipCitationsOf, promptPreambleOfParts } from "@/lib/chat/prompt-preamble"
+import { typedPromptOf } from "@/lib/chat/mentions/prompt-reference"
 import {
   buildMessageShareContent,
   copyMessageContent,
@@ -199,6 +201,14 @@ export function MessageActionSheet({
   // What the user typed, for quote, edit, resend and read-aloud; copy and
   // share hand over the whole message (images, sources) as desktop does.
   const text = message ? messageTypedText(message) : ""
+  // Every edit path sends the new words with the references the message was
+  // sent with (`carryPromptPreamble`), so the pane says they go along.
+  const editKeepsReferences =
+    !!message &&
+    (promptPreambleOfParts(message.parts) !== null || chipCitationsOf(message.metadata).length > 0)
+  // The words "Select text" lays out (`MessageTextSelectionSheet`). An image
+  // alone can be shared, but there is nothing in it to select.
+  const hasSelectableText = message ? typedPromptOf(message.parts).text.length > 0 : false
   const shareable = useMemo(() => (message ? buildMessageShareContent(message) : null), [message])
   const canShare = shareable?.hasContent ?? false
   // Per-message token/cost — on desktop this lives in the hover-only action bar
@@ -235,6 +245,19 @@ export function MessageActionSheet({
     const liveAssistant = [...slice.messages].reverse().find((msg) => msg.role === "assistant")
     return !liveAssistant || liveAssistant.id === textTarget.message.id
   })
+  // The text sheet acts on the message as it is now, not on the object the
+  // row held when "Select text" was pressed: opened mid-reply, what it shows,
+  // what Summarize reads and the whole-message reference (read from storage)
+  // are the finished reply once it lands. A conversation this device does not
+  // hold in the chat store (a Host's, on a phone) keeps the opened one.
+  const liveTextMessage = useChatStore((s) =>
+    textTarget
+      ? s.sessions[textTarget.sessionId]?.messages.find(
+          (candidate) => candidate.id === textTarget.message.id
+        )
+      : undefined
+  )
+  const textMessage = liveTextMessage ?? textTarget?.message ?? null
   const shared = useMessageCommands({ message, sessionId: branchSessionId })
   const pluginItems = useMessagePluginItems({
     messageId: message?.id ?? "",
@@ -258,8 +281,9 @@ export function MessageActionSheet({
             canSendToMain: Boolean(shared.asideTargetSessionId),
             canDelete: Boolean(onDelete),
             canSelect: Boolean(onSelect),
-            // This sheet is the touch surface the capability exists for.
-            canSelectText: true,
+            // This sheet is the touch surface the capability exists for, when
+            // the message has words to select.
+            canSelectText: hasSelectableText,
             allowed: allowedCommands,
             streaming: branchSessionStreaming,
           })
@@ -269,6 +293,7 @@ export function MessageActionSheet({
       branchSessionId,
       branchSessionStreaming,
       canShare,
+      hasSelectableText,
       message,
       onDelete,
       onEditResend,
@@ -750,6 +775,14 @@ export function MessageActionSheet({
               className="max-h-48 text-base"
               data-testid="message-action-edit-input"
             />
+            {editKeepsReferences ? (
+              <p
+                className="text-muted-foreground text-xs"
+                data-testid="message-action-edit-references"
+              >
+                {t("editKeepsReferences")}
+              </p>
+            ) : null}
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
@@ -874,7 +907,7 @@ export function MessageActionSheet({
         />
       )}
       <MessageTextSelectionSheet
-        message={textTarget?.message ?? null}
+        message={textMessage}
         sessionId={textTarget?.sessionId ?? null}
         isStreaming={textTargetIsStreaming}
         onOpenChange={(next) => {

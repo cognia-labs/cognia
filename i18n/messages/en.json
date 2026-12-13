@@ -32188,6 +32188,7 @@
       "edit": "Edit & resend",
       "editFailed": "Resend failed: {message}",
       "editInputAria": "Edit message text",
+      "editKeepsReferences": "The references this message was sent with go along with the edit.",
       "editResend": "Resend",
       "hostUnavailable": "Your host is offline. Try again once it's back.",
       "longPressHint": "Long-press a message for actions",

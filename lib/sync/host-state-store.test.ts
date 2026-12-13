@@ -1137,6 +1137,55 @@ describe("HostState durable store", () => {
     })
   })
 
+  it("keeps the references a queued message was sent with on its stored row", async () => {
+    await acquireWritableLease()
+    const mentions = [{ kind: "entity" as const, id: "session:s9", label: "Sprint planning" }]
+    const promptPreamble = {
+      sections: ["references" as const],
+      references: [{ kind: "entity" as const, entityKind: "session" as const, title: "Sprint" }],
+    }
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "cited-action",
+        baseRevision: undefined,
+        action: {
+          kind: "message.enqueue",
+          messageId: "cited-1",
+          text: "compare",
+          attachments: [],
+          mentions,
+          promptPreamble,
+        },
+      }),
+      mutation: {
+        kind: "message.queued",
+        message: {
+          actionId: "cited-action",
+          messageId: "cited-1",
+          text: "compare",
+          attachments: [],
+          clientId: "client-a",
+          mentions,
+          promptPreamble,
+        },
+        operation: {
+          actionId: "cited-action",
+          kind: "message.enqueue",
+          status: "accepted",
+          clientId: "client-a",
+          createdAt: 10,
+          updatedAt: 10,
+        },
+        draftRevision: 1,
+        revision: 1,
+      },
+      now: 10,
+    })
+    const stored = await getDb().messages.get("cited-1")
+    // The row the backlink index walks, not only the queue copy.
+    expect(stored?.metadata).toMatchObject({ mentions, promptPreamble })
+  })
+
   describe("a branched enqueue (regenerate, edit)", () => {
     async function seedTurn() {
       await getDb().messages.bulkPut([
@@ -1231,6 +1280,29 @@ describe("HostState durable store", () => {
       })
       // Another group's pick stays.
       expect((await getDb().sessions.get("session-1"))?.activeBranchByGroup).toEqual({ u1: "a1" })
+    })
+
+    it("carries the original's envelope and references onto an edit's replacement", async () => {
+      // A phone edits from the typed text alone (audit D03).
+      const original = composeTurnText("compare", [{ kind: "references", text: "A vs B" }], {
+        nonce: "feedface03",
+      })
+      const mentions = [{ kind: "entity" as const, id: "session:s9", label: "Sprint" }]
+      const promptPreamble = { sections: ["references" as const], references: [] }
+      await seedTurn()
+      await getDb().messages.update("u1", {
+        parts: [{ type: "text", text: original.text }],
+        metadata: { mentions, promptPreamble },
+      })
+      await acquireWritableLease()
+      const action = branchAction("u1b", { kind: "edit", editsMessageId: "u1" })
+      await commitHostStateAction({ action, mutation: queued(action), now: 10 })
+
+      const replacement = await getDb().messages.get("u1b")
+      expect(replacement?.parts).toEqual([
+        { type: "text", text: `${original.preamble}\n\nquestion` },
+      ])
+      expect(replacement?.metadata).toMatchObject({ mentions, promptPreamble })
     })
 
     it("refuses a regenerate the conversation moved past, and an edit of a reply", async () => {
