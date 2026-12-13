@@ -455,13 +455,23 @@ export interface EntitySelectionStamp {
  * existed. Un-checkable is not the same as changed, and reporting it as stale
  * would train people to ignore the badge.
  */
-export async function isEntitySelectionStale(
+/**
+ * What a check of a staged selection against its record found.
+ *
+ * `unchecked` is neither current nor stale: the chip has no version to compare
+ * (it was read from a copy that cannot vouch for the record, or its version
+ * could not be read), or the record's current version could not be read now.
+ * Reported as such, so the chip can say so instead of looking current.
+ */
+export type EntitySelectionCheck = "current" | "stale" | "unchecked"
+
+export async function checkEntitySelection(
   selection: Pick<
     EntitySelectionRef,
     "entityKind" | "entityId" | "title" | "fingerprint" | "members" | "excerpt" | "span"
   >
-): Promise<boolean> {
-  if (selection.fingerprint === undefined) return false
+): Promise<EntitySelectionCheck> {
+  if (selection.fingerprint === undefined) return "unchecked"
   // Text selected inside messages is stale when the messages no longer say it,
   // which is the same question its refresh asks — not whenever any byte of the
   // message moved. Asking two different questions made a chip flagged by the
@@ -469,11 +479,11 @@ export async function isEntitySelectionStale(
   if (selection.entityKind === "message" && selection.excerpt) {
     const { checkMessageExcerpt } = await import("@/lib/chat/selection/message-excerpt")
     const check = await checkMessageExcerpt({ ...selection, excerpt: selection.excerpt })
-    return check.kind !== "current"
+    return check.kind === "current" ? "current" : "stale"
   }
   const current = await currentEntityFingerprint(selection)
-  if (current === undefined) return false
-  return current !== selection.fingerprint
+  if (current === undefined) return "unchecked"
+  return current === selection.fingerprint ? "current" : "stale"
 }
 
 /** A message reference that carries turns around its anchor. */

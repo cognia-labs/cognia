@@ -7,7 +7,7 @@ import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
 import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
 import {
   MAX_ENTITY_SNAPSHOT_CHARS,
-  isEntitySelectionStale,
+  checkEntitySelection,
   getEntityMentionSource,
   entitySelectionFrom,
 } from "@/lib/chat/mentions/entity-sources"
@@ -195,9 +195,9 @@ describe("buildMessageSetReference", () => {
     await seed("m1", "one")
     await seed("m2", "two", { createdAt: 2 })
     const sel = (await stage({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(checkEntitySelection(sel)).resolves.toBe("current")
     await getDb().messages.update("m2", { parts: [{ type: "text", text: "TWO" }] } as never)
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(true)
+    await expect(checkEntitySelection(sel)).resolves.toBe("stale")
   })
 })
 
@@ -265,7 +265,7 @@ describe("withoutMessageSetMember", () => {
     expect(next.snapshot).toContain("three")
     expect(next.snapshot).not.toContain("THREE")
     // Its version is still the one the body was read at, so the edit reads stale.
-    await expect(isEntitySelectionStale(next)).resolves.toBe(true)
+    await expect(checkEntitySelection(next)).resolves.toBe("stale")
   })
 
   it("keeps the remaining members' versions, so an untouched set stays current", async () => {
@@ -275,7 +275,7 @@ describe("withoutMessageSetMember", () => {
     }))!
     const next = withoutMessageSetMember(sel, "s1#m1")!
     expect(next.fingerprint!.split("\n")).toEqual(sel.fingerprint!.split("\n").slice(1))
-    await expect(isEntitySelectionStale(next)).resolves.toBe(false)
+    await expect(checkEntitySelection(next)).resolves.toBe("current")
   })
 
   it("becomes the single-message reference `@msg:` would give when one is left", async () => {
@@ -290,7 +290,7 @@ describe("withoutMessageSetMember", () => {
     const picked = entitySelectionFrom(candidate, (await source.snapshot(candidate))!)
     expect(contextSelectionIdentity(single)).toBe(contextSelectionIdentity(picked))
     expect(single.snapshot).toBe(picked.snapshot)
-    await expect(isEntitySelectionStale(single)).resolves.toBe(false)
+    await expect(checkEntitySelection(single)).resolves.toBe("current")
   })
 
   it("is the same selection for a member it does not hold", async () => {

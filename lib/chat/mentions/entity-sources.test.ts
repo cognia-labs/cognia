@@ -508,7 +508,7 @@ describe("entitySelectionFrom", () => {
     expect(selection.fingerprint).toBe("v7")
   })
 
-  // Absent, not null: `undefined` is what `isEntitySelectionStale` reads as
+  // Absent, not null: `undefined` is what `checkEntitySelection` reads as
   // "this chip predates fingerprints and cannot be checked".
   it("omits the fingerprint when the source has none", () => {
     expect("fingerprint" in entitySelectionFrom(candidate(), "body")).toBe(false)

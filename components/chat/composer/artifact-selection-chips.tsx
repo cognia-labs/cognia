@@ -16,7 +16,7 @@
 // would promise a round trip that cannot happen.
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   ChevronsUpDownIcon,
@@ -92,6 +92,15 @@ function widenedSelection(sel: EntitySelectionRef, read: MessageReference): Enti
   }
 }
 
+/**
+ * A refresh that could only read a copy unable to vouch for the record (the
+ * host unreachable from a paired device, say) must not replace a chip that was
+ * checked against it: the person would lose a verified body for an unknown one.
+ */
+function losesVerification(was: EntitySelectionRef, next: EntitySelectionRef): boolean {
+  return was.fingerprint !== undefined && next.fingerprint === undefined
+}
+
 export interface ArtifactSelectionChipsProps {
   /** Render bare (no padded container) for composition inside ContextChipBar. */
   bare?: boolean
@@ -144,6 +153,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
   // The `@memory:` / `@issue:` / … nouns live with the picker's own copy, not
   // with the review panel's — one catalogue per vocabulary.
   const tEntity = useTranslations("chat.composer.popover.entityKinds")
+  const format = useFormatter()
   const composerSessionId = useComposerSessionId()
   // This pane's conversation, matching the `remove` / `promote` writes below —
   // and `remove` takes an INDEX, so reading a different slice than the one
@@ -152,6 +162,9 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
   const remove = useChatStore((s) => s.removeContextSelection)
   const promote = useChatStore((s) => s.promoteContextSelection)
   const [previewIdentity, setPreviewIdentity] = useState<string | null>(null)
+  // Chips whose last check could not say whether they are current. Kept here,
+  // not on the selection: it describes the last attempt, not the snapshot.
+  const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set())
   const previewTitleRef = useRef<HTMLHeadingElement>(null)
   const previewTriggerRef = useRef<HTMLButtonElement>(null)
   const preview = selections.find((sel) => contextSelectionIdentity(sel) === previewIdentity)
@@ -182,7 +195,9 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       // down with an unhandled rejection.
       refreshSelectionFreshness(staged)
         .then((pass) => {
-          if (cancelled || !pass.changed) return
+          if (cancelled) return
+          setUnchecked(new Set(pass.unchecked.map(contextSelectionIdentity)))
+          if (!pass.changed) return
           pass.selections.forEach((selection, index) => {
             const was = staged[index]!
             if (selection === was) return
@@ -212,6 +227,20 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
     }
   }, [composerSessionId])
 
+  // A chip a refresh just read again is known again exactly when it now has a
+  // version: one read from an unverifiable copy is still unknown.
+  const settleChecked = useCallback((next: ContextSelectionRef) => {
+    const identity = contextSelectionIdentity(next)
+    setUnchecked((current) => {
+      const known = next.kind !== "entity" || next.fingerprint !== undefined
+      if (known === !current.has(identity)) return current
+      const updated = new Set(current)
+      if (known) updated.delete(identity)
+      else updated.add(identity)
+      return updated
+    })
+  }, [])
+
   const refresh = useCallback(
     async (sel: ContextSelectionRef) => {
       if (sel.kind !== "entity") return
@@ -224,7 +253,11 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
             toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
             return
           }
-          replace(sel, next)
+          if (losesVerification(sel, next)) {
+            toast.error(t("selectionRefreshUnverified", { title: sel.title }))
+            return
+          }
+          if (replace(sel, next)) settleChecked(next)
           // The chip now holds fewer messages than it showed: say so, or the
           // person sends it believing every one is still in it.
           if (skipped.length > 0)
@@ -241,8 +274,11 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       if (excerpt) {
         try {
           const outcome = await refreshMessageExcerpt({ ...sel, excerpt })
-          if (outcome.kind === "current") replace(sel, outcome.selection)
-          else if (outcome.kind === "changed") toast.error(t("selectionExcerptChanged"))
+          if (outcome.kind === "current") {
+            if (losesVerification(sel, outcome.selection))
+              toast.error(t("selectionRefreshUnverified", { title: sel.title }))
+            else if (replace(sel, outcome.selection)) settleChecked(outcome.selection)
+          } else if (outcome.kind === "changed") toast.error(t("selectionExcerptChanged"))
           else toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
         } catch {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
@@ -261,7 +297,8 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
             toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
             return
           }
-          replace(sel, widenedSelection(sel, read))
+          const next = widenedSelection(sel, read)
+          if (replace(sel, next)) settleChecked(next)
         } catch {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
         }
@@ -286,17 +323,22 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
           return
         }
-        replace(sel, {
+        const next: EntitySelectionRef = {
           ...entitySelectionFrom(candidate, body, { fingerprint }),
           // The user's own annotation survives a refresh: it is not a
           // property of the source.
           comment: sel.comment,
-        })
+        }
+        if (losesVerification(sel, next)) {
+          toast.error(t("selectionRefreshUnverified", { title: sel.title }))
+          return
+        }
+        if (replace(sel, next)) settleChecked(next)
       } catch {
         toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
       }
     },
-    [replace, t]
+    [replace, settleChecked, t]
   )
 
   /**
@@ -357,6 +399,11 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
   )
 
   if (selections.length === 0) return null
+
+  /** When an entity snapshot was taken, as the person reads a time. */
+  function capturedAtOf(sel: EntitySelectionRef): string {
+    return format.dateTime(new Date(sel.capturedAt), { dateStyle: "medium", timeStyle: "short" })
+  }
 
   function labelFor(sel: ContextSelectionRef): string {
     switch (sel.kind) {
@@ -474,6 +521,13 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
         // Recorded on the selection by the freshness pass above, not computed
         // here: the check is asynchronous and this render is not.
         const isStale = sel.kind === "entity" && Boolean(sel.stale)
+        // Neither stale nor known to be current: the chip has no version to
+        // compare, or its last check could not run. Said, so it does not pass
+        // for a copy that was checked.
+        const isUnverified =
+          !isStale &&
+          sel.kind === "entity" &&
+          (sel.fingerprint === undefined || unchecked.has(contextSelectionIdentity(sel)))
         // An excerpt is text inside a message, and a span counts whole turns.
         // A combined reference has no one anchor to widen around.
         const isMessageSet = isMessageSetReference(sel)
@@ -493,8 +547,15 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
               "group relative flex h-14 w-[13.5rem] max-w-full items-center gap-1.5 rounded-xl border border-transparent bg-card shadow-(--card-shadow) py-1.5 pr-7 pl-1.5 text-xs shadow-xs hover:border-foreground/20",
               showEditTarget && isTarget && "border-primary/50"
             )}
-            title={isStale ? t("selectionStaleHint") : sel.comment || label}
+            title={
+              isStale
+                ? t("selectionStaleHint")
+                : isUnverified && sel.kind === "entity"
+                  ? t("selectionUnverifiedHint", { time: capturedAtOf(sel) })
+                  : sel.comment || label
+            }
             data-stale={isStale ? "true" : undefined}
+            data-unverified={isUnverified ? "true" : undefined}
           >
             <FileTypeBadge
               path={sel.kind === "file" ? sel.relPath : sel.kind === "artifact" ? sel.title : ""}
@@ -528,16 +589,28 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
                 {label}
               </button>
             )}
-            {isStale ? (
+            {isUnverified ? (
+              <Badge
+                variant="outline"
+                data-testid="context-selection-unverified"
+                className="shrink-0 px-1 text-2xs text-muted-foreground"
+              >
+                {t("selectionUnverifiedBadge")}
+              </Badge>
+            ) : null}
+            {isStale || isUnverified ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
                 data-testid="context-selection-refresh"
                 aria-label={t("refreshSelectionAria", { title: sel.title })}
-                title={t("refreshSelectionHint")}
+                title={t(isStale ? "refreshSelectionHint" : "recheckSelectionHint")}
                 onClick={() => void refresh(sel)}
-                className="size-5 text-warning-ink opacity-80 transition-opacity hover:opacity-100"
+                className={cn(
+                  "size-5 opacity-80 transition-opacity hover:opacity-100",
+                  isStale && "text-warning-ink"
+                )}
               >
                 <RefreshCwIcon className="size-3" />
               </Button>
@@ -644,7 +717,13 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
           <ContextPreviewDialogHeader
             title={preview?.title}
             titleRef={previewTitleRef}
-            description={preview ? labelFor(preview) : null}
+            description={
+              preview
+                ? preview.kind === "entity"
+                  ? `${labelFor(preview)} · ${t("selectionCapturedAt", { time: capturedAtOf(preview) })}`
+                  : labelFor(preview)
+                : null
+            }
             toolbarLabel={t("previewToolbarAria")}
           >
             {preview ? (

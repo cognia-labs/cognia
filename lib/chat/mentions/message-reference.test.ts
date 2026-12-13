@@ -17,7 +17,7 @@ import {
   type MessageReferenceInput,
 } from "./message-reference"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
-import { isEntitySelectionStale } from "./entity-sources"
+import { checkEntitySelection } from "./entity-sources"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
@@ -492,9 +492,9 @@ describe("readMessageReference", () => {
       span: read.span,
       fingerprint: read.fingerprint,
     }
-    await expect(isEntitySelectionStale(chip)).resolves.toBe(false)
+    await expect(checkEntitySelection(chip)).resolves.toBe("current")
     await getDb().messages.update("s-m1", { parts: [textPart("turn 1 rewritten")] } as never)
-    await expect(isEntitySelectionStale(chip)).resolves.toBe(true)
+    await expect(checkEntitySelection(chip)).resolves.toBe("stale")
   })
 
   it("makes a widened chip stale when a turn is inserted inside its window", async () => {
@@ -520,7 +520,7 @@ describe("readMessageReference", () => {
       parts: [textPart("inserted")],
       createdAt: 1_002,
     } as never)
-    await expect(isEntitySelectionStale(chip)).resolves.toBe(true)
+    await expect(checkEntitySelection(chip)).resolves.toBe("stale")
   })
 
   it("returns the rows the window holds for callers that need their marks", async () => {

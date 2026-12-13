@@ -121,16 +121,43 @@ describe("refreshSelectionFreshness", () => {
   })
 
   it("is empty-safe", async () => {
-    expect(await refreshSelectionFreshness([])).toEqual({ selections: [], changed: false })
+    expect(await refreshSelectionFreshness([])).toEqual({
+      selections: [],
+      changed: false,
+      unchecked: [],
+    })
   })
 
-  // A fingerprint read that throws must not lose the user's staged context.
-  it("keeps a selection whose check failed", async () => {
+  // A fingerprint read that throws must not lose the user's staged context,
+  // and must not pass the chip off as current either (D05).
+  it("keeps a selection whose check failed, and reports it unchecked", async () => {
     fingerprint.mockRejectedValue(new Error("db closed"))
     const selections = [entity()]
     const pass = await refreshSelectionFreshness(selections)
     expect(pass.changed).toBe(false)
     expect(pass.selections[0]).toBe(selections[0])
+    expect(pass.unchecked).toEqual([selections[0]])
+  })
+
+  it("keeps a stale flag when the check cannot run", async () => {
+    fingerprint.mockRejectedValue(new Error("host unreachable"))
+    const selections = [entity({ stale: true } as never)]
+    const pass = await refreshSelectionFreshness(selections)
+    expect(pass.changed).toBe(false)
+    expect((pass.selections[0] as { stale?: boolean }).stale).toBe(true)
+    expect(pass.unchecked).toHaveLength(1)
+  })
+
+  it("reports a chip with no version as unchecked, without asking the source", async () => {
+    const selections = [entity({ fingerprint: undefined } as never)]
+    const pass = await refreshSelectionFreshness(selections)
+    expect(pass.unchecked).toEqual(selections)
+    expect(fingerprint).not.toHaveBeenCalled()
+  })
+
+  it("lists nothing unchecked when every check ran", async () => {
+    const pass = await refreshSelectionFreshness([entity(), file])
+    expect(pass.unchecked).toEqual([])
   })
 
   it("checks each selection independently", async () => {

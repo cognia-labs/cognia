@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { formatContextSelectionsForLLM } from "@/lib/artifacts/format-selection-context"
 import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
-import { isEntitySelectionStale } from "@/lib/chat/mentions/entity-sources"
+import { checkEntitySelection } from "@/lib/chat/mentions/entity-sources"
 import type { EntitySelectionRef } from "@/types/artifact/artifact"
 import {
   buildMessageExcerptSelection,
@@ -117,7 +117,8 @@ describe("buildMessageExcerptSelection", () => {
     })
     expect(sel).not.toBeNull()
     expect(sel).not.toHaveProperty("fingerprint")
-    await expect(isEntitySelectionStale(sel!)).resolves.toBe(false)
+    // Not stale, and not passed off as current either: there is nothing to compare.
+    await expect(checkEntitySelection(sel!)).resolves.toBe("unchecked")
   })
 
   it.each([
@@ -208,9 +209,9 @@ describe("staleness", () => {
       text: "first second",
       excerpt: { derivation: "quote", quote: "first second" },
     })
-    await expect(isEntitySelectionStale(sel!)).resolves.toBe(false)
+    await expect(checkEntitySelection(sel!)).resolves.toBe("current")
     await edit("m2", "2nd")
-    await expect(isEntitySelectionStale(sel!)).resolves.toBe(true)
+    await expect(checkEntitySelection(sel!)).resolves.toBe("stale")
   })
 
   // B09: the automatic check compared the whole messages' versions while the
@@ -227,7 +228,7 @@ describe("staleness", () => {
       excerpt: { derivation: "quote", quote: "first second" },
     }))!
     await edit("m2", "second, and a postscript")
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(checkEntitySelection(sel)).resolves.toBe("current")
     await expect(refreshMessageExcerpt({ ...sel, excerpt: sel.excerpt! })).resolves.toMatchObject({
       kind: "current",
     })
@@ -242,7 +243,7 @@ describe("staleness", () => {
       text: "Plan ship the fix write the test",
       excerpt: { derivation: "quote", quote: "Plan\nship the fix\nwrite the test" },
     }))!
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(checkEntitySelection(sel)).resolves.toBe("current")
     await expect(refreshMessageExcerpt({ ...sel, excerpt: sel.excerpt! })).resolves.toMatchObject({
       kind: "current",
     })
@@ -259,9 +260,9 @@ describe("staleness", () => {
       text: "Deployment broke at step 3.",
       excerpt: { derivation: "summary", quote: "the deploy failed on step three" },
     }))!
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(checkEntitySelection(sel)).resolves.toBe("current")
     await edit("m1", "the deploy succeeded")
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(true)
+    await expect(checkEntitySelection(sel)).resolves.toBe("stale")
   })
 
   it("is stale from the start when the source was edited while it was generated", async () => {
@@ -275,7 +276,7 @@ describe("staleness", () => {
       text: "Deployment broke at step 3.",
       excerpt: { derivation: "summary", quote: "the deploy failed on step three" },
     }))!
-    await expect(isEntitySelectionStale(sel)).resolves.toBe(true)
+    await expect(checkEntitySelection(sel)).resolves.toBe("stale")
   })
 })
 
@@ -313,7 +314,7 @@ describe("refreshMessageExcerpt", () => {
     expect(outcome.selection.snapshot).toBe(sel.snapshot)
     expect(outcome.selection).not.toHaveProperty("stale")
     expect(outcome.selection.fingerprint).not.toBe(sel.fingerprint)
-    await expect(isEntitySelectionStale(outcome.selection)).resolves.toBe(false)
+    await expect(checkEntitySelection(outcome.selection)).resolves.toBe("current")
   })
 
   it.each(["count <= 10", "count >= 100", "count >= 10.5"])(

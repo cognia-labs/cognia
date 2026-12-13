@@ -29,7 +29,7 @@ jest.mock("@/lib/chat/mentions/selection-freshness", () => ({
   // and an unmocked call must resolve to "nothing changed" rather than
   // undefined.
   refreshSelectionFreshness: (s: readonly unknown[]) =>
-    refreshFreshnessMock(s) ?? Promise.resolve({ selections: s, changed: false }),
+    refreshFreshnessMock(s) ?? Promise.resolve({ selections: s, changed: false, unchecked: [] }),
 }))
 const snapshotMock = jest.fn()
 const fingerprintMock = jest.fn()
@@ -63,6 +63,7 @@ jest.mock("@/lib/chat/selection/message-set-reference", () => {
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
+  useFormatter: () => ({ dateTime: (value: Date) => value.toISOString() }),
 }))
 
 jest.mock("@/lib/files/download", () => ({ downloadFile: jest.fn() }))
@@ -559,7 +560,9 @@ describe("stale snapshots", () => {
   })
 
   beforeEach(() => {
-    refreshFreshnessMock.mockReset().mockResolvedValue({ selections: [], changed: false })
+    refreshFreshnessMock
+      .mockReset()
+      .mockResolvedValue({ selections: [], changed: false, unchecked: [] })
     snapshotMock.mockReset().mockResolvedValue("fresh body")
     fingerprintMock.mockReset().mockResolvedValue("v2")
     toastErrorMock.mockReset()
@@ -596,6 +599,7 @@ describe("stale snapshots", () => {
     refreshFreshnessMock.mockResolvedValue({
       selections: [{ ...staged[0], stale: true }],
       changed: true,
+      unchecked: [],
     })
     render(<ArtifactSelectionChips />)
     await waitFor(() =>
@@ -611,6 +615,7 @@ describe("stale snapshots", () => {
     refreshFreshnessMock.mockResolvedValue({
       selections: [{ ...staged[0], stale: true }],
       changed: true,
+      unchecked: [],
     })
     render(<ArtifactSelectionChips />)
     await waitFor(() =>
@@ -741,6 +746,112 @@ describe("stale snapshots", () => {
     fireEvent.click(screen.getByTestId("context-selection-refresh"))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
     expect(useChatStore.getState().contextSelections[0].snapshot).toBe("the approved body")
+  })
+})
+
+// D05: a copy that could not be checked against its record must not look like
+// one that was.
+describe("unverified snapshots", () => {
+  const memory = (over = {}) => ({
+    kind: "entity" as const,
+    entityKind: "memory" as const,
+    entityId: "mem1",
+    title: "Prefers pnpm",
+    snapshot: "the checked body",
+    comment: "",
+    capturedAt: Date.UTC(2026, 11, 13, 8, 30),
+    fingerprint: "v1",
+    ...over,
+  })
+
+  beforeEach(() => {
+    refreshFreshnessMock
+      .mockReset()
+      .mockResolvedValue({ selections: [], changed: false, unchecked: [] })
+    snapshotMock.mockReset().mockResolvedValue("fresh body")
+    fingerprintMock.mockReset().mockResolvedValue("v2")
+    toastErrorMock.mockReset()
+  })
+
+  it("shows nothing on a chip whose version was checked", async () => {
+    act(() => useChatStore.getState().addContextSelection(memory()))
+    render(<ArtifactSelectionChips />)
+    await waitFor(() => expect(refreshFreshnessMock).toHaveBeenCalled())
+    expect(screen.queryByTestId("context-selection-unverified")).toBeNull()
+    expect(screen.queryByTestId("context-selection-refresh")).toBeNull()
+  })
+
+  it("marks a chip with no version as unverified, says when it was taken, and offers a re-check", () => {
+    act(() => useChatStore.getState().addContextSelection(memory({ fingerprint: undefined })))
+    render(<ArtifactSelectionChips />)
+    expect(screen.getByTestId("context-selection-unverified")).toHaveTextContent(
+      "selectionUnverifiedBadge"
+    )
+    const chip = screen.getByTestId("artifact-selection-chip")
+    expect(chip).toHaveAttribute("data-unverified", "true")
+    expect(chip.getAttribute("title")).toContain("selectionUnverifiedHint")
+    expect(chip.getAttribute("title")).toContain("2026-12-13T08:30:00.000Z")
+    expect(screen.getByTestId("context-selection-refresh")).toHaveAttribute(
+      "title",
+      "recheckSelectionHint"
+    )
+  })
+
+  it("marks a chip whose last check could not run as unverified", async () => {
+    act(() => useChatStore.getState().addContextSelection(memory()))
+    const staged = useChatStore.getState().contextSelections
+    refreshFreshnessMock.mockResolvedValue({
+      selections: staged,
+      changed: false,
+      unchecked: [staged[0]],
+    })
+    render(<ArtifactSelectionChips />)
+    expect(await screen.findByTestId("context-selection-unverified")).toBeInTheDocument()
+  })
+
+  it("keeps the checked copy when a refresh can only read one it cannot check", async () => {
+    // The version read fails (the host is out of reach): the body that comes
+    // back cannot vouch for the record.
+    fingerprintMock.mockRejectedValue(new Error("host unreachable"))
+    act(() => useChatStore.getState().addContextSelection(memory({ stale: true })))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-refresh"))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        expect.stringContaining("selectionRefreshUnverified")
+      )
+    )
+    const kept = useChatStore.getState().contextSelections[0] as {
+      snapshot: string
+      fingerprint?: string
+    }
+    expect(kept.snapshot).toBe("the checked body")
+    expect(kept.fingerprint).toBe("v1")
+  })
+
+  it("drops the mark once a re-check reads a checked copy", async () => {
+    act(() => useChatStore.getState().addContextSelection(memory()))
+    const staged = useChatStore.getState().contextSelections
+    refreshFreshnessMock.mockResolvedValueOnce({
+      selections: staged,
+      changed: false,
+      unchecked: [staged[0]],
+    })
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(await screen.findByTestId("context-selection-refresh"))
+    await waitFor(() =>
+      expect(useChatStore.getState().contextSelections[0].snapshot).toContain("fresh body")
+    )
+    expect(screen.queryByTestId("context-selection-unverified")).toBeNull()
+  })
+
+  it("names when an entity copy was taken in its preview", async () => {
+    act(() => useChatStore.getState().addContextSelection(memory()))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByRole("button", { name: /previewSelectionAria/ }))
+    expect(
+      await screen.findByText(/selectionCapturedAt:\{"time":"2026-12-13T08:30:00.000Z"\}/)
+    ).toBeInTheDocument()
   })
 })
 
