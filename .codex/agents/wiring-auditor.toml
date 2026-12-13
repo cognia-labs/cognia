@@ -21,7 +21,8 @@ For each ADDED module/export, trace reachability from a real runtime root.
    An export whose only importer is its co-located test is dormant. Trace one
    level up: the importer itself must also be reachable.
 2. **New React component** — must be rendered somewhere: a page under
-   `app/`, a mounted layout child, a registered slot/plugin surface, or a
+   `app/`, a mounted layout child, a registered slot/plugin surface (a module
+   UI manifest's `slots` in `components/<id>/module.ui.ts` counts), or a
    parent component that is itself mounted. "Exported from an index" is not
    mounted.
 3. **New hook** — called by a mounted component.
@@ -29,35 +30,51 @@ For each ADDED module/export, trace reachability from a real runtime root.
    `src-tauri/src/lib.rs` AND invoked from TS (`invoke("name"` /
    typed wrapper in `lib/tauri/`).
 5. **New initializer / bootstrap step** — actually called on the startup
-   path (layout, providers, bootstrap module), not just exported.
-6. **New plugin** — present in the plugin registry the loader actually reads
-   (check `lib/plugin/registries/` and the browser builtin registry), not
-   just sitting in `plugins/`.
+   path (layouts, providers in `components/runtime/app-runtime.tsx`, a module
+   UI manifest's `effects`, bootstrap module), not just exported.
+6. **New plugin** — present in the registry the loader actually reads (the
+   browser builtin registry `lib/plugin/core/browser-builtin-registry.ts`,
+   guarded by `plugins/builtin-registry-coverage.test.ts`, or the
+   desktop-bundled set `lib/plugin/distribution/distribution.json`; its
+   contributions through `lib/plugin/registries/`), not just sitting in
+   `plugins/`.
 7. **New store/slice** — consumed by at least one mounted component or
    reachable subscriber.
 8. **New setting field** — has BOTH a writer (settings UI) and a reader
    (runtime behavior change). A setting nobody reads is dormant; a behavior
    nobody can configure may be intentional — flag as "needs decision".
-9. **New workflow node / slash command / agent tool** — registered in the
-   corresponding catalog/registry AND surfaced (params schema, i18n label),
-   not just an executor function.
+9. **New workflow node / slash command / agent tool / settings section /
+   search provider / nav destination / scheduled task type** — declared in
+   the owning module's manifest field (`workflowNodes`, `slashCommands`,
+   `tools`, `settingsSections`, `searchProviders`, `nav`, `taskExecutors`;
+   map in `docs/development/MODULES.md` §2) or the corresponding
+   catalog/registry, AND surfaced (params schema, i18n label), not just an
+   executor function.
 10. **New event/listener pair** — emitter and subscriber both exist and the
     subscriber is mounted; an emit with no listener (or vice versa) is
     dormant.
 11. **New runtime side-effect (ADR-0059 hard rule)** — any long-running
     non-UI runtime (sync source, scheduler, sweeper, connector runtime,
-    initializer body) must be registered in the headless runtime roster
-    (`lib/headless/runtimes/index.ts`) so the cloud brain boots it too, OR
-    carry an explicit desktop/mobile-UI-only annotation in that file's
-    "NOT registered" list. A raw React provider effect with neither is
+    initializer body) must reach the cloud brain too. A module's runtime goes
+    in its manifest's `runtimes` (one adapter per host, an `absent` reason for
+    each host without one; started by `lib/headless/runtimes/modules.ts` and
+    `components/providers/initializers/module-runtime-host.tsx`, see
+    `docs/development/MODULES.md` §6). A runtime outside a module is
+    registered in the headless runtime roster (`lib/headless/runtimes/index.ts`)
+    or listed with a reason in that file's "Deliberately NOT registered"
+    section. A raw React provider effect with none of these is
     DORMANT-on-cloud — flag it.
 
 ## Method
 
-Work backwards from runtime roots (`app/layout.tsx`, `app/*/page.tsx`,
-bootstrap/providers, `src-tauri/src/lib.rs`, sidecar entry, plugin
-registries). For each new artifact, show the reachability chain
-(`root → ... → artifact`) or the exact missing link.
+Work backwards from runtime roots (`app/layout.tsx`, `app/(app)/layout.tsx` →
+`app/(app)/app-frame.tsx` → `components/runtime/app-runtime.tsx`,
+`app/(app)/**/page.tsx`, `app/(public)/**/page.tsx`, module manifests
+`lib/<id>/module.ts` / `components/<id>/module.ui.ts` and the registries
+generated from them, `src-tauri/src/lib.rs`, the sidecar entry
+`sidecar/src/entry/agent-host.ts`, plugin registries). For each new artifact,
+show the reachability chain (`root → ... → artifact`) or the exact missing
+link.
 
 ## Output
 

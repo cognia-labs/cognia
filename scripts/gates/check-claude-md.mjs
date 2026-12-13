@@ -20,7 +20,9 @@
  *   5. CLAUDE.md imports AGENTS.md (an `@AGENTS.md` line) and stays below
  *      Claude Code's large-file warning (40,000 characters).
  *   6. Every Claude subagent has a Codex twin and vice versa, except the
- *      Claude-only ones listed in CLAUDE_ONLY_AGENTS.
+ *      Claude-only ones listed in CLAUDE_ONLY_AGENTS, and each twin carries
+ *      the same instructions (the Markdown body equals the TOML
+ *      `developer_instructions`): the two copies drifted for months before.
  *   7. Every shared skill in .agents/skills/ is reachable from .claude/skills/.
  *
  * Usage: pnpm lint:claude-md
@@ -131,12 +133,43 @@ export function checkInvariants({ md, adrNumbers, pathExists }) {
 }
 
 /**
+ * Read a TOML multi-line string value (`key = """…"""` or `key = '''…'''`),
+ * the only shape the Codex agent files use for instructions. Literal strings
+ * are taken as written; basic strings get TOML's escapes and line-ending
+ * backslashes. Returns null when the key is not a multi-line string.
+ * @param {string} toml
+ * @param {string} key
+ * @returns {string | null}
+ */
+export function readTomlMultilineString(toml, key) {
+  const match = toml.match(new RegExp(`^${key} = ("""|''')\\r?\\n?([\\s\\S]*?)\\1[ \\t]*$`, "m"))
+  if (!match) return null
+  const [, quote, raw] = match
+  if (quote === "'''") return raw
+  return raw.replace(
+    /\\(?:\r?\n\s*|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(["\\bfnrt]))/g,
+    (_, u4, u8, ch) => {
+      if (u4 || u8) return String.fromCodePoint(parseInt(u4 ?? u8, 16))
+      if (ch === undefined) return ""
+      return { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" }[ch] ?? ch
+    }
+  )
+}
+
+/** The Markdown body of a Claude agent file, without its YAML frontmatter. */
+export function readMarkdownBody(md) {
+  return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+}
+
+/**
  * Invariants 4–7 over the instruction files themselves; pure for unit tests.
  * @param {object} input
  * @param {string} input.agentsMd             AGENTS.md content
  * @param {string} input.claudeMd             CLAUDE.md content
  * @param {string[]} input.claudeAgents       basenames in .claude/agents (no .md)
  * @param {string[]} input.codexAgents        basenames in .codex/agents (no .toml)
+ * @param {Array<{ name: string, claudeMd: string, codexToml: string }>} [input.agentTwins]
+ *   the contents of every agent defined in both places
  * @param {string[]} input.sharedSkills       directory names in .agents/skills
  * @param {string[]} input.claudeSkills       entry names in .claude/skills that resolve
  * @returns {string[]} human-readable failures (empty = green)
@@ -146,6 +179,7 @@ export function checkInstructionFiles({
   claudeMd,
   claudeAgents,
   codexAgents,
+  agentTwins = [],
   sharedSkills,
   claudeSkills,
 }) {
@@ -182,6 +216,19 @@ export function checkInstructionFiles({
     if (!claude.has(name)) {
       failures.push(
         `.codex/agents/${name}.toml has no Claude twin .claude/agents/${name}.md — keep both definitions in step.`
+      )
+    }
+  }
+
+  for (const { name, claudeMd, codexToml } of agentTwins) {
+    const codexBody = readTomlMultilineString(codexToml, "developer_instructions")
+    if (codexBody === null) {
+      failures.push(
+        `.codex/agents/${name}.toml has no multi-line developer_instructions — write it as a """ or ''' string.`
+      )
+    } else if (codexBody.trim() !== readMarkdownBody(claudeMd).trim()) {
+      failures.push(
+        `.claude/agents/${name}.md and .codex/agents/${name}.toml carry different instructions — copy the edit into both.`
       )
     }
   }
@@ -227,6 +274,15 @@ function listResolvedEntries(dir) {
 }
 
 function main() {
+  const claudeAgents = listBasenames(".claude/agents", ".md")
+  const codexAgents = listBasenames(".codex/agents", ".toml")
+  const agentTwins = claudeAgents
+    .filter((name) => codexAgents.includes(name))
+    .map((name) => ({
+      name,
+      claudeMd: readFileSync(join(".claude/agents", `${name}.md`), "utf8"),
+      codexToml: readFileSync(join(".codex/agents", `${name}.toml`), "utf8"),
+    }))
   const failures = [
     ...checkInvariants({
       md: readFileSync(MAP_FILE, "utf8"),
@@ -236,8 +292,9 @@ function main() {
     ...checkInstructionFiles({
       agentsMd: readFileSync("AGENTS.md", "utf8"),
       claudeMd: readFileSync("CLAUDE.md", "utf8"),
-      claudeAgents: listBasenames(".claude/agents", ".md"),
-      codexAgents: listBasenames(".codex/agents", ".toml"),
+      claudeAgents,
+      codexAgents,
+      agentTwins,
       sharedSkills: listResolvedEntries(".agents/skills"),
       claudeSkills: listResolvedEntries(".claude/skills"),
     }),

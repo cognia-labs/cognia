@@ -8,11 +8,12 @@ You analyze the testing and quality assurance infrastructure of cognia-next. Foc
 
 ## Scope
 
-- Unit tests — co-located `*.test.ts(x)` files under components/, hooks/, lib/, stores/
-- Rust tests — `#[cfg(test)]` modules and `src-tauri/tests/` integration tests
-- Sidecar tests — `node --test` tests under sidecar/
-- E2E tests — Playwright suites under `tests/e2e/` (workflows, mobile, tauri)
-- Coverage configuration — `scripts/test/coverage-thresholds.json` thresholds, `jest.config.ts` exclusions
+- Unit tests — co-located `*.test.ts(x)` files under components/, hooks/, lib/, stores/ (Jest, a `node` and a `jsdom` project)
+- Co-located test gate — `pnpm audit:colocated-tests` and its shrink-only baseline `scripts/gates/colocated-test-baseline.json`
+- Rust tests — in-file `#[cfg(test)]` modules (src-tauri/src and crates/<crate>/src) and `src-tauri/tests/` integration tests
+- Sidecar tests — `node --test` tests under sidecar/ (`pnpm sidecar:test`)
+- E2E tests — Playwright suites under `tests/e2e/` (web, mobile, tauri, workflows, ...); other suites under `tests/` (conformance, integration, dual-host, bot-e2e)
+- Coverage configuration — `scripts/test/coverage-thresholds.json` thresholds, `jest.config.ts` `collectCoverageFrom` exclusions. Coverage is opt-in: do not run `pnpm test:coverage` unless the caller asks
 - Test utilities — `jest.setup.ts`, `__mocks__/`, `fake-indexeddb`
 - Quality scripts — `scripts/gates/` audit tools
 

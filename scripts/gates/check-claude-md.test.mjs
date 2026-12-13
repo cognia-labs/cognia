@@ -16,6 +16,8 @@ import {
   checkInvariants,
   extractMapRows,
   readAdrNumbers,
+  readMarkdownBody,
+  readTomlMultilineString,
 } from "./check-claude-md.mjs"
 
 const FIXTURE_MD = `# Subsystem map
@@ -185,4 +187,53 @@ test("checkInstructionFiles flags a shared skill Claude Code cannot reach", () =
   })
   assert.equal(failures.length, 1)
   assert.match(failures[0], /\.agents\/skills\/stress/)
+})
+
+test("readTomlMultilineString reads basic strings with TOML escapes and literal strings verbatim", () => {
+  const basic =
+    'name = "x"\ndeveloper_instructions = """\nSay \\"hi\\" to `ocr-\\\\*`,\\\n   then stop.\nTab\\there \\u00e9.\n"""\n'
+  assert.equal(
+    readTomlMultilineString(basic, "developer_instructions"),
+    'Say "hi" to `ocr-\\*`,then stop.\nTab\there é.\n'
+  )
+  const literal = "developer_instructions = '''\nKeep `ocr-\\*` as written.\n'''\n"
+  assert.equal(
+    readTomlMultilineString(literal, "developer_instructions"),
+    "Keep `ocr-\\*` as written.\n"
+  )
+  assert.equal(
+    readTomlMultilineString('developer_instructions = "one line"\n', "developer_instructions"),
+    null
+  )
+})
+
+test("readMarkdownBody drops only the YAML frontmatter", () => {
+  assert.equal(readMarkdownBody("---\nname: x\n---\n\nBody\n---\nmore\n"), "\nBody\n---\nmore\n")
+  assert.equal(readMarkdownBody("No frontmatter\n"), "No frontmatter\n")
+})
+
+test("checkInstructionFiles flags twins whose instructions differ or cannot be read", () => {
+  const claudeMd = "---\nname: wiring-auditor\n---\n\nAudit the wiring.\n"
+  const same = 'name = "wiring-auditor"\ndeveloper_instructions = """\nAudit the wiring.\n"""\n'
+  assert.deepEqual(
+    checkInstructionFiles({
+      ...CONSISTENT_FILES,
+      agentTwins: [{ name: "wiring-auditor", claudeMd, codexToml: same }],
+    }),
+    []
+  )
+  const drifted = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    agentTwins: [
+      {
+        name: "wiring-auditor",
+        claudeMd,
+        codexToml: same.replace("Audit the wiring.", "Audit the old wiring."),
+      },
+      { name: "i18n-reviewer", claudeMd, codexToml: 'developer_instructions = "flat"\n' },
+    ],
+  })
+  assert.equal(drifted.length, 2)
+  assert.match(drifted[0], /carry different instructions/)
+  assert.match(drifted[1], /no multi-line developer_instructions/)
 })

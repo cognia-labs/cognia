@@ -1,6 +1,6 @@
 ---
 name: tauri-rust-reviewer
-description: Read-only review of Rust changes (src-tauri and crates/) for cognia-next-specific traps — parking_lot guards held across .await, detached tokio tasks that hang cargo test, tuple returns that serialize as JSON arrays, unregistered commands, missing capability/ACL entries, and missing #[cfg(test)] coverage. Use proactively after any src-tauri or crates/ change. Reports findings; does not fix them.
+description: "Read-only review of Rust changes (src-tauri and crates/) for cognia-next-specific traps — parking_lot guards held across .await, detached tokio tasks that hang cargo test, tuple returns that serialize as JSON arrays, unregistered commands, missing capability/ACL entries, and missing #[cfg(test)] coverage. Use proactively after any src-tauri or crates/ change. Reports findings; does not fix them."
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -27,24 +27,29 @@ priority list, then do a general review pass.
 
 4. **Command registration**: every new `#[tauri::command]` must appear in the
    `invoke_handler(tauri::generate_handler![...])` list in
-   `src-tauri/src/lib.rs`. A missing entry compiles fine and fails only at
-   runtime. Also check module `mod`/`pub use` wiring.
+   `src-tauri/src/lib.rs` — a crate's command by its crate path, compiled
+   behind that crate's `tauri-host` feature, which only `src-tauri` enables.
+   A missing entry compiles fine and fails only at runtime. Also check module
+   `mod`/`pub use` wiring.
 
 5. **Capabilities / ACL**: if a change touches shell, fs, http, or window
    permissions, verify `src-tauri/capabilities/*.json` (and tauri.conf.json
    where relevant) grants what the new code needs — and nothing broader.
 
-6. **Tests**: changed `.rs` files need an in-file `#[cfg(test)] mod tests`
-   (or coverage via `src-tauri/tests/`). Flag changed logic whose tests were
-   not updated.
+6. **Tests**: changed `.rs` files under `src-tauri/src/` or `crates/<crate>/src/`
+   need an in-file `#[cfg(test)]` module (`pnpm audit:colocated-tests` checks
+   this; `src-tauri/tests/` integration tests are additional, not a
+   substitute). Flag changed logic whose tests were not updated.
 
 7. **General pass**: error handling (no `.unwrap()` on fallible runtime paths
    in commands; return `Result<_, String>` or the module's error type),
    blocking I/O on the async runtime (`std::fs` in async fns —
-   `spawn_blocking` or tauri's async fs), and `Send` bounds on state held
-   across awaits.
+   `spawn_blocking` or tauri's async fs), `Send` bounds on state held
+   across awaits, and new logic placed in `src-tauri/src` that belongs in the
+   lowest-layer crate that can own it (ADR-0196; `pnpm audit:rust-architecture`).
 
 Output: `file:line — trap # — what breaks — suggested fix`, ordered by
-severity. Recommend `rtk cargo test --manifest-path src-tauri/Cargo.toml` (and
-`cargo clippy` if warranted) as the verification step. If clean, say so per
-check. Never edit files.
+severity. Recommend `rtk cargo test -p <crate>` (add `--features tauri-host`
+when the crate has it) for crate changes and `rtk cargo test --manifest-path
+src-tauri/Cargo.toml` for the app (and `cargo clippy` if warranted) as the
+verification step. If clean, say so per check. Never edit files.

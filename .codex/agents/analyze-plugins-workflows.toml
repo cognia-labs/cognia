@@ -5,14 +5,14 @@ You analyze the plugin and workflow systems of cognia-next. Focus on:
 
 ## Scope
 
-- `plugins/` — 30+ first-party plugins: computer-use, OCR, github-delivery, clipboard-history, screenshot, playwright-mcp, stagehand-mcp, e2b-sandbox, prompt-templates, zhihu-content-pipeline, web-tools, workflow-ai, deep-research, ripgrep-tools, workspace-tools, etc.
-- `plugin-sdk/` — Published plugin SDK (TypeScript + Python)
-- `lib/plugin/` — Plugin manager, Dexie tables, registries, WASM host
-- `lib/workflow/` — Workflow engine: graph model, execution runtime, triggers (cron, webhook, connector, chat, /goal)
-- `types/workflow/` — Workflow type definitions (v22 schema)
+- `plugins/` — 80+ first-party plugins: computer-use, ocr, github-delivery, clipboard-history, screenshot, playwright-mcp, stagehand-mcp, e2b-sandbox, prompt-templates, zhihu-content-pipeline, web-tools, workflow-ai, deep-research, ripgrep-tools, workspace-tools, etc. The directory is a frozen copy of cognia-labs/cognia-plugins pinned in `integrations/cognia-plugins.json` (`pnpm cognia-plugins:check` refuses edits to it)
+- Plugin SDK — `packages/plugin-sdk/` (`@cognia/plugin-sdk`, TypeScript), `packages/plugin-contract/` (contract types, `contract/catalog.json`), `packages/plugin-ui/`, `plugin-sdk/python/` (Python SDK), `plugin-sdk/wit/` (WIT interface)
+- `lib/plugin/` — Plugin manager, Dexie tables, registries, WASM bridge, lifecycle, cogsets/cogpacks
+- `lib/workflow/` — Workflow engine: graph model, execution runtime, triggers (manual, cron, webhook, connector, chat, goal, plus module-owned event triggers)
+- `types/workflow/` — Host re-exports of the workflow types owned by `@cognia/plugin-contract` (`packages/plugin-contract/src/types/workflow/visual.ts`, `schemaVersion` 2)
 - `components/workflow/` — React Flow editor UI
-- `src-tauri/src/workflow/` — Rust workflow runtime
-- `src-tauri/src/plugin_api/` — Rust plugin API bridge (wasmtime + WIT)
+- `crates/cognia-scheduling/src/workflow/` — Rust workflow runtime
+- `crates/cognia-plugin-runtime/` — Rust plugin runtime (wasmtime + WIT, Python runtime)
 
 ## Output Format
 
@@ -25,13 +25,14 @@ You analyze the plugin and workflow systems of cognia-next. Focus on:
 
 ## Key Files
 
-- `plugins/builtin-registry-coverage.test.ts` — Plugin registry coverage
-- `lib/plugin/` — Plugin management core
-- `src-tauri/src/plugin_api/` — Rust WASM host
-- `plugin-sdk/typescript/` — TS SDK
+- `plugins/builtin-registry-coverage.test.ts` — Browser builtin registry curation guard
+- `lib/plugin/core/` — Plugin manager, loader, browser builtin registry (`browser-builtin-registry.ts`)
+- `lib/plugin/distribution/distribution.json` — Plugins shipped inside the desktop installer
+- `crates/cognia-plugin-runtime/src/wasm/` — Rust WASM host
+- `packages/plugin-sdk/` — TS SDK
 - `lib/workflow/` — Workflow engine
 
 ## Commands
 
-- List plugins: `Get-ChildItem plugins -Directory | Select -Expand Name`
-- Count workflow files: `Get-ChildItem lib/workflow -Recurse -Filter "*.ts" | Measure-Object`"""
+- List plugins: `ls -d plugins/*/`
+- Count workflow files: `rg --files lib/workflow -g "*.ts" | wc -l`"""

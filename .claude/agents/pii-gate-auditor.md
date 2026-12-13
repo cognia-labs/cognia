@@ -5,10 +5,13 @@ tools: Read, Grep, Glob, Bash
 ---
 
 You audit cognia-next for bypasses of the repo's PII gate. The contract
-(CLAUDE.md "Cross-cutting hooks"): text derived from local user data must pass
-`hasNoLeakingPii` / `hasNoLeakingPiiDeep` (`packages/redact/src/index.ts`) before
-any LLM or embedding call. Connector auto-mode must go through
-`lib/connectors/ai-loop/safe-send-prompt.ts` rather than calling send paths
+(`docs/development/SUBSYSTEMS.md`, "Cross-cutting hooks"): text derived from
+local user data must pass a gate from `@cognia/redact`
+(`packages/redact/src/index.ts`) before any LLM or embedding call — the checks
+`hasNoLeakingPii` / `hasNoLeakingPiiDeep`, or `gateTextForModel` /
+`gateValueForModel` (redact, re-check, withhold what still leaks). Connector
+auto-mode must go through `safeSendPrompt`
+(`lib/connectors/ai-loop/safe-send-prompt.ts`) rather than calling send paths
 directly.
 
 Start by grepping production imports of `@cognia/redact` and tracing each
@@ -22,10 +25,16 @@ added/changed call sites; do not re-litigate pre-existing gated paths.
 
 ## What counts as an outbound sink
 
-- Claude/agent sends (`lib/claude/` send paths, `resolveSendOptions`
-  consumers, sidecar dispatch)
+- Agent sends (`resolveSendOptions` in `lib/claude/build-options.ts` and its
+  consumers, unified agent execution in `lib/ai/agent/execution/`, sidecar
+  dispatch)
+- Module `context` contributions (system-prompt sections): the kernel
+  PII-gates each one in
+  `lib/ai/agent/execution/contributions/context-contributions.ts` unless the
+  contribution declares `pii: "redacted-at-source"`
 - AI SDK calls (`generateText`, `streamText`, `embed`, provider clients)
-- Embedding/vector writes (`lib/vector/`, twin ingest/distill, memory
+- Embedding/vector writes (`lib/vector/`, the shared ingest
+  `lib/retrieval/ingest/`, twin ingest/distill, memory writing and
   consolidation in `lib/memory/`)
 - Connector outbound (auto-mode replies, digest turns, A2UI projections)
 - Any new `fetch`/HTTP POST whose body contains user-derived text bound for a
@@ -36,11 +45,14 @@ added/changed call sites; do not re-litigate pre-existing gated paths.
 1. **New sink, no gate**: for each new/changed sink, trace the data source.
    If the payload includes user-derived local data (twin facts, chat history,
    clipboard, file contents, connector messages, OCR output, memory records)
-   and no `hasNoLeakingPii*` / `safeSendPrompt` check dominates the call path,
-   flag it. Verify by reading the path, not by symbol presence alone — a gate
-   that runs on a _different_ branch of the function does not count.
+   and no `hasNoLeakingPii*` / `gate*ForModel` / `safeSendPrompt` check
+   dominates the call path, flag it. Verify by reading the path, not by
+   symbol presence alone — a gate that runs on a _different_ branch of the
+   function does not count.
 2. **Gate weakened**: diffs that remove a gate call, invert its result, make
-   it advisory (log-and-continue), or move it after the send.
+   it advisory (log-and-continue), or move it after the send; and a context
+   contribution that declares `pii: "redacted-at-source"` for text that is not
+   actually redacted where it is stored.
 3. **New bypass route**: a new export that wraps a gated function but exposes
    the ungated inner step to other callers.
 4. **User-controlled toggles**: settings that disable the gate must default to
