@@ -1023,6 +1023,38 @@ describe("HostStateService", () => {
       await service.stop()
     })
 
+    it("names the conversation by the person's words, not the envelope before them", async () => {
+      // Audit D02: a first message sent with references was titled
+      // "<cognia_context_…".
+      const { text } = composeTurnText("compare these", [{ kind: "references", text: "SNAP" }], {
+        nonce: "feedface05",
+      })
+      await getDb().sessions.update("session-1", { title: "New conversation" })
+      const service = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId: "brain-a",
+        now: () => 100,
+        dispatchRuntime: jest.fn(async () => ({ correlationId: "turn-1" })),
+        publish: jest.fn(async (_topic: string, _event: unknown) => undefined),
+        generateTitle: jest.fn(async () => null),
+      })
+      await service.start({ now: 0, heartbeat: false })
+      await service.submit(
+        {
+          ...scope,
+          actions: [action({ kind: "message.enqueue", messageId: "m1", text, attachments: [] })],
+        },
+        owner
+      )
+      await eventually(async () => (await titleOf(service)) === "compare these")
+      await expect(getDb().sessions.get("session-1")).resolves.toMatchObject({
+        title: "compare these",
+        lastMessagePreview: "compare these",
+      })
+      await service.stop()
+    })
+
     it("names the conversation with the model's title in its channel and on the row", async () => {
       const generateTitle = jest.fn(async () => "Friendly greeting")
       const publish = jest.fn(async (_topic: string, _event: unknown) => undefined)

@@ -40,7 +40,11 @@ import {
 import { isPlaceholderTitle } from "@/lib/ai/generation/run-title-task"
 import { instantSessionTitle } from "@/lib/chat/placeholder-title"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
-import { carryPromptPreamble, stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
+import {
+  carryPromptPreamble,
+  stripPromptPreamble,
+  stripPromptPreambleFromParts,
+} from "@/lib/chat/prompt-preamble"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
 import { stampOrganizationalWrite } from "@/lib/db/session-row-stamps"
 import { restampSessionOwnedRows, sessionOwnedRowTables } from "@/lib/db/project-scope"
@@ -1819,7 +1823,7 @@ async function persistBusinessProjection(
         ...(seedTranscript
           ? { branchSeed: { kind: "transcript" as const, content: seedTranscript } }
           : {}),
-        lastMessagePreview: canonical.turns.at(-1)?.text.replace(/\s+/g, " ").trim().slice(0, 120),
+        lastMessagePreview: previewOfText(canonical.turns.at(-1)?.text),
         lastMessageAt: messages.at(-1)?.createdAt,
         createdAt: now,
         updatedAt: now,
@@ -2041,7 +2045,9 @@ async function persistBusinessProjection(
         editPlan && branch?.kind === "edit" ? await db.messages.get(branch.editsMessageId) : null
       const carried = edited ? carryPromptPreamble(edited.parts, action.action.text) : null
       const text = typeof carried === "string" ? carried : action.action.text
-      const instantTitle = instantSessionTitle(action.action.text)
+      // Named and previewed by the person's words, not the context envelope a
+      // message sent with references opens with (audit D02).
+      const instantTitle = instantSessionTitle(stripPromptPreamble(action.action.text))
       const message: StoredMessage = {
         id: action.action.messageId,
         sessionId: action.sessionId,
@@ -2079,7 +2085,7 @@ async function persistBusinessProjection(
         ...(instantTitle && isPlaceholderTitle(session?.title)
           ? { title: instantTitle, titleAuto: true }
           : {}),
-        lastMessagePreview: action.action.text.replace(/\s+/g, " ").trim().slice(0, 120),
+        lastMessagePreview: previewOfText(action.action.text),
         lastMessageAt: now,
         updatedAt: now,
         // The newest sibling is the one shown when nothing is picked: the edit.
@@ -2108,7 +2114,7 @@ async function persistBusinessProjection(
         updatedAt: now,
         ...(session?.lastMessageAt === message.createdAt
           ? {
-              lastMessagePreview: action.action.text.replace(/\s+/g, " ").trim().slice(0, 120),
+              lastMessagePreview: previewOfText(action.action.text),
             }
           : {}),
       })
@@ -2213,4 +2219,11 @@ function normalizeTtl(value: number | undefined): number {
 
 export function hostStateActionPayloadSize(action: HostStateAction): number {
   return new TextEncoder().encode(canonicalHostStateJson(action)).byteLength
+}
+
+/** A conversation list's preview of a message's text: the person's words, folded. */
+function previewOfText(text: string | undefined): string | undefined {
+  return text === undefined
+    ? undefined
+    : stripPromptPreamble(text).replace(/\s+/g, " ").trim().slice(0, 120)
 }

@@ -98,7 +98,7 @@ import {
   type HostProjectIntent,
 } from "./host-state-project-writes"
 import { pickReferenceMetadata } from "@/lib/chat/mentions/read"
-import { carryPromptPreamble } from "@/lib/chat/prompt-preamble"
+import { carryPromptPreamble, stripPromptPreamble } from "@/lib/chat/prompt-preamble"
 import { instantSessionTitle, isPlaceholderTitle } from "@/lib/chat/placeholder-title"
 import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
@@ -2411,7 +2411,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
    */
   async function nameFromFirstMessage(action: HostStateAction): Promise<boolean> {
     if (generation === null || action.action.kind !== "message.enqueue") return false
-    const title = instantSessionTitle(action.action.text)
+    // The person's words, not the context envelope in front of them (audit D02).
+    const title = instantSessionTitle(stripPromptPreamble(action.action.text))
     if (!title) return false
     const envelopeId = `instant-title:${action.actionId}`
     const committed = await commitHostStateRuntimeProjection({

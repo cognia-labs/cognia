@@ -1186,6 +1186,47 @@ describe("HostState durable store", () => {
     expect(stored?.metadata).toMatchObject({ mentions, promptPreamble })
   })
 
+  it("titles and previews a queued message by the person's words, not its envelope", async () => {
+    // Audit D02: the title and the list preview opened with "<cognia_context_…".
+    const { text } = composeTurnText("compare these", [{ kind: "references", text: "SNAP" }], {
+      nonce: "feedface06",
+    })
+    await getDb().sessions.update("session-1", { title: "New conversation", titleAuto: true })
+    await acquireWritableLease()
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "enveloped-action",
+        baseRevision: undefined,
+        action: { kind: "message.enqueue", messageId: "enveloped-1", text, attachments: [] },
+      }),
+      mutation: {
+        kind: "message.queued",
+        message: {
+          actionId: "enveloped-action",
+          messageId: "enveloped-1",
+          text,
+          attachments: [],
+          clientId: "client-a",
+        },
+        operation: {
+          actionId: "enveloped-action",
+          kind: "message.enqueue",
+          status: "accepted",
+          clientId: "client-a",
+          createdAt: 10,
+          updatedAt: 10,
+        },
+        draftRevision: 1,
+        revision: 1,
+      },
+      now: 10,
+    })
+    await expect(getDb().sessions.get("session-1")).resolves.toMatchObject({
+      title: "compare these",
+      lastMessagePreview: "compare these",
+    })
+  })
+
   describe("a branched enqueue (regenerate, edit)", () => {
     async function seedTurn() {
       await getDb().messages.bulkPut([
