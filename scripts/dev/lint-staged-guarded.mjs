@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Pre-commit entry: run lint-staged, then take back anything it staged that
- * the commit had not staged.
+ * the commit had not staged, and any staged content it replaced in a file no
+ * task ran on.
  *
  * Since 17.6.0 (lint-staged#1854) lint-staged stages every tracked file whose
  * unstaged diff changed while its tasks ran, not only the files it ran them
@@ -14,6 +15,14 @@
  * sweep: it is reset to HEAD in the index being committed (the working-tree
  * copy is untouched) and named in a warning.
  *
+ * The same diff also re-stages a file the commit DID stage when another
+ * process rewrites its working copy meanwhile: a commit that staged its own
+ * hunks of a shared `Cargo.lock` got the other session's lock edits instead.
+ * No task touches a file its patterns do not match, so a staged entry that
+ * changed during the run for such a file is put back to what the commit
+ * staged. Files the tasks did run on keep their new content (that is the
+ * formatter's output).
+ *
  * lint-staged runs with `--no-stash`. That keeps its backup out of the shared
  * `refs/stash`, whose drop-by-position races other sessions' runs, and it
  * turns off the `git reset --hard HEAD` revert after a failing task, which
@@ -23,6 +32,7 @@
  * Usage (.husky/pre-commit): node scripts/dev/lint-staged-guarded.mjs [lint-staged args]
  */
 import { spawnSync } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -53,6 +63,113 @@ export function stagedPaths({ cwd, env = process.env } = {}) {
     throw new Error(`git diff --cached failed: ${result.stderr.trim()}`)
   }
   return result.stdout.split("\0").filter(Boolean)
+}
+
+/**
+ * The index entry (mode and object id) of every path with a staged change;
+ * `null` for a staged deletion.
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} options
+ * @returns {Map<string, { mode: string, oid: string } | null>}
+ */
+export function stagedEntries({ cwd, env = process.env } = {}) {
+  const result = git(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"], {
+    cwd,
+    env,
+  })
+  if (result.status !== 0) {
+    throw new Error(`git diff --cached --raw failed: ${result.stderr.trim()}`)
+  }
+  const fields = result.stdout.split("\0")
+  const entries = new Map()
+  // -z prints ":<srcmode> <dstmode> <srcoid> <dstoid> <status>", NUL, then the path.
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const meta = fields[i].replace(/^:/, "").split(" ")
+    const path = fields[i + 1]
+    if (meta.length < 5 || !path) continue
+    const [, mode, , oid, status] = meta
+    entries.set(path, status.startsWith("D") ? null : { mode, oid })
+  }
+  return entries
+}
+
+/**
+ * Whether a lint-staged task runs on `path`, by the patterns in the
+ * repository's `.lintstagedrc.json` with lint-staged's own matching (a
+ * pattern without a slash matches the base name; dotfiles match). With no
+ * readable config every path counts as a task path, so nothing is restored.
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} options
+ * @returns {(path: string) => boolean}
+ */
+export function taskPathMatcher({ cwd, env = process.env } = {}) {
+  const top = git(["rev-parse", "--show-toplevel"], { cwd, env })
+  if (top.status !== 0) return () => true
+  let patterns
+  try {
+    patterns = Object.keys(
+      JSON.parse(readFileSync(join(top.stdout.trim(), ".lintstagedrc.json"), "utf8"))
+    )
+  } catch {
+    return () => true
+  }
+  const picomatch = createRequire(require.resolve("lint-staged/package.json"))("picomatch")
+  const matchers = patterns.map((pattern) =>
+    picomatch(pattern, { dot: true, basename: !pattern.includes("/") })
+  )
+  return (path) => matchers.some((matches) => matches(path))
+}
+
+/**
+ * The paths the commit had staged whose staged entry lint-staged replaced
+ * although no task runs on them. A staged deletion that came back counts too:
+ * tasks never run on deleted files.
+ * @param {ReadonlyMap<string, { mode: string, oid: string } | null>} before
+ * @param {ReadonlyMap<string, { mode: string, oid: string } | null>} after
+ * @param {(path: string) => boolean} isTaskPath
+ * @returns {string[]}
+ */
+export function replacedPaths(before, after, isTaskPath) {
+  const replaced = []
+  for (const [path, entry] of before) {
+    // A path missing from `after` has no staged change any more: lint-staged
+    // put HEAD's content back, which undoes a staged deletion too.
+    const now = after.has(path) ? after.get(path) : undefined
+    if (entry === null) {
+      if (now !== null) replaced.push(path)
+      continue
+    }
+    const unchanged = now && now.oid === entry.oid && now.mode === entry.mode
+    if (!unchanged && !isTaskPath(path)) replaced.push(path)
+  }
+  return replaced
+}
+
+/**
+ * Put `paths` back to the entries the commit had staged, in the active index.
+ * @param {readonly string[]} paths
+ * @param {ReadonlyMap<string, { mode: string, oid: string } | null>} entries
+ * @param {{ cwd?: string, env?: NodeJS.ProcessEnv }} options
+ */
+export function restoreEntries(paths, entries, { cwd, env = process.env } = {}) {
+  const kept = paths.filter((path) => entries.get(path))
+  const deleted = paths.filter((path) => entries.get(path) === null)
+  if (kept.length > 0) {
+    const input = kept
+      .map((path) => {
+        const entry = /** @type {{ mode: string, oid: string }} */ (entries.get(path))
+        return `${entry.mode} ${entry.oid}\t${path}\0`
+      })
+      .join("")
+    const result = git(["update-index", "-z", "--index-info"], { cwd, env, input })
+    if (result.status !== 0) {
+      throw new Error(`git update-index of replaced paths failed: ${result.stderr.trim()}`)
+    }
+  }
+  if (deleted.length > 0) {
+    const result = git(["update-index", "--force-remove", "--", ...deleted], { cwd, env })
+    if (result.status !== 0) {
+      throw new Error(`git update-index --force-remove failed: ${result.stderr.trim()}`)
+    }
+  }
 }
 
 /**
@@ -111,8 +228,9 @@ export function runLintStaged(args, { cwd, env = process.env } = {}) {
 }
 
 /**
- * Snapshot the staged paths, run lint-staged, and unstage whatever it added
- * beyond them. Returns lint-staged's exit code; the sweep is undone either way.
+ * Snapshot the staged entries, run lint-staged, unstage whatever it added
+ * beyond them and restore what it replaced in files no task ran on. Returns
+ * lint-staged's exit code; both are undone either way.
  * @param {object} [options]
  * @param {string} [options.cwd]
  * @param {NodeJS.ProcessEnv} [options.env]
@@ -128,9 +246,20 @@ export function main({
   run = runLintStaged,
   warn = (message) => process.stderr.write(`${message}\n`),
 } = {}) {
-  const before = stagedPaths({ cwd, env })
+  const before = stagedEntries({ cwd, env })
   const status = run(args, { cwd, env })
-  const swept = sweptPaths(before, stagedPaths({ cwd, env }))
+  const after = stagedEntries({ cwd, env })
+  const swept = sweptPaths([...before.keys()], [...after.keys()])
+  const replaced = replacedPaths(before, after, taskPathMatcher({ cwd, env }))
+  if (replaced.length > 0) {
+    restoreEntries(replaced, before, { cwd, env })
+    warn(
+      [
+        `lint-staged-guarded: restored the staged content of ${replaced.length} file(s) that lint-staged replaced although no task runs on them (another process changed them while the tasks ran):`,
+        ...replaced.map((path) => `  - ${path}`),
+      ].join("\n")
+    )
+  }
   if (swept.length > 0) {
     unstagePaths(swept, { cwd, env })
     warn(

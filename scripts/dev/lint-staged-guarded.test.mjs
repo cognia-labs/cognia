@@ -7,9 +7,12 @@ import { afterEach, test } from "node:test"
 
 import {
   main,
+  replacedPaths,
   runLintStaged,
+  stagedEntries,
   stagedPaths,
   sweptPaths,
+  taskPathMatcher,
   unstagePaths,
 } from "./lint-staged-guarded.mjs"
 
@@ -184,4 +187,135 @@ test("with the real lint-staged, a file another process writes during the tasks 
   // lint-staged 17.6+ stages other.json and the guard names it; a lint-staged
   // that stops sweeping leaves nothing to name.
   assert.ok(warnings.every((message) => /- other\.json/.test(message)))
+})
+
+test("stagedEntries records each staged path's mode and object, and null for a deletion", () => {
+  const repo = makeRepo({ "own.ts": "a\n", "gone.ts": "x\n" })
+  repo.write("own.ts", "b\n")
+  repo.git("add", "--", "own.ts")
+  repo.git("rm", "-q", "--cached", "--", "gone.ts")
+
+  const entries = stagedEntries({ cwd: repo.dir, env: env() })
+
+  assert.deepEqual(entries.get("own.ts"), {
+    mode: "100644",
+    oid: repo.git("rev-parse", ":own.ts").trim(),
+  })
+  assert.equal(entries.get("gone.ts"), null)
+  assert.equal(entries.size, 2)
+})
+
+test("replacedPaths names only staged entries that changed in files no task runs on", () => {
+  const entry = (oid) => ({ mode: "100644", oid })
+  const before = new Map([
+    ["same.lock", entry("1")],
+    ["data.lock", entry("2")],
+    ["own.ts", entry("3")],
+    ["gone.lock", null],
+  ])
+  const after = new Map([
+    ["same.lock", entry("1")],
+    ["data.lock", entry("9")],
+    ["own.ts", entry("8")],
+    ["gone.lock", entry("7")],
+  ])
+
+  const replaced = replacedPaths(before, after, (path) => path.endsWith(".ts"))
+
+  assert.deepEqual(replaced, ["data.lock", "gone.lock"])
+})
+
+test("taskPathMatcher uses the config's patterns, and treats every path as a task path without one", () => {
+  const configured = makeRepo({
+    ".lintstagedrc.json": JSON.stringify({ "*.{ts,mjs}": "x", "docs/*.md": "y" }),
+  })
+  const matches = taskPathMatcher({ cwd: configured.dir, env: env() })
+  assert.equal(matches("lib/deep/own.ts"), true)
+  assert.equal(matches(".hidden.mjs"), true)
+  assert.equal(matches("docs/a.md"), true)
+  assert.equal(matches("other/a.md"), false)
+  assert.equal(matches("Cargo.lock"), false)
+
+  const bare = makeRepo({ "own.ts": "a\n" })
+  assert.equal(taskPathMatcher({ cwd: bare.dir, env: env() })("Cargo.lock"), true)
+})
+
+test("main restores what the commit staged in a file no task runs on, and keeps a task's output", () => {
+  const repo = makeRepo({
+    "own.ts": "a\n",
+    "data.lock": "one\n",
+    ".lintstagedrc.json": JSON.stringify({ "*.ts": "x" }),
+  })
+  repo.write("own.ts", "b\n")
+  repo.write("data.lock", "mine\n")
+  repo.git("add", "--", "own.ts", "data.lock")
+  const warnings = []
+
+  main({
+    cwd: repo.dir,
+    env: env(),
+    args: [],
+    // A task formats own.ts while another process rewrites data.lock, and
+    // lint-staged stages both working copies.
+    run: (_args, { cwd }) => {
+      writeFileSync(path.join(cwd, "own.ts"), "b formatted\n")
+      writeFileSync(path.join(cwd, "data.lock"), "mine\ntheirs\n")
+      return spawnSync("git", ["add", "--", "own.ts", "data.lock"], { cwd }).status ?? 1
+    },
+    warn: (message) => warnings.push(message),
+  })
+
+  assert.equal(repo.git("show", ":data.lock"), "mine\n")
+  assert.equal(repo.git("show", ":own.ts"), "b formatted\n")
+  assert.equal(readFileSync(path.join(repo.dir, "data.lock"), "utf8"), "mine\ntheirs\n")
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /restored the staged content of 1 file\(s\)/)
+  assert.match(warnings[0], /- data\.lock/)
+})
+
+test("main brings back a staged deletion that lint-staged re-added", () => {
+  const repo = makeRepo({ "own.ts": "a\n", "gone.lock": "x\n" })
+  repo.write("own.ts", "b\n")
+  repo.git("add", "--", "own.ts")
+  repo.git("rm", "-q", "--cached", "--", "gone.lock")
+
+  main({
+    cwd: repo.dir,
+    env: env(),
+    args: [],
+    run: (_args, { cwd }) => spawnSync("git", ["add", "--", "gone.lock"], { cwd }).status ?? 1,
+    warn: () => {},
+  })
+
+  assert.equal(stagedEntries({ cwd: repo.dir, env: env() }).get("gone.lock"), null)
+})
+
+test("with the real lint-staged, a staged file another process rewrites keeps what the commit staged", () => {
+  const repo = makeRepo({
+    "own.json": '{ "a": 1 }\n',
+    "data.lock": "one\n",
+    "task.mjs": [
+      'import { writeFileSync } from "node:fs"',
+      'writeFileSync("data.lock", "mine\\ntheirs\\n")',
+      "for (const file of process.argv.slice(2)) writeFileSync(file, '{ \"a\": 3 }\\n')",
+      "",
+    ].join("\n"),
+    ".lintstagedrc.json": JSON.stringify({ "*.json": "node task.mjs" }),
+  })
+  repo.write("own.json", '{"a":2}\n')
+  repo.write("data.lock", "mine\n")
+  repo.git("add", "--", "own.json", "data.lock")
+
+  const status = main({
+    cwd: repo.dir,
+    env: env(),
+    args: ["--quiet"],
+    run: runLintStaged,
+    warn: () => {},
+  })
+
+  assert.equal(status, 0)
+  assert.equal(repo.git("show", ":own.json"), '{ "a": 3 }\n')
+  assert.equal(repo.git("show", ":data.lock"), "mine\n")
+  assert.equal(readFileSync(path.join(repo.dir, "data.lock"), "utf8"), "mine\ntheirs\n")
 })
