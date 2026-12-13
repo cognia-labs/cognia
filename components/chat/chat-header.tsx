@@ -24,7 +24,7 @@ import { BranchLineageChip } from "@/components/chat/branch-lineage-chip"
 import { ImportedOriginChip } from "@/components/chat/imported-origin-chip"
 import { ScheduledOriginChip } from "@/components/chat/scheduled-origin-chip"
 import { BranchChildrenChip } from "@/components/chat/branch-children-chip"
-import { MentionBacklinksChip } from "@/components/chat/mention-backlinks-chip"
+import { CitedMessagesChip, MentionBacklinksChip } from "@/components/chat/mention-backlinks-chip"
 import { sessionBacklinkTarget } from "@/lib/chat/mentions/backlinks"
 import { dispatchSessionToCodexApp } from "@/lib/chat/dispatch-to-codex-app"
 import {
@@ -228,6 +228,9 @@ export function ChatHeader({ session, onSplitView, onExitSplit }: Props) {
           target={sessionBacklinkTarget(session.id)}
           excludeSessionId={session.id}
         />
+        {/* Its messages picked one by one elsewhere (`@msg:`, `@prompt:`, `^`),
+            which the conversation chip above does not count. */}
+        <CitedMessagesChip sessionId={session.id} />
       </div>
 
       {/* `toolbar.center` — in the bar it trails the centre outlet (this

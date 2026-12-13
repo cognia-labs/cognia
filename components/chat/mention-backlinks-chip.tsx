@@ -25,9 +25,12 @@ import { toast } from "sonner"
 
 import {
   EMPTY_BACKLINKS,
+  EMPTY_MESSAGE_BACKLINKS,
   loadBacklinks,
+  loadMessageBacklinks,
   type BacklinkSummary,
   type BacklinkTarget,
+  type MessageBacklinkSummary,
 } from "@/lib/chat/mentions/backlinks"
 import { jumpToSessionMessageOutcome } from "@/lib/chat/cross-session-jump"
 import { CHAT_ROUTE, focusSessionInItsWorkspace, isOnChatRoute } from "@/lib/chat/focus-session"
@@ -37,6 +40,10 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
@@ -101,6 +108,50 @@ export function useBacklinks(target: BacklinkTarget, excludeSessionId?: string):
       cancelled = true
     }
   }, [refKind, refId, excludeSessionId, indexPass])
+
+  return summary
+}
+
+/** Whether two answers about a conversation's cited messages say the same thing. */
+function sameMessageSummary(a: MessageBacklinkSummary, b: MessageBacklinkSummary): boolean {
+  return (
+    a.cited === b.cited &&
+    a.turns === b.turns &&
+    a.conversations === b.conversations &&
+    a.messages.length === b.messages.length &&
+    a.messages.every((message, index) => {
+      const other = b.messages[index]!
+      return (
+        message.messageId === other.messageId &&
+        message.title === other.title &&
+        sameSummary(message.citedBy, other.citedBy)
+      )
+    })
+  )
+}
+
+/**
+ * The messages of one conversation other conversations cited, re-read when the
+ * index moves on, like {@link useBacklinks}.
+ */
+export function useMessageBacklinks(sessionId: string): MessageBacklinkSummary {
+  const [summary, setSummary] = useState<MessageBacklinkSummary>(EMPTY_MESSAGE_BACKLINKS)
+  const [indexPass, setIndexPass] = useState(0)
+
+  useEffect(() => onSearchIndexProgress(() => setIndexPass((n) => n + 1)), [])
+
+  useEffect(() => {
+    let cancelled = false
+    const keep = (next: MessageBacklinkSummary) => {
+      if (!cancelled) setSummary((current) => (sameMessageSummary(current, next) ? current : next))
+    }
+    loadMessageBacklinks(sessionId)
+      .then(keep)
+      .catch(() => keep(EMPTY_MESSAGE_BACKLINKS))
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, indexPass])
 
   return summary
 }
@@ -201,6 +252,74 @@ export function MentionBacklinksChip({
       <DropdownMenuContent align="start" className="max-w-[20rem]">
         <DropdownMenuLabel className="text-xs">{t("listLabel")}</DropdownMenuLabel>
         <MentionBacklinksList summary={summary} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * "N messages referenced elsewhere" — the conversation's own messages that
+ * other conversations picked one by one (`@msg:`, `@prompt:`, `^`), beside the
+ * chip that counts picks of the whole conversation. Each message opens to the
+ * conversations that cited it, and to the message itself.
+ *
+ * Renders nothing when no message of the conversation was cited elsewhere.
+ */
+export function CitedMessagesChip({
+  sessionId,
+  className,
+}: {
+  sessionId: string
+  className?: string
+}) {
+  const t = useTranslations("chat.backlinks")
+  const summary = useMessageBacklinks(sessionId)
+  const open = useOpenCitingTurn()
+
+  if (summary.cited === 0) return null
+
+  const label = t("messagesChipLabel", { count: summary.cited })
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={label}
+          aria-label={label}
+          data-testid="cited-messages-chip"
+          className={cn(
+            "flex min-w-0 shrink items-center gap-1 rounded px-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline",
+            className
+          )}
+        >
+          <CornerUpLeftIcon className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{label}</span>
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-w-[20rem]">
+        <DropdownMenuLabel className="text-xs">{t("messagesListLabel")}</DropdownMenuLabel>
+        {summary.messages.map((message) => (
+          <DropdownMenuSub key={message.messageId}>
+            <DropdownMenuSubTrigger className="text-xs" data-testid="cited-message-row">
+              <span className="truncate">{message.title}</span>
+              <span className="ml-auto shrink-0 pl-2 text-muted-foreground">
+                {t("chipLabel", { count: message.citedBy.conversations })}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-w-[20rem]">
+              <DropdownMenuItem
+                className="text-xs"
+                data-testid="cited-message-show"
+                onSelect={() => open(sessionId, message.messageId)}
+              >
+                {t("showMessage")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <MentionBacklinksList summary={message.citedBy} />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )

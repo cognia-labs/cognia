@@ -8446,7 +8446,10 @@
       "jumpMissing": "That turn is no longer in its conversation.",
       "jumpUnavailable": "That turn couldn't be shown — its conversation didn't finish loading.",
       "listLabel": "Referenced in",
+      "messagesChipLabel": "{count, plural, one {# message referenced elsewhere} other {# messages referenced elsewhere}}",
+      "messagesListLabel": "Messages other conversations referenced",
       "panelTitle": "Referenced in",
+      "showMessage": "Show this message",
       "timesInConversation": "{count, plural, one {# time} other {# times}}"
     },
     "branch": {

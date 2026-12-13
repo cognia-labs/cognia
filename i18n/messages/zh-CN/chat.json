@@ -100,6 +100,9 @@
     "jumpMissing": "这条消息已不在原对话中。",
     "jumpUnavailable": "无法显示这条消息：对话尚未加载完成。",
     "listLabel": "被这些对话引用",
+    "messagesChipLabel": "{count} 条消息被其他对话引用",
+    "messagesListLabel": "被其他对话引用的消息",
+    "showMessage": "定位到这条消息",
     "panelTitle": "被引用",
     "timesInConversation": "{count} 次"
   },

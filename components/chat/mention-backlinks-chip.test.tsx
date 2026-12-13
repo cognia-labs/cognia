@@ -10,11 +10,13 @@ jest.mock("next-intl", () => ({
 }))
 
 const loadBacklinksMock = jest.fn()
+const loadMessageBacklinksMock = jest.fn()
 jest.mock("@/lib/chat/mentions/backlinks", () => {
   const actual = jest.requireActual("@/lib/chat/mentions/backlinks")
   return {
     ...actual,
     loadBacklinks: (...args: unknown[]) => loadBacklinksMock(...args),
+    loadMessageBacklinks: (...args: unknown[]) => loadMessageBacklinksMock(...args),
   }
 })
 
@@ -48,7 +50,11 @@ jest.mock("@/lib/chat/search/indexer", () => ({
   },
 }))
 
-import { MentionBacklinksChip, MentionBacklinksPanel } from "./mention-backlinks-chip"
+import {
+  CitedMessagesChip,
+  MentionBacklinksChip,
+  MentionBacklinksPanel,
+} from "./mention-backlinks-chip"
 import { entityBacklinkTarget } from "@/lib/chat/mentions/backlinks"
 
 const target = entityBacklinkTarget("memory", "mem_1")
@@ -64,6 +70,9 @@ const group = (over = {}) => ({
 
 beforeEach(() => {
   loadBacklinksMock.mockReset().mockResolvedValue({ groups: [], conversations: 0, total: 0 })
+  loadMessageBacklinksMock
+    .mockReset()
+    .mockResolvedValue({ messages: [], cited: 0, turns: 0, conversations: 0 })
   jumpMock.mockReset().mockResolvedValue("landed")
   focusMock.mockReset().mockResolvedValue(undefined)
   pushMock.mockReset()
@@ -226,5 +235,49 @@ describe("MentionBacklinksPanel", () => {
     await waitFor(() => expect(loadBacklinksMock).toHaveBeenCalledTimes(1))
     rerender(<MentionBacklinksPanel target={entityBacklinkTarget("issue", "iss_1")} />)
     await waitFor(() => expect(loadBacklinksMock).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe("CitedMessagesChip", () => {
+  const cited = {
+    messages: [
+      {
+        messageId: "a1",
+        title: "assistant: Use a write-through cache.",
+        citedBy: summaryOf([group({ sessionId: "x", sessionTitle: "Caching review" })]),
+      },
+    ],
+    cited: 1,
+    turns: 1,
+    conversations: 1,
+  }
+
+  it("renders nothing when no message was cited elsewhere", async () => {
+    const { container } = render(<CitedMessagesChip sessionId="src" />)
+    await waitFor(() => expect(loadMessageBacklinksMock).toHaveBeenCalledWith("src"))
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it("counts the cited messages", async () => {
+    loadMessageBacklinksMock.mockResolvedValue({ ...cited, cited: 4 })
+    render(<CitedMessagesChip sessionId="src" />)
+    expect(await screen.findByTestId("cited-messages-chip")).toHaveTextContent(
+      'messagesChipLabel:{"count":4}'
+    )
+  })
+
+  it("re-reads when the index finishes a pass", async () => {
+    render(<CitedMessagesChip sessionId="src" />)
+    await waitFor(() => expect(loadMessageBacklinksMock).toHaveBeenCalledTimes(1))
+    loadMessageBacklinksMock.mockResolvedValue(cited)
+    act(() => indexListeners.forEach((listener) => listener()))
+    expect(await screen.findByTestId("cited-messages-chip")).toBeInTheDocument()
+  })
+
+  it("stays silent when the index cannot be read", async () => {
+    loadMessageBacklinksMock.mockRejectedValue(new Error("db closed"))
+    const { container } = render(<CitedMessagesChip sessionId="src" />)
+    await waitFor(() => expect(loadMessageBacklinksMock).toHaveBeenCalled())
+    expect(container).toBeEmptyDOMElement()
   })
 })

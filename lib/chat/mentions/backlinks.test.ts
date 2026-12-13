@@ -2,8 +2,10 @@
 
 import {
   EMPTY_BACKLINKS,
+  EMPTY_MESSAGE_BACKLINKS,
   entityBacklinkTarget,
   loadBacklinks,
+  loadMessageBacklinks,
   sessionBacklinkTarget,
 } from "./backlinks"
 import { putMentionLinks, type MentionLinkRow } from "@/lib/db/mention-links"
@@ -159,5 +161,112 @@ describe("loadBacklinks", () => {
     const summary = await loadBacklinks(target, { limit: 2 })
     expect(summary.groups.map((g) => g.sessionId)).toEqual(["s2", "s1"])
     expect(summary.conversations).toBe(3)
+  })
+})
+
+// E06: a conversation's own messages, picked one by one elsewhere, were cited
+// under keys the conversation chip never reads.
+describe("loadMessageBacklinks", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  beforeEach(async () => {
+    await dbFixture.restore()
+    await getDb().mentionLinks.clear()
+    await getDb().sessions.clear()
+    await getDb().messages.clear()
+  })
+  afterAll(dbFixture.dispose)
+
+  /** A citation of `refId` made by `messageId` in `sessionId`. */
+  const cite = (refId: string, messageId: string, sessionId: string, createdAt: number) =>
+    ({
+      linkId: `${messageId}\u0000entity\u0000${refId}`,
+      refKind: "entity",
+      refId,
+      messageId,
+      sessionId,
+      projectId: "p",
+      createdAt,
+    }) as MentionLinkRow
+
+  async function seedMessage(id: string, sessionId: string, text: string, role = "assistant") {
+    await getDb().messages.put({
+      id,
+      sessionId,
+      projectId: "p",
+      role,
+      parts: [{ type: "text", text }],
+      createdAt: 1,
+    } as never)
+  }
+
+  beforeEach(async () => {
+    await seedMessage("a1", "src", "Use a write-through cache.")
+    await seedMessage("a2", "src", "Roll back the migration first.")
+    await seedMessage("u1", "src", "How do we keep reads fast?", "user")
+    await getDb().sessions.bulkPut([
+      { id: "x", title: "Caching review", updatedAt: 1 },
+      { id: "y", title: "Incident notes", updatedAt: 1 },
+    ] as never)
+  })
+
+  it("is empty for a conversation none of whose messages were cited", async () => {
+    expect(await loadMessageBacklinks("src")).toEqual(EMPTY_MESSAGE_BACKLINKS)
+  })
+
+  it("finds messages cited whole, by their typed words and by a tool result", async () => {
+    await putMentionLinks([
+      cite("message:src#a1", "x1", "x", 3_000),
+      cite("prompt:src#u1", "y1", "y", 2_000),
+      cite("result:a2:0", "y2", "y", 1_000),
+    ])
+    const summary = await loadMessageBacklinks("src")
+    expect(summary.messages.map((message) => message.messageId)).toEqual(["a1", "u1", "a2"])
+    expect(summary.cited).toBe(3)
+    expect(summary.messages[0]!.title).toBe("assistant: Use a write-through cache.")
+    expect(summary.messages[0]!.citedBy.groups).toEqual([
+      expect.objectContaining({ sessionId: "x", sessionTitle: "Caching review", messageId: "x1" }),
+    ])
+  })
+
+  it("counts a turn once, however many of the conversation's keys it cited", async () => {
+    // One turn cited a1 whole and its typed words, and a2 too.
+    await putMentionLinks([
+      cite("message:src#a1", "x1", "x", 3_000),
+      cite("prompt:src#a1", "x1", "x", 3_000),
+      cite("message:src#a2", "x1", "x", 3_000),
+    ])
+    const summary = await loadMessageBacklinks("src")
+    expect(summary.turns).toBe(1)
+    expect(summary.conversations).toBe(1)
+    const a1 = summary.messages.find((message) => message.messageId === "a1")!
+    expect(a1.citedBy.total).toBe(1)
+    expect(a1.citedBy.groups[0]!.count).toBe(1)
+  })
+
+  it("leaves out citations made inside the conversation itself", async () => {
+    await putMentionLinks([cite("message:src#a1", "u9", "src", 3_000)])
+    expect(await loadMessageBacklinks("src")).toEqual(EMPTY_MESSAGE_BACKLINKS)
+  })
+
+  it("does not take another conversation's messages, even with a shared id prefix", async () => {
+    await seedMessage("b1", "src2", "Elsewhere.")
+    await putMentionLinks([
+      cite("message:src2#b1", "x1", "x", 3_000),
+      cite("result:b1:0", "x2", "x", 2_000),
+    ])
+    expect(await loadMessageBacklinks("src")).toEqual(EMPTY_MESSAGE_BACKLINKS)
+  })
+
+  it("lists the newest-cited messages first and counts every one beyond the limit", async () => {
+    await putMentionLinks([
+      cite("message:src#a1", "x1", "x", 1_000),
+      cite("message:src#a2", "y1", "y", 3_000),
+      cite("message:src#u1", "y2", "y", 2_000),
+    ])
+    const summary = await loadMessageBacklinks("src", { limit: 2 })
+    expect(summary.messages.map((message) => message.messageId)).toEqual(["a2", "u1"])
+    expect(summary.cited).toBe(3)
+    expect(summary.conversations).toBe(2)
   })
 })
