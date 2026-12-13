@@ -24,6 +24,7 @@ import { toast } from "sonner"
 import { loggers } from "@cognia/logging"
 
 import {
+  captureEntitySnapshot,
   entitySelectionFrom,
   getEntityMentionSource,
   type EntityMentionCandidate,
@@ -43,6 +44,16 @@ export interface UseEntityMentionStagingOptions {
   via?: "composer" | "palette" | "surface"
 }
 
+export interface StageEntityOptions {
+  /**
+   * The draft the chip belongs to, fixed when the user confirmed the pick:
+   * a conversation id, or `null` for the welcome composer. A requester that
+   * confirmed earlier than this call (⌘K resolves the label first) passes what
+   * it saw. Defaults to the hook's conversation, else the one active now.
+   */
+  target?: string | null
+}
+
 export function useEntityMentionStaging({
   sessionId,
   via = "composer",
@@ -50,7 +61,18 @@ export function useEntityMentionStaging({
   const t = useTranslations("chat.composer.popover")
 
   return useCallback(
-    async (candidate: EntityMentionCandidate): Promise<EntitySelectionRef | null> => {
+    async (
+      candidate: EntityMentionCandidate,
+      options: StageEntityOptions = {}
+    ): Promise<EntitySelectionRef | null> => {
+      // The destination is decided NOW, before the read. Writing to "the
+      // focused composer" after it put the chip wherever the user had moved to
+      // meanwhile — another conversation, or one opened from the welcome
+      // screen — and left the one they picked it for without it.
+      const target =
+        options.target !== undefined
+          ? options.target
+          : (sessionId ?? useChatStore.getState().activeSessionId)
       const source = getEntityMentionSource(candidate.entityKind)
       if (!source) {
         // Only reachable if a dynamically registered source was removed between
@@ -60,7 +82,11 @@ export function useEntityMentionStaging({
         return null
       }
       try {
-        const body = await source.snapshot(candidate)
+        // Body and version in one capture, ordered so the version can never be
+        // newer than the body (`captureEntitySnapshot`). A version that cannot
+        // be read leaves the chip un-checkable, which the UI says — strictly
+        // better than no chip at all.
+        const { body, fingerprint } = await captureEntitySnapshot(source, candidate)
         // `null` means the record is gone (deleted in another window between
         // the pick and the read), and an empty body means there is nothing to
         // hand the model. Both must SAY so: an empty chip claiming to carry an
@@ -70,15 +96,15 @@ export function useEntityMentionStaging({
           toast.error(t("entityEmpty", { title: candidate.title }))
           return null
         }
-        // The fingerprint is read in the same breath as the body, so the two
-        // describe the same instant. A failure here must not lose the pick: an
-        // unfingerprinted chip is un-checkable, which the UI says, and that is
-        // strictly better than no chip at all.
-        const fingerprint = source.fingerprint
-          ? await source.fingerprint(candidate).catch(() => undefined)
-          : undefined
+        // Picked on the welcome composer, and a conversation has opened since:
+        // the welcome draft is gone, and the conversation now showing is not
+        // the one this was picked for.
+        if (target === null && useChatStore.getState().activeSessionId !== null) {
+          toast.error(t("entityTargetMoved", { title: candidate.title }))
+          return null
+        }
         const selection = entitySelectionFrom(candidate, body, { fingerprint })
-        useChatStore.getState().addContextSelection(selection, sessionId)
+        useChatStore.getState().addContextSelection(selection, target)
         void trackEvent("chat.reference.staged", {
           entityKind: candidate.entityKind,
           via,

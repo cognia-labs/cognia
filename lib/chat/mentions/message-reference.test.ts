@@ -5,14 +5,19 @@ import {
   MAX_MESSAGE_SPAN,
   MESSAGE_REF_SEPARATOR,
   REFERENCE_PREAMBLE_OMITTED_NOTE,
-  buildMessageReferenceText,
   clampSpan,
   formatMessageReference,
+  formatMessageWindow,
   messageRefId,
+  messageRowFingerprint,
   parseMessageRefId,
   projectMessageBody,
+  readMessageReference,
+  readMessageWindowRows,
+  type MessageReferenceInput,
 } from "./message-reference"
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
+import { isEntitySelectionStale } from "./entity-sources"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
@@ -173,7 +178,8 @@ describe("formatMessageReference", () => {
       ],
       1
     )
-    expect(out).toBe("assistant ← referenced message: only this")
+    // Nothing else is shown, so there is nothing to tell the anchor apart from.
+    expect(out).toBe("assistant: only this")
   })
 
   it("still announces an image, which is not the same as saying nothing", () => {
@@ -187,7 +193,52 @@ describe("formatMessageReference", () => {
   })
 })
 
-describe("buildMessageReferenceText", () => {
+describe("formatMessageWindow", () => {
+  const turn = (role: string, text: string) => ({ role, parts: [textPart(text)] })
+
+  it("keeps the anchor when an earlier neighbour is longer than the allowance", () => {
+    const messages = [turn("user", "x".repeat(500)), turn("assistant", "the answer")]
+    const out = formatMessageWindow(messages, 1, 100)!
+    expect(out.text).toBe("assistant: the answer")
+    expect(out.span).toEqual({ before: 0, after: 0 })
+    expect(out.included).toEqual([1])
+  })
+
+  it("reports how far the kept window actually reaches", () => {
+    const messages = [
+      turn("user", "far ".repeat(40)),
+      turn("assistant", "near before"),
+      turn("user", "anchor"),
+      turn("assistant", "near after"),
+    ]
+    const out = formatMessageWindow(messages, 2, 120)!
+    expect(out.included).toEqual([1, 2, 3])
+    expect(out.span).toEqual({ before: 1, after: 1 })
+    expect(out.text).toContain("user ← referenced message: anchor")
+    expect(out.text).not.toContain("far")
+  })
+
+  it("cuts an anchor that is too long alone and says so", () => {
+    const out = formatMessageWindow([turn("user", "y".repeat(400))], 0, 100)!
+    expect(out.text.startsWith("user: " + "y".repeat(10))).toBe(true)
+    expect(out.text.length).toBeGreaterThan(100)
+    expect(out.text).toMatch(/this message/)
+    expect(out.span).toEqual({ before: 0, after: 0 })
+  })
+
+  it("never skips a neighbour to reach a farther one", () => {
+    const messages = [
+      turn("user", "short far"),
+      turn("assistant", "z".repeat(300)),
+      turn("user", "anchor"),
+    ]
+    const out = formatMessageWindow(messages, 2, 120)!
+    expect(out.included).toEqual([2])
+    expect(out.text).not.toContain("short far")
+  })
+})
+
+describe("readMessageReference", () => {
   const dbFixture = createDbTestFixture()
   beforeAll(dbFixture.initialize)
   beforeEach(async () => {
@@ -195,6 +246,9 @@ describe("buildMessageReferenceText", () => {
     await getDb().messages.clear()
   })
   afterAll(dbFixture.dispose)
+
+  const referenceText = async (input: MessageReferenceInput) =>
+    (await readMessageReference(input))?.text ?? null
 
   it("resolves a message citation into a side chat without widening personal-history access", async () => {
     const db = getDb()
@@ -219,13 +273,13 @@ describe("buildMessageReferenceText", () => {
     })
     const citationId = "message:aside#aside-message"
     const parsed = parseMessageRefId(citationId.slice("message:".length))!
-    expect(await buildMessageReferenceText(parsed)).toBe("assistant: source aside answer")
+    expect(await referenceText(parsed)).toBe("assistant: source aside answer")
     await db.messages.update("aside-message", {
       metadata: {
         personalMarks: [{ person: { kind: "local-person" }, source: "test", markedAt: 1 }],
       },
     })
-    expect(await buildMessageReferenceText(parsed)).not.toContain("source aside answer")
+    expect(await referenceText(parsed)).not.toContain("source aside answer")
   })
 
   it("keeps owner discovery usable while excluding a foreign-person parent's aside", async () => {
@@ -279,9 +333,7 @@ describe("buildMessageReferenceText", () => {
 
   it("returns just the anchor for a zero span", async () => {
     await seed("s", 5)
-    expect(await buildMessageReferenceText({ sessionId: "s", messageId: "s-m2" })).toBe(
-      "user: turn 2"
-    )
+    expect(await referenceText({ sessionId: "s", messageId: "s-m2" })).toBe("user: turn 2")
   })
 
   it("withholds marked tool names, inputs, and outputs in a cross-run reference", async () => {
@@ -294,7 +346,7 @@ describe("buildMessageReferenceText", () => {
         personalMarks: [{ person: { kind: "local-person" }, source: "test", markedAt: 1 }],
       },
     } as never)
-    const result = await buildMessageReferenceText({
+    const result = await referenceText({
       sessionId: "s",
       messageId: "s-m1",
       span: { before: 1, after: 1 },
@@ -306,7 +358,7 @@ describe("buildMessageReferenceText", () => {
 
   it("widens symmetrically and keeps document order", async () => {
     await seed("s", 7)
-    const out = await buildMessageReferenceText({
+    const out = await referenceText({
       sessionId: "s",
       messageId: "s-m3",
       span: { before: 1, after: 1 },
@@ -316,7 +368,7 @@ describe("buildMessageReferenceText", () => {
 
   it("widens on one side only", async () => {
     await seed("s", 7)
-    const out = await buildMessageReferenceText({
+    const out = await referenceText({
       sessionId: "s",
       messageId: "s-m3",
       span: { before: 2, after: 0 },
@@ -328,7 +380,7 @@ describe("buildMessageReferenceText", () => {
 
   it("stops at the conversation's edges instead of running short", async () => {
     await seed("s", 3)
-    const out = await buildMessageReferenceText({
+    const out = await referenceText({
       sessionId: "s",
       messageId: "s-m0",
       span: { before: 5, after: 5 },
@@ -337,8 +389,8 @@ describe("buildMessageReferenceText", () => {
     expect(out).toContain("turn 2")
   })
 
-  // Several messages routinely share a millisecond, which is why the window
-  // bounds are inclusive on both sides and the anchor is excluded by ID.
+  // Several messages routinely share a millisecond. The timeline breaks the tie
+  // by id, so a tied sibling is on exactly one side of the anchor.
   it("does not repeat the anchor when neighbours share its timestamp", async () => {
     await seed("s", 3, 1_000)
     await getDb().messages.bulkPut(
@@ -351,12 +403,131 @@ describe("buildMessageReferenceText", () => {
         createdAt: 1_000,
       })) as never
     )
-    const out = await buildMessageReferenceText({
+    const out = await referenceText({
       sessionId: "s",
       messageId: "s-m1",
       span: { before: 2, after: 2 },
     })
     expect(out!.match(/turn 1/g)).toHaveLength(1)
+  })
+
+  it("places a same-millisecond sibling on one side only, in timeline order", async () => {
+    await getDb().messages.bulkPut(
+      ["a", "b", "c", "d"].map((id) => ({
+        id,
+        sessionId: "t",
+        projectId: "p",
+        role: "user",
+        parts: [textPart(`body ${id}`)],
+        createdAt: 5,
+      })) as never
+    )
+    const out = await readMessageReference({
+      sessionId: "t",
+      messageId: "b",
+      span: { before: 3, after: 3 },
+    })
+    expect(out!.text.match(/body a/g)).toHaveLength(1)
+    expect(out!.text.match(/body c/g)).toHaveLength(1)
+    expect(out!.text.indexOf("body a")).toBeLessThan(out!.text.indexOf("body b"))
+    expect(out!.text.indexOf("body c")).toBeGreaterThan(out!.text.indexOf("body b"))
+    expect(out!.span).toEqual({ before: 1, after: 2 })
+  })
+
+  it("does not spend the span on a neighbour with nothing readable", async () => {
+    await seed("s", 5)
+    await getDb().messages.update("s-m3", { parts: [] } as never)
+    const out = await readMessageReference({
+      sessionId: "s",
+      messageId: "s-m2",
+      span: { before: 0, after: 1 },
+    })
+    expect(out!.text).toContain("turn 4")
+    expect(out!.span).toEqual({ before: 0, after: 1 })
+  })
+
+  it("reports the span the body holds, not the span that was asked for", async () => {
+    await seed("s", 2)
+    const out = await readMessageReference({
+      sessionId: "s",
+      messageId: "s-m1",
+      span: { before: 5, after: 5 },
+    })
+    expect(out!.span).toEqual({ before: 1, after: 0 })
+  })
+
+  it("fingerprints a single message exactly as the @msg: source does", async () => {
+    await seed("s", 3)
+    const out = await readMessageReference({ sessionId: "s", messageId: "s-m1" })
+    const row = await getDb().messages.get("s-m1")
+    expect(out!.fingerprint).toBe(messageRowFingerprint(row as never))
+  })
+
+  // A widened chip used to fingerprint only the anchor, so a neighbour edited
+  // after staging still read "current" while its body was out of date.
+  it("moves a widened reference's version when a neighbour changes", async () => {
+    await seed("s", 5)
+    const input = { sessionId: "s", messageId: "s-m2", span: { before: 1, after: 1 } }
+    const first = await readMessageReference(input)
+    await getDb().messages.update("s-m3", { parts: [textPart("turn 3 edited")] } as never)
+    const second = await readMessageReference(input)
+    expect(second!.fingerprint).not.toBe(first!.fingerprint)
+    expect(second!.text).toContain("turn 3 edited")
+  })
+
+  // B04: a widened chip's staleness check read only the anchor, so a
+  // neighbour edited after staging left the chip "current" with an old body.
+  it("makes a widened chip stale when a neighbour it holds is edited", async () => {
+    await seed("s", 5)
+    const span = { before: 1, after: 1 }
+    const read = (await readMessageReference({ sessionId: "s", messageId: "s-m2", span }))!
+    const chip = {
+      kind: "entity" as const,
+      entityKind: "message" as const,
+      entityId: "s#s-m2",
+      title: "turn 2",
+      snapshot: read.text,
+      comment: "",
+      capturedAt: 1,
+      span: read.span,
+      fingerprint: read.fingerprint,
+    }
+    await expect(isEntitySelectionStale(chip)).resolves.toBe(false)
+    await getDb().messages.update("s-m1", { parts: [textPart("turn 1 rewritten")] } as never)
+    await expect(isEntitySelectionStale(chip)).resolves.toBe(true)
+  })
+
+  it("makes a widened chip stale when a turn is inserted inside its window", async () => {
+    await seed("s", 5)
+    const span = { before: 1, after: 1 }
+    const read = (await readMessageReference({ sessionId: "s", messageId: "s-m2", span }))!
+    const chip = {
+      kind: "entity" as const,
+      entityKind: "message" as const,
+      entityId: "s#s-m2",
+      title: "turn 2",
+      snapshot: read.text,
+      comment: "",
+      capturedAt: 1,
+      span: read.span,
+      fingerprint: read.fingerprint,
+    }
+    await getDb().messages.put({
+      id: "s-m2b",
+      sessionId: "s",
+      projectId: "p",
+      role: "assistant",
+      parts: [textPart("inserted")],
+      createdAt: 1_002,
+    } as never)
+    await expect(isEntitySelectionStale(chip)).resolves.toBe(true)
+  })
+
+  it("returns the rows the window holds for callers that need their marks", async () => {
+    await seed("s", 5)
+    const window = await readMessageWindowRows("s", "s-m2", { before: 1, after: 1 })
+    expect(window!.rows.map((row) => row.id)).toEqual(["s-m1", "s-m2", "s-m3"])
+    expect(window!.anchorIndex).toBe(1)
   })
 
   // A regenerated answer leaves its older sibling in the table, on the same
@@ -399,7 +570,7 @@ describe("buildMessageReferenceText", () => {
         createdAt: 4,
       },
     ] as never)
-    const out = await buildMessageReferenceText({
+    const out = await referenceText({
       sessionId: "b",
       messageId: "q",
       span: { before: 0, after: 2 },
@@ -411,7 +582,7 @@ describe("buildMessageReferenceText", () => {
 
   it("returns null for a message that is gone", async () => {
     await seed("s", 2)
-    expect(await buildMessageReferenceText({ sessionId: "s", messageId: "nope" })).toBeNull()
+    expect(await referenceText({ sessionId: "s", messageId: "nope" })).toBeNull()
   })
 
   // The id carries the session precisely so a reference cannot be pointed at a
@@ -419,6 +590,6 @@ describe("buildMessageReferenceText", () => {
   it("refuses a message that belongs to a different conversation", async () => {
     await seed("s", 2)
     await seed("other", 2)
-    expect(await buildMessageReferenceText({ sessionId: "other", messageId: "s-m0" })).toBeNull()
+    expect(await referenceText({ sessionId: "other", messageId: "s-m0" })).toBeNull()
   })
 })

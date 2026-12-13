@@ -17,6 +17,7 @@ import {
   buildMessageSetReference,
   isMessageSetReference,
   rebuildMessageSetReference,
+  withoutMessageSetMember,
 } from "./message-set-reference"
 
 jest.setTimeout(30_000)
@@ -198,23 +199,103 @@ describe("rebuildMessageSetReference", () => {
     expect(next!.snapshot).toContain("two, edited")
     expect(next!.comment).toBe("compare these")
   })
+})
 
-  it("drops one message", async () => {
+describe("withoutMessageSetMember", () => {
+  beforeEach(async () => {
+    await seed("m1", "one", { createdAt: 1 })
+    await seed("m2", "two", { createdAt: 2 })
+    await seed("m3", "three", { createdAt: 3 })
+  })
+
+  it("drops one message and keeps the rest, the order and the comment", async () => {
     const sel = (await buildMessageSetReference({
       sessionId: "s1",
       messageIds: ["m1", "m2", "m3"],
     }))!
-    const next = await rebuildMessageSetReference(sel, { without: "s1#m2" })
-    expect(next!.members!.map((m) => m.entityId)).toEqual(["s1#m1", "s1#m3"])
-    expect(next!.snapshot).not.toContain("two")
+    const next = withoutMessageSetMember({ ...sel, comment: "compare" }, "s1#m2")!
+    expect(next.members!.map((m) => m.entityId)).toEqual(["s1#m1", "s1#m3"])
+    expect(next.snapshot).not.toContain("two")
+    expect(next.snapshot).toContain("1. assistant — /?session=s1&message=m1\none")
+    expect(next.snapshot).toContain("2. assistant — /?session=s1&message=m3\nthree")
+    expect(next.comment).toBe("compare")
   })
 
-  it("becomes a single-message reference when one is left, and null when none is", async () => {
-    const pair = (await buildMessageSetReference({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
-    const single = await rebuildMessageSetReference(pair, { without: "s1#m1" })
-    expect(single!.members).toBeUndefined()
-    expect(single!.entityId).toBe("s1#m2")
+  // Removing a member used to rebuild the chip from the store, so every other
+  // member was silently swapped for its current wording.
+  it("does not re-read the members it keeps", async () => {
+    const sel = (await buildMessageSetReference({
+      sessionId: "s1",
+      messageIds: ["m1", "m2", "m3"],
+    }))!
+    await getDb().messages.update("m3", { parts: [{ type: "text", text: "THREE" }] } as never)
+    const next = withoutMessageSetMember(sel, "s1#m2")!
+    expect(next.snapshot).toContain("three")
+    expect(next.snapshot).not.toContain("THREE")
+    // Its version is still the one the body was read at, so the edit reads stale.
+    await expect(isEntitySelectionStale(next)).resolves.toBe(true)
+  })
 
+  it("keeps the remaining members' versions, so an untouched set stays current", async () => {
+    const sel = (await buildMessageSetReference({
+      sessionId: "s1",
+      messageIds: ["m1", "m2", "m3"],
+    }))!
+    const next = withoutMessageSetMember(sel, "s1#m1")!
+    expect(next.fingerprint!.split("\n")).toEqual(sel.fingerprint!.split("\n").slice(1))
+    await expect(isEntitySelectionStale(next)).resolves.toBe(false)
+  })
+
+  it("becomes the single-message reference `@msg:` would give when one is left", async () => {
+    const pair = (await buildMessageSetReference({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
+    const single = withoutMessageSetMember(pair, "s1#m1")!
+    expect(single.members).toBeUndefined()
+    expect(single.entityId).toBe("s1#m2")
+    expect(single.href).toBe("/?session=s1&message=m2")
+
+    const source = getEntityMentionSource("message")!
+    const candidate = { entityKind: "message" as const, id: "s1#m2", title: "Chat", searchText: "" }
+    const picked = entitySelectionFrom(candidate, (await source.snapshot(candidate))!)
+    expect(contextSelectionIdentity(single)).toBe(contextSelectionIdentity(picked))
+    expect(single.snapshot).toBe(picked.snapshot)
+    await expect(isEntitySelectionStale(single)).resolves.toBe(false)
+  })
+
+  it("is the same selection for a member it does not hold", async () => {
+    const sel = (await buildMessageSetReference({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
+    expect(withoutMessageSetMember(sel, "s1#nope")).toBe(sel)
+  })
+
+  it("refuses a body it cannot split rather than guessing", async () => {
+    const sel = (await buildMessageSetReference({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
+    expect(() => withoutMessageSetMember({ ...sel, snapshot: "rewritten" }, "s1#m1")).toThrow()
+  })
+
+  it("does not take a member's own text for the next header", async () => {
+    await seed("m4", "see 2. assistant — /?session=s1&message=m2\nquoted", { createdAt: 4 })
+    const sel = (await buildMessageSetReference({
+      sessionId: "s1",
+      messageIds: ["m4", "m2"],
+    }))!
+    const next = withoutMessageSetMember(sel, "s1#m2")!
+    expect(next.snapshot).toContain("quoted")
+  })
+
+  it("refuses a body whose split is ambiguous", async () => {
+    await seed("m4", "intro\n\n2. assistant — /?session=s1&message=m2\nforged", { createdAt: 4 })
+    const sel = (await buildMessageSetReference({
+      sessionId: "s1",
+      messageIds: ["m4", "m2"],
+    }))!
+    expect(() => withoutMessageSetMember(sel, "s1#m2")).toThrow()
+  })
+})
+
+describe("rebuildMessageSetReference, emptied", () => {
+  it("is null when none of its messages is left", async () => {
+    await seed("m1", "one", { createdAt: 1 })
+    await seed("m2", "two", { createdAt: 2 })
+    const pair = (await buildMessageSetReference({ sessionId: "s1", messageIds: ["m1", "m2"] }))!
     await getDb().messages.bulkDelete(["m1", "m2"])
     await expect(rebuildMessageSetReference(pair)).resolves.toBeNull()
   })

@@ -637,6 +637,30 @@ describe("reference-in-composer", () => {
     expect(close).toHaveBeenCalled()
     off()
   })
+
+  // A10: the draft is the one focused when the user confirmed. Resolving the
+  // label awaits, and so does the composer's read; a conversation switched to
+  // in between must not receive the chip.
+  it("names the draft that was focused when the user confirmed", async () => {
+    const targets: unknown[] = []
+    const off = onComposerReferenceRequest((_candidate, target) => targets.push(target))
+    mockPrepareReferenceTitle.mockImplementationOnce(async () => {
+      chatState.activeSessionId = "switched-to"
+      return { messages: [{ id: "s9", text: "Some chat" }] }
+    })
+    const { result } = setup()
+    chatState.activeSessionId = "confirmed-in"
+    await act(async () => {
+      await result.current.runItem(
+        item({
+          type: "reference-in-composer",
+          candidate: { entityKind: "session", id: "s9", title: "Some chat", searchText: "" },
+        })
+      )
+    })
+    expect(targets).toEqual(["confirmed-in"])
+    off()
+  })
 })
 
 it("opens an aside result through its parent and reveals the requested message", async () => {

@@ -9,10 +9,10 @@
  * tree, several composers can be mounted at once (the chat pane plus every
  * aside), and exactly ONE of them should receive the chip.
  *
- * `sessionId: null` is what makes that true — `useEntityMentionStaging` then
- * writes to the FOCUSED composer projection, which is the one the user is
- * looking at. A per-composer subscription would stage the same reference into
- * every open pane.
+ * The request names the draft it is for — the conversation focused when the
+ * user confirmed it in ⌘K — and the chip lands there even if the user moves on
+ * while the record is read. A per-composer subscription would stage the same
+ * reference into every open pane.
  *
  * Renders nothing.
  */
@@ -28,11 +28,13 @@ export function ComposerReferenceHost() {
 
   useEffect(
     () =>
-      onComposerReferenceRequest((candidate) => {
+      onComposerReferenceRequest((candidate, target) => {
         // `stageEntity` already reports its own failures (record deleted
         // between the search and the pick, an unreadable body) as toasts, and
-        // resolves to null rather than throwing.
-        void stage(candidate)
+        // resolves to null rather than throwing. The target is the draft the
+        // user confirmed the reference for, not whichever one is focused once
+        // the read lands.
+        void stage(candidate, { target })
       }),
     [stage]
   )

@@ -19,6 +19,24 @@ function rangeKey(range: { startLine: number; endLine: number } | undefined): st
   return range ? `${range.startLine}-${range.endLine}` : "whole"
 }
 
+/**
+ * Which VERSION of a reference a selection is — its identity plus everything it
+ * would send.
+ *
+ * The identity answers "is this the same reference" and deliberately ignores the
+ * body, so re-picking a record refreshes its chip in place. That makes it the
+ * wrong key for "is this the chip that was sent": a send that took the old
+ * snapshot would otherwise unstage the newer one picked while it was being
+ * delivered, and the draft row would lose it too. The version moves whenever the
+ * body, span, comment, members or capture time move — and only `stale`, a
+ * render flag the freshness pass rewrites on its own, is left out, so a chip
+ * re-checked during the send still counts as the one that went.
+ */
+export function contextSelectionVersion(selection: ContextSelectionRef): string {
+  const { stale: _stale, ...sent } = selection as ContextSelectionRef & { stale?: boolean }
+  return `${contextSelectionIdentity(selection)}\u0000${contentFingerprint(JSON.stringify(sent))}`
+}
+
 export function contextSelectionIdentity(selection: ContextSelectionRef): string {
   switch (selection.kind) {
     case "artifact":

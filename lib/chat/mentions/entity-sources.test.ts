@@ -9,6 +9,7 @@ import zhMessages from "@/i18n/messages/zh-CN/chat.json"
 
 import {
   ENTITY_MENTION_RESULT_LIMIT,
+  captureEntitySnapshot,
   entityMentionShortcuts,
   searchEntityMentionCandidates,
   MAX_ENTITY_SNAPSHOT_CHARS,
@@ -248,6 +249,62 @@ describe("entity mention registry", () => {
     registerEntityMentionSource(fakeSource("custom", "custom:"))
     __resetEntityMentionSourcesForTests()
     expect(listEntityMentionSources()).toHaveLength(Object.keys(EXPECTED_PREFIXES).length)
+  })
+})
+
+describe("captureEntitySnapshot", () => {
+  // B05: body first and version second paired an old body with the new version
+  // whenever an edit landed between the two reads — a chip that then read
+  // "current" forever. Version first can only err towards stale.
+  it("reads the version before the body", async () => {
+    const order: string[] = []
+    const source: EntityMentionSource = {
+      entityKind: "memory",
+      prefix: "memory:",
+      search: async () => [],
+      snapshot: async () => {
+        order.push("snapshot")
+        return "body"
+      },
+      fingerprint: async () => {
+        order.push("fingerprint")
+        return "v1"
+      },
+    }
+    await expect(captureEntitySnapshot(source, candidate())).resolves.toEqual({
+      body: "body",
+      fingerprint: "v1",
+    })
+    expect(order).toEqual(["fingerprint", "snapshot"])
+  })
+
+  it("leaves the version out when it cannot be read, rather than failing the pick", async () => {
+    const source: EntityMentionSource = {
+      entityKind: "memory",
+      prefix: "memory:",
+      search: async () => [],
+      snapshot: async () => "body",
+      fingerprint: async () => {
+        throw new Error("offline")
+      },
+    }
+    await expect(captureEntitySnapshot(source, candidate())).resolves.toEqual({ body: "body" })
+  })
+
+  it("uses the source's own capture when it has one", async () => {
+    const snapshot = jest.fn(async () => "separate")
+    const source: EntityMentionSource = {
+      entityKind: "memory",
+      prefix: "memory:",
+      search: async () => [],
+      snapshot,
+      capture: async () => ({ body: "together", fingerprint: "v9" }),
+    }
+    await expect(captureEntitySnapshot(source, candidate())).resolves.toEqual({
+      body: "together",
+      fingerprint: "v9",
+    })
+    expect(snapshot).not.toHaveBeenCalled()
   })
 })
 
@@ -1051,6 +1108,37 @@ describe("history sources on a paired device", () => {
     expect(loadNewestMock).not.toHaveBeenCalled()
     expect(loadNewestResultsMock).not.toHaveBeenCalled()
     expect(promptReferenceTextMock).not.toHaveBeenCalled()
+    expect(promptFingerprintMock).not.toHaveBeenCalled()
+  })
+
+  // B05: one host read answers body and version together — no second round
+  // trip, and the two cannot describe different instants.
+  it.each([
+    ["msg:", "message"],
+    ["prompt:", "prompt"],
+    ["result:", "result"],
+  ] as const)("%s captures body and version in one host read", async (prefix, kind) => {
+    const source = getEntityMentionSourceByPrefix(prefix)!
+    const picked = candidate({ entityKind: kind, id: "s1#m1" })
+    await expect(captureEntitySnapshot(source, picked)).resolves.toEqual({
+      body: "host body of s1#m1",
+      fingerprint: "host-fp",
+    })
+    expect(host.read).toHaveBeenCalledTimes(1)
+    expect(host.fingerprint).not.toHaveBeenCalled()
+  })
+
+  // A body from this device's copy cannot vouch for the host's version, so it
+  // carries none: the chip is un-checkable, never falsely current.
+  it("captures from the copy without a version when the host cannot answer", async () => {
+    host.read.mockRejectedValue(new Error("offline"))
+    promptReferenceTextMock.mockResolvedValue("copy body")
+    const source = getEntityMentionSourceByPrefix("prompt:")!
+    const capture = await captureEntitySnapshot(
+      source,
+      candidate({ entityKind: "prompt", id: "s1#m1" })
+    )
+    expect(capture).toEqual({ body: "copy body" })
     expect(promptFingerprintMock).not.toHaveBeenCalled()
   })
 

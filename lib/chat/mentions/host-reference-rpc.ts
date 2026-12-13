@@ -156,8 +156,12 @@ export async function sessionReferenceSnapshot(
   const local = localHistoryReference(request.kind)
   const records = await Promise.all(
     request.ids.map(async (id): Promise<SessionReferenceRecord> => {
-      if (!request.withBody) return { id, fingerprint: await local.fingerprint(id) }
-      const [fingerprint, body] = await Promise.all([local.fingerprint(id), local.snapshot(id)])
+      const fingerprint = await local.fingerprint(id)
+      if (!request.withBody) return { id, fingerprint }
+      // The version is read BEFORE the body: an edit landing between the two
+      // can then only make the device's chip read stale, never pair an old
+      // body with the new version (which would read current forever).
+      const body = await local.snapshot(id)
       return { id, fingerprint, body: body === null ? null : clampReferenceBody(body) }
     })
   )

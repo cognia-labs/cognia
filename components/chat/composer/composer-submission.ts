@@ -12,7 +12,7 @@
  * submitted, and success removes exactly that, one for one.
  */
 
-import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
+import { contextSelectionVersion } from "@/lib/chat/mentions/selection-identity"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { CarriedPromptPreamble } from "@/lib/chat/prompt-preamble"
 import type { FollowUpIntent } from "@/lib/chat/steer"
@@ -73,7 +73,8 @@ export function captureComposerSubmission(sessionId: string | null): ComposerSub
 /**
  * After a confirmed send: unstage what this submission carried and nothing
  * staged since. Each list is matched one for one, so a chip staged twice and
- * sent once leaves one behind.
+ * sent once leaves one behind, and a chip re-picked meanwhile (same reference,
+ * newer snapshot) stays for the next message.
  */
 export function settleComposerSubmission(
   sessionId: string | null,
@@ -86,13 +87,16 @@ export function settleComposerSubmission(
     chat.setReplyTo(null, sessionId)
   }
 
-  const sentSelections = submission.contextSelections.map(contextSelectionIdentity)
+  // By VERSION, not identity: re-picking a reference while this one was being
+  // delivered replaces its chip in place with a newer snapshot, and that newer
+  // one was not sent — it is the next message's.
+  const sentSelections = submission.contextSelections.map(contextSelectionVersion)
   if (sentSelections.length > 0) {
     const current = selectComposerContextSelections(useChatStore.getState(), sessionId)
     const remaining = [...sentSelections]
     const doomed: number[] = []
     current.forEach((selection, index) => {
-      const at = remaining.indexOf(contextSelectionIdentity(selection))
+      const at = remaining.indexOf(contextSelectionVersion(selection))
       if (at < 0) return
       remaining.splice(at, 1)
       doomed.push(index)

@@ -43,16 +43,24 @@ describe("ComposerReferenceHost", () => {
     expect(stagingOptionsMock).toHaveBeenCalledWith({ sessionId: null, via: "palette" })
   })
 
-  it("stages a requested reference", () => {
+  // The draft is the one the requester pinned when the user confirmed, not the
+  // one focused by the time the record has been read.
+  it("stages a requested reference into the draft the request names", () => {
     render(<ComposerReferenceHost />)
-    requestComposerReference(candidate)
-    expect(stageMock).toHaveBeenCalledWith(candidate)
+    requestComposerReference(candidate, "s1")
+    expect(stageMock).toHaveBeenCalledWith(candidate, { target: "s1" })
+  })
+
+  it("passes the welcome composer through as a null target", () => {
+    render(<ComposerReferenceHost />)
+    requestComposerReference(candidate, null)
+    expect(stageMock).toHaveBeenCalledWith(candidate, { target: null })
   })
 
   it("stops listening once unmounted", () => {
     const { unmount } = render(<ComposerReferenceHost />)
     unmount()
-    requestComposerReference(candidate)
+    requestComposerReference(candidate, "s1")
     expect(stageMock).not.toHaveBeenCalled()
   })
 
@@ -61,6 +69,6 @@ describe("ComposerReferenceHost", () => {
   it("survives a staging failure", () => {
     stageMock.mockRejectedValue(new Error("gone"))
     render(<ComposerReferenceHost />)
-    expect(() => requestComposerReference(candidate)).not.toThrow()
+    expect(() => requestComposerReference(candidate, "s1")).not.toThrow()
   })
 })

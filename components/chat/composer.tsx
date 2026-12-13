@@ -617,6 +617,7 @@ function ComposerInner(props: ComposerInnerProps) {
   const {
     fileInputRef,
     attachmentPrepareCountRef,
+    trackPreparation,
     setPastedBlocks,
     onPlusAttach,
     onPaste,
@@ -837,6 +838,7 @@ function ComposerInner(props: ComposerInnerProps) {
     setPopoverDismissed,
     setParamForm,
     stageRemoteDoc,
+    trackPreparation,
     setCommandErrors,
     addReferencedPath,
     resolvedMentionMode,

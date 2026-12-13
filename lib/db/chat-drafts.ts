@@ -5,6 +5,7 @@ import { enqueueHostStateIntentIfAvailable } from "./mobile-outbound-queue"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
 import type { ContextRef } from "@/lib/chat/mentions/types"
 import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import { contextSelectionVersion } from "@/lib/chat/mentions/selection-identity"
 import type { VideoPreprocessSettings } from "@/lib/chat/attachments/video/settings"
 import type { AttachmentExtractedContent } from "@cognia/agent-config-types/attachment"
 
@@ -543,6 +544,12 @@ export interface SentDraftContent {
   /** The text the send took; settled only when the row still holds exactly it. */
   text: string
   attachments: readonly SentDraftAttachment[]
+  /**
+   * The context chips the send took. Each one leaves the row once, matched by
+   * version (`contextSelectionVersion`), so a chip re-picked or widened after
+   * the send was taken stays for the next message.
+   */
+  contextSelections?: readonly ContextSelectionRef[]
 }
 
 function sameAttachment(stored: DraftAttachmentMeta, sent: SentDraftAttachment): boolean {
@@ -552,6 +559,20 @@ function sameAttachment(stored: DraftAttachmentMeta, sent: SentDraftAttachment):
     return stored.size === sent.size
   }
   return true
+}
+
+/** The context selections of `stored` none of `sent` accounts for, each match used once. */
+function selectionsWithoutSent(
+  stored: readonly ContextSelectionRef[],
+  sent: readonly ContextSelectionRef[]
+): ContextSelectionRef[] {
+  const remaining = sent.map(contextSelectionVersion)
+  return stored.filter((selection) => {
+    const at = remaining.indexOf(contextSelectionVersion(selection))
+    if (at < 0) return true
+    remaining.splice(at, 1)
+    return false
+  })
 }
 
 /** The attachments of `stored` none of `sent` accounts for, each match used once. */
@@ -614,9 +635,17 @@ export function settleSentDraft(
     if (row) {
       const text = row.text === sent.text ? "" : row.text
       const attachments = withoutSent(row.attachments ?? [], sent.attachments)
-      const unchanged = text === row.text && attachments.length === (row.attachments?.length ?? 0)
+      const storedSelections = row.contextSelections ?? []
+      const contextSelections = selectionsWithoutSent(
+        storedSelections,
+        sent.contextSelections ?? []
+      )
+      const unchanged =
+        text === row.text &&
+        attachments.length === (row.attachments?.length ?? 0) &&
+        contextSelections.length === storedSelections.length
       if (!unchanged) {
-        if (text.length === 0 && attachments.length === 0 && !row.contextSelections?.length) {
+        if (text.length === 0 && attachments.length === 0 && contextSelections.length === 0) {
           if (!options.hostAlreadyCleared && !isLocalOnlyDraft(sessionId)) {
             await enqueueHostStateIntentIfAvailable({
               sessionId,
@@ -627,7 +656,11 @@ export function settleSentDraft(
           await getDb().chatDrafts.delete(sessionId)
           publishDraftCommitted(scope.databaseName, sessionId, null)
         } else {
-          await writeDraft(scope, sessionId, text, attachments, {})
+          await writeDraft(scope, sessionId, text, attachments, {
+            ...(contextSelections.length !== storedSelections.length
+              ? { contextSelections: contextSelections.length > 0 ? contextSelections : null }
+              : {}),
+          })
         }
       }
     }

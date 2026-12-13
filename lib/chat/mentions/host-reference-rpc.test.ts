@@ -194,6 +194,22 @@ describe("sessionReferenceSnapshot", () => {
     })
   })
 
+  // B05: an edit landing between the two reads must leave the device's chip
+  // stale, never an old body paired with the new version.
+  it("reads the version before the body", async () => {
+    const order: string[] = []
+    local.fingerprint.mockImplementation(async () => {
+      order.push("fingerprint")
+      return "fp"
+    })
+    local.snapshot.mockImplementation(async () => {
+      order.push("snapshot")
+      return "body"
+    })
+    await sessionReferenceSnapshot({ kind: "message", ids: ["s#a"], withBody: true })
+    expect(order).toEqual(["fingerprint", "snapshot"])
+  })
+
   it("says a record is gone with a null body", async () => {
     await expect(
       sessionReferenceSnapshot({ kind: "prompt", ids: ["s#m"], withBody: true })

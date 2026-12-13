@@ -24,8 +24,8 @@ import {
   referencedEntityIds,
 } from "@/lib/chat/mentions/entity-sources"
 import {
-  contentFingerprint,
   messageRefId,
+  messageRowFingerprint,
   parseMessageRefId,
   projectMessageBody,
   REFERENCE_PREAMBLE_OMITTED_NOTE,
@@ -169,7 +169,18 @@ export async function buildMessageExcerptSelection(
   }
 }
 
-/** Project common Markdown delimiters while keeping literal text, including operators. */
+/**
+ * The text an excerpt is compared on: Markdown delimiters projected away, line
+ * markers (headings, list bullets, quotes) dropped and every run of whitespace
+ * made one space.
+ *
+ * Applied to BOTH sides. The selected text arrives in two shapes — what the
+ * reader selected in the rendered transcript (no `**`, no bullets, paragraph
+ * breaks wherever the browser put them) and, for a multi-message summary, the
+ * stored Markdown bodies themselves — and the stored message is Markdown. Only
+ * projecting the message side reported an untouched summary as "changed", and
+ * so did a selection whose line breaks the browser counted differently.
+ */
 export function comparableExcerptText(text: string): string {
   return (
     text
@@ -182,6 +193,8 @@ export function comparableExcerptText(text: string): string {
         (_match, _fence, block, inline, link, _emphasis, formatted) =>
           block ?? inline ?? link ?? formatted
       )
+      .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?)/gm, "")
+      .replace(/\s+/g, " ")
       .trim()
   )
 }
@@ -200,13 +213,76 @@ function containsExcerpt(body: string, quote: string): boolean {
   return false
 }
 
-export type MessageExcerptRefresh =
-  /** The selected text is still there. The reference carries a fresh fingerprint. */
-  | { kind: "current"; selection: EntitySelectionRef }
-  /** The message was edited and no longer says what was selected. */
+export type MessageExcerptCheck =
+  /** The selected text is still there, at this version of its messages. */
+  | { kind: "current"; fingerprint?: string }
+  /** A message was edited and no longer says what was selected. */
   | { kind: "changed" }
   /** A message the selection was made in is gone. */
   | { kind: "gone" }
+
+export type MessageExcerptRefresh =
+  /** The selected text is still there. The reference carries a fresh fingerprint. */
+  { kind: "current"; selection: EntitySelectionRef } | { kind: "changed" } | { kind: "gone" }
+
+/** One message's readable body and its version, from where the history lives. */
+async function readExcerptMember(
+  refId: string
+): Promise<{ body: string | null; fingerprint?: string | null }> {
+  const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
+  if (historyReferencesLiveOnHost()) {
+    // A paired device holds only the recent end of a conversation; the host
+    // answers for the rest (`host-references.ts`), body and version together.
+    const { captureEntitySnapshot, getEntityMentionSource } =
+      await import("@/lib/chat/mentions/entity-sources")
+    const source = getEntityMentionSource("message")
+    if (!source) return { body: null }
+    return captureEntitySnapshot(source, {
+      entityKind: "message",
+      id: refId,
+      title: "",
+      searchText: "",
+    })
+  }
+  const parsed = parseMessageRefId(refId)
+  if (!parsed) return { body: null }
+  const [row] = await loadSessionMessages(parsed.sessionId, [parsed.messageId])
+  if (!row) return { body: null }
+  return { body: projectMessageBody(row.parts), fingerprint: messageRowFingerprint(row) }
+}
+
+/**
+ * Does the selection still hold against its messages as they are now?
+ *
+ * The one question both the automatic staleness check and the refresh button
+ * ask of an excerpt. Not "did any byte of the message move" — an excerpt is a
+ * part the user chose, and a message edited elsewhere still says it.
+ */
+export async function checkMessageExcerpt(
+  selection: Pick<EntitySelectionRef, "entityId" | "members"> & { excerpt: EntityExcerpt }
+): Promise<MessageExcerptCheck> {
+  const refIds = referencedEntityIds(selection)
+  const refs = refIds.map(parseMessageRefId)
+  if (refs.some((ref) => ref === null)) return { kind: "gone" }
+  const sessionId = refs[0]!.sessionId
+  if (refs.some((ref) => ref!.sessionId !== sessionId)) return { kind: "gone" }
+
+  const members = await Promise.all(refIds.map(readExcerptMember))
+  if (members.some((member) => member.body === null)) return { kind: "gone" }
+
+  const haystack = comparableExcerptText(members.map((member) => member.body).join("\n"))
+  if (!containsExcerpt(haystack, comparableExcerptText(selection.excerpt.quote))) {
+    return { kind: "changed" }
+  }
+  // The same format `fingerprintEntityRecords` produces, so the next check
+  // compares like with like. A member whose version could not be read makes
+  // the reference un-checkable rather than falsely current.
+  const versions = members.map((member) => member.fingerprint)
+  const fingerprint = versions.every((version): version is string => typeof version === "string")
+    ? versions.join("\n")
+    : undefined
+  return { kind: "current", ...(fingerprint !== undefined ? { fingerprint } : {}) }
+}
 
 /**
  * Re-check an excerpt against its messages as they are now.
@@ -221,36 +297,11 @@ export type MessageExcerptRefresh =
 export async function refreshMessageExcerpt(
   selection: EntitySelectionRef & { excerpt: EntityExcerpt }
 ): Promise<MessageExcerptRefresh> {
-  const refs = referencedEntityIds(selection).map(parseMessageRefId)
-  if (refs.some((ref) => ref === null)) return { kind: "gone" }
-  const parsed = refs as { sessionId: string; messageId: string }[]
-  const sessionId = parsed[0]!.sessionId
-  if (parsed.some((ref) => ref.sessionId !== sessionId)) return { kind: "gone" }
-
-  const rows = await loadSessionMessages(
-    sessionId,
-    parsed.map((ref) => ref.messageId)
-  )
-  if (rows.some((row) => row === null)) return { kind: "gone" }
-
-  const haystack = comparableExcerptText(
-    rows.map((row) => projectMessageBody(row!.parts)).join("\n")
-  )
-  if (
-    !containsExcerpt(
-      haystack,
-      selection.excerpt.quote.normalize("NFC").replace(/\r\n?/g, "\n").trim()
-    )
-  ) {
-    return { kind: "changed" }
-  }
-
-  // Match the message source's fingerprint format using the rows just checked.
-  const fingerprint = rows
-    .map((row) => `${row!.createdAt}:${contentFingerprint(JSON.stringify(row!.parts))}`)
-    .join("\n")
+  const check = await checkMessageExcerpt(selection)
+  if (check.kind !== "current") return check
   const next: EntitySelectionRef = { ...selection, capturedAt: Date.now() }
   delete next.stale
-  next.fingerprint = fingerprint
+  if (check.fingerprint !== undefined) next.fingerprint = check.fingerprint
+  else delete next.fingerprint
   return { kind: "current", selection: next }
 }

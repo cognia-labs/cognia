@@ -246,6 +246,12 @@ export interface ComposerPopoverHandle {
   navigate: (delta: number) => void
   /** Confirm the highlighted item — returns true if a pick happened. */
   confirm: (options?: ComposerPopoverConfirmOptions) => boolean
+  /**
+   * The list on screen does not answer the current query yet. A confirm key
+   * pressed now belongs to the panel: it neither picks a row from the previous
+   * answer nor sends the message.
+   */
+  isPending: () => boolean
 }
 
 /** The row taken as text, or null when it has no text to give. */
@@ -381,6 +387,12 @@ interface ItemList {
   loading: boolean
   error: string | null
   emptyMessage: string
+  /**
+   * The rows on screen answer an earlier query than the one typed. They stay
+   * visible (no flicker per keystroke), but the keyboard cannot confirm them,
+   * and Enter must not fall through to sending while the answer is on its way.
+   */
+  pending?: boolean
 }
 
 /**
@@ -785,6 +797,7 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
       return {
         items: entitySearch.items.map((candidate) => ({ kind: "entity" as const, candidate })),
         loading: entitySearch.loading,
+        pending: !entitySearch.settled,
         // A failed local read is an ERROR, not an empty result. Saying "no
         // matches" when the table could not be opened is the exact lie the
         // dormancy rule is about.
@@ -952,13 +965,15 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
   )
   const confirm = useCallback(
     (options?: ComposerPopoverConfirmOptions) => {
+      if (displayList.pending) return false
       const item = displayList.items[highlight]
       if (!item) return false
       onPick((options?.alternate ? insertTextPick(item) : null) ?? item)
       return true
     },
-    [displayList.items, highlight, onPick]
+    [displayList.items, displayList.pending, highlight, onPick]
   )
+  const isPending = useCallback(() => Boolean(displayList.pending), [displayList.pending])
   // Stable, so the memoised rows do not re-render on every highlight move.
   const pickAsText = useCallback(
     (item: PopoverItem) => {
@@ -973,7 +988,7 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
     [displayList.items]
   )
 
-  useImperativeHandle(ref, () => ({ navigate, confirm }), [navigate, confirm])
+  useImperativeHandle(ref, () => ({ navigate, confirm, isPending }), [navigate, confirm, isPending])
 
   const title = useMemo(() => triggerTitle(trigger?.kind, t, tDocs), [trigger?.kind, t, tDocs])
   // `!` mode with nothing to say. The composer sends a blank `shellEmptyMessage`

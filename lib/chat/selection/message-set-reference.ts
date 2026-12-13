@@ -29,9 +29,11 @@ import {
 import {
   formatMessageReference,
   messageRefId,
+  messageRowFingerprint,
   parseMessageRefId,
   projectMessageBody,
 } from "@/lib/chat/mentions/message-reference"
+import { unwrapUntrustedContent } from "@/lib/web/untrusted-content"
 import {
   loadSessionMessages,
   messageExcerptHref,
@@ -69,8 +71,15 @@ export async function buildMessageSetReference(
   if (kept.length === 0) return null
 
   const refIds = kept.map(({ id }) => messageRefId(input.sessionId, id))
+  // The version comes from the rows just read, so the body and the version
+  // describe one instant and no member is read twice. A paired device read its
+  // synced copy here, but its staleness check asks the host — so there the
+  // version is the host's, the one that check will compare against.
+  const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
   const fingerprint = storableFingerprint(
-    await fingerprintEntityRecords("message", refIds).catch(() => undefined)
+    historyReferencesLiveOnHost()
+      ? await fingerprintEntityRecords("message", refIds).catch(() => undefined)
+      : kept.map(({ row }) => messageRowFingerprint(row)).join("\n")
   )
   const first = kept[0]!
   const base = {
@@ -132,21 +141,17 @@ export function isMessageSetReference(selection: {
 }
 
 /**
- * Read a combined reference again from its messages, optionally without one.
+ * Read a combined reference again from its messages.
  *
- * The refresh for a combined chip and the removal of one of its messages are the
- * same operation: the body is rebuilt from what is stored now, never patched, so
- * a member edited in the meantime cannot survive in the old wording beside the
- * rest in the new. The user's comment on the chip is kept. Null when nothing is
- * left to reference.
+ * The refresh for a combined chip: the body is rebuilt from what is stored now,
+ * never patched, so a member edited in the meantime cannot survive in the old
+ * wording beside the rest in the new. The user's comment on the chip is kept.
+ * Null when nothing is left to reference.
  */
 export async function rebuildMessageSetReference(
-  selection: Pick<EntitySelectionRef, "entityId" | "members" | "comment">,
-  { without }: { without?: string } = {}
+  selection: Pick<EntitySelectionRef, "entityId" | "members" | "comment">
 ): Promise<EntitySelectionRef | null> {
-  const refs = referencedEntityIds(selection)
-    .filter((id) => id !== without)
-    .map(parseMessageRefId)
+  const refs = referencedEntityIds(selection).map(parseMessageRefId)
   const sessionId = refs.find((ref) => ref !== null)?.sessionId
   if (!sessionId) return null
   const messageIds = refs.flatMap((ref) =>
@@ -154,4 +159,120 @@ export async function rebuildMessageSetReference(
   )
   const next = await buildMessageSetReference({ sessionId, messageIds })
   return next ? { ...next, comment: selection.comment } : null
+}
+
+/** One member's block in a combined body: its numbered header and its text. */
+interface MemberBlock {
+  role: string
+  text: string
+}
+
+/**
+ * Split a combined body back into its members' blocks, or null when the body is
+ * not the shape {@link buildMessageSetReference} wrote.
+ *
+ * Each block starts `N. <role> — <member href>` on its own line, in member
+ * order; the hrefs are this selection's own, so the split is located by them
+ * rather than guessed from the text a member might happen to contain.
+ */
+function memberBlocks(
+  snapshot: string,
+  members: readonly EntityReferenceMember[]
+): MemberBlock[] | null {
+  const body = unwrapUntrustedContent(snapshot)
+  const starts: { at: number; textAt: number; role: string }[] = []
+  let from = 0
+  for (const [index, member] of members.entries()) {
+    if (!member.href) return null
+    const prefix = `${index + 1}. `
+    const header = new RegExp(
+      `(?:^|\\n\\n)${escapeRegExp(prefix)}(\\S+) — ${escapeRegExp(member.href)}\\n`,
+      "g"
+    )
+    header.lastIndex = from
+    const match = header.exec(body)
+    if (!match) return null
+    // A header the body holds twice — a member that quotes another's header
+    // line — leaves the split ambiguous. Refused rather than guessed.
+    if (header.exec(body) !== null) return null
+    const at = match.index + (match[0].startsWith("\n\n") ? 2 : 0)
+    starts.push({ at, textAt: match.index + match[0].length, role: match[1]! })
+    from = match.index + match[0].length
+  }
+  return starts.map((start, index) => ({
+    role: start.role,
+    text: body.slice(
+      start.textAt,
+      index + 1 < starts.length ? starts[index + 1]!.at - 2 : undefined
+    ),
+  }))
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/**
+ * The combined reference without one of its messages — or null when nothing is
+ * left — taken from what the chip ALREADY holds. Throws when the body cannot be
+ * split into its members.
+ *
+ * Not a re-read. Removing a member used to rebuild the chip from the store, so
+ * taking one message out silently swapped every other member for its current
+ * version: the chip the user had read was not the chip that went. The remaining
+ * blocks, their versions and the user's comment stay exactly as they were, and
+ * the chip's staleness is the caller's to re-check. One member left is an
+ * ordinary message reference, as if it had been picked on its own.
+ */
+export function withoutMessageSetMember(
+  selection: EntitySelectionRef,
+  memberId: string
+): EntitySelectionRef | null {
+  const members = selection.members ?? []
+  const at = members.findIndex((member) => member.entityId === memberId)
+  if (at < 0) return selection
+  const blocks = memberBlocks(selection.snapshot, members)
+  // Only a body this module did not write can fail to split, and guessing at
+  // one would send text the user never saw. The caller reports it.
+  if (!blocks) throw new Error("combined reference body is not in the shape it was built in")
+  const keptMembers = members.filter((_, index) => index !== at)
+  const keptBlocks = blocks.filter((_, index) => index !== at)
+  if (keptMembers.length === 0) return null
+  const versions = selection.fingerprint?.split("\n")
+  const keptVersions =
+    versions && versions.length === members.length
+      ? versions.filter((_, index) => index !== at)
+      : undefined
+  const { stale: _stale, members: _members, ...rest } = selection
+  const base: EntitySelectionRef = {
+    ...rest,
+    entityId: keptMembers[0]!.entityId,
+    ...(keptMembers[0]!.href ? { href: keptMembers[0]!.href } : {}),
+  }
+  if (keptVersions) base.fingerprint = keptVersions.join("\n")
+  else delete base.fingerprint
+
+  if (keptMembers.length === 1) {
+    const [only] = keptBlocks
+    return {
+      ...base,
+      title: keptMembers[0]!.title,
+      // Exactly as `@msg:` would have read that one message.
+      snapshot: entitySnapshotBody("message", `${only!.role}: ${only!.text}`),
+    }
+  }
+  return {
+    ...base,
+    title: keptMembers[0]!.title,
+    members: keptMembers,
+    snapshot: wrapEntitySnapshot(
+      "message",
+      keptBlocks
+        .map(
+          (block, index) =>
+            `${index + 1}. ${block.role} — ${keptMembers[index]!.href}\n${block.text}`
+        )
+        .join("\n\n")
+    ),
+  }
 }

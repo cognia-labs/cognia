@@ -15,8 +15,9 @@ const toast = { info: jest.fn(), error: jest.fn() }
 jest.mock("sonner", () => ({
   toast: { info: (m: string) => toast.info(m), error: (m: string) => toast.error(m) },
 }))
+const stageEntity = jest.fn(async (..._args: unknown[]) => null)
 jest.mock("@/hooks/chat/use-entity-mention-staging", () => ({
-  useEntityMentionStaging: () => jest.fn(),
+  useEntityMentionStaging: () => stageEntity,
 }))
 const onPick = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/chat/mentions/pick-registry", () => ({
@@ -53,6 +54,7 @@ function setup(
     setPopoverDismissed: jest.fn(),
     setParamForm: jest.fn(),
     stageRemoteDoc: jest.fn(async () => null),
+    trackPreparation: jest.fn(<T>(work: Promise<T>) => work),
     setCommandErrors: jest.fn(),
     addReferencedPath: jest.fn(),
     resolvedMentionMode: "combined",
@@ -165,6 +167,28 @@ it("hands a mention pick to its registered handler", async () => {
   await act(() => hook.result.current.onPickPopoverItem(item))
 
   expect(onPick).toHaveBeenCalledWith(item, expect.objectContaining({ session: null }))
+})
+
+// A pick reads a body before it stages anything. While it does, the send has to
+// wait — an Enter pressed meanwhile used to send without the pick, and its chip
+// then turned up in the next message.
+it("counts a pick's staging reads as preparation the send waits for", async () => {
+  const trigger = { kind: "file", query: "rea", tokenStart: 0, tokenEnd: 4 } as ComposerTrigger
+  const { hook, input } = setup("@rea", trigger)
+  const item = { kind: "file", entry: { path: "README.md" } } as unknown as PopoverItem
+
+  await act(() => hook.result.current.onPickPopoverItem(item))
+
+  const ctx = onPick.mock.calls.at(-1)![1] as {
+    stageEntity: (item: unknown) => Promise<unknown>
+    stageRemoteDoc: (item: unknown) => Promise<unknown>
+  }
+  const candidate = { entityKind: "memory", id: "m1", title: "t", searchText: "" }
+  await ctx.stageEntity({ candidate })
+  expect(stageEntity).toHaveBeenCalledWith(candidate)
+  await ctx.stageRemoteDoc({ id: "doc" })
+  expect(input.stageRemoteDoc).toHaveBeenCalledWith({ id: "doc" })
+  expect(input.trackPreparation).toHaveBeenCalledTimes(2)
 })
 
 it("closes `!` mode's lookups along with the panel", () => {

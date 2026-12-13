@@ -174,6 +174,48 @@ export interface EntityMentionSource {
    * un-checkable — which the UI then says, rather than claiming they are fresh.
    */
   fingerprint?(candidate: EntityMentionCandidate): Promise<string | null>
+  /**
+   * The body and the version in one read, for a source that can produce both
+   * from the same request — a paired device asking its host for a history record
+   * gets both in one answer. Optional: {@link captureEntitySnapshot} orders the
+   * two separate reads safely for every other source.
+   */
+  capture?(candidate: EntityMentionCandidate): Promise<EntitySnapshotCapture>
+}
+
+/** A record's body and its version, as one capture. */
+export interface EntitySnapshotCapture {
+  /** `null`: the record is gone. */
+  body: string | null
+  /**
+   * The version the body is at, `undefined` when it could not be established —
+   * the source has no fingerprint, the read failed, or the body came from a copy
+   * that cannot vouch for the original. Un-checkable, never "current".
+   */
+  fingerprint?: string | null
+}
+
+/**
+ * Read a record's body and its version so the pair can never claim the body is
+ * newer than it is.
+ *
+ * Two separate reads are two instants. Reading the body first let an edit land
+ * between them: the chip then carried the OLD body with the NEW version, and
+ * the staleness check reported it current forever. Reading the version first
+ * leaves only the opposite race — a newer body with an older version — which
+ * the check reports as stale, and a refresh settles. A source that can answer
+ * both in one read ({@link EntityMentionSource.capture}) does.
+ */
+export async function captureEntitySnapshot(
+  source: EntityMentionSource,
+  candidate: EntityMentionCandidate
+): Promise<EntitySnapshotCapture> {
+  if (source.capture) return source.capture(candidate)
+  const fingerprint = source.fingerprint
+    ? await source.fingerprint(candidate).catch(() => undefined)
+    : undefined
+  const body = await source.snapshot(candidate)
+  return { body, ...(fingerprint !== undefined ? { fingerprint } : {}) }
 }
 
 /**
@@ -372,16 +414,58 @@ export interface EntitySelectionStamp {
 export async function isEntitySelectionStale(
   selection: Pick<
     EntitySelectionRef,
-    "entityKind" | "entityId" | "title" | "fingerprint" | "members"
+    "entityKind" | "entityId" | "title" | "fingerprint" | "members" | "excerpt" | "span"
   >
 ): Promise<boolean> {
   if (selection.fingerprint === undefined) return false
-  const current = await fingerprintEntityRecords(
-    selection.entityKind,
-    referencedEntityIds(selection)
-  )
+  // Text selected inside messages is stale when the messages no longer say it,
+  // which is the same question its refresh asks — not whenever any byte of the
+  // message moved. Asking two different questions made a chip flagged by the
+  // automatic check come back "current" from the refresh button.
+  if (selection.entityKind === "message" && selection.excerpt) {
+    const { checkMessageExcerpt } = await import("@/lib/chat/selection/message-excerpt")
+    const check = await checkMessageExcerpt({ ...selection, excerpt: selection.excerpt })
+    return check.kind !== "current"
+  }
+  const current = await currentEntityFingerprint(selection)
   if (current === undefined) return false
   return current !== selection.fingerprint
+}
+
+/** A message reference that carries turns around its anchor. */
+export function isWidenedMessageReference(
+  selection: Pick<EntitySelectionRef, "entityKind" | "members" | "excerpt" | "span">
+): selection is typeof selection & { span: { before: number; after: number } } {
+  return (
+    selection.entityKind === "message" &&
+    !selection.excerpt &&
+    (selection.members?.length ?? 0) <= 1 &&
+    selection.span !== undefined &&
+    (selection.span.before > 0 || selection.span.after > 0)
+  )
+}
+
+/**
+ * The version a staged selection would be at if it were captured now, or
+ * `undefined` when that cannot be established.
+ *
+ * A widened message reference is the version of every turn in its window, read
+ * at its span: the neighbours are part of what was sent, so an edited, deleted
+ * or inserted neighbour makes the chip stale as surely as an edited anchor.
+ */
+export async function currentEntityFingerprint(
+  selection: Pick<EntitySelectionRef, "entityKind" | "entityId" | "members" | "excerpt" | "span">
+): Promise<string | null | undefined> {
+  if (isWidenedMessageReference(selection)) {
+    // Read where the widening read it: this device's copy. A paired device
+    // widens over its synced copy too (the host protocol names records, not
+    // windows), so both sides of the comparison describe the same rows.
+    const { readMessageReference, parseMessageRefId } = await import("./message-reference")
+    const parsed = parseMessageRefId(selection.entityId)
+    if (!parsed) return null
+    return (await readMessageReference({ ...parsed, span: selection.span }))?.fingerprint ?? null
+  }
+  return fingerprintEntityRecords(selection.entityKind, referencedEntityIds(selection))
 }
 
 /**
@@ -716,13 +800,13 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
         )
     },
     async snapshot(id) {
-      const { buildMessageReferenceText, parseMessageRefId } = await import("./message-reference")
+      const { readMessageReference, parseMessageRefId } = await import("./message-reference")
       const parsed = parseMessageRefId(id)
       if (!parsed) return null
-      return buildMessageReferenceText(parsed)
+      return (await readMessageReference(parsed))?.text ?? null
     },
     async fingerprint(id) {
-      const { parseMessageRefId } = await import("./message-reference")
+      const { messageRowFingerprint, parseMessageRefId } = await import("./message-reference")
       const parsed = parseMessageRefId(id)
       if (!parsed) return null
       const { getDb } = await import("@/lib/db/schema")
@@ -731,8 +815,7 @@ const LOCAL_HISTORY_REFERENCES: Record<HistoryReferenceKind, LocalHistoryReferen
       // A message row has no version column, so a digest of its parts stands in.
       // It used to be their serialized LENGTH, which missed the edit people make
       // most — correcting a word.
-      const { contentFingerprint } = await import("./content-fingerprint")
-      return `${row.createdAt}:${contentFingerprint(JSON.stringify(row.parts))}`
+      return messageRowFingerprint(row)
     },
   },
   prompt: {
@@ -868,6 +951,10 @@ function historyReferenceSource(
     async fingerprint(candidate) {
       const { fingerprintHistoryReference } = await import("./host-references")
       return fingerprintHistoryReference(kind, candidate.id, local)
+    },
+    async capture(candidate) {
+      const { captureHistoryReference } = await import("./host-references")
+      return captureHistoryReference(kind, candidate.id, local)
     },
   }
 }

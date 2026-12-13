@@ -27,7 +27,7 @@ import {
   unregisterEntityMentionSource,
   type EntityMentionCandidate,
 } from "@/lib/chat/mentions/entity-sources"
-import { useChatStore } from "@/stores/chat"
+import { selectComposerContextSelections, useChatStore } from "@/stores/chat"
 import type { EntitySelectionKind } from "@/types/artifact/artifact"
 import { useEntityMentionStaging } from "./use-entity-mention-staging"
 
@@ -65,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   unregisterEntityMentionSource(CUSTOM)
   useChatStore.getState().clearContextSelections(null)
+  useChatStore.setState({ activeSessionId: null } as never)
 })
 
 function render() {
@@ -152,6 +153,99 @@ describe("useEntityMentionStaging", () => {
       entityKind: CUSTOM,
       via: "palette",
     })
+  })
+
+  // A10: the read takes time. Staging into "the focused composer" after it put
+  // the chip in whichever conversation the user had switched to meanwhile.
+  it("stages into the conversation the pick was made in, not the one switched to", async () => {
+    useChatStore.setState({ activeSessionId: "picked-in" } as never)
+    snapshot.mockImplementationOnce(async () => {
+      useChatStore.setState({ activeSessionId: "switched-to" } as never)
+      return "the body"
+    })
+    const stage = render()
+    await act(async () => {
+      await stage.current(candidate)
+    })
+    const state = useChatStore.getState()
+    expect(selectComposerContextSelections(state, "picked-in")).toHaveLength(1)
+    expect(selectComposerContextSelections(state, "switched-to")).toHaveLength(0)
+  })
+
+  // A11: a pick on the welcome composer, and a conversation opened before the
+  // read returned. The welcome draft is gone; the open conversation is not the
+  // one it was for. Saying so beats a chip in the wrong place.
+  it("refuses a welcome-composer pick once a conversation has opened", async () => {
+    snapshot.mockImplementationOnce(async () => {
+      useChatStore.setState({ activeSessionId: "opened" } as never)
+      return "the body"
+    })
+    const stage = render()
+    let staged: unknown = "unset"
+    await act(async () => {
+      staged = await stage.current(candidate)
+    })
+    expect(staged).toBeNull()
+    expect(toastErrorMock).toHaveBeenCalledWith("entityTargetMoved:The record")
+    expect(selectComposerContextSelections(useChatStore.getState(), "opened")).toHaveLength(0)
+    expect(trackEventMock).not.toHaveBeenCalled()
+  })
+
+  it("stages into the draft a requester pinned before it called", async () => {
+    useChatStore.setState({ activeSessionId: "elsewhere" } as never)
+    const stage = render()
+    await act(async () => {
+      await stage.current(candidate, { target: "pinned" })
+    })
+    const state = useChatStore.getState()
+    expect(selectComposerContextSelections(state, "pinned")).toHaveLength(1)
+    expect(selectComposerContextSelections(state, "elsewhere")).toHaveLength(0)
+  })
+
+  // B05: version first, then body, so an edit between the two reads can only
+  // make the chip read stale — never an old body under the new version.
+  it("reads the version before the body", async () => {
+    const order: string[] = []
+    unregisterEntityMentionSource(CUSTOM)
+    registerEntityMentionSource({
+      entityKind: CUSTOM,
+      prefix: "custom:",
+      search: async () => [candidate],
+      snapshot: async () => {
+        order.push("snapshot")
+        return "the body"
+      },
+      fingerprint: async () => {
+        order.push("fingerprint")
+        return "v1"
+      },
+    })
+    const stage = render()
+    await act(async () => {
+      await stage.current(candidate)
+    })
+    expect(order).toEqual(["fingerprint", "snapshot"])
+    expect(stagedSelections()[0]).toMatchObject({ fingerprint: "v1" })
+  })
+
+  it("takes body and version from one read when the source can give both", async () => {
+    const fingerprint = jest.fn(async () => "separate")
+    unregisterEntityMentionSource(CUSTOM)
+    registerEntityMentionSource({
+      entityKind: CUSTOM,
+      prefix: "custom:",
+      search: async () => [candidate],
+      snapshot: async () => "separate body",
+      fingerprint,
+      capture: async () => ({ body: "captured body", fingerprint: "captured" }),
+    })
+    const stage = render()
+    await act(async () => {
+      await stage.current(candidate)
+    })
+    expect(fingerprint).not.toHaveBeenCalled()
+    expect(stagedSelections()[0]).toMatchObject({ fingerprint: "captured" })
+    expect(stagedSelections()[0]!.snapshot).toContain("captured body")
   })
 
   it("does not emit staged telemetry when the pick fails", async () => {

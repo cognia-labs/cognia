@@ -51,14 +51,18 @@ import { cn } from "@/lib/utils"
 import { unwrapUntrustedContent } from "@/lib/web/untrusted-content"
 import {
   MAX_MESSAGE_SPAN,
-  buildMessageReferenceText,
+  NO_SPAN,
   clampSpan,
   parseMessageRefId,
+  readMessageReference,
+  type MessageReference,
 } from "@/lib/chat/mentions/message-reference"
 import {
+  captureEntitySnapshot,
   entitySelectionFrom,
   entitySnapshotBody,
   getEntityMentionSource,
+  isWidenedMessageReference,
 } from "@/lib/chat/mentions/entity-sources"
 import { refreshSelectionFreshness } from "@/lib/chat/mentions/selection-freshness"
 import { contextSelectionIdentity } from "@/lib/chat/mentions/selection-identity"
@@ -67,10 +71,26 @@ import { refreshMessageExcerpt } from "@/lib/chat/selection/message-excerpt"
 import {
   isMessageSetReference,
   rebuildMessageSetReference,
+  withoutMessageSetMember,
 } from "@/lib/chat/selection/message-set-reference"
-import type { ContextSelectionRef } from "@/types/artifact/artifact"
+import type { ContextSelectionRef, EntitySelectionRef } from "@/types/artifact/artifact"
 import { useComposerSessionId } from "./composer-session-context"
 import { ContextPreviewDialogContent, ContextPreviewDialogHeader } from "./context-preview-dialog"
+
+/**
+ * A message reference rebuilt at the span it actually reaches, with the version
+ * of exactly those turns, read with the body.
+ */
+function widenedSelection(sel: EntitySelectionRef, read: MessageReference): EntitySelectionRef {
+  const { stale: _stale, span: _span, ...rest } = sel
+  return {
+    ...rest,
+    snapshot: entitySnapshotBody("message", read.text),
+    fingerprint: read.fingerprint,
+    capturedAt: Date.now(),
+    ...(read.span.before > 0 || read.span.after > 0 ? { span: read.span } : {}),
+  }
+}
 
 export interface ArtifactSelectionChipsProps {
   /** Render bare (no padded container) for composition inside ContextChipBar. */
@@ -131,12 +151,22 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
   const selections = useComposerContextSelections(composerSessionId)
   const remove = useChatStore((s) => s.removeContextSelection)
   const promote = useChatStore((s) => s.promoteContextSelection)
-  const replace = useChatStore((s) => s.replaceContextSelection)
   const [previewIdentity, setPreviewIdentity] = useState<string | null>(null)
   const previewTitleRef = useRef<HTMLHeadingElement>(null)
   const previewTriggerRef = useRef<HTMLButtonElement>(null)
   const preview = selections.find((sel) => contextSelectionIdentity(sel) === previewIdentity)
   const previewBody = unwrapUntrustedContent(preview?.snapshot ?? "")
+
+  // Every rebuild below reads across an await, and the chips can be removed,
+  // reordered or re-picked while it does. So each result is written back to the
+  // exact chip it was computed from — the object read before the await — and
+  // dropped when that chip is no longer staged. Writing it back by position
+  // used to replace whichever chip had slid into the slot.
+  const replace = useCallback(
+    (expected: ContextSelectionRef, next: ContextSelectionRef | null): boolean =>
+      useChatStore.getState().replaceContextSelection(expected, next, composerSessionId),
+    [composerSessionId]
+  )
 
   // Re-check on mount and whenever the window regains focus. Those are the two
   // moments a chip can have gone stale without this pane hearing about it: the
@@ -153,20 +183,18 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       refreshSelectionFreshness(staged)
         .then((pass) => {
           if (cancelled || !pass.changed) return
-          // Written back one at a time through the same index-addressed action
-          // the rest of this component uses, so a concurrent add or remove cannot
-          // be clobbered by a whole-list write.
           pass.selections.forEach((selection, index) => {
-            if (selection !== staged[index]) {
-              useChatStore.getState().replaceContextSelection(index, selection, composerSessionId)
-            }
+            const was = staged[index]!
+            if (selection === was) return
+            // A chip removed, re-picked or rebuilt meanwhile keeps what it is.
+            if (!useChatStore.getState().replaceContextSelection(was, selection, composerSessionId))
+              return
             // The badge is a render product, so the event fires where the flag
             // is WRITTEN — once per stale transition, not once per render.
-            const was = staged[index]
             if (
               selection.kind === "entity" &&
               selection.stale &&
-              !(was?.kind === "entity" && was.stale)
+              !(was.kind === "entity" && was.stale)
             ) {
               void trackEvent("chat.reference.stale_shown", {
                 entityKind: selection.entityKind,
@@ -185,14 +213,14 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
   }, [composerSessionId])
 
   const refresh = useCallback(
-    async (index: number, sel: ContextSelectionRef) => {
+    async (sel: ContextSelectionRef) => {
       if (sel.kind !== "entity") return
       // Several whole messages: every one is read again. Refreshing through the
       // message source would read only the first and quietly drop the rest.
       if (isMessageSetReference(sel)) {
         try {
           const next = await rebuildMessageSetReference(sel)
-          if (next) replace(index, next, composerSessionId)
+          if (next) replace(sel, next)
           else toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
         } catch {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
@@ -206,9 +234,27 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       if (excerpt) {
         try {
           const outcome = await refreshMessageExcerpt({ ...sel, excerpt })
-          if (outcome.kind === "current") replace(index, outcome.selection, composerSessionId)
+          if (outcome.kind === "current") replace(sel, outcome.selection)
           else if (outcome.kind === "changed") toast.error(t("selectionExcerptChanged"))
           else toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+        } catch {
+          toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+        }
+        return
+      }
+      // A widened message reference is re-read AT its span, body and version
+      // of the same turns together. `source.snapshot` knows nothing about
+      // spans, so refreshing through it silently narrowed the body back to one
+      // message while the chip kept saying "N turns".
+      if (isWidenedMessageReference(sel)) {
+        const parsed = parseMessageRefId(sel.entityId)
+        try {
+          const read = parsed ? await readMessageReference({ ...parsed, span: sel.span }) : null
+          if (!read) {
+            toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+            return
+          }
+          replace(sel, widenedSelection(sel, read))
         } catch {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
         }
@@ -226,88 +272,81 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
         ...(sel.sourceSessionId ? { sourceSessionId: sel.sourceSessionId } : {}),
       }
       try {
-        // A widened message reference is re-read AT its span. `source.snapshot`
-        // knows nothing about spans, so refreshing through it silently narrowed
-        // the body back to one message while the chip kept saying "N turns".
-        const span = sel.span
-        const widened = sel.entityKind === "message" && span && (span.before > 0 || span.after > 0)
-        const parsed = widened ? parseMessageRefId(sel.entityId) : null
-        const body =
-          widened && parsed
-            ? await buildMessageReferenceText({ ...parsed, span })
-            : await source.snapshot(candidate)
+        const { body, fingerprint } = await captureEntitySnapshot(source, candidate)
         // Gone, not merely changed. Leaving the old body in place and saying so
         // beats replacing it with nothing.
         if (!body?.trim()) {
           toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
           return
         }
-        const fingerprint = source.fingerprint
-          ? await source.fingerprint(candidate).catch(() => undefined)
-          : undefined
-        replace(
-          index,
-          {
-            ...entitySelectionFrom(candidate, body, { fingerprint }),
-            // The user's own annotation and their chosen span survive a
-            // refresh: neither is a property of the source.
-            comment: sel.comment,
-            ...(sel.span ? { span: sel.span } : {}),
-          },
-          composerSessionId
-        )
+        replace(sel, {
+          ...entitySelectionFrom(candidate, body, { fingerprint }),
+          // The user's own annotation survives a refresh: it is not a
+          // property of the source.
+          comment: sel.comment,
+        })
       } catch {
         toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
       }
     },
-    [replace, composerSessionId, t]
+    [replace, t]
   )
 
   /**
-   * Take one message out of a combined reference. The rest are read again rather
-   * than the body being patched, so what is sent is what is stored now; the chip
-   * goes when nothing is left.
+   * Take one message out of a combined reference. The others keep exactly the
+   * text they were staged with — taking one out is not a refresh — and the
+   * chip's staleness is checked again for what is left; it goes when nothing is.
    */
   const removeMember = useCallback(
-    async (index: number, sel: ContextSelectionRef, memberId: string) => {
+    async (sel: ContextSelectionRef, memberId: string) => {
       if (sel.kind !== "entity") return
+      let next: EntitySelectionRef | null
       try {
-        const next = await rebuildMessageSetReference(sel, { without: memberId })
-        if (next) replace(index, next, composerSessionId)
-        else remove(index, composerSessionId)
+        next = withoutMessageSetMember(sel, memberId)
       } catch {
         toast.error(t("selectionRefreshUnavailable", { title: sel.title }))
+        return
       }
+      if (!replace(sel, next) || !next) return
+      const kept = next
+      void refreshSelectionFreshness([kept])
+        .then((pass) => {
+          if (pass.changed) replace(kept, pass.selections[0]!)
+        })
+        .catch(() => undefined)
     },
-    [remove, replace, composerSessionId, t]
+    [replace, t]
   )
 
   const widen = useCallback(
-    async (index: number, sel: ContextSelectionRef) => {
+    async (sel: ContextSelectionRef) => {
       if (sel.kind !== "entity" || sel.entityKind !== "message") return
       const parsed = parseMessageRefId(sel.entityId)
       if (!parsed) return
-      const current = sel.span ?? { before: 0, after: 0 }
+      const current = sel.span ?? NO_SPAN
       // One step widens BOTH sides. A reference is to an exchange, and a
       // one-sided stepper would need two controls on a chip that has room for
       // one — the asymmetric case is served by picking a different anchor.
       const next = clampSpan({ before: current.before + 1, after: current.after + 1 })
       if (next.before === current.before && next.after === current.after) return
-      const body = await buildMessageReferenceText({ ...parsed, span: next })
+      const read = await readMessageReference({ ...parsed, span: next }).catch(() => null)
       // The anchor was deleted between the pick and the widen. Saying so beats
       // leaving a chip that silently kept its old, narrower body while claiming
       // a wider span.
-      if (!body) {
+      if (!read) {
         toast.error(t("selectionSpanUnavailable"))
         return
       }
-      replace(
-        index,
-        { ...sel, span: next, snapshot: entitySnapshotBody("message", body) },
-        composerSessionId
-      )
+      // Nothing more could join: the conversation ends there, or the next turn
+      // does not fit the reference. The chip counts the turns it holds, so it
+      // stays as it is and says why.
+      if (read.span.before === current.before && read.span.after === current.after) {
+        toast.info(t("selectionSpanLimit"))
+        return
+      }
+      replace(sel, widenedSelection(sel, read))
     },
-    [replace, composerSessionId, t]
+    [replace, t]
   )
 
   if (selections.length === 0) return null
@@ -490,7 +529,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
                 data-testid="context-selection-refresh"
                 aria-label={t("refreshSelectionAria", { title: sel.title })}
                 title={t("refreshSelectionHint")}
-                onClick={() => void refresh(index, sel)}
+                onClick={() => void refresh(sel)}
                 className="size-5 text-warning-ink opacity-80 transition-opacity hover:opacity-100"
               >
                 <RefreshCwIcon className="size-3" />
@@ -531,7 +570,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
                           variant="ghost"
                           size="icon-sm"
                           aria-label={t("selectionMemberRemoveAria", { title: member.title })}
-                          onClick={() => void removeMember(index, sel, member.entityId)}
+                          onClick={() => void removeMember(sel, member.entityId)}
                           className="size-5 shrink-0 opacity-60 transition-opacity hover:opacity-100"
                         >
                           <XIcon className="size-3" />
@@ -550,7 +589,7 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
                 data-testid="context-selection-widen"
                 aria-label={t("widenSelectionAria", { title: sel.title })}
                 title={t("widenSelectionHint")}
-                onClick={() => void widen(index, sel)}
+                onClick={() => void widen(sel)}
                 className="size-5 opacity-60 transition-opacity hover:opacity-100"
               >
                 <ChevronsUpDownIcon className="size-3" />

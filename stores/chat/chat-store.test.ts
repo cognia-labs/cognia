@@ -2272,6 +2272,87 @@ describe("contextSelections", () => {
     expect(staged[0].snapshot).toBe("newer")
   })
 
+  // C01: a freshness pass reads every chip, then writes back by position. A
+  // chip removed meanwhile shifted the rest, so the write landed on the wrong
+  // one. Writes are addressed to the chip that was read.
+  it("replaceContextSelection writes to the chip that was read, wherever it is now", () => {
+    act(() => {
+      useChatStore.getState().addContextSelection(sel({ title: "one", artifactId: "a1" }))
+      useChatStore.getState().addContextSelection(sel({ title: "two", artifactId: "a2" }))
+    })
+    const [one, two] = useChatStore.getState().contextSelections
+    act(() => useChatStore.getState().removeContextSelection(0))
+    let written = false
+    act(() => {
+      written = useChatStore
+        .getState()
+        .replaceContextSelection(two!, { ...two!, title: "two, refreshed" } as never)
+    })
+    expect(written).toBe(true)
+    expect(useChatStore.getState().contextSelections.map((s) => s.title)).toEqual([
+      "two, refreshed",
+    ])
+
+    // The chip that was read is gone: nothing is written, nothing comes back.
+    act(() => {
+      written = useChatStore
+        .getState()
+        .replaceContextSelection(one!, { ...one!, title: "one, refreshed" } as never)
+    })
+    expect(written).toBe(false)
+    expect(useChatStore.getState().contextSelections.map((s) => s.title)).toEqual([
+      "two, refreshed",
+    ])
+  })
+
+  it("replaceContextSelection with null removes that chip only", () => {
+    act(() => {
+      useChatStore.getState().addContextSelection(sel({ title: "one", artifactId: "a1" }))
+      useChatStore.getState().addContextSelection(sel({ title: "two", artifactId: "a2" }))
+    })
+    const [, two] = useChatStore.getState().contextSelections
+    act(() => {
+      useChatStore.getState().replaceContextSelection(two!, null)
+    })
+    expect(useChatStore.getState().contextSelections.map((s) => s.title)).toEqual(["one"])
+  })
+
+  // B07: a replacement that becomes the same reference as another chip (one
+  // message left of a combined reference, already staged on its own) keeps
+  // one chip, at the replaced chip's place.
+  it("replaceContextSelection drops another chip the replacement duplicates", () => {
+    act(() => {
+      useChatStore.getState().addContextSelection(sel({ title: "one", artifactId: "a1" }))
+      useChatStore.getState().addContextSelection(sel({ title: "two", artifactId: "a2" }))
+      useChatStore.getState().addContextSelection(sel({ title: "three", artifactId: "a3" }))
+    })
+    const [, , three] = useChatStore.getState().contextSelections
+    act(() => {
+      useChatStore
+        .getState()
+        .replaceContextSelection(three!, sel({ title: "one as well", artifactId: "a1" }) as never)
+    })
+    expect(useChatStore.getState().contextSelections.map((s) => s.title)).toEqual([
+      "two",
+      "one as well",
+    ])
+  })
+
+  it("replaceContextSelection writes into the named conversation's draft", () => {
+    act(() => {
+      useChatStore.getState().addContextSelection(sel({ title: "elsewhere" }), "other")
+    })
+    const [staged] = selectComposerContextSelections(useChatStore.getState(), "other")
+    act(() => {
+      useChatStore
+        .getState()
+        .replaceContextSelection(staged!, { ...staged!, title: "moved" } as never, "other")
+    })
+    expect(
+      selectComposerContextSelections(useChatStore.getState(), "other").map((s) => s.title)
+    ).toEqual(["moved"])
+  })
+
   it("promoteContextSelection is a no-op for index 0 and out-of-range (stable reference)", () => {
     act(() => {
       useChatStore.getState().addContextSelection(sel({ title: "one" }))

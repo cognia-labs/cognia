@@ -5,16 +5,19 @@
 import { render, screen, fireEvent, act, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-const buildMessageReferenceTextMock = jest.fn()
+const readMessageReferenceMock = jest.fn()
 jest.mock("@/lib/chat/mentions/message-reference", () => {
   const actual = jest.requireActual("@/lib/chat/mentions/message-reference")
   return {
     ...actual,
-    buildMessageReferenceText: (input: unknown) => buildMessageReferenceTextMock(input),
+    readMessageReference: (input: unknown) => readMessageReferenceMock(input),
   }
 })
 const toastErrorMock = jest.fn()
-jest.mock("sonner", () => ({ toast: { error: (m: string) => toastErrorMock(m) } }))
+const toastInfoMock = jest.fn()
+jest.mock("sonner", () => ({
+  toast: { error: (m: string) => toastErrorMock(m), info: (m: string) => toastInfoMock(m) },
+}))
 const trackEventMock = jest.fn()
 jest.mock("@/lib/telemetry/events/track-event", () => ({
   trackEvent: (...a: unknown[]) => trackEventMock(...a),
@@ -53,8 +56,7 @@ jest.mock("@/lib/chat/selection/message-set-reference", () => {
   const actual = jest.requireActual("@/lib/chat/selection/message-set-reference")
   return {
     ...actual,
-    rebuildMessageSetReference: (selection: unknown, options: unknown) =>
-      rebuildSetMock(selection, options),
+    rebuildMessageSetReference: (selection: unknown) => rebuildSetMock(selection),
   }
 })
 
@@ -422,9 +424,14 @@ describe("message span control", () => {
   })
 
   beforeEach(() => {
-    buildMessageReferenceTextMock.mockReset()
+    readMessageReferenceMock.mockReset()
     toastErrorMock.mockReset()
-    buildMessageReferenceTextMock.mockResolvedValue("user: before\n\nassistant: anchor")
+    toastInfoMock.mockReset()
+    readMessageReferenceMock.mockResolvedValue({
+      text: "user: before\n\nassistant: anchor\n\nuser: after",
+      span: { before: 1, after: 1 },
+      fingerprint: "w1",
+    })
   })
 
   // Only a message reference has neighbours to reach for.
@@ -446,12 +453,48 @@ describe("message span control", () => {
     await waitFor(() =>
       expect(useChatStore.getState().contextSelections[0].span).toEqual({ before: 1, after: 1 })
     )
-    expect(buildMessageReferenceTextMock).toHaveBeenCalledWith({
+    expect(readMessageReferenceMock).toHaveBeenCalledWith({
       sessionId: "s1",
       messageId: "m1",
       span: { before: 1, after: 1 },
     })
     expect(useChatStore.getState().contextSelections[0].snapshot).toContain("assistant: anchor")
+    // The version is of the turns the body now holds, read with it.
+    expect(
+      (useChatStore.getState().contextSelections[0] as { fingerprint?: string }).fingerprint
+    ).toBe("w1")
+  })
+
+  // B03: the label counts what the body holds. A conversation that ends after
+  // the anchor reaches one side only, and the chip says so.
+  it("records the span the body actually reaches", async () => {
+    readMessageReferenceMock.mockResolvedValue({
+      text: "user: before\n\nassistant: anchor",
+      span: { before: 1, after: 0 },
+      fingerprint: "w1",
+    })
+    act(() => useChatStore.getState().addContextSelection(msgSel()))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-widen"))
+    await waitFor(() =>
+      expect(useChatStore.getState().contextSelections[0].span).toEqual({ before: 1, after: 0 })
+    )
+  })
+
+  it("leaves the chip as it is and says why when no further turn can join", async () => {
+    readMessageReferenceMock.mockResolvedValue({
+      text: "assistant: anchor",
+      span: { before: 0, after: 0 },
+      fingerprint: "w0",
+    })
+    act(() => useChatStore.getState().addContextSelection(msgSel()))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-widen"))
+    await waitFor(() => expect(toastInfoMock).toHaveBeenCalledWith("selectionSpanLimit"))
+    expect(useChatStore.getState().contextSelections[0].span).toBeUndefined()
+    expect(useChatStore.getState().contextSelections[0].snapshot).toBe(
+      "assistant: run /stack restack"
+    )
   })
 
   // A body carrying someone else's tool output must keep its preamble when it
@@ -462,9 +505,10 @@ describe("message span control", () => {
     fireEvent.click(screen.getByTestId("context-selection-widen"))
     await waitFor(() =>
       expect(useChatStore.getState().contextSelections[0].snapshot).not.toBe(
-        "user: before\n\nassistant: anchor"
+        "user: before\n\nassistant: anchor\n\nuser: after"
       )
     )
+    expect(useChatStore.getState().contextSelections[0].snapshot).toContain("[Untrusted content")
   })
 
   it("stops offering the control once the span is at its ceiling", () => {
@@ -478,7 +522,7 @@ describe("message span control", () => {
   // A chip that silently kept its old, narrower body while claiming a wider
   // span is the failure this guards.
   it("says so and leaves the chip alone when the message is gone", async () => {
-    buildMessageReferenceTextMock.mockResolvedValue(null)
+    readMessageReferenceMock.mockResolvedValue(null)
     act(() => useChatStore.getState().addContextSelection(msgSel()))
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-widen"))
@@ -608,14 +652,10 @@ describe("stale snapshots", () => {
     expect(next.stale).toBeUndefined()
   })
 
-  // Neither is a property of the source, so neither is the source's to discard.
-  it("keeps the user's comment and their chosen span across a refresh", async () => {
+  // Not a property of the source, so not the source's to discard.
+  it("keeps the user's comment across a refresh", async () => {
     act(() =>
-      useChatStore
-        .getState()
-        .addContextSelection(
-          staleSel({ stale: true, comment: "check this", span: { before: 1, after: 1 } })
-        )
+      useChatStore.getState().addContextSelection(staleSel({ stale: true, comment: "check this" }))
     )
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-refresh"))
@@ -623,13 +663,38 @@ describe("stale snapshots", () => {
       expect(useChatStore.getState().contextSelections[0].snapshot).toContain("fresh body")
     )
     expect(useChatStore.getState().contextSelections[0].comment).toBe("check this")
-    expect(useChatStore.getState().contextSelections[0].span).toEqual({ before: 1, after: 1 })
+  })
+
+  // B05: the version is read before the body, so an edit landing between the
+  // two can only make the chip read stale — never pair the old body with the
+  // new version.
+  it("reads the version before the body", async () => {
+    const order: string[] = []
+    fingerprintMock.mockReset().mockImplementation(async () => {
+      order.push("fingerprint")
+      return "v2"
+    })
+    snapshotMock.mockReset().mockImplementation(async () => {
+      order.push("snapshot")
+      return "fresh body"
+    })
+    act(() => useChatStore.getState().addContextSelection(staleSel({ stale: true })))
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-refresh"))
+    await waitFor(() =>
+      expect(useChatStore.getState().contextSelections[0].snapshot).toContain("fresh body")
+    )
+    expect(order).toEqual(["fingerprint", "snapshot"])
   })
 
   // `source.snapshot` knows nothing about spans; refreshing through it narrowed
   // a widened chip back to one message while the label still said N turns.
   it("re-reads a widened message reference at its span", async () => {
-    buildMessageReferenceTextMock.mockReset().mockResolvedValue("user: a\n\nassistant: b")
+    readMessageReferenceMock.mockReset().mockResolvedValue({
+      text: "user: a\n\nassistant: b",
+      span: { before: 1, after: 0 },
+      fingerprint: "w2",
+    })
     act(() =>
       useChatStore.getState().addContextSelection(
         staleSel({
@@ -638,13 +703,14 @@ describe("stale snapshots", () => {
           stale: true,
           span: { before: 1, after: 0 },
           sourceSessionId: "s1",
+          comment: "keep",
         })
       )
     )
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-refresh"))
     await waitFor(() =>
-      expect(buildMessageReferenceTextMock).toHaveBeenCalledWith({
+      expect(readMessageReferenceMock).toHaveBeenCalledWith({
         sessionId: "s1",
         messageId: "m1",
         span: { before: 1, after: 0 },
@@ -654,8 +720,16 @@ describe("stale snapshots", () => {
       expect(useChatStore.getState().contextSelections[0].snapshot).toContain("assistant: b")
     )
     expect(snapshotMock).not.toHaveBeenCalled()
-    const next = useChatStore.getState().contextSelections[0] as { sourceSessionId?: string }
+    const next = useChatStore.getState().contextSelections[0] as {
+      sourceSessionId?: string
+      fingerprint?: string
+      stale?: boolean
+    }
     expect(next.sourceSessionId).toBe("s1")
+    expect(next.fingerprint).toBe("w2")
+    expect(next.stale).toBeUndefined()
+    expect(useChatStore.getState().contextSelections[0].comment).toBe("keep")
+    expect(useChatStore.getState().contextSelections[0].span).toEqual({ before: 1, after: 0 })
   })
 
   // Gone, not merely changed. Leaving the old body and saying so beats
@@ -837,19 +911,26 @@ describe("excerpt chips", () => {
 
 describe("combined message chips", () => {
   const members = [
-    { entityId: "s1#m1", title: "user: Why is CI red?" },
-    { entityId: "s1#m2", title: "assistant: Lint fails." },
-    { entityId: "s1#m3", title: "user: Fix it." },
+    { entityId: "s1#m1", title: "user: Why is CI red?", href: "/?session=s1&message=m1" },
+    { entityId: "s1#m2", title: "assistant: Lint fails.", href: "/?session=s1&message=m2" },
+    { entityId: "s1#m3", title: "user: Fix it.", href: "/?session=s1&message=m3" },
   ]
+  const setBody = wrapUntrustedRecord(
+    [
+      "1. user — /?session=s1&message=m1\nWhy is CI red?",
+      "2. assistant — /?session=s1&message=m2\nLint fails.",
+      "3. user — /?session=s1&message=m3\nFix it.",
+    ].join("\n\n")
+  )
   const setSel = (over = {}) => ({
     kind: "entity" as const,
     entityKind: "message" as const,
     entityId: "s1#m1",
     title: "user: Why is CI red?",
-    snapshot: "1. user — …",
+    snapshot: setBody,
     comment: "compare",
     capturedAt: 1_000,
-    fingerprint: "v1",
+    fingerprint: "v1\nv2\nv3",
     href: "/?session=s1&message=m1",
     sourceSessionId: "s1",
     members,
@@ -872,15 +953,16 @@ describe("combined message chips", () => {
     expect(screen.queryByTestId("context-selection-widen")).toBeNull()
   })
 
-  it("lists its messages and takes one out by reading the rest again", async () => {
-    const rebuilt = setSel({ members: [members[0], members[2]], snapshot: "rebuilt" })
-    rebuildSetMock.mockResolvedValue(rebuilt)
+  // B06: taking one out used to rebuild the chip from the store, swapping every
+  // other member for its current wording. What is kept is what was staged.
+  it("lists its messages and takes one out without re-reading the rest", async () => {
     act(() => useChatStore.getState().addContextSelection(setSel()))
     render(<ArtifactSelectionChips />)
 
     fireEvent.click(screen.getByTestId("context-selection-members"))
     const list = await screen.findByTestId("context-selection-member-list")
     expect(list).toHaveTextContent("assistant: Lint fails.")
+    refreshFreshnessMock.mockClear()
     fireEvent.click(
       screen.getByRole("button", {
         name: 'selectionMemberRemoveAria:{"title":"assistant: Lint fails."}',
@@ -888,17 +970,63 @@ describe("combined message chips", () => {
     )
 
     await waitFor(() =>
-      expect(useChatStore.getState().contextSelections[0]).toMatchObject({ snapshot: "rebuilt" })
+      expect(
+        (useChatStore.getState().contextSelections[0] as { members?: unknown[] }).members
+      ).toHaveLength(2)
     )
-    expect(rebuildSetMock).toHaveBeenCalledWith(expect.objectContaining({ entityId: "s1#m1" }), {
-      without: "s1#m2",
-    })
+    const next = useChatStore.getState().contextSelections[0] as {
+      snapshot: string
+      fingerprint?: string
+      comment: string
+    }
+    expect(next.snapshot).toContain("Why is CI red?")
+    expect(next.snapshot).toContain("2. user — /?session=s1&message=m3\nFix it.")
+    expect(next.snapshot).not.toContain("Lint fails.")
+    expect(next.fingerprint).toBe("v1\nv3")
+    expect(next.comment).toBe("compare")
+    expect(rebuildSetMock).not.toHaveBeenCalled()
+    // What is left is checked again, as a chip of its own.
+    await waitFor(() => expect(refreshFreshnessMock).toHaveBeenCalled())
     expect(useChatStore.getState().contextSelections).toHaveLength(1)
   })
 
-  it("removes the chip when nothing is left to reference", async () => {
-    rebuildSetMock.mockResolvedValue(null)
-    act(() => useChatStore.getState().addContextSelection(setSel()))
+  it("becomes a single-message chip when one message is left", async () => {
+    act(() =>
+      useChatStore.getState().addContextSelection(
+        setSel({
+          members: members.slice(0, 2),
+          snapshot: wrapUntrustedRecord(
+            "1. user — /?session=s1&message=m1\nWhy is CI red?\n\n2. assistant — /?session=s1&message=m2\nLint fails."
+          ),
+          fingerprint: "v1\nv2",
+        })
+      )
+    )
+    render(<ArtifactSelectionChips />)
+    fireEvent.click(screen.getByTestId("context-selection-members"))
+    await screen.findByTestId("context-selection-member-list")
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: 'selectionMemberRemoveAria:{"title":"user: Why is CI red?"}',
+      })
+    )
+    await waitFor(() =>
+      expect(
+        (useChatStore.getState().contextSelections[0] as { members?: unknown[] }).members
+      ).toBeUndefined()
+    )
+    const only = useChatStore.getState().contextSelections[0] as {
+      entityId: string
+      snapshot: string
+      fingerprint?: string
+    }
+    expect(only.entityId).toBe("s1#m2")
+    expect(only.snapshot).toContain("assistant: Lint fails.")
+    expect(only.fingerprint).toBe("v2")
+  })
+
+  it("says so and keeps the chip when its body cannot be split", async () => {
+    act(() => useChatStore.getState().addContextSelection(setSel({ snapshot: "rewritten" })))
     render(<ArtifactSelectionChips />)
     fireEvent.click(screen.getByTestId("context-selection-members"))
     await screen.findByTestId("context-selection-member-list")
@@ -907,7 +1035,14 @@ describe("combined message chips", () => {
         name: 'selectionMemberRemoveAria:{"title":"user: Fix it."}',
       })
     )
-    await waitFor(() => expect(useChatStore.getState().contextSelections).toHaveLength(0))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'selectionRefreshUnavailable:{"title":"user: Why is CI red?"}'
+      )
+    )
+    expect(
+      (useChatStore.getState().contextSelections[0] as { members?: unknown[] }).members
+    ).toHaveLength(3)
   })
 
   // Through the message source it would read only the first message.
@@ -922,7 +1057,7 @@ describe("combined message chips", () => {
         snapshot: "fresh",
       })
     )
-    expect(rebuildSetMock).toHaveBeenCalledWith(expect.objectContaining({ members }), undefined)
+    expect(rebuildSetMock).toHaveBeenCalledWith(expect.objectContaining({ members }))
     expect(snapshotMock).not.toHaveBeenCalled()
   })
 

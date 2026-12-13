@@ -49,6 +49,8 @@ export interface ComposerPopoverActionsInput {
     React.SetStateAction<{ command: SlashCommand; tokenStart: number; tokenEnd: number } | null>
   >
   stageRemoteDoc: (item: RemoteDocStagingItem) => Promise<File | null>
+  /** Hold the send while a pick's body is read (`use-attachment-intake`). */
+  trackPreparation: <T>(work: Promise<T>) => Promise<T>
   setCommandErrors: React.Dispatch<React.SetStateAction<CommandError[]>>
   addReferencedPath: (ref: FileReference, sessionId?: string | null | undefined) => void
   resolvedMentionMode: MentionMode
@@ -90,6 +92,7 @@ export function useComposerPopoverActions(input: ComposerPopoverActionsInput) {
     setPopoverDismissed,
     setParamForm,
     stageRemoteDoc,
+    trackPreparation,
     setCommandErrors,
     addReferencedPath,
     resolvedMentionMode,
@@ -392,8 +395,11 @@ export function useComposerPopoverActions(input: ComposerPopoverActionsInput) {
             addReferencedWorkflowElement: (el) =>
               useChatStore.getState().addReferencedWorkflowElement(el, props.session?.id ?? null),
             applyPreset: (preset, session) => applyPreset(preset, session).then(() => {}),
-            stageRemoteDoc: (item) => stageRemoteDocRef.current(item),
-            stageEntity: (item) => stageEntity(item.candidate),
+            // Both read a body before anything is staged. Counted as
+            // preparation, so an Enter pressed meanwhile waits instead of
+            // sending without the pick and leaving its chip for the next one.
+            stageRemoteDoc: (item) => trackPreparation(stageRemoteDocRef.current(item)),
+            stageEntity: (item) => trackPreparation(stageEntity(item.candidate)),
             recordMention: (ref) =>
               useChatStore.getState().addCitedRef(ref, props.session?.id ?? null),
             session: props.session,
@@ -425,6 +431,7 @@ export function useComposerPopoverActions(input: ComposerPopoverActionsInput) {
       addReferencedPath,
       applyPreset,
       stageEntity,
+      trackPreparation,
       tSkill,
     ]
   )

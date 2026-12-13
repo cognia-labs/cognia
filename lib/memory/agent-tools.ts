@@ -17,7 +17,6 @@
  */
 
 import type { ModuleToolFamily } from "@/lib/modules/manifest-types"
-import type { UIMessage } from "ai"
 import type { ProjectHistoryEvidence } from "@/lib/chat/history-evidence-registry"
 import {
   mergePersonalMarks,
@@ -59,7 +58,7 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
     { searchChatHistory },
     { drainSearchIndex },
     { searchChatResults },
-    { clampSpan, formatMessageReference, projectMessageBody },
+    { formatMessageWindow, readMessageWindowRows },
     { getDb },
   ] = await Promise.all([
     import("@/lib/chat/search/engine"),
@@ -143,81 +142,36 @@ async function resolveProjectHistoryToolDeps(): Promise<PersonalProjectHistoryDe
       return history.withheldMessageIds.length ? "Conversation" : session.title
     },
     buildWindow: async (input) => {
-      // The text-only reference builder drops source identities. Keep its
-      // bounded, branch-aware selection here and reuse its formatter so the
-      // Host can receipt the exact readable messages that make the window.
-      const anchor = await db.messages.get(input.messageId)
-      if (!anchor || anchor.sessionId !== input.sessionId) return null
-      const { before, after } = clampSpan(input.span)
-      const table = db.messages.where("[sessionId+createdAt]")
-      const earlier = before
-        ? (
-            await table
-              .between([input.sessionId, 0], [input.sessionId, anchor.createdAt], true, true)
-              .reverse()
-              .limit(before + 1)
-              .toArray()
-          )
-            .filter((row) => row.id !== anchor.id)
-            .slice(0, before)
-            .reverse()
-        : []
-      const later = after
-        ? (
-            await table
-              .between(
-                [input.sessionId, anchor.createdAt],
-                [input.sessionId, Number.MAX_SAFE_INTEGER],
-                true,
-                true
-              )
-              .limit(after + 1)
-              .toArray()
-          )
-            .filter((row) => row.id !== anchor.id)
-            .slice(0, after)
-        : []
-      let selected = [...earlier, anchor, ...later]
-      let anchorIndex = earlier.length
-      if (
-        selected.some(
-          (row) =>
-            row.metadata?.branchGroupId !== undefined || row.metadata?.branchOwnerId !== undefined
-        )
-      ) {
-        const { selectVisibleMessages, useChatStore } = await import("@/stores/chat/chat-store")
-        const rows = await table
-          .between([input.sessionId, 0], [input.sessionId, Number.MAX_SAFE_INTEGER], true, true)
-          .toArray()
-        const visible = selectVisibleMessages(
-          rows as unknown as UIMessage[],
-          useChatStore.getState().sessions[input.sessionId]?.activeBranchByGroup ?? {}
-        )
-        const at = visible.findIndex((row) => row.id === anchor.id)
-        if (at >= 0) {
-          const start = Math.max(0, at - before)
-          selected = visible.slice(start, at + after + 1) as unknown as typeof selected
-          anchorIndex = at - start
-        }
-      }
+      // The text-only reference builder drops source identities. Read the same
+      // bounded, branch-aware window here and reuse its formatter so the Host
+      // can receipt the exact readable messages that make the window.
+      const window = await readMessageWindowRows(input.sessionId, input.messageId, input.span)
+      if (!window) return null
+      const selected = window.rows
+      const anchorIndex = window.anchorIndex
       const { preparePersonalHistory } = await import("@/lib/execution/personal-visibility")
       const history = await preparePersonalHistory(input.readerSessionId, selected, {
         executionRunId: input.executionRunId,
         commitMarks: false,
       })
+      const formatted = formatMessageWindow(history.messages, anchorIndex)
+      if (!formatted) return null
       const withheld = new Set(history.withheldMessageIds)
+      // Only the turns the formatted window kept: a neighbour that did not fit
+      // the budget never reached the model, so it lends the run no marks.
       windowMarks.set(
         input.messageId,
         mergePersonalMarks(
-          ...history.messages
-            .filter((row) => !withheld.has(row.id) && projectMessageBody(row.parts))
+          ...formatted.included
+            .map((index) => history.messages[index]!)
+            .filter((row) => !withheld.has(row.id))
             .map(
               (row) =>
                 (row.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks
             )
         )
       )
-      return formatMessageReference(history.messages, anchorIndex)
+      return formatted.text
     },
     now: () => Date.now(),
   }

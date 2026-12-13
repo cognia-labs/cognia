@@ -208,6 +208,18 @@ export function handleComposerKeyDown(
         return
       }
     }
+    // The panel is still answering the query as typed: the rows on screen are
+    // the previous query's. Enter waits for the answer rather than picking one
+    // of them, or sending the half-typed reference as prose.
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      completionTrigger.kind !== "bash" &&
+      popoverRef.current?.isPending()
+    ) {
+      e.preventDefault()
+      return
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       // Bash mode: Enter runs the line, whatever the panel is showing.
       // Diagnostics are advisory — an underline must never be the reason a

@@ -1024,21 +1024,29 @@ interface ChatState {
   /** Remove a staged selection (by index, since snapshots can repeat). */
   removeContextSelection: (index: number, sessionId?: string | null) => void
   /**
-   * Swap a staged selection for a re-read version of itself, in place.
+   * Swap a staged selection for a re-read version of itself, in place — or drop
+   * it (`next: null`).
    *
-   * By index and not by identity for the same reason `removeContextSelection`
-   * is: two chips can legitimately carry the same snapshot. Position is
-   * load-bearing here — the first artifact chip is the send's edit target — so
-   * this replaces rather than remove-then-add.
+   * Addressed by the OBJECT that was read, not by an index or an identity. Every
+   * caller rebuilds a chip across an await (a freshness check, a refresh, a
+   * widen, a member removal, a restored draft's re-check), and by the time the
+   * result lands the list may have been reordered, shortened or re-picked. An
+   * index then names whichever chip slid into that slot, and an identity names a
+   * NEWER version of the same reference the user picked meanwhile. The object is
+   * the version the result was computed from: if it is no longer staged, the
+   * result is stale and nothing is written. Returns whether a write happened.
    *
-   * Used when a chip's body has to be rebuilt without the user re-picking it:
-   * widening a `@msg:` span, or refreshing a snapshot whose source has changed.
+   * Position is load-bearing (the first artifact chip is the send's edit
+   * target), so a replacement keeps its slot. If the new version now names the
+   * same reference as another chip — a combined reference shrunk to the one
+   * message already staged on its own — the other chip goes, so one reference
+   * is never sent twice.
    */
   replaceContextSelection: (
-    index: number,
-    selection: ContextSelectionRef,
+    expected: ContextSelectionRef,
+    next: ContextSelectionRef | null,
     sessionId?: string | null
-  ) => void
+  ) => boolean
   /**
    * Move a staged selection to the front, making it the send's edit target.
    *
@@ -1602,14 +1610,30 @@ export const useChatStore = create<ChatState>((set) => ({
             contextSelections: current.filter((_, i) => i !== index),
           })
     }),
-  replaceContextSelection: (index, selection, sessionId) =>
+  replaceContextSelection: (expected, replacement, sessionId) => {
+    let written = false
     set((s) => {
       const current = composerSlice(s, sessionId).contextSelections
-      if (index < 0 || index >= current.length) return s
-      const next = [...current]
-      next[index] = selection
+      const index = current.indexOf(expected)
+      if (index < 0) return s
+      written = true
+      if (replacement === null) {
+        return patchComposerState(s, sessionId, {
+          contextSelections: current.filter((_, i) => i !== index),
+        })
+      }
+      const identity = contextSelectionIdentity(replacement)
+      const next = current.flatMap((selection, i) =>
+        i === index
+          ? [replacement]
+          : contextSelectionIdentity(selection) === identity
+            ? []
+            : [selection]
+      )
       return patchComposerState(s, sessionId, { contextSelections: next })
-    }),
+    })
+    return written
+  },
   promoteContextSelection: (index, sessionId) =>
     set((s) => {
       const current = composerSlice(s, sessionId).contextSelections

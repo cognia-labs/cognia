@@ -453,6 +453,40 @@ describe("acceptFiles — the single gate", () => {
     expect(view.result.current.isPreparingAttachments).toBe(false)
   })
 
+  // A10: a referenced record is read before its chip is staged. Counted as
+  // preparation, a send pressed meanwhile is held instead of going out without
+  // the pick (whose chip then rode the next message).
+  it("counts a pick's body read as preparation until it settles", async () => {
+    const { view } = mount()
+    let release!: (value: string) => void
+    const read = new Promise<string>((resolve) => {
+      release = resolve
+    })
+    let tracked!: Promise<string>
+    act(() => {
+      tracked = view.result.current.trackPreparation(read)
+    })
+    expect(view.result.current.isPreparingAttachments).toBe(true)
+    expect(view.result.current.attachmentPrepareCountRef.current).toBe(1)
+    await act(async () => {
+      release("body")
+      await expect(tracked).resolves.toBe("body")
+    })
+    expect(view.result.current.isPreparingAttachments).toBe(false)
+    expect(view.result.current.attachmentPrepareCountRef.current).toBe(0)
+  })
+
+  it("stops counting a pick's read that failed, and passes the failure on", async () => {
+    const { view } = mount()
+    await act(async () => {
+      await expect(
+        view.result.current.trackPreparation(Promise.reject(new Error("gone")))
+      ).rejects.toThrow("gone")
+    })
+    expect(view.result.current.isPreparingAttachments).toBe(false)
+    expect(view.result.current.attachmentPrepareCountRef.current).toBe(0)
+  })
+
   it("counts only images toward the scan placeholder", async () => {
     let release: (v: unknown) => void = () => {}
     prepared.mockReturnValue(

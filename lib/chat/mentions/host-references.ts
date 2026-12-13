@@ -38,6 +38,7 @@ import type {
   EntityMentionCandidate,
   EntityMentionContext,
   EntityMentionSearchPage,
+  EntitySnapshotCapture,
   LocalHistoryReference,
 } from "./entity-sources"
 
@@ -382,6 +383,41 @@ export async function snapshotHistoryReference(
       err: reason(error),
     })
     return copy
+  }
+}
+
+/**
+ * A record's body and version in one read.
+ *
+ * On a paired device that is one host request — the snapshot command answers
+ * both, and asking for the version separately cost a second round trip and let
+ * the two describe different instants. When the host cannot answer, the body
+ * may come from this device's copy, and then it carries NO version: the copy's
+ * digest is not the host's, so the chip is un-checkable rather than "current".
+ */
+export async function captureHistoryReference(
+  kind: HistoryReferenceKind,
+  id: string,
+  local: LocalHistoryReference
+): Promise<EntitySnapshotCapture> {
+  if (!historyReferencesLiveOnHost()) {
+    // Same order as `captureEntitySnapshot`: version first, so an edit landing
+    // between the two reads can only make the chip read stale, never current.
+    const fingerprint = await local.fingerprint(id).catch(() => undefined)
+    const body = await local.snapshot(id)
+    return { body, ...(fingerprint !== undefined ? { fingerprint } : {}) }
+  }
+  try {
+    const record = await hostClient().read(kind, id)
+    return { body: record.body ?? null, fingerprint: record.fingerprint }
+  } catch (error) {
+    const copy = await local.snapshot(id).catch(() => null)
+    if (copy === null) throw error
+    loggers.chat.warn("history reference read fell back to this device's copy", {
+      entityKind: kind,
+      err: reason(error),
+    })
+    return { body: copy }
   }
 }
 

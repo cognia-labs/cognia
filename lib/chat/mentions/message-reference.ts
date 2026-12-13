@@ -21,6 +21,9 @@ import { promptPreambleOfParts, stripPromptPreambleFromParts } from "@/lib/chat/
 import { isToolPart, projectToolOutputText } from "./tool-output-text"
 import { stripInboundDisplayMarkers } from "@/lib/db/inbound-stored-parts"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
+import { truncationMarker } from "@/lib/docs-providers/limits"
+import { contentFingerprint } from "./content-fingerprint"
+import { MAX_ENTITY_SNAPSHOT_CHARS } from "./entity-sources"
 
 export { contentFingerprint } from "./content-fingerprint"
 
@@ -212,26 +215,116 @@ export function projectMessageBody(
   return stripInboundDisplayMarkers(buf.join("\n")).trim()
 }
 
+/** What a formatted window actually holds, which is not always what was asked for. */
+export interface FormattedMessageWindow {
+  text: string
+  /** Readable turns kept before and after the anchor. */
+  span: MessageSpan
+  /** Indices into the input of the turns kept, in order. */
+  included: number[]
+}
+
+/** Said after an anchor too long to fit a reference on its own. */
+function anchorTruncated(text: string, budget: number): string {
+  return text.slice(0, budget) + truncationMarker("this message", budget, "characters")
+}
+
+/**
+ * Format the anchor plus its neighbours, marking which one was pointed at, within
+ * `budget` characters.
+ *
+ * The anchor is placed first and the neighbours are added nearest-first,
+ * alternating after/before, while they fit. The text used to be joined in time
+ * order and cut at the end to the reference allowance — so one long message
+ * before the anchor pushed the anchor itself (and everything after it) out of
+ * the body, while the chip kept claiming to reference it. A side stops at its
+ * first neighbour that does not fit, so what is kept is always a contiguous run
+ * around the anchor, and `span` reports how far it actually reaches: that is
+ * what the chip counts and what a later staleness check re-reads.
+ */
+export function formatMessageWindow(
+  messages: readonly BodyMessage[],
+  anchorIndex: number,
+  budget: number = MAX_ENTITY_SNAPSHOT_CHARS
+): FormattedMessageWindow | null {
+  const bodies = messages.map((message) => projectMessageBody(message.parts))
+  const anchorBody = bodies[anchorIndex]
+  // The anchor projects to nothing (an image with no description, a tool call
+  // still running): there is nothing to reference, whatever surrounds it.
+  if (!anchorBody) return null
+  const anchorRole = messages[anchorIndex]!.role
+  const block = (index: number, marked: boolean) =>
+    `${messages[index]!.role}${marked ? " ← referenced message" : ""}: ${bodies[index]}`
+
+  const before = bodies
+    .map((body, index) => ({ body, index }))
+    .slice(0, anchorIndex)
+    .filter(({ body }) => body)
+    .map(({ index }) => index)
+    .reverse()
+  const after = bodies
+    .map((body, index) => ({ body, index }))
+    .slice(anchorIndex + 1)
+    .filter(({ body }) => body)
+    .map(({ index }) => index)
+
+  // Reserve room for the marker whenever there is a neighbour that might join.
+  const markedAnchor = block(anchorIndex, true)
+  const plainAnchor = block(anchorIndex, false)
+  if ((before.length > 0 || after.length > 0 ? markedAnchor : plainAnchor).length > budget) {
+    // Even alone the anchor does not fit: keep its beginning and say it was cut.
+    return {
+      text: anchorTruncated(`${anchorRole}: ${anchorBody}`, budget),
+      span: { before: 0, after: 0 },
+      included: [anchorIndex],
+    }
+  }
+  let used = markedAnchor.length
+  const keptBefore: number[] = []
+  const keptAfter: number[] = []
+  let beforeOpen = before.length > 0
+  let afterOpen = after.length > 0
+  while (beforeOpen || afterOpen) {
+    if (afterOpen) {
+      const next = after[keptAfter.length]
+      if (next === undefined) afterOpen = false
+      else {
+        const cost = block(next, false).length + 2
+        if (used + cost <= budget) {
+          used += cost
+          keptAfter.push(next)
+        } else afterOpen = false
+      }
+    }
+    if (beforeOpen) {
+      const next = before[keptBefore.length]
+      if (next === undefined) beforeOpen = false
+      else {
+        const cost = block(next, false).length + 2
+        if (used + cost <= budget) {
+          used += cost
+          keptBefore.push(next)
+        } else beforeOpen = false
+      }
+    }
+  }
+  const included = [...keptBefore.reverse(), anchorIndex, ...keptAfter]
+  // The marker earns its place only when there is something to distinguish
+  // the anchor FROM. On a bare single-message reference it would be noise.
+  const marked = included.length > 1
+  return {
+    text: included.map((index) => block(index, marked && index === anchorIndex)).join("\n\n"),
+    span: { before: keptBefore.length, after: keptAfter.length },
+    included,
+  }
+}
+
 /** Format the anchor plus its neighbours, marking which one was pointed at. */
 export function formatMessageReference(
   messages: readonly BodyMessage[],
   anchorIndex: number
 ): string | null {
-  const blocks: string[] = []
-  for (const [index, message] of messages.entries()) {
-    const body = projectMessageBody(message.parts)
-    // A message that projects to nothing (an image with no alt, a tool call
-    // still running) contributes an empty turn; skipping it beats padding the
-    // block with blank role labels.
-    if (!body) continue
-    // The marker earns its place only when there is something to distinguish
-    // the anchor FROM. On a bare single-message reference it would be noise.
-    const marker = messages.length > 1 && index === anchorIndex ? " ← referenced message" : ""
-    blocks.push(`${message.role}${marker}: ${body}`)
-  }
-  // Every message projected to nothing. Returning null makes the caller say the
-  // record is unreadable instead of staging a chip that claims to carry one.
-  return blocks.length > 0 ? blocks.join("\n\n") : null
+  return formatMessageWindow(messages, anchorIndex)?.text ?? null
 }
 
 export interface MessageReferenceInput {
@@ -243,110 +336,169 @@ export interface MessageReferenceInput {
   executionRunId?: string
 }
 
+/** A stored message row as the window reader needs it. */
+export interface MessageWindowRow {
+  id: string
+  sessionId: string
+  role: string
+  createdAt: number
+  parts: unknown
+  metadata?: unknown
+}
+
+/** Neighbours read beyond the span, so turns with no readable body do not shorten it. */
+const WINDOW_READ_SLACK = 4
+
 /**
- * Load and format one message reference, or null when the message is gone.
+ * The anchor and its readable neighbours, in the order the timeline shows them.
+ *
+ * The timeline orders a conversation by `[createdAt, id]` — the index key, then
+ * the primary key for messages that share a millisecond. The neighbours are read
+ * in exactly that order: rows strictly earlier or later than the anchor's
+ * instant, plus the anchor's same-millisecond siblings split by id. Reading both
+ * sides inclusive of the anchor's instant (as this used to) returned a tied
+ * sibling on BOTH sides, so it was referenced twice.
+ *
+ * A neighbour that projects to nothing (an image with no description) is not a
+ * turn the span can count, so it is skipped rather than spending the span.
+ *
+ * When the window touches an edited or regenerated turn, its hidden siblings
+ * share the timeline with the visible one, so the neighbours come from the
+ * visible list instead — which can only be decided over the whole conversation.
+ *
+ * Shared by `@msg:` references and the agent's project-history window, which
+ * needs the rows themselves (their marks) rather than only the text.
+ */
+export async function readMessageWindowRows(
+  sessionId: string,
+  messageId: string,
+  span: MessageSpan
+): Promise<{ rows: MessageWindowRow[]; anchorIndex: number } | null> {
+  const { getDb } = await import("@/lib/db/schema")
+  const db = getDb()
+  const anchor = (await db.messages.get(messageId)) as MessageWindowRow | undefined
+  if (!anchor || anchor.sessionId !== sessionId) return null
+  const { before, after } = clampSpan(span)
+  if (before === 0 && after === 0) return { rows: [anchor], anchorIndex: 0 }
+
+  const readable = (row: MessageWindowRow) => projectMessageBody(row.parts) !== ""
+  const table = db.messages.where("[sessionId+createdAt]")
+  const tied = ((await table.equals([sessionId, anchor.createdAt]).toArray()) as MessageWindowRow[])
+    .filter((row) => row.id !== anchor.id)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const earlier =
+    before > 0
+      ? [
+          ...((await table
+            .between([sessionId, 0], [sessionId, anchor.createdAt], true, false)
+            .reverse()
+            .limit(before + WINDOW_READ_SLACK)
+            .toArray()) as MessageWindowRow[]),
+        ].reverse()
+      : []
+  const later =
+    after > 0
+      ? ((await table
+          .between([sessionId, anchor.createdAt], [sessionId, Number.MAX_SAFE_INTEGER], false, true)
+          .limit(after + WINDOW_READ_SLACK)
+          .toArray()) as MessageWindowRow[])
+      : []
+  const timeline = [
+    ...earlier,
+    ...tied.filter((row) => row.id < anchor.id),
+    anchor,
+    ...tied.filter((row) => row.id > anchor.id),
+    ...later,
+  ]
+
+  let ordered = timeline
+  let at = timeline.indexOf(anchor)
+  if (timeline.some(hasBranchMetadata)) {
+    const [{ selectVisibleMessages, useChatStore }, rows] = await Promise.all([
+      import("@/stores/chat/chat-store"),
+      table.between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER], true, true).toArray(),
+    ])
+    const activeBranches = useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ?? {}
+    const visible = selectVisibleMessages(
+      rows as unknown as UIMessage[],
+      activeBranches
+    ) as unknown as MessageWindowRow[]
+    const visibleAt = visible.findIndex((row) => row.id === messageId)
+    // The anchor is itself a hidden version (a search hit on an older answer).
+    // Its own time-ordered neighbours are the honest context for it.
+    if (visibleAt >= 0) {
+      ordered = visible
+      at = visibleAt
+    }
+  }
+  const pickedBefore = ordered.slice(0, at).filter(readable).slice(-before)
+  const pickedAfter = ordered
+    .slice(at + 1)
+    .filter(readable)
+    .slice(0, after)
+  return {
+    rows: [...pickedBefore, ordered[at]!, ...pickedAfter],
+    anchorIndex: pickedBefore.length,
+  }
+}
+
+/** A single message's version — the same string the `@msg:` source fingerprints. */
+export function messageRowFingerprint(row: Pick<MessageWindowRow, "createdAt" | "parts">): string {
+  return `${row.createdAt}:${contentFingerprint(JSON.stringify(row.parts))}`
+}
+
+/**
+ * The version of every turn a window holds, in order.
+ *
+ * One turn reads exactly as a single message's fingerprint, so a reference that
+ * was never widened compares as it always did. Several also carry their ids, so
+ * a neighbour edited, deleted or inserted moves it — not only the anchor.
+ */
+export function messageWindowFingerprint(rows: readonly MessageWindowRow[]): string {
+  if (rows.length === 1) return messageRowFingerprint(rows[0]!)
+  return rows.map((row) => `${row.id}@${messageRowFingerprint(row)}`).join("|")
+}
+
+export interface MessageReference {
+  text: string
+  /** The turns the text actually holds around the anchor. */
+  span: MessageSpan
+  /** The version of exactly those turns, read in the same pass as the text. */
+  fingerprint: string
+}
+
+/**
+ * Load and format one message reference, or null when the message is gone or
+ * has nothing readable.
  *
  * Re-read rather than cached: this is called again whenever the user widens the
  * span on the staged chip, and the widened body has to come from the same place
- * the first one did.
- *
- * The neighbour read is bounded by the span, so a `{0,0}` reference costs one
- * `get`. Only a widened one pages the session — and then only `span+1` rows on
- * each side, never the whole conversation.
+ * the first one did. The text, the span it reaches and the fingerprint come from
+ * one read of the same rows, so a chip can never pair a body with a version of
+ * different turns.
  */
-export async function buildMessageReferenceText({
+export async function readMessageReference({
   sessionId,
   messageId,
   span = NO_SPAN,
   readerSessionId,
   executionRunId,
-}: MessageReferenceInput): Promise<string | null> {
-  const { getDb } = await import("@/lib/db/schema")
-  const db = getDb()
-  const anchor = await db.messages.get(messageId)
-  if (!anchor || anchor.sessionId !== sessionId) return null
-
-  const { before, after } = clampSpan(span)
-  if (before === 0 && after === 0) {
-    const { messages } = await preparePersonalHistory(readerSessionId, [anchor], { executionRunId })
-    return formatMessageReference(messages, 0)
-  }
-
-  // Walk outwards on `[sessionId+createdAt]` from the anchor's own timestamp.
-  // Bounds are inclusive of the anchor's instant on both sides because several
-  // messages routinely share a millisecond; the anchor is filtered out of each
-  // side by id rather than by time.
-  const table = db.messages.where("[sessionId+createdAt]")
-  const earlier =
-    before > 0
-      ? (
-          await table
-            .between([sessionId, 0], [sessionId, anchor.createdAt], true, true)
-            .reverse()
-            .limit(before + 1)
-            .toArray()
-        )
-          .filter((row) => row.id !== messageId)
-          .slice(0, before)
-          .reverse()
-      : []
-  const later =
-    after > 0
-      ? (
-          await table
-            .between(
-              [sessionId, anchor.createdAt],
-              [sessionId, Number.MAX_SAFE_INTEGER],
-              true,
-              true
-            )
-            .limit(after + 1)
-            .toArray()
-        )
-          .filter((row) => row.id !== messageId)
-          .slice(0, after)
-      : []
-
-  const canonicalWindow = [...earlier, anchor, ...later]
-  const { messages: window } = await preparePersonalHistory(readerSessionId, canonicalWindow, {
+}: MessageReferenceInput): Promise<MessageReference | null> {
+  const window = await readMessageWindowRows(sessionId, messageId, span)
+  if (!window) return null
+  const { messages } = await preparePersonalHistory(readerSessionId, window.rows, {
     executionRunId,
   })
-  if (!canonicalWindow.some(hasBranchMetadata)) {
-    return formatMessageReference(
-      window.map((row) => ({ role: row.role, parts: row.parts })),
-      earlier.length
-    )
-  }
-
-  // The window touched an edited or regenerated turn. Its hidden siblings share
-  // the timeline with the visible one, so a time-ordered walk would read "the
-  // turn before" as a version the user never sees. Visibility can only be
-  // decided over the whole conversation — a sibling's owner may sit outside the
-  // window — so only this case pays for the full read.
-  const [{ selectVisibleMessages, useChatStore }, rows] = await Promise.all([
-    import("@/stores/chat/chat-store"),
-    table.between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER], true, true).toArray(),
-  ])
-  const activeBranches = useChatStore.getState().sessions[sessionId]?.activeBranchByGroup ?? {}
-  const visible = selectVisibleMessages(rows as unknown as UIMessage[], activeBranches)
-  const at = visible.findIndex((row) => row.id === messageId)
-  // The anchor is itself a hidden version (a search hit on an older answer).
-  // Its own time-ordered neighbours are the honest context for it.
-  if (at < 0) {
-    return formatMessageReference(
-      window.map((row) => ({ role: row.role, parts: row.parts })),
-      earlier.length
-    )
-  }
-  const start = Math.max(0, at - before)
-  const slice = visible.slice(start, at + after + 1)
-  const { messages: filteredSlice } = await preparePersonalHistory(readerSessionId, slice, {
-    executionRunId,
-  })
-  return formatMessageReference(
-    filteredSlice.map((row) => ({ role: row.role, parts: row.parts })),
-    at - start
+  const formatted = formatMessageWindow(
+    messages.map((row) => ({ role: row.role, parts: row.parts })),
+    window.anchorIndex
   )
+  if (!formatted) return null
+  return {
+    text: formatted.text,
+    span: formatted.span,
+    fingerprint: messageWindowFingerprint(formatted.included.map((index) => window.rows[index]!)),
+  }
 }
 
 function hasBranchMetadata(row: { metadata?: unknown }): boolean {

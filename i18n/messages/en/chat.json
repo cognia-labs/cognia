@@ -839,6 +839,7 @@
       "entityStaged": "Attached “{title}” to your next message.",
       "entityTitle": "Reference a record",
       "entityUnavailable": "“{title}” can no longer be referenced here.",
+      "entityTargetMoved": "“{title}” was not attached: you left the draft it was picked for.",
       "fileTitle": "Reference a file or folder",
       "filesSection": "Files",
       "memoryTitle": "Append to memory",

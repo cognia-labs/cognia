@@ -120,7 +120,7 @@ it("hands arrows, Escape and Enter to an open completion panel", () => {
   const navigate = jest.fn()
   const ctx = context("/co", {
     completionTrigger: trigger,
-    popoverRef: { current: { navigate, confirm } } as never,
+    popoverRef: { current: { navigate, confirm, isPending: () => false } } as never,
   })
 
   handleComposerKeyDown(ctx, key("ArrowDown"))
@@ -130,6 +130,28 @@ it("hands arrows, Escape and Enter to an open completion panel", () => {
   expect(ctx.submit).not.toHaveBeenCalled()
   handleComposerKeyDown(ctx, key("Escape"))
   expect(ctx.dismissPopover).toHaveBeenCalled()
+})
+
+// A02: the first search of a new query has no answer yet. Enter used to fall
+// through to send — the half-typed `@prompt:…` went to the model as text.
+it("holds Enter while the panel's results are still for an earlier query", () => {
+  const trigger = {
+    kind: "entity",
+    namespace: "prompt:",
+    query: "brandnew",
+    tokenStart: 0,
+    tokenEnd: 16,
+  } as ComposerTrigger
+  const confirm = jest.fn(() => false)
+  const ctx = context("@prompt:brandnew", {
+    completionTrigger: trigger,
+    popoverRef: { current: { navigate: jest.fn(), confirm, isPending: () => true } } as never,
+  })
+  const event = key("Enter")
+  handleComposerKeyDown(ctx, event)
+  expect(event.preventDefault).toHaveBeenCalled()
+  expect(confirm).not.toHaveBeenCalled()
+  expect(ctx.submit).not.toHaveBeenCalled()
 })
 
 it("runs the line on Enter in `!` mode, whatever the panel shows", () => {

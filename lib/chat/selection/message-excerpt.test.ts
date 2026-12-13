@@ -199,7 +199,7 @@ describe("loadMessageBodies", () => {
 })
 
 describe("staleness", () => {
-  it("goes stale when any message the selection runs across is edited", async () => {
+  it("goes stale when the selected words change in any message it runs across", async () => {
     await seed("m1", "first", { createdAt: 1 })
     await seed("m2", "second", { createdAt: 2 })
     const sel = await buildMessageExcerptSelection({
@@ -209,8 +209,73 @@ describe("staleness", () => {
       excerpt: { derivation: "quote", quote: "first second" },
     })
     await expect(isEntitySelectionStale(sel!)).resolves.toBe(false)
-    await edit("m2", "second, corrected")
+    await edit("m2", "2nd")
     await expect(isEntitySelectionStale(sel!)).resolves.toBe(true)
+  })
+
+  // B09: the automatic check compared the whole messages' versions while the
+  // refresh asked whether the selected text was still there, so an edit beside
+  // the selection marked the chip stale and a refresh then called it current.
+  // Both ask the same question now.
+  it("stays current through an edit beside the selection, as a refresh would say", async () => {
+    await seed("m1", "first", { createdAt: 1 })
+    await seed("m2", "second", { createdAt: 2 })
+    const sel = (await buildMessageExcerptSelection({
+      sessionId: "s1",
+      messageIds: ["m1", "m2"],
+      text: "first second",
+      excerpt: { derivation: "quote", quote: "first second" },
+    }))!
+    await edit("m2", "second, and a postscript")
+    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(refreshMessageExcerpt({ ...sel, excerpt: sel.excerpt! })).resolves.toMatchObject({
+      kind: "current",
+    })
+  })
+
+  it("does not read Markdown markup or line breaks as a change", async () => {
+    await seed("m1", "## Plan\n\n- ship the fix\n- write the test", { createdAt: 1 })
+    const sel = (await buildMessageExcerptSelection({
+      sessionId: "s1",
+      messageIds: ["m1"],
+      // What a rendered selection reads: no heading marks, no bullets.
+      text: "Plan ship the fix write the test",
+      excerpt: { derivation: "quote", quote: "Plan\nship the fix\nwrite the test" },
+    }))!
+    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await expect(refreshMessageExcerpt({ ...sel, excerpt: sel.excerpt! })).resolves.toMatchObject({
+      kind: "current",
+    })
+  })
+
+  // B10: a summary of a selection keeps the words it was generated from. An edit
+  // to those words during or after generation reads as a change — without asking
+  // the model again.
+  it("marks a derived excerpt changed when its source words are rewritten", async () => {
+    await seed("m1", "the deploy failed on step three", { createdAt: 1 })
+    const sel = (await buildMessageExcerptSelection({
+      sessionId: "s1",
+      messageIds: ["m1"],
+      text: "Deployment broke at step 3.",
+      excerpt: { derivation: "summary", quote: "the deploy failed on step three" },
+    }))!
+    await expect(isEntitySelectionStale(sel)).resolves.toBe(false)
+    await edit("m1", "the deploy succeeded")
+    await expect(isEntitySelectionStale(sel)).resolves.toBe(true)
+  })
+
+  it("is stale from the start when the source was edited while it was generated", async () => {
+    await seed("m1", "the deploy failed on step three", { createdAt: 1 })
+    // The summary was asked for on the original words; the message changed
+    // before the user referenced the result.
+    await edit("m1", "the deploy succeeded")
+    const sel = (await buildMessageExcerptSelection({
+      sessionId: "s1",
+      messageIds: ["m1"],
+      text: "Deployment broke at step 3.",
+      excerpt: { derivation: "summary", quote: "the deploy failed on step three" },
+    }))!
+    await expect(isEntitySelectionStale(sel)).resolves.toBe(true)
   })
 })
 

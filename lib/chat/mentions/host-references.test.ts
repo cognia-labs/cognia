@@ -8,6 +8,7 @@ import {
   SESSION_REFERENCE_SNAPSHOT_MAX_IDS,
   __setHostHistoryReferenceClientForTests,
   candidateFromWire,
+  captureHistoryReference,
   createHostHistoryReferenceClient,
   fingerprintHistoryReference,
   historyReferencesLiveOnHost,
@@ -322,6 +323,10 @@ describe("routing", () => {
       })
       await expect(snapshotHistoryReference("message", "s#m", local)).resolves.toBe("local body")
       await expect(fingerprintHistoryReference("message", "s#m", local)).resolves.toBe("local-fp")
+      await expect(captureHistoryReference("message", "s#m", local)).resolves.toEqual({
+        body: "local body",
+        fingerprint: "local-fp",
+      })
       expect(host.search).not.toHaveBeenCalled()
       expect(host.read).not.toHaveBeenCalled()
       expect(host.fingerprint).not.toHaveBeenCalled()
@@ -396,6 +401,35 @@ describe("routing", () => {
       // Not here either: "deleted" would be a lie. The host's error is the answer.
       const missing = fakeLocal({ snapshot: jest.fn(async () => null) })
       await expect(snapshotHistoryReference("message", "s#m", missing)).rejects.toThrow("offline")
+    })
+
+    // B05: one request answers body and version, so they describe one instant.
+    it("captures body and version from one host read", async () => {
+      const host = fakeHost()
+      __setHostHistoryReferenceClientForTests(host)
+      const local = fakeLocal()
+      await expect(captureHistoryReference("message", "s#m", local)).resolves.toEqual({
+        body: "host body",
+        fingerprint: "host-fp",
+      })
+      expect(host.read).toHaveBeenCalledTimes(1)
+      expect(host.fingerprint).not.toHaveBeenCalled()
+      expect(local.snapshot).not.toHaveBeenCalled()
+    })
+
+    // The copy cannot vouch for the host's version: no version, so the chip is
+    // un-checkable rather than "current".
+    it("captures the copy's body without a version when the host cannot answer", async () => {
+      __setHostHistoryReferenceClientForTests(
+        fakeHost({ read: jest.fn(async () => Promise.reject(new Error("offline"))) })
+      )
+      const local = fakeLocal()
+      await expect(captureHistoryReference("message", "s#m", local)).resolves.toEqual({
+        body: "local body",
+      })
+      expect(local.fingerprint).not.toHaveBeenCalled()
+      const missing = fakeLocal({ snapshot: jest.fn(async () => null) })
+      await expect(captureHistoryReference("message", "s#m", missing)).rejects.toThrow("offline")
     })
 
     it("checks freshness on the host and never against the copy", async () => {

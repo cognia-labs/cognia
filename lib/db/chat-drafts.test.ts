@@ -980,6 +980,50 @@ describe("settleSentDraft", () => {
     ])
   })
 
+  // C04: a send taken from a conversation the user then left settled only the
+  // text and files. Its chips stayed in the stored draft and rode the next
+  // message again when the conversation was reopened.
+  it("takes the sent chips out of the stored draft and keeps newer ones", async () => {
+    const sent = {
+      kind: "entity",
+      entityKind: "memory",
+      entityId: "mem-1",
+      title: "Prefers pnpm",
+      snapshot: "prefers pnpm",
+      comment: "",
+      capturedAt: 1,
+    } as const
+    const repicked = { ...sent, snapshot: "prefers pnpm, always", capturedAt: 2 }
+    const other = { ...sent, entityId: "mem-2", title: "Uses jest", snapshot: "jest" }
+    await setDraft("ses_s", "", [], { contextSelections: [repicked as never, other as never] })
+    await settleSentDraft("ses_s", {
+      text: "",
+      attachments: [],
+      contextSelections: [sent as never, other as never],
+    })
+    // The re-picked chip is not the one that was sent; the other one was.
+    expect((await getDraft("ses_s"))?.contextSelections).toEqual([repicked])
+  })
+
+  it("deletes the row once the sent text and chips were all it held", async () => {
+    const chip = {
+      kind: "entity",
+      entityKind: "memory",
+      entityId: "mem-1",
+      title: "Prefers pnpm",
+      snapshot: "prefers pnpm",
+      comment: "",
+      capturedAt: 1,
+    } as const
+    await setDraft("ses_s", "the sent message", [], { contextSelections: [chip as never] })
+    await settleSentDraft("ses_s", {
+      text: "the sent message",
+      attachments: [],
+      contextSelections: [{ ...chip, stale: true } as never],
+    })
+    expect(await getDraft("ses_s")).toBeNull()
+  })
+
   it("tells listeners what was settled", async () => {
     const heard = jest.fn()
     const stop = onDraftSettled(heard)

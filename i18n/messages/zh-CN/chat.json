@@ -839,6 +839,7 @@
       "entityStaged": "已把「{title}」附加到下一条消息。",
       "entityTitle": "引用一条记录",
       "entityUnavailable": "「{title}」已无法在这里引用。",
+      "entityTargetMoved": "未附加「{title}」：你已离开选取它时所在的草稿。",
       "fileTitle": "引用文件或文件夹",
       "filesSection": "文件",
       "memoryTitle": "追加到 memory",

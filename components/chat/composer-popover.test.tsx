@@ -52,9 +52,14 @@ beforeEach(() => {
   useRemoteDocSearchMock.mockReturnValue(docSearchState())
   jest.mocked(isWorkspaceSearchReachable).mockReturnValue(false)
   jest.mocked(searchWorkspace).mockReset()
-  jest
-    .mocked(useEntityMentionSearch)
-    .mockReturnValue({ source: null, items: [], loading: false, error: null, reach: null })
+  jest.mocked(useEntityMentionSearch).mockReturnValue({
+    source: null,
+    items: [],
+    loading: false,
+    error: null,
+    reach: null,
+    settled: true,
+  })
 })
 
 // Stable `t` per the real next-intl contract (its `t` identity is memoized).
@@ -314,6 +319,7 @@ describe("ComposerPopover — reference modes", () => {
       loading: false,
       error: null,
       reach: null,
+      settled: true,
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
     const view = mount("entity")
@@ -340,6 +346,7 @@ describe("ComposerPopover — reference modes", () => {
       loading: false,
       error: null,
       reach: "device-copy" as const,
+      settled: true,
     }
     jest.mocked(useEntityMentionSearch).mockReturnValue(state)
     const view = mount("entity")
@@ -754,9 +761,42 @@ describe("ComposerPopover — a record taken as text", () => {
       loading: false,
       error: null,
       reach: null,
+      settled: true,
     })
     return setup({ kind: "entity", namespace: "prompt:", query: "", tokenStart: 0, tokenEnd: 8 })
   }
+
+  // A02: the rows on screen answer the query before the last keystroke. Enter
+  // used to stage the first of them — a record the user had typed past.
+  it("does not stage a row from an earlier query while the current one is unanswered", () => {
+    jest.mocked(useEntityMentionSearch).mockReturnValue({
+      source: { entityKind: "prompt", prefix: "prompt:", snapshot: jest.fn() },
+      items: [prompt],
+      loading: true,
+      error: null,
+      reach: null,
+      settled: false,
+    })
+    const { ref, onPick } = setup({
+      kind: "entity",
+      namespace: "prompt:",
+      query: "push",
+      tokenStart: 0,
+      tokenEnd: 12,
+    })
+    expect(ref.current!.isPending()).toBe(true)
+    let picked = true
+    act(() => {
+      picked = ref.current!.confirm()
+    })
+    expect(picked).toBe(false)
+    expect(onPick).not.toHaveBeenCalled()
+  })
+
+  it("is not pending once the current query has its answer", () => {
+    const { ref } = mountEntities([prompt])
+    expect(ref.current!.isPending()).toBe(false)
+  })
 
   it("stages the chip on a plain Enter", () => {
     const { ref, onPick } = mountEntities([prompt])

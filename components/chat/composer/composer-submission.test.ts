@@ -100,6 +100,37 @@ describe("settleComposerSubmission", () => {
     expect(composerTeamInputsOf(SESSION).map((input) => input.path)).toEqual(["notes.md"])
   })
 
+  // C03: re-picking a reference while the first message was being delivered
+  // replaces its chip in place (same identity, newer body). That newer chip was
+  // not sent, so settling must not remove it.
+  it("keeps a chip re-picked with a newer body while the message was delivered", () => {
+    const chat = useChatStore.getState()
+    chat.addContextSelection(fileChip("a.ts"), SESSION)
+    const submission = captureComposerSubmission(SESSION)
+    const newer = {
+      ...fileChip("a.ts"),
+      snapshot: "contents of a.ts, edited",
+    } as ContextSelectionRef
+    chat.addContextSelection(newer, SESSION)
+
+    settleComposerSubmission(SESSION, submission)
+
+    expect(captureComposerSubmission(SESSION).contextSelections).toEqual([newer])
+  })
+
+  // Being marked stale after it was sent does not make it a different chip.
+  it("still unstages a sent chip that was only marked stale meanwhile", () => {
+    const chat = useChatStore.getState()
+    chat.addContextSelection(fileChip("a.ts"), SESSION)
+    const submission = captureComposerSubmission(SESSION)
+    const [staged] = captureComposerSubmission(SESSION).contextSelections
+    chat.replaceContextSelection(staged!, { ...staged!, stale: true } as never, SESSION)
+
+    settleComposerSubmission(SESSION, submission)
+
+    expect(captureComposerSubmission(SESSION).contextSelections).toEqual([])
+  })
+
   it("clears the reply target it sent when nothing replaced it", () => {
     useChatStore.getState().setReplyTo(replyA, SESSION)
     settleComposerSubmission(SESSION, captureComposerSubmission(SESSION))

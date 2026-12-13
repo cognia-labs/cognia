@@ -23,20 +23,30 @@ export const COMPOSER_REFERENCE_REQUEST_EVENT = "cognia:composer:reference"
 
 export interface ComposerReferenceRequestDetail {
   candidate: EntityMentionCandidate
+  /**
+   * The draft the reference is for, as it stood when the user confirmed it: a
+   * conversation id, or `null` for the welcome composer. The requester resolves
+   * this before any await of its own — staging reads the record first, and the
+   * user can switch conversations while it does.
+   */
+  target: string | null
 }
 
-export function requestComposerReference(candidate: EntityMentionCandidate): void {
+export function requestComposerReference(
+  candidate: EntityMentionCandidate,
+  target: string | null
+): void {
   if (typeof window === "undefined") return
   window.dispatchEvent(
     new CustomEvent<ComposerReferenceRequestDetail>(COMPOSER_REFERENCE_REQUEST_EVENT, {
-      detail: { candidate },
+      detail: { candidate, target },
     })
   )
 }
 
 /** Subscribe a shell's composer; returns the unsubscribe. */
 export function onComposerReferenceRequest(
-  handler: (candidate: EntityMentionCandidate) => void
+  handler: (candidate: EntityMentionCandidate, target: string | null) => void
 ): () => void {
   if (typeof window === "undefined") return () => {}
   const listener = (event: Event) => {
@@ -51,7 +61,8 @@ export function onComposerReferenceRequest(
       typeof candidate.id === "string" &&
       candidate.id.length > 0
     ) {
-      handler(candidate)
+      const target = detail.target
+      handler(candidate, typeof target === "string" && target.length > 0 ? target : null)
     }
   }
   window.addEventListener(COMPOSER_REFERENCE_REQUEST_EVENT, listener)

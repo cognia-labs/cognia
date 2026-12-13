@@ -305,4 +305,41 @@ describe("personal recall consumption", () => {
       else expect(marks).toBeUndefined()
     }
   )
+
+  // B02: the window was joined in time order and cut at the end, so a long
+  // turn before the anchor pushed the anchor itself out of what the model read.
+  // The anchor is kept first; a neighbour that does not fit is left out whole.
+  // (The run's marks also carry the session title's provenance, which covers
+  // the whole conversation, so they are not what this pins.)
+  it("keeps the anchor when a neighbour does not fit the window", async () => {
+    const run = await startToolExecutionRun("s1", { localAuthorization: LOCAL_PERSON_RUN })
+    await getDb().messages.bulkPut([
+      {
+        id: "long-before",
+        sessionId: "source",
+        createdAt: 9,
+        role: "user",
+        parts: [{ type: "text", text: "personal ".repeat(4_000) }],
+        metadata: { personalMarks: [mark] },
+      },
+      {
+        id: "anchor",
+        sessionId: "source",
+        createdAt: 10,
+        role: "assistant",
+        parts: [{ type: "text", text: "public anchor" }],
+        metadata: { personalMarkVersion: 1 },
+      },
+    ] as never)
+    const result = await toolFamily.run(
+      "project_history_search",
+      { expand: ["anchor"] },
+      { ...call, executionRunId: run.id }
+    )
+    expect(result).toMatchObject({
+      ok: true,
+      windows: [expect.objectContaining({ transcript: expect.stringContaining("public anchor") })],
+    })
+    expect(JSON.stringify(result)).not.toContain("personal personal")
+  })
 })

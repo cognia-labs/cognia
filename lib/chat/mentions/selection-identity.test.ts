@@ -1,5 +1,5 @@
 import type { ContextSelectionRef } from "@/types/artifact/artifact"
-import { contextSelectionIdentity } from "./selection-identity"
+import { contextSelectionIdentity, contextSelectionVersion } from "./selection-identity"
 
 const entity = (over: Partial<Extract<ContextSelectionRef, { kind: "entity" }>> = {}) =>
   ({
@@ -148,5 +148,49 @@ describe("contextSelectionIdentity", () => {
     expect(pinned("r1", "ael1:a")).toBe(pinned("r2", "ael1:a"))
     expect(pinned("r1", "ael1:a")).not.toBe(pinned("r1", "ael1:b"))
     expect(pinned("r1", "ael1:a")).not.toBe(pinned("r1", "ael1:a", "0000000000000000"))
+  })
+})
+
+describe("contextSelectionVersion", () => {
+  const chip = {
+    kind: "entity",
+    entityKind: "memory",
+    entityId: "mem-1",
+    title: "Prefers pnpm",
+    snapshot: "prefers pnpm",
+    comment: "",
+    capturedAt: 1,
+  } as ContextSelectionRef
+
+  // C03: identity is what re-picking refreshes in place, so it cannot tell the
+  // chip that was sent from the newer one staged while it was delivered.
+  it("tells a re-picked chip from the one it replaced", () => {
+    const repicked = {
+      ...chip,
+      snapshot: "prefers pnpm, always",
+      capturedAt: 2,
+    } as ContextSelectionRef
+    expect(contextSelectionIdentity(repicked)).toBe(contextSelectionIdentity(chip))
+    expect(contextSelectionVersion(repicked)).not.toBe(contextSelectionVersion(chip))
+  })
+
+  it("moves with the user's comment", () => {
+    expect(contextSelectionVersion({ ...chip, comment: "why?" } as ContextSelectionRef)).not.toBe(
+      contextSelectionVersion(chip)
+    )
+  })
+
+  // The freshness pass rewrites the flag on its own; a chip re-checked while
+  // the send was in flight is still the chip that went.
+  it("ignores the stale flag", () => {
+    expect(contextSelectionVersion({ ...chip, stale: true } as ContextSelectionRef)).toBe(
+      contextSelectionVersion(chip)
+    )
+  })
+
+  it("never matches a different record", () => {
+    expect(contextSelectionVersion({ ...chip, entityId: "mem-2" } as ContextSelectionRef)).not.toBe(
+      contextSelectionVersion(chip)
+    )
   })
 })

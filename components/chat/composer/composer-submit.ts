@@ -524,6 +524,10 @@ export async function runComposerSubmit(
               mediaType: file.mediaType ?? "",
               size: staged.byId.get(file.id)?.sizeBytes,
             })),
+            // The chips this send took. The in-memory slice was settled by
+            // version already; the stored row still lists them and would
+            // stage them again on the next visit.
+            contextSelections: submission.contextSelections,
           },
           { hostAlreadyCleared: true }
         ).catch(() => undefined)

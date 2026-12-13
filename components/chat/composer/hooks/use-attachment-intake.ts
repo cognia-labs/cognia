@@ -546,6 +546,24 @@ export function useAttachmentIntake({
     [acceptFiles, captureDestination, tAttach]
   )
 
+  /**
+   * Count `work` as preparation until it settles, so the send guard holds Enter
+   * while it runs.
+   *
+   * For the picks that read their body asynchronously before anything is staged
+   * — a referenced record (`@msg:`, `@issue:`, …) or a cloud document being
+   * fetched. Sent before that read lands, the message went out without what was
+   * picked for it, and the chip then appeared under the NEXT message.
+   */
+  const trackPreparation = useCallback(<T>(work: Promise<T>): Promise<T> => {
+    attachmentPrepareCountRef.current += 1
+    setAttachmentPrepareCount((count) => count + 1)
+    return work.finally(() => {
+      attachmentPrepareCountRef.current = Math.max(0, attachmentPrepareCountRef.current - 1)
+      setAttachmentPrepareCount((count) => Math.max(0, count - 1))
+    })
+  }, [])
+
   const onFilePick = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
       if (e.target.files) void acceptFiles([...e.target.files])
@@ -565,6 +583,7 @@ export function useAttachmentIntake({
      *  (not the render-time state) so a fast Enter during preparation is
      *  rejected rather than sending an incomplete turn. */
     attachmentPrepareCountRef,
+    trackPreparation,
     /** Raw setter: the send path clears the folded bodies optimistically and
      *  restores the saved map if the send fails, and draft restore drops them. */
     setPastedBlocks,

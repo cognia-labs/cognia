@@ -165,6 +165,50 @@ describe("useEntityMentionSearch", () => {
     expect(result.current.reach).toBeNull()
   })
 
+  // A02: the rows on screen belong to the query they answered. Until the query
+  // as typed now has its own answer, the panel must not let Enter take one.
+  it("is unsettled until the current query has its own answer", async () => {
+    search.mockImplementation(async (q: string) => [candidate(q)])
+    const { result, rerender } = renderHook(
+      ({ query }) => useEntityMentionSearch({ namespace: "custom:", query, context: {} }),
+      { initialProps: { query: "apple" } }
+    )
+    expect(result.current.settled).toBe(false)
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(result.current.items).toEqual([candidate("apple")])
+
+    rerender({ query: "orange" })
+    // The apple rows are still on screen, but they do not answer "orange".
+    expect(result.current.items).toEqual([candidate("apple")])
+    expect(result.current.settled).toBe(false)
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(result.current.items).toEqual([candidate("orange")])
+  })
+
+  it("is settled by a failed answer too, so the error can be acted on", async () => {
+    search.mockRejectedValueOnce(new Error("Read failed"))
+    const { result } = renderHook(() =>
+      useEntityMentionSearch({ namespace: "custom:", query: "x", context: {} })
+    )
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(result.current.error).toBe("Read failed")
+  })
+
+  it("is unsettled again when the conversation scope changes", async () => {
+    const { result, rerender } = renderHook(
+      ({ sessionId }) =>
+        useEntityMentionSearch({ namespace: "custom:", query: "a", context: { sessionId } }),
+      { initialProps: { sessionId: "s1" } }
+    )
+    await flushDebounce()
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    rerender({ sessionId: "s2" })
+    expect(result.current.settled).toBe(false)
+  })
+
   it("reports no source for an unregistered prefix", () => {
     const { result } = renderHook(() =>
       useEntityMentionSearch({ namespace: "nope:", query: "a", context: {} })

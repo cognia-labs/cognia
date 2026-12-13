@@ -518,6 +518,12 @@ export function useGlobalSearchActions({
           // here: staging is per entity kind and lives in the mention
           // registry, and the palette must not grow a second copy of it. See
           // `lib/chat/composer-reference-request.ts`.
+          //
+          // The draft it is for is the one focused NOW, when the user
+          // confirmed — read before the label below is resolved and before the
+          // composer reads the record, either of which the user can outrun by
+          // switching conversations.
+          const target = useChatStore.getState().activeSessionId
           let candidate = action.candidate
           if (
             candidate.referenceTitle === undefined &&
@@ -542,7 +548,7 @@ export function useGlobalSearchActions({
             )
             candidate = { ...candidate, referenceTitle: title.messages[0].text }
           }
-          requestComposerReference(candidate)
+          requestComposerReference(candidate, target)
           return
         }
         case "callback":

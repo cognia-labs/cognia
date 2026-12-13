@@ -48,6 +48,13 @@ export interface EntityMentionSearchState {
   error: string | null
   /** Where the listed candidates came from, when that is not the whole story. */
   reach: EntityMentionSearchPage["reach"] | null
+  /**
+   * The listed candidates answer the query as it is NOW. False while a newer
+   * query is debouncing or loading: the rows still on screen belong to the
+   * previous one, and confirming one of them would reference a record the
+   * person did not search for.
+   */
+  settled: boolean
 }
 
 export function useEntityMentionSearch({
@@ -63,6 +70,8 @@ export function useEntityMentionSearch({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reach, setReach] = useState<EntityMentionSearchState["reach"]>(null)
+  // The input the current `items` were computed for.
+  const [answeredKey, setAnsweredKey] = useState<string | null>(null)
   // Which source the last effect run was for, so opening the panel (or
   // switching namespace inside it) can drop the candidate caches exactly once.
   const lastSourceRef = useRef<EntityMentionSource | null>(null)
@@ -72,6 +81,10 @@ export function useEntityMentionSearch({
   // keystroke of the SURROUNDING message, not just this token.
   const projectId = context.projectId ?? null
   const sessionId = context.sessionId ?? null
+  const trimmed = query.trim()
+  const key = source
+    ? [source.entityKind, trimmed, projectId ?? "", sessionId ?? ""].join("\u0000")
+    : null
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -95,11 +108,12 @@ export function useEntityMentionSearch({
     setLoading(true)
     setError(null)
     const handle = window.setTimeout(() => {
-      void searchEntityMentionCandidates(source, query.trim(), { projectId, sessionId })
+      void searchEntityMentionCandidates(source, trimmed, { projectId, sessionId })
         .then((page) => {
           if (cancelled) return
           setItems(page.candidates)
           setReach(page.reach ?? null)
+          setAnsweredKey(key)
           setLoading(false)
         })
         .catch((err: unknown) => {
@@ -110,6 +124,7 @@ export function useEntityMentionSearch({
           })
           setItems([])
           setReach(null)
+          setAnsweredKey(key)
           setError(err instanceof Error ? err.message : String(err))
           setLoading(false)
         })
@@ -118,7 +133,7 @@ export function useEntityMentionSearch({
       cancelled = true
       window.clearTimeout(handle)
     }
-  }, [source, query, projectId, sessionId])
+  }, [source, trimmed, key, projectId, sessionId])
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // Memoized for the same reason `use-remote-doc-search.ts` memoizes its own
@@ -126,8 +141,9 @@ export function useEntityMentionSearch({
   // whose dependency array holds this object, so a fresh identity every render
   // rebuilt the whole list each frame and reset the keyboard highlight
   // mid-typing.
+  const settled = source !== null && answeredKey === key
   return useMemo(
-    () => ({ source, items, loading, error, reach }),
-    [source, items, loading, error, reach]
+    () => ({ source, items, loading, error, reach, settled }),
+    [source, items, loading, error, reach, settled]
   )
 }
