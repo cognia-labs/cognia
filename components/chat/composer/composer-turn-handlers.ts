@@ -777,10 +777,13 @@ export async function runComposerTurn(
   // citation is bound to the attachment it staged, so it is read off the
   // files this turn actually submits. A chip removed before sending, or an
   // extraction that was rejected, therefore cites nothing.
+  // A put-back draft's envelope cites what it holds only while it is re-sent:
+  // its card removed, those citations are gone with it.
   const citations = mergeContextRefs(
     [
       ...citationsForSelections(contextSelections),
       ...attachmentCitations.citationsFor(files, precomputed),
+      ...carriedPreambles.flatMap((carried) => carried.citations ?? []),
     ],
     submission
       ? [...submission.citedRefs]

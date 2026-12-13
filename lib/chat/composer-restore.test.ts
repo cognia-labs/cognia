@@ -147,6 +147,40 @@ describe("composerRestoreFromMessage", () => {
     expect(payload.citations).toEqual([{ kind: "entity", id: "memory:m1", label: "Deploy notes" }])
   })
 
+  it("hands the entity chips an envelope holds to its card, and keeps a document's on the draft", async () => {
+    const turn = composeTurnText("compare", [
+      { kind: "references", text: "Referenced context: the earlier answer" },
+    ])
+    const summary = { sections: ["references"], references: [] }
+    const entity = { kind: "entity", id: "message:s0#m1", label: "Earlier answer" }
+    const doc = { kind: "doc", id: "doc:google:d1", label: "Spec" }
+    const payload = await composerRestoreFromMessage(
+      "s1",
+      message([{ type: "text", text: turn.text }], {
+        promptPreamble: summary,
+        mentions: [entity, doc],
+      }),
+      { deps: deps({}) }
+    )
+    expect(payload.carried).toEqual([{ preamble: turn.preamble, summary, citations: [entity] }])
+    expect(payload.citations).toEqual([doc])
+  })
+
+  it("leaves the chips on the draft when the envelope holds no references", async () => {
+    const turn = composeTurnText("what changed", [{ kind: "webSearch", text: "Web results: none" }])
+    const entity = { kind: "entity", id: "memory:m1", label: "Deploy notes" }
+    const payload = await composerRestoreFromMessage(
+      "s1",
+      message([{ type: "text", text: turn.text }], {
+        promptPreamble: { sections: ["webSearch"], references: [] },
+        mentions: [entity],
+      }),
+      { deps: deps({}) }
+    )
+    expect(payload.carried[0]?.citations).toBeUndefined()
+    expect(payload.citations).toEqual([entity])
+  })
+
   it("prefers the persisted reply target, falling back to the queue entry's", async () => {
     const fallback = { messageId: "m0", preview: "earlier" }
     const persisted = { messageId: "m1", preview: "answer" }

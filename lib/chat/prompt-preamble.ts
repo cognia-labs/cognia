@@ -286,6 +286,12 @@ export interface CarriedPromptPreamble {
    * still find them (`metadata.desktopElements` of the put-back message).
    */
   desktopElements?: readonly DesktopElementPin[]
+  /**
+   * The citations whose material this envelope holds (the put-back message's
+   * entity chips). They are cited only while the envelope is re-sent, so
+   * removing its card removes them with it.
+   */
+  citations?: readonly ContextRef[]
 }
 
 /** Carried envelopes as sections of the next turn's envelope, in order. */

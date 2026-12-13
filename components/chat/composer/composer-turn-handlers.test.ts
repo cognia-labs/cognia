@@ -313,5 +313,31 @@ describe("runComposerTurn", () => {
         label: "Send — Mail",
       })
     })
+
+    const held = { kind: "entity", id: "message:s0#m1", label: "Earlier answer" } as const
+
+    function citationsSent(onSend: jest.Mock): unknown[] {
+      const metadata = (onSend.mock.calls[0] as unknown as [unknown, unknown, unknown, never])[3]
+      return (metadata as { citations?: unknown[] }).citations ?? []
+    }
+
+    it("cites what a put-back envelope holds while its card is re-sent", async () => {
+      useChatStore
+        .getState()
+        .addCarriedPreambles([{ preamble: "<carried>", citations: [held] }], "s1")
+      const onSend = jest.fn(async () => true)
+      await expect(runComposerTurn(sendContext(onSend), "compare", [])).resolves.toBe(true)
+      expect(citationsSent(onSend)).toContainEqual(held)
+    })
+
+    it("cites none of it once the card is removed", async () => {
+      useChatStore
+        .getState()
+        .addCarriedPreambles([{ preamble: "<carried>", citations: [held] }], "s1")
+      useChatStore.getState().removeCarriedPreamble(0, "s1")
+      const onSend = jest.fn(async () => true)
+      await expect(runComposerTurn(sendContext(onSend), "compare", [])).resolves.toBe(true)
+      expect(citationsSent(onSend)).not.toContainEqual(held)
+    })
   })
 })

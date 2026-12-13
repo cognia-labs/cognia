@@ -37,10 +37,11 @@ import type { MessageReplyTo, SendContent, SendOptions } from "@cognia/agent-con
 import type { UIMessage } from "ai"
 import {
   promptPreambleOfParts,
-  stripPromptPreamble,
+  splitPromptPreamble,
   type PromptPreambleSummary,
 } from "@/lib/chat/prompt-preamble"
 import {
+  carryEnvelope,
   composerRestoreFromMessage,
   isEmptyComposerRestore,
   mergeComposerRestores,
@@ -481,12 +482,19 @@ async function restorePayloadOf(
   const missing = (entry.attachmentManifest ?? [])
     .filter((item) => !item.original)
     .map((item) => item.filename)
+  // The envelope goes back with the words, owning the citations whose
+  // material it holds; dropped, those citations went out without it.
+  const { preamble, body } = splitPromptPreamble(entry.text)
   return {
-    text: stripSteerPrefix(stripPromptPreamble(entry.text)).trim(),
+    text: stripSteerPrefix(body).trim(),
     files,
-    citations: entry.citations ?? [],
+    ...carryEnvelope({
+      preamble,
+      summary: entry.promptPreamble,
+      desktopElements: [],
+      citations: entry.citations ?? [],
+    }),
     ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
-    carried: [],
     missing,
   }
 }

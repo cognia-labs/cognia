@@ -27,8 +27,12 @@ import {
   readPromptPreambleSummary,
   stripPromptPreambleFromParts,
   type CarriedPromptPreamble,
+  type PromptPreambleSummary,
 } from "@/lib/chat/prompt-preamble"
-import { readDesktopElementPins } from "@/lib/chat/desktop-element-selection"
+import {
+  readDesktopElementPins,
+  type DesktopElementPin,
+} from "@/lib/chat/desktop-element-selection"
 import { readReplyTo } from "@/lib/chat/reply-to"
 import { stripSteerPrefix } from "@/lib/chat/steer"
 import { decodeDataUrl } from "@/lib/utils/image-bytes"
@@ -42,7 +46,10 @@ export interface ComposerRestorePayload {
   text: string
   /** Attachments rebuilt from their stored originals, in message order. */
   files: File[]
-  /** Chip-style citations that the restored text does not re-derive by itself. */
+  /**
+   * Chip-style citations that the restored text does not re-derive by itself
+   * and no envelope in `carried` owns.
+   */
   citations: ContextRef[]
   /** The message this one answered. */
   replyTo?: MessageReplyTo
@@ -155,26 +162,51 @@ export async function composerRestoreFromMessage(
     }
     missing.push(part.filename || part.mediaType || `attachment-${index}`)
   }
-  const preamble = promptPreambleOfParts(message.parts)
-  const summary = readPromptPreambleSummary(message.metadata)
-  // Pinned controls are named by the envelope, so they go back with it.
-  const desktopElements = readDesktopElementPins(message.metadata)
   const replyTo = readReplyTo(message) ?? options.replyTo
   return {
     text,
     files,
-    citations: chipCitations(mentionsOf(message.metadata), text),
+    ...carryEnvelope({
+      preamble: promptPreambleOfParts(message.parts),
+      summary: readPromptPreambleSummary(message.metadata),
+      // Pinned controls are named by the envelope, so they go back with it.
+      desktopElements: readDesktopElementPins(message.metadata),
+      citations: chipCitations(mentionsOf(message.metadata), text),
+    }),
     ...(replyTo ? { replyTo } : {}),
-    carried: preamble
-      ? [
-          {
-            preamble,
-            ...(summary ? { summary } : {}),
-            ...(desktopElements.length > 0 ? { desktopElements } : {}),
-          },
-        ]
-      : [],
     missing,
+  }
+}
+
+/**
+ * A put-back turn's envelope and its citations, split by who owns them. The
+ * envelope holds the material of the turn's entity chips, so those ride its
+ * card and are cited only while it is re-sent; removing the card un-cites
+ * them. Every other citation (a remote document's, which belongs to its file)
+ * stays with the draft. An envelope without a summary counts as references,
+ * as `mergeCarriedPreambleSummary` reads it.
+ */
+export function carryEnvelope(turn: {
+  preamble: string | null
+  summary: PromptPreambleSummary | null | undefined
+  desktopElements: readonly DesktopElementPin[]
+  citations: readonly ContextRef[]
+}): Pick<ComposerRestorePayload, "carried" | "citations"> {
+  const { preamble, summary, desktopElements } = turn
+  const cited = [...turn.citations]
+  if (preamble === null) return { carried: [], citations: cited }
+  const holdsReferences = summary ? summary.sections.includes("references") : true
+  const owned = holdsReferences ? cited.filter((ref) => ref.kind === "entity") : []
+  return {
+    carried: [
+      {
+        preamble,
+        ...(summary ? { summary } : {}),
+        ...(desktopElements.length > 0 ? { desktopElements } : {}),
+        ...(owned.length > 0 ? { citations: owned } : {}),
+      },
+    ],
+    citations: holdsReferences ? cited.filter((ref) => ref.kind !== "entity") : cited,
   }
 }
 

@@ -96,6 +96,7 @@ import {
   recordLocalPersonSteer,
   recordSteerOutcome,
   promoteAcceptedSteers,
+  putBackPendingSteers,
   queueDerivedSteer,
   sessionExternalLane,
   sessionStatusOf,
@@ -107,6 +108,7 @@ import {
 import { __resetSteerForTesting, registerHeldSteerSettler, steerRun } from "@/lib/execution/steer"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { STEER_PREFIX, steerMetaOf, type SteerState } from "@/lib/chat/steer"
+import { COMPOSER_APPEND_EVENT, type ComposerAppendDetail } from "@/lib/chat/composer-append"
 import {
   composeTurnText,
   promptPreambleOfParts,
@@ -583,6 +585,38 @@ describe("commitPendingSteerEdit", () => {
     }
     expect(commitPendingSteerEdit("s1", "a", "  new  ")).toBe("edited")
     expect(state.sessions["s1"].steerQueue[0].text).toBe("new")
+  })
+})
+
+describe("putBackPendingSteers", () => {
+  it("puts a bubble-less follow-up's envelope back with the chips it holds (C06)", async () => {
+    const turn = composeTurnText("and this", [
+      { kind: "references", text: "Referenced context: the earlier answer" },
+    ])
+    const summary = { sections: ["references"], references: [] } as PromptPreambleSummary
+    const entity = { kind: "entity", id: "message:s0#m1", label: "Earlier answer" } as ContextRef
+    const doc = { kind: "doc", id: "doc:google:d1", label: "Spec" } as ContextRef
+    state.sessions["s1"] = { steerQueue: [], messages: [] }
+    const seen: ComposerAppendDetail[] = []
+    const claim = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerAppendDetail>).detail
+      detail.claimed = true
+      seen.push(detail)
+    }
+    window.addEventListener(COMPOSER_APPEND_EVENT, claim)
+    try {
+      await expect(
+        putBackPendingSteers("s1", ["a"], [
+          { id: "a", text: turn.text, citations: [entity, doc], promptPreamble: summary },
+        ] as never)
+      ).resolves.toBe(1)
+    } finally {
+      window.removeEventListener(COMPOSER_APPEND_EVENT, claim)
+    }
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.text).toBe("and this")
+    expect(seen[0]?.carried).toEqual([{ preamble: turn.preamble, summary, citations: [entity] }])
+    expect(seen[0]?.citations).toEqual([doc])
   })
 })
 
