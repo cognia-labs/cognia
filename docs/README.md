@@ -30,6 +30,8 @@ DeepSeek Harness 的托管启动器与配置归属 `packages/agent-dsh/runtime/`
 ## Development guides / 开发指南
 
 - [Development workflow / 开发流程](development/WORKFLOW.md)
+- [Subsystem map / 子系统地图](development/SUBSYSTEMS.md)
+- [Module manifests / 模块清单规则](development/MODULES.md)
 - [CI/CD guide / CI/CD 指南](development/CI_CD.md)
 - [Testing guide / 测试指南](development/TESTING.md)
 - [Storybook guide / 组件预览指南](development/STORYBOOK.md)
@@ -37,12 +39,15 @@ DeepSeek Harness 的托管启动器与配置归属 `packages/agent-dsh/runtime/`
 
 `docs/content/docs/` owns the published bilingual Fumadocs content and ADRs.
 `docs/plans/`, `docs/research/`, `docs/reports/`, and `docs/runbooks/` own plans,
-research, verification reports, and operator procedures. Keep contributor
-guides in `docs/development/` instead of adding more root Markdown files.
+research, verification reports, and operator procedures; `docs/evidence/` holds
+evidence ledgers. `docs/superpowers/` is a gitignored, frozen archive of older
+designs and plans: add nothing there. Keep contributor guides in `docs/development/`
+instead of adding more root Markdown files.
 
 `docs/content/docs/` 存放发布到站点的双语文档和 ADR；方案、研究、验证报告与运维
-手册分别放入 `docs/plans/`、`docs/research/`、`docs/reports/`、`docs/runbooks/`。
-开发协作指南统一放入 `docs/development/`。
+手册分别放入 `docs/plans/`、`docs/research/`、`docs/reports/`、`docs/runbooks/`，
+证据台账放入 `docs/evidence/`。`docs/superpowers/` 是已被 gitignore 的旧设计与计划冻结
+归档，不再新增文件。开发协作指南统一放入 `docs/development/`。
 
 ## Docs workspace dependencies / 文档工作区依赖
 

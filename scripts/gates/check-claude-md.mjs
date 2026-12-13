@@ -1,27 +1,45 @@
 #!/usr/bin/env node
 /**
- * Gate: CLAUDE.md freshness — deterministic drift checks between the agent
- * instruction file and the code it describes. Catches the "agents coding
- * against fiction" failure mode (Subsystem Map lagging the ADR directory,
- * stale Dexie ceilings, renamed paths) without any semantic/LLM pass.
+ * Gate: agent instruction freshness — deterministic drift checks between the
+ * agent instruction files and the code they describe. Catches the "agents
+ * coding against fiction" failure mode (a subsystem map lagging the ADR
+ * directory, renamed paths, Claude and Codex instructions drifting apart)
+ * without any semantic/LLM pass.
+ *
+ * Layout it protects: AGENTS.md is the single source of project instructions
+ * (Codex reads it directly); CLAUDE.md imports it and adds Claude-only notes;
+ * the subsystem map lives in docs/development/SUBSYSTEMS.md and is read on
+ * demand.
  *
  * Invariants:
  *   1. Every repo path referenced in the Subsystem Map's "Lives in" column exists.
  *   2. Every numeric ADR referenced in the map has a matching file in the ADR dir.
- *   3. The newest ADR file number is referenced somewhere in CLAUDE.md.
- *   4. `CURRENT_SCHEMA_VERSION` in lib/db/schema.ts appears as `vN` in CLAUDE.md.
+ *   3. The newest ADR file number is referenced somewhere in SUBSYSTEMS.md.
+ *   4. AGENTS.md fits Codex's default project-instruction budget (32 KiB);
+ *      Codex silently truncates beyond it.
+ *   5. CLAUDE.md imports AGENTS.md (an `@AGENTS.md` line) and stays below
+ *      Claude Code's large-file warning (40,000 characters).
+ *   6. Every Claude subagent has a Codex twin and vice versa, except the
+ *      Claude-only ones listed in CLAUDE_ONLY_AGENTS.
+ *   7. Every shared skill in .agents/skills/ is reachable from .claude/skills/.
  *
  * Usage: pnpm lint:claude-md
  */
 
-import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 const ADR_DIR = "docs/content/docs/en/adr"
-const SCHEMA_FILE = "lib/db/schema.ts"
+export const MAP_FILE = "docs/development/SUBSYSTEMS.md"
+/** Codex `project_doc_max_bytes` default. */
+export const AGENTS_MD_MAX_BYTES = 32 * 1024
+/** Claude Code warns at startup when one instruction file exceeds this. */
+export const CLAUDE_MD_MAX_CHARS = 40_000
+/** Claude subagents that drive Codex itself, so they have no Codex twin. */
+export const CLAUDE_ONLY_AGENTS = ["codex-web-researcher"]
 
 /**
- * Extract Subsystem Map rows from CLAUDE.md markdown.
+ * Extract Subsystem Map rows from the SUBSYSTEMS.md markdown.
  * @param {string} md
  * @returns {Array<{ subsystem: string, livesIn: string[], adrs: number[] }>}
  */
@@ -71,17 +89,16 @@ export function extractMapRows(md) {
 /**
  * Run every invariant; pure so it can be unit-tested with injected inputs.
  * @param {object} input
- * @param {string} input.md              full CLAUDE.md content
+ * @param {string} input.md              full SUBSYSTEMS.md content
  * @param {number[]} input.adrNumbers    ADR numbers present on disk
- * @param {number|null} input.dexieCeiling highest .version(N) in schema.ts
  * @param {(p: string) => boolean} input.pathExists
  * @returns {string[]} human-readable failures (empty = green)
  */
-export function checkInvariants({ md, adrNumbers, dexieCeiling, pathExists }) {
+export function checkInvariants({ md, adrNumbers, pathExists }) {
   const failures = []
   const rows = extractMapRows(md)
   if (rows.length === 0) {
-    return ["CLAUDE.md has no parseable Subsystem Map table — check the heading/format."]
+    return [`${MAP_FILE} has no parseable Subsystem Map table — check the heading/format.`]
   }
 
   const adrSet = new Set(adrNumbers)
@@ -105,15 +122,77 @@ export function checkInvariants({ md, adrNumbers, dexieCeiling, pathExists }) {
     const padded = String(newestAdr).padStart(4, "0")
     if (!new RegExp(`\\b${padded}\\b`).test(md)) {
       failures.push(
-        `Newest ADR ${padded} is not referenced anywhere in CLAUDE.md — add a Subsystem Map row for it.`
+        `Newest ADR ${padded} is not referenced anywhere in ${MAP_FILE} — add or extend a Subsystem Map row for it.`
       )
     }
   }
 
-  if (dexieCeiling !== null && !new RegExp(`\\bv${dexieCeiling}\\b`).test(md)) {
+  return failures
+}
+
+/**
+ * Invariants 4–7 over the instruction files themselves; pure for unit tests.
+ * @param {object} input
+ * @param {string} input.agentsMd             AGENTS.md content
+ * @param {string} input.claudeMd             CLAUDE.md content
+ * @param {string[]} input.claudeAgents       basenames in .claude/agents (no .md)
+ * @param {string[]} input.codexAgents        basenames in .codex/agents (no .toml)
+ * @param {string[]} input.sharedSkills       directory names in .agents/skills
+ * @param {string[]} input.claudeSkills       entry names in .claude/skills that resolve
+ * @returns {string[]} human-readable failures (empty = green)
+ */
+export function checkInstructionFiles({
+  agentsMd,
+  claudeMd,
+  claudeAgents,
+  codexAgents,
+  sharedSkills,
+  claudeSkills,
+}) {
+  const failures = []
+
+  const agentsBytes = Buffer.byteLength(agentsMd, "utf8")
+  if (agentsBytes > AGENTS_MD_MAX_BYTES) {
     failures.push(
-      `Dexie schema ceiling is v${dexieCeiling} (${SCHEMA_FILE}) but CLAUDE.md never mentions it — update the Subsystem Map's Schema column.`
+      `AGENTS.md is ${agentsBytes} bytes; Codex truncates project instructions past ${AGENTS_MD_MAX_BYTES}. Move reference material into docs/development/.`
     )
+  }
+
+  if (!/^@AGENTS\.md\s*$/m.test(claudeMd)) {
+    failures.push(
+      "CLAUDE.md does not import AGENTS.md — keep an `@AGENTS.md` line so Claude Code reads the shared instructions."
+    )
+  }
+  if (claudeMd.length > CLAUDE_MD_MAX_CHARS) {
+    failures.push(
+      `CLAUDE.md is ${claudeMd.length} characters; Claude Code warns past ${CLAUDE_MD_MAX_CHARS}. Shared rules belong in AGENTS.md, reference material in docs/development/.`
+    )
+  }
+
+  const codex = new Set(codexAgents)
+  const claude = new Set(claudeAgents)
+  for (const name of claudeAgents) {
+    if (!codex.has(name) && !CLAUDE_ONLY_AGENTS.includes(name)) {
+      failures.push(
+        `.claude/agents/${name}.md has no Codex twin .codex/agents/${name}.toml — keep both definitions in step.`
+      )
+    }
+  }
+  for (const name of codexAgents) {
+    if (!claude.has(name)) {
+      failures.push(
+        `.codex/agents/${name}.toml has no Claude twin .claude/agents/${name}.md — keep both definitions in step.`
+      )
+    }
+  }
+
+  const linked = new Set(claudeSkills)
+  for (const name of sharedSkills) {
+    if (!linked.has(name)) {
+      failures.push(
+        `.agents/skills/${name} is not reachable from .claude/skills/ — link .claude/skills/${name} to ../../.agents/skills/${name}.`
+      )
+    }
   }
 
   return failures
@@ -127,42 +206,50 @@ export function readAdrNumbers(dir = ADR_DIR) {
     .map(Number)
 }
 
-/**
- * Read the current Dexie schema version from schema.ts.
- *
- * This used to take the max of every `.version(N)` literal, which worked while
- * the schema was an append-only chain. It now declares one version through
- * `CURRENT_SCHEMA_VERSION`, so there is no literal to scan for. Returning null
- * on a miss is deliberate for a file that genuinely has no schema, but a miss
- * here would silently retire invariant 4, so the constant is matched exactly
- * and a malformed declaration throws rather than degrading to "no ceiling".
- */
-export function readDexieCeiling(file = SCHEMA_FILE) {
-  const src = readFileSync(file, "utf8")
-  if (!/CURRENT_SCHEMA_VERSION/.test(src)) return null
-  const match = src.match(/^export const CURRENT_SCHEMA_VERSION = (\d+)$/m)
-  if (!match) {
-    throw new Error(
-      `${file} mentions CURRENT_SCHEMA_VERSION but does not export it as a numeric literal — invariant 4 cannot read the schema ceiling.`
-    )
-  }
-  return Number(match[1])
+/** Basenames of the files in `dir` that end in `ext`, without the extension. */
+function listBasenames(dir, ext) {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(ext))
+    .map((f) => f.slice(0, -ext.length))
+}
+
+/** Entries of `dir` that exist after following symlinks (dangling links drop out). */
+function listResolvedEntries(dir) {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir).filter((name) => {
+    try {
+      return statSync(join(dir, name)).isDirectory()
+    } catch {
+      return false
+    }
+  })
 }
 
 function main() {
-  const md = readFileSync("CLAUDE.md", "utf8")
-  const failures = checkInvariants({
-    md,
-    adrNumbers: readAdrNumbers(),
-    dexieCeiling: readDexieCeiling(),
-    pathExists: (p) => existsSync(join(process.cwd(), p)),
-  })
+  const failures = [
+    ...checkInvariants({
+      md: readFileSync(MAP_FILE, "utf8"),
+      adrNumbers: readAdrNumbers(),
+      pathExists: (p) => existsSync(join(process.cwd(), p)),
+    }),
+    ...checkInstructionFiles({
+      agentsMd: readFileSync("AGENTS.md", "utf8"),
+      claudeMd: readFileSync("CLAUDE.md", "utf8"),
+      claudeAgents: listBasenames(".claude/agents", ".md"),
+      codexAgents: listBasenames(".codex/agents", ".toml"),
+      sharedSkills: listResolvedEntries(".agents/skills"),
+      claudeSkills: listResolvedEntries(".claude/skills"),
+    }),
+  ]
   if (failures.length) {
     process.stderr.write(`lint:claude-md — ${failures.length} drift issue(s):\n`)
     for (const f of failures) process.stderr.write(`  ✗ ${f}\n`)
     process.exit(1)
   }
-  process.stdout.write("lint:claude-md — CLAUDE.md is in sync with the repo.\n")
+  process.stdout.write(
+    "lint:claude-md — AGENTS.md, CLAUDE.md and SUBSYSTEMS.md are in sync with the repo.\n"
+  )
 }
 
 if (process.argv[1]?.endsWith("check-claude-md.mjs")) {

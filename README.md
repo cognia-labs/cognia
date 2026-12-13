@@ -228,7 +228,7 @@ Run everything from the repository root, one frontend launch path at a time.
 - **Commits.** Husky runs lint-staged (ESLint and Prettier) and commitlint (Conventional Commits). Never bypass hooks with `--no-verify`. User-facing changes need a changeset (`pnpm changeset`).
 - **Builds.** `pnpm build` writes the static export to `out/`, and `pnpm tauri build` produces the desktop installers. Mobile apps are signed in Xcode or Android Studio. Desktop OCR defaults to `ocr-paddle`. Other backends are Cargo features, and Apple Vision is built in on macOS.
 
-The full rules (reuse before writing, no stubs, co-located tests, and the shared-tree git rules) are in [`CLAUDE.md`](./CLAUDE.md) and [`docs/development/WORKFLOW.md`](./docs/development/WORKFLOW.md).
+The full rules (reuse before writing, no stubs, co-located tests, and the shared-tree git rules) are in [`AGENTS.md`](./AGENTS.md), the instructions every coding agent reads, and [`docs/development/WORKFLOW.md`](./docs/development/WORKFLOW.md).
 
 <details>
 <summary><b>Project layout</b></summary>
@@ -288,7 +288,7 @@ The [directory guide](./docs/README.md) says where new files belong.
 
 ## Contributing
 
-1. Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the working rules in [`CLAUDE.md`](./CLAUDE.md).
+1. Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) and the working rules in [`AGENTS.md`](./AGENTS.md).
 2. Create a branch named `<type>/<short-kebab>`, for example `feat/connector-wecom`.
 3. Keep the change focused and update its co-located tests. Add a changeset for user-facing changes.
 4. Run `pnpm lint`, `pnpm typecheck`, `pnpm test:changed`, and any relevant E2E suite.

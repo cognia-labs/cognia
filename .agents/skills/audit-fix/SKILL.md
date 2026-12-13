@@ -28,7 +28,7 @@ Fixing every item as written produces churn and new defects. So every item gets
 checked against the code first, and only what survives gets fixed. The fixes
 themselves are exact and complete, not approximations.
 
-`CLAUDE.md`'s Working Rules apply throughout: tests ship with every change, user-facing
+The Working rules in `AGENTS.md` apply throughout: tests ship with every change, user-facing
 strings go through i18n, a changeset goes with user-facing fixes, and the working tree
 is shared.
 
@@ -49,7 +49,7 @@ Two items can be one bug seen from two places.
 
 For each item, try to prove it wrong before you accept it. Read the code it points
 at and the code around it: callers, the test file, the owning module's manifest
-and its ADR (the Subsystem Map in `CLAUDE.md` says where to look). Then give it one
+and its ADR (`docs/development/SUBSYSTEMS.md` says where to look). Then give it one
 verdict:
 
 | Verdict                 | Meaning                                                                                        |

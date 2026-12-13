@@ -19,7 +19,7 @@ Ask (or confirm) what must **not** happen. That is a value question for the
 user: "losing a user's chats is unacceptable; a slower first sync is fine." Then
 sketch the system model: the components the change touches, who controls what,
 and where data and authority cross a boundary. Five lines is enough. Name the
-modules from the Subsystem Map.
+modules from `docs/development/SUBSYSTEMS.md`.
 
 ## 2. Use independent sources
 
@@ -81,8 +81,8 @@ writing a new one.
 | runs while other sessions edit the same checkout                | `concurrent-tree-safety`                                                                                           |
 | anything else gate-shaped                                       | `pnpm gates:registry` / `scripts/gates/check-all.mjs` list every registered gate                                   |
 
-The catalog is a floor, not a ceiling. The Subsystem Map's "Cross-cutting
-hooks" section in `CLAUDE.md` lists more reuse-or-break seams.
+The catalog is a floor, not a ceiling. The "Cross-cutting hooks" section of
+`docs/development/SUBSYSTEMS.md` lists more reuse-or-break seams.
 
 ## 5. Claims → falsifiable obligations
 

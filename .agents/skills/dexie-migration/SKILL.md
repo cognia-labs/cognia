@@ -22,9 +22,9 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    it to `null`, never by deleting the key. Add a new table to
    `CORE_TABLE_NAMES` in `lib/data-governance/table-catalog.ts`, then run
    `pnpm db:governance:write`.
-4. **Data backfills:** `CLAUDE.md` says local data is not migrated, though
-   `schema.ts` still carries legacy `.upgrade()` steps (v240–v242). Ask the
-   user before adding a new backfill.
+4. **Data backfills:** `AGENTS.md` says local data is not migrated, though
+   `schema.ts` still carries `.upgrade()` steps (the v240–v242 backfills and
+   the current version's own). Ask the user before adding a new backfill.
 5. **Update `lib/db/schema.test.ts`** in the same change (the version
    assertion and any shape tests).
 6. **Update consumers** (`lib/db/*.ts` table accessors, types) and their
@@ -37,4 +37,5 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
   existing patterns there; don't invent a new access layer.
 - If the schema change updates a contract recorded in an ADR, update its
   English and Chinese copies (and mention the new version number in the ADR's
-  schema column; only update `CLAUDE.md` when asked).
+  schema column). Agent instruction files carry no schema version number:
+  they tell the reader to read `CURRENT_SCHEMA_VERSION`.

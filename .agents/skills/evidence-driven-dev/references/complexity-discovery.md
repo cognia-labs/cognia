@@ -46,7 +46,7 @@ SPIKE  question:   Can a single-process run persist and restore enough state to 
        budget:     ~30 min / one throwaway worktree
        success:    a resumed run continues from step N without re-running step N-1's tool
        kill:       state lives in closures we can't serialize → stop, record Invalidated
-       location:   `git worktree add` scratch tree or `mattpocock-skills:prototype`
+       location:   `git worktree add` scratch tree
 ```
 
 Rules:

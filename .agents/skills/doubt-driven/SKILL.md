@@ -87,7 +87,7 @@ conclusions validated back.
   - If an evidence ledger exists (`docs/evidence/`, `evidence-driven-dev`):
     the Problem frame, the C (constraint) items, and the claims with their
     "Refuted by" column. Never pass its Decisions or design rationale.
-  - The relevant English/Chinese **ADR** (see the Subsystem Map in `CLAUDE.md`)
+  - The relevant English/Chinese **ADR** (see `docs/development/SUBSYSTEMS.md`)
     and the current implementation.
   - `output: "export"` holds — no server-only path in bundled code.
   - Every outbound model call passes `hasNoLeakingPii`.

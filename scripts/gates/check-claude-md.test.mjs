@@ -10,13 +10,15 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
-  extractMapRows,
+  AGENTS_MD_MAX_BYTES,
+  CLAUDE_MD_MAX_CHARS,
+  checkInstructionFiles,
   checkInvariants,
+  extractMapRows,
   readAdrNumbers,
-  readDexieCeiling,
 } from "./check-claude-md.mjs"
 
-const FIXTURE_MD = `# CLAUDE.md
+const FIXTURE_MD = `# Subsystem map
 
 ## Subsystem Map
 
@@ -75,29 +77,26 @@ test("checkInvariants passes on a consistent fixture", () => {
   const failures = checkInvariants({
     md: FIXTURE_MD,
     adrNumbers: [3, 63],
-    dexieCeiling: 105,
     pathExists: () => true,
   })
   assert.deepEqual(failures, [])
 })
 
-test("checkInvariants flags missing paths, unknown ADRs, unreferenced newest ADR, stale ceiling", () => {
+test("checkInvariants flags missing paths, unknown ADRs and an unreferenced newest ADR", () => {
   const failures = checkInvariants({
     md: FIXTURE_MD,
     adrNumbers: [3, 63, 67], // 0067 exists on disk but is not in the doc
-    dexieCeiling: 106, // schema moved past what the doc mentions
     pathExists: (p) => p !== "components/twin/",
   })
+  assert.equal(failures.length, 2)
   assert.ok(failures.some((f) => f.includes("components/twin/")))
-  assert.ok(failures.some((f) => f.includes("0067")))
-  assert.ok(failures.some((f) => f.includes("v106")))
+  assert.ok(failures.some((f) => f.includes("0067") && f.includes("SUBSYSTEMS.md")))
 })
 
 test("checkInvariants flags an ADR referenced in the map but absent on disk", () => {
   const failures = checkInvariants({
     md: FIXTURE_MD,
     adrNumbers: [3], // 0063 referenced by the Globby row is gone
-    dexieCeiling: 105,
     pathExists: () => true,
   })
   assert.ok(failures.some((f) => f.includes("ADR 0063")))
@@ -105,19 +104,85 @@ test("checkInvariants flags an ADR referenced in the map but absent on disk", ()
 
 test("checkInvariants fails loudly when the map table cannot be parsed", () => {
   const failures = checkInvariants({
-    md: "# CLAUDE.md",
+    md: "# Subsystem map",
     adrNumbers: [1],
-    dexieCeiling: 1,
     pathExists: () => true,
   })
   assert.equal(failures.length, 1)
   assert.match(failures[0], /no parseable Subsystem Map/)
 })
 
-test("readAdrNumbers and readDexieCeiling read real repo state", () => {
+test("readAdrNumbers reads real repo state", () => {
   const adrs = readAdrNumbers()
   assert.ok(adrs.includes(1))
   assert.ok(Math.max(...adrs) >= 66)
-  const ceiling = readDexieCeiling()
-  assert.ok(ceiling >= 105)
+})
+
+const CONSISTENT_FILES = {
+  agentsMd: "# Cognia agent instructions\n",
+  claudeMd: "# CLAUDE.md\n\n@AGENTS.md\n\n## Claude Code notes\n",
+  claudeAgents: ["wiring-auditor", "codex-web-researcher"],
+  codexAgents: ["wiring-auditor"],
+  sharedSkills: ["preflight"],
+  claudeSkills: ["preflight", "codex-agent"],
+}
+
+test("checkInstructionFiles passes on consistent files", () => {
+  assert.deepEqual(checkInstructionFiles(CONSISTENT_FILES), [])
+})
+
+test("checkInstructionFiles flags an AGENTS.md past the Codex budget", () => {
+  const failures = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    agentsMd: "x".repeat(AGENTS_MD_MAX_BYTES + 1),
+  })
+  assert.equal(failures.length, 1)
+  assert.match(failures[0], /Codex truncates/)
+})
+
+test("checkInstructionFiles counts bytes, not characters, for the Codex budget", () => {
+  // 3 bytes per character in UTF-8: under the limit in characters, over it in bytes.
+  const failures = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    agentsMd: "中".repeat(Math.ceil(AGENTS_MD_MAX_BYTES / 3) + 1),
+  })
+  assert.equal(failures.length, 1)
+})
+
+test("checkInstructionFiles requires CLAUDE.md to import AGENTS.md on its own line", () => {
+  const mentionOnly = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    claudeMd: "# CLAUDE.md\n\nSee `@AGENTS.md` for the rules.\n",
+  })
+  assert.equal(mentionOnly.length, 1)
+  assert.match(mentionOnly[0], /does not import AGENTS\.md/)
+})
+
+test("checkInstructionFiles flags a CLAUDE.md past the large-file warning", () => {
+  const failures = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    claudeMd: `@AGENTS.md\n${"x".repeat(CLAUDE_MD_MAX_CHARS)}`,
+  })
+  assert.equal(failures.length, 1)
+  assert.match(failures[0], /warns past/)
+})
+
+test("checkInstructionFiles flags a subagent without its twin in either direction", () => {
+  const failures = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    claudeAgents: ["wiring-auditor", "i18n-reviewer", "codex-web-researcher"],
+    codexAgents: ["wiring-auditor", "pii-gate-auditor"],
+  })
+  assert.equal(failures.length, 2)
+  assert.ok(failures.some((f) => f.includes(".codex/agents/i18n-reviewer.toml")))
+  assert.ok(failures.some((f) => f.includes(".claude/agents/pii-gate-auditor.md")))
+})
+
+test("checkInstructionFiles flags a shared skill Claude Code cannot reach", () => {
+  const failures = checkInstructionFiles({
+    ...CONSISTENT_FILES,
+    sharedSkills: ["preflight", "stress"],
+  })
+  assert.equal(failures.length, 1)
+  assert.match(failures[0], /\.agents\/skills\/stress/)
 })

@@ -52,15 +52,16 @@ frame changed, and `ledger.mjs check` uses them to flag stale conclusions.
 
 Prefer things that actually happened over opinions about what might happen:
 
-- **Code and history**: the owning module (Subsystem Map in `CLAUDE.md`), its
+- **Code and history**: the owning module (`docs/development/SUBSYSTEMS.md`), its
   ADR under `docs/content/docs/en/adr/`, `git log -p -- <paths>`,
   `git log --oneline -i --grep=fix -- <paths>` (how this area broke before),
   `git blame` on the suspicious lines.
-- **Prior design work**: `docs/superpowers/specs/`, `docs/plans/`, an existing
+- **Prior design work**: `docs/plans/` (older designs are archived in
+  `docs/superpowers/`), an existing
   evidence ledger in `docs/evidence/` for the same area.
 - **Runtime evidence**: reproduce it. Use the `run` skill, `tauri-smoke` for the
-  desktop shell, Playwright / `cognia-e2e` for flows, and
-  `mattpocock-skills:diagnosing-bugs` for a disciplined repro loop. App
+  desktop shell, Playwright / `cognia-e2e` for flows. Keep the repro loop
+  disciplined: one minimal, repeatable reproduction before any fix. App
   diagnostics live behind `lib/diagnostic-service/` / `components/logging/`;
   crash and diagnostic submission behind `crates/cognia-observability/`.
 - **Past incidents**: the user's memory directory (cross-session notes on what
@@ -108,5 +109,5 @@ not help), show the evidence and let them choose.
   complete.
 - The frame needs design convergence with the user → `grilling`, seeded with
   the Knowledge table so it does not re-ask settled facts.
-- The frame is a defect → `mattpocock-skills:diagnosing-bugs`. Its repro and
-  minimization results are O/H evidence.
+- The frame is a defect → reproduce and minimize it first (Runtime evidence
+  above). The repro and minimization results are O/H evidence.

@@ -25,7 +25,7 @@ unknown and how much a mistake would cost.
 
 It orchestrates what already exists in this repo (`grilling`, `doubt-driven`,
 `preflight`, the six auditors, `map-requirement-flow`, the gate registry). It
-does not replace them. `CLAUDE.md`'s Working Rules still govern every step,
+does not replace them. The Working rules in `AGENTS.md` still govern every step,
 including asking the user in Chinese and narrating in English.
 
 ## 0. Triage (always; one minute)
@@ -68,7 +68,7 @@ earlier one (see "Re-entry"). Load a reference only when you enter its stage.
 | 3. Risk & evidence discovery  | `references/risk-evidence.md`                         | Risks, Verification obligations                   |
 | 4. Decide next action         | the table below                                       | a Decisions row                                   |
 | 5. Spike / experiment         | `references/complexity-discovery.md` (spikes)         | state changes in Knowledge; a new D row           |
-| 6. Controlled implementation  | `CLAUDE.md` rules + domain skills (`dexie-migration`, `workflow-node`, `jest-gotchas`, `mattpocock-skills:tdd`, …) | code + co-located tests; obligations turn into tests/gates |
+| 6. Controlled implementation  | `AGENTS.md` Working rules + domain skills (`dexie-migration`, `workflow-node`, `jest-gotchas`, …), test-first | code + co-located tests; obligations turn into tests/gates |
 | 7. Independent verification   | `references/verification-and-outcome.md`              | obligation Evidence + Status                      |
 | 8. Residual risk & outcome    | `references/verification-and-outcome.md`              | Residual risks, Outcome; ledger Status            |
 
@@ -173,8 +173,8 @@ human. Evidence-gathering, hypothesis generation and checking are yours.
 | make a product flow behaviorally complete         | `map-requirement-flow`                                       |
 | write the reviewable technical proposal           | `cognia-tech-proposal` (cite the ledger as its evidence base) |
 | record an architecture decision                   | `domain-modeling` / ADR under `docs/content/docs/en/adr/`    |
-| reproduce and diagnose a defect                   | `mattpocock-skills:diagnosing-bugs`                          |
-| throwaway spike                                   | `mattpocock-skills:prototype`, or a separate `git worktree`  |
+| reproduce and diagnose a defect                   | the defect path in `references/problem-discovery.md`        |
+| throwaway spike                                   | a separate `git worktree` (`references/complexity-discovery.md`) |
 | adversarial check of one decision                 | `doubt-driven` with the ledger claims as the contract        |
 | pre-commit audit + gates                          | `preflight` (pass it the ledger path)                        |
 | real shell / device evidence                      | `tauri-smoke`, `run`, `cognia-e2e`                           |
