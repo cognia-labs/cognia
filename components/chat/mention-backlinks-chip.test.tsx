@@ -39,6 +39,11 @@ jest.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
 }))
 
+const trackEventMock = jest.fn()
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => trackEventMock(...args),
+}))
+
 const toastErrorMock = jest.fn()
 jest.mock("sonner", () => ({ toast: { error: (m: string) => toastErrorMock(m) } }))
 
@@ -77,6 +82,7 @@ beforeEach(() => {
   focusMock.mockReset().mockResolvedValue(undefined)
   pushMock.mockReset()
   toastErrorMock.mockReset()
+  trackEventMock.mockReset()
   mockPathname = "/memory"
   indexListeners.clear()
 })
@@ -163,6 +169,13 @@ describe("MentionBacklinksPanel", () => {
     fireEvent.click(await screen.findByTestId("mention-backlink-row"))
     await waitFor(() => expect(jumpMock).toHaveBeenCalledWith("s1", "m1", { align: "center" }))
     expect(toastErrorMock).not.toHaveBeenCalled()
+    // G04: whether a citation could be traced back, by outcome only.
+    await waitFor(() =>
+      expect(trackEventMock).toHaveBeenCalledWith("chat.reference.jumped", {
+        via: "backlink",
+        outcome: "landed",
+      })
+    )
   })
 
   // The bug: from /memory or /issues the click only switched the store's

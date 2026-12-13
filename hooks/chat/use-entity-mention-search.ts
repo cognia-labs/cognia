@@ -29,6 +29,11 @@ import {
   type EntityMentionSource,
 } from "@/lib/chat/mentions/entity-sources"
 import { onSearchIndexProgress } from "@/lib/chat/search/indexer"
+import {
+  historyReferencesLiveOnHost,
+  isHistoryReferenceKind,
+} from "@/lib/chat/mentions/host-references"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 /** Debounce before a local table scan runs. */
 export const ENTITY_SEARCH_DEBOUNCE_MS = 120
@@ -122,7 +127,27 @@ export function useEntityMentionSearch({
     const controller = new AbortController()
     setLoading(true)
     setError(null)
+    // What was found, for telemetry: counts and enums only, never the query.
+    const report = (
+      startedAt: number,
+      resultCount: number,
+      coverage: EntityMentionCoverage | "complete" | "failed",
+      deviceCopy: boolean
+    ) =>
+      void trackEvent("chat.reference.searched", {
+        entityKind: source.entityKind,
+        resultCount,
+        coverage,
+        reach: deviceCopy
+          ? "device-copy"
+          : isHistoryReferenceKind(source.entityKind) && historyReferencesLiveOnHost()
+            ? "host"
+            : "local",
+        query: trimmed ? "typed" : "empty",
+        durationMs: Math.round(performance.now() - startedAt),
+      })
     const handle = window.setTimeout(() => {
+      const startedAt = performance.now()
       void searchEntityMentionCandidates(source, trimmed, {
         projectId,
         sessionId,
@@ -135,6 +160,12 @@ export function useEntityMentionSearch({
           setCoverage(page.coverage ?? null)
           setAnsweredKey(key)
           setLoading(false)
+          report(
+            startedAt,
+            page.candidates.length,
+            page.coverage ?? "complete",
+            page.reach === "device-copy"
+          )
         })
         .catch((err: unknown) => {
           if (controller.signal.aborted) return
@@ -148,6 +179,7 @@ export function useEntityMentionSearch({
           setAnsweredKey(key)
           setError(err instanceof Error ? err.message : String(err))
           setLoading(false)
+          report(startedAt, 0, "failed", false)
         })
     }, ENTITY_SEARCH_DEBOUNCE_MS)
     return () => {

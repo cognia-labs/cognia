@@ -165,8 +165,11 @@ function clampOutput(full: string, maxChars: number): string {
   let end = maxChars
   const last = full.charCodeAt(end - 1)
   if (last >= 0xd800 && last <= 0xdbff) end -= 1
-  return `${full.slice(0, end)}\n…[tool output truncated: the first ${end} of ${full.length} characters are shown]`
+  return `${full.slice(0, end)}\n${TOOL_OUTPUT_CUT_LEAD}${end} of ${full.length} characters are shown]`
 }
+
+/** How the note on a cut tool output begins, for a reader that asks whether a body was cut. */
+export const TOOL_OUTPUT_CUT_LEAD = "…[tool output truncated: the first "
 
 /**
  * One tool part's result as text, with its full size.

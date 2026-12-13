@@ -29,6 +29,7 @@ import {
 } from "@/lib/chat/message-permalink"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 import { getSessionHistoryMode } from "@/lib/sync/session-history"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
@@ -62,6 +63,15 @@ function stripPermalinkParams() {
   const url = new URL(window.location.href)
   url.search = ""
   window.history.replaceState(window.history.state, "", url.toString())
+}
+
+/**
+ * How a message link ended — the "can it be traced back" half of the
+ * reference events, since a reference card opens its source through one.
+ * Reported where each attempt ends; tearing the hook down reports nothing.
+ */
+function reportJump(outcome: "landed" | "missing" | "left" | "unavailable"): void {
+  void trackEvent("chat.reference.jumped", { via: "permalink", outcome })
 }
 
 export function useMessagePermalink({
@@ -155,6 +165,7 @@ export function useMessagePermalink({
     const navigation = target.navigation
     if (!navigation) {
       disarm(true)
+      reportJump("missing")
       onUnresolvedRef.current?.()
       return
     }
@@ -177,11 +188,13 @@ export function useMessagePermalink({
         (landed) => {
           if (controller.signal.aborted) return
           disarm(true)
+          reportJump(landed ? "landed" : "missing")
           if (!landed) onUnresolvedRef.current?.()
         },
         () => {
           if (controller.signal.aborted) return
           disarm(true)
+          reportJump("unavailable")
           onUnresolvedRef.current?.()
         }
       )
@@ -197,6 +210,7 @@ export function useMessagePermalink({
       // deleted conversation, a link from another device. Strip the params so
       // it cannot re-fire, but say why rather than just doing nothing.
       disarm(true)
+      reportJump("unavailable")
       onUnresolvedRef.current?.()
     }, PERMALINK_HYDRATION_TIMEOUT_MS)
     return () => disarm(false)
@@ -217,6 +231,7 @@ export function useMessagePermalink({
       // The user navigated elsewhere in the meantime. Dragging them back would
       // be worse than dropping the link.
       disarm(false)
+      reportJump("left")
       return
     }
     const asyncJump = sessionAsyncJumps[sessionId]
@@ -229,14 +244,17 @@ export function useMessagePermalink({
           if (armedKeyRef.current !== key) return
           if (useChatStore.getState().activeSessionId !== sessionId) {
             disarm(false)
+            reportJump("left")
             return
           }
           disarm(true)
+          reportJump(landed ? "landed" : "missing")
           if (!landed) onUnresolvedRef.current?.()
         },
         () => {
           if (armedKeyRef.current !== key) return
           disarm(true)
+          reportJump("unavailable")
           onUnresolvedRef.current?.()
         }
       )
@@ -252,6 +270,7 @@ export function useMessagePermalink({
     // (the row is in `messages` but the list would not take it).
     if (jumpToMessage(messageId, undefined, { align: "center" })) {
       disarm(true)
+      reportJump("landed")
       return
     }
     // Consume on refusal too, exactly as the hydration ceiling does. Leaving
@@ -261,6 +280,7 @@ export function useMessagePermalink({
     // "Locate in conversation" for the same tab did nothing at all. Clearing it
     // makes the next push a genuine change the hook can observe.
     disarm(true)
+    reportJump("unavailable")
     onUnresolvedRef.current?.()
   }, [
     sessionId,

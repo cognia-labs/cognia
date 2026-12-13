@@ -35,6 +35,7 @@ import {
 import { jumpToSessionMessageOutcome } from "@/lib/chat/cross-session-jump"
 import { CHAT_ROUTE, focusSessionInItsWorkspace, isOnChatRoute } from "@/lib/chat/focus-session"
 import { onSearchIndexProgress } from "@/lib/chat/search/indexer"
+import { trackEvent } from "@/lib/telemetry/events/track-event"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -177,6 +178,7 @@ function useOpenCitingTurn(): (sessionId: string, messageId: string) => void {
         const outcome = await jumpToSessionMessageOutcome(sessionId, messageId, {
           align: "center",
         })
+        void trackEvent("chat.reference.jumped", { via: "backlink", outcome })
         if (outcome === "missing") toast.error(t("jumpMissing"))
         else if (outcome === "unavailable") toast.error(t("jumpUnavailable"))
         // `left`: the person went somewhere else meanwhile; nothing to say.

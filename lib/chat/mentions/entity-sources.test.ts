@@ -15,6 +15,7 @@ import {
   MAX_ENTITY_SNAPSHOT_CHARS,
   __resetEntityMentionSourcesForTests,
   clampEntitySnapshot,
+  isCutSnapshot,
   entityMentionPrefixes,
   entitySelectionFrom,
   entitySnapshotBody,
@@ -443,6 +444,20 @@ describe("snapshot clamping", () => {
     const clamped = clampEntitySnapshot("x".repeat(MAX_ENTITY_SNAPSHOT_CHARS + 50))
     expect(clamped).toContain("Truncated by Cognia")
     expect(clamped.startsWith("x".repeat(MAX_ENTITY_SNAPSHOT_CHARS))).toBe(true)
+  })
+
+  // G04: a count of cut references, read off the note every cutter leaves.
+  it("recognizes a body cut by any of the cutters a reference goes through", async () => {
+    const { projectToolOutputText } = await import("./tool-output-text")
+    const { clampDocText } = await import("@/lib/docs-providers/limits")
+    expect(isCutSnapshot(clampEntitySnapshot("x".repeat(MAX_ENTITY_SNAPSHOT_CHARS + 1)))).toBe(true)
+    expect(
+      isCutSnapshot(
+        projectToolOutputText({ state: "output-available", output: "y".repeat(50) }, 10)
+      )
+    ).toBe(true)
+    expect(isCutSnapshot(clampDocText("z".repeat(10)).text)).toBe(false)
+    expect(isCutSnapshot("a whole record")).toBe(false)
   })
 
   it("caps far below the remote-document ceiling", () => {

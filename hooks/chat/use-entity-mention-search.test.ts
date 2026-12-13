@@ -20,6 +20,11 @@ jest.mock("@/lib/chat/search/indexer", () => ({
   },
 }))
 
+const trackEventMock = jest.fn()
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => trackEventMock(...args),
+}))
+
 const CUSTOM = "custom" as EntitySelectionKind
 
 function candidate(id: string): EntityMentionCandidate {
@@ -29,6 +34,7 @@ function candidate(id: string): EntityMentionCandidate {
 let search: jest.Mock
 
 beforeEach(() => {
+  trackEventMock.mockReset()
   jest.useFakeTimers()
   __resetEntityMentionSourcesForTests()
   search = jest.fn(async () => [candidate("a")])
@@ -328,5 +334,77 @@ describe("stability of the returned state", () => {
     await flushDebounce()
     await waitFor(() => expect(result.current.items).toHaveLength(1))
     expect(result.current).not.toBe(first)
+  })
+
+  // G04: what a search found, in counts and enums — never the query.
+  describe("chat.reference.searched", () => {
+    it("reports a settled typed query: rows, coverage, where it was answered", async () => {
+      search.mockResolvedValue({
+        candidates: [candidate("a"), candidate("b")],
+        coverage: "partial",
+      })
+      const { result } = renderHook(() =>
+        useEntityMentionSearch({ namespace: "custom:", query: "deploy", context: {} })
+      )
+      await flushDebounce()
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(trackEventMock).toHaveBeenCalledWith("chat.reference.searched", {
+        entityKind: CUSTOM,
+        resultCount: 2,
+        coverage: "partial",
+        reach: "local",
+        query: "typed",
+        durationMs: expect.any(Number),
+      })
+      expect(JSON.stringify(trackEventMock.mock.calls)).not.toContain("deploy")
+    })
+
+    it("says the recent list was asked, and a whole answer is complete", async () => {
+      const { result } = renderHook(() =>
+        useEntityMentionSearch({ namespace: "custom:", query: "", context: {} })
+      )
+      await flushDebounce()
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(trackEventMock).toHaveBeenCalledWith(
+        "chat.reference.searched",
+        expect.objectContaining({ query: "empty", coverage: "complete", resultCount: 1 })
+      )
+    })
+
+    it("names an answer from this device's copy", async () => {
+      search.mockResolvedValue({ candidates: [], reach: "device-copy" })
+      const { result } = renderHook(() =>
+        useEntityMentionSearch({ namespace: "custom:", query: "x", context: {} })
+      )
+      await flushDebounce()
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(trackEventMock).toHaveBeenCalledWith(
+        "chat.reference.searched",
+        expect.objectContaining({ reach: "device-copy", resultCount: 0 })
+      )
+    })
+
+    it("reports a failed search", async () => {
+      search.mockRejectedValue(new Error("db closed"))
+      const { result } = renderHook(() =>
+        useEntityMentionSearch({ namespace: "custom:", query: "x", context: {} })
+      )
+      await flushDebounce()
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(trackEventMock).toHaveBeenCalledWith(
+        "chat.reference.searched",
+        expect.objectContaining({ coverage: "failed", resultCount: 0 })
+      )
+    })
+
+    it("reports nothing for a query replaced before it settled", async () => {
+      const { rerender } = renderHook(
+        ({ query }) => useEntityMentionSearch({ namespace: "custom:", query, context: {} }),
+        { initialProps: { query: "a" } }
+      )
+      rerender({ query: "ab" })
+      await flushDebounce()
+      await waitFor(() => expect(trackEventMock).toHaveBeenCalledTimes(1))
+    })
   })
 })

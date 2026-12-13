@@ -340,4 +340,102 @@ describe("runComposerTurn", () => {
       expect(citationsSent(onSend)).not.toContainEqual(held)
     })
   })
+
+  // G04: what a turn actually sent, in counts only.
+  describe("chat.reference.sent", () => {
+    const { trackEvent } = jest.requireMock("@/lib/telemetry/events/track-event") as {
+      trackEvent: jest.Mock
+    }
+    const { truncationMarker } = jest.requireActual("@/lib/docs-providers/limits") as {
+      truncationMarker: (what: string, kept: number, unit: string) => string
+    }
+    const { captureComposerSubmission } = jest.requireActual("./composer-submission") as {
+      captureComposerSubmission: (sessionId: string | null) => Record<string, unknown>
+    }
+
+    function sendContext(onSend: jest.Mock) {
+      return turnContext({
+        onSend,
+        tAttach: t,
+        tWebSearch: t,
+        tRoute: t,
+        tRouteRuntime: t,
+        videoRoute: { available: false },
+        attachmentCitations: { citationsFor: () => [] },
+        setOversizeConfirm: jest.fn(),
+        pushSystemMessage: jest.fn(),
+        readSettings: () => undefined,
+      } as unknown as Partial<TurnCtx>)
+    }
+
+    const memory = (id: string, over: Record<string, unknown> = {}) =>
+      ({
+        kind: "entity",
+        entityKind: "memory",
+        entityId: id,
+        title: id,
+        snapshot: "body",
+        comment: "",
+        capturedAt: 1,
+        fingerprint: "v1",
+        ...over,
+      }) as never
+
+    beforeEach(() => {
+      useComposerTeamInputsStore.setState({ inputs: {} })
+      useChatStore.getState().clear()
+    })
+    afterEach(() => useChatStore.getState().clear())
+
+    it("counts the references sent, those cut, those unchecked, and the preparation time", async () => {
+      useChatStore.getState().addContextSelection(memory("a"), "s1")
+      useChatStore
+        .getState()
+        .addContextSelection(
+          memory("b", { snapshot: `long${truncationMarker("this record", 4, "characters")}` }),
+          "s1"
+        )
+      useChatStore.getState().addContextSelection(memory("c", { fingerprint: undefined }), "s1")
+      // The first one's check could not run; the third has no version at all.
+      refreshSelectionFreshness.mockImplementationOnce(async (staged: unknown[]) => ({
+        selections: staged,
+        changed: false,
+        unchecked: [staged[0], staged[2]],
+      }))
+      const onSend = jest.fn(async () => true)
+      await expect(runComposerTurn(sendContext(onSend), "compare", [])).resolves.toBe(true)
+      expect(trackEvent).toHaveBeenCalledWith("chat.reference.sent", {
+        kinds: "entity",
+        staleCount: 0,
+        referenceCount: 3,
+        truncatedCount: 1,
+        unverifiedCount: 2,
+        prepareMs: expect.any(Number),
+        queued: false,
+      })
+    })
+
+    it("says a turn submitted while another ran waits in the queue", async () => {
+      useChatStore.getState().addContextSelection(memory("a"), "s1")
+      refreshSelectionFreshness.mockImplementationOnce(async (staged: unknown[]) => ({
+        selections: staged,
+        changed: false,
+        unchecked: [],
+      }))
+      const submission = { ...captureComposerSubmission("s1"), followUpIntent: "queue" }
+      const onSend = jest.fn(async () => true)
+      await runComposerTurn(
+        sendContext(onSend),
+        "and this",
+        [],
+        undefined,
+        null,
+        submission as never
+      )
+      expect(trackEvent).toHaveBeenCalledWith(
+        "chat.reference.sent",
+        expect.objectContaining({ queued: true, referenceCount: 1, unverifiedCount: 0 })
+      )
+    })
+  })
 })

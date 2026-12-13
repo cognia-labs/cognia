@@ -2287,6 +2287,12 @@ describe("Composer — references staged before a conversation exists", () => {
       expect(trackEventMock).toHaveBeenCalledWith("chat.reference.sent", {
         kinds: "entity",
         staleCount: 0,
+        referenceCount: 1,
+        truncatedCount: 0,
+        // Staged with no version, so it could not be checked against the issue.
+        unverifiedCount: 1,
+        prepareMs: expect.any(Number),
+        queued: false,
       })
     )
     // Consumed by exactly this turn.

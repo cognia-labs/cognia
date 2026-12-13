@@ -75,6 +75,14 @@ jest.mock("@/stores/chat", () => ({
   useChatStore: { getState: () => state },
 }))
 
+const mockTrackEvent = jest.fn()
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
+
+/** Let a lazily imported reporter run. */
+const flushReports = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 const mockPersistMessages = jest.fn(() => Promise.resolve())
 jest.mock("@/lib/db/messages", () => ({
   persistMessages: (...args: unknown[]) => mockPersistMessages(...(args as [])),
@@ -150,6 +158,7 @@ beforeEach(() => {
   state.updateSteerEntry.mockClear()
   state.removeSteerEntry.mockClear()
   mockPersistMessages.mockClear()
+  mockTrackEvent.mockClear()
   steerArmed.clear()
   setSessionExternalLane("s1", null)
   setSessionExternalLane("s2", null)
@@ -617,6 +626,54 @@ describe("putBackPendingSteers", () => {
     expect(seen[0]?.text).toBe("and this")
     expect(seen[0]?.carried).toEqual([{ preamble: turn.preamble, summary, citations: [entity] }])
     expect(seen[0]?.citations).toEqual([doc])
+    // G04: how the queued follow-up's references left the queue.
+    await flushReports()
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.queue_settled", {
+      outcome: "put_back",
+      referenceCount: 2,
+    })
+  })
+})
+
+// G04: whether a queued follow-up's references reached the model.
+describe("queued references leaving the queue", () => {
+  const cited = [{ kind: "entity", id: "memory:m1", label: "m1" }] as ContextRef[]
+
+  it("reports them delivered when the drained turn is accepted", async () => {
+    state.sessions["s1"] = { steerQueue: [{ id: "a", text: "next", citations: cited }] }
+    maybeDrainSteer(
+      "s1",
+      jest.fn(() => Promise.resolve(true))
+    )
+    await flushReports()
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.queue_settled", {
+      outcome: "delivered",
+      referenceCount: 1,
+    })
+  })
+
+  it("reports them failed when the drained turn is refused", async () => {
+    state.sessions["s1"] = { steerQueue: [{ id: "a", text: "next", citations: cited }] }
+    maybeDrainSteer(
+      "s1",
+      jest.fn(() => Promise.resolve(false))
+    )
+    await flushReports()
+    await flushReports()
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.queue_settled", {
+      outcome: "failed",
+      referenceCount: 1,
+    })
+  })
+
+  it("reports nothing for a follow-up that carried no references", async () => {
+    state.sessions["s1"] = { steerQueue: [{ id: "a", text: "next" }] }
+    maybeDrainSteer(
+      "s1",
+      jest.fn(() => Promise.resolve(true))
+    )
+    await flushReports()
+    expect(mockTrackEvent).not.toHaveBeenCalled()
   })
 })
 

@@ -558,6 +558,11 @@ export async function putBackPendingSteers(
       return 0
     }
   }
+  reportQueueSettled(
+    "put_back",
+    merged.citations.length +
+      merged.carried.reduce((count, carried) => count + (carried.citations?.length ?? 0), 0)
+  )
   const drop = new Set(restored)
   const store = useChatStore.getState()
   for (const entryId of restored) store.removeSteerEntry(sessionId, entryId)
@@ -728,11 +733,14 @@ export function maybeDrainSteer(
   // The drained entries' rows are on screen already and are this turn's
   // message: a room's member must not read them again in its record.
   const outcome = replay(payload, webSearchContext, replyTo, references, [...drained])
+  const referenceCount = queue.reduce((count, entry) => count + (entry.citations?.length ?? 0), 0)
   if (awaitAdmission) {
-    const settle = (accepted: boolean) =>
+    const settle = (accepted: boolean) => {
+      reportQueueSettled(accepted ? "delivered" : "failed", referenceCount)
       patchSteerMessages(sessionId, (meta) => drained.has(meta.entryId), {
         state: accepted ? "applied" : "failed",
       })
+    }
     void Promise.resolve(outcome).then(
       (accepted) => settle(accepted === true),
       () => settle(false)
@@ -743,13 +751,38 @@ export function maybeDrainSteer(
   // refuses (a budget, a cap, a missing provider) would otherwise leave every
   // drained follow-up reading delivered with nothing left to deliver it. A
   // refusal turns them back into failed bubbles, which keep their Put back.
-  if (outcome === undefined) return
+  if (outcome === undefined) {
+    reportQueueSettled("delivered", referenceCount)
+    return
+  }
   void Promise.resolve(outcome).then(
     (accepted) => {
+      reportQueueSettled(accepted === false ? "failed" : "delivered", referenceCount)
       if (accepted === false) markDrainedFailed(sessionId, drained)
     },
-    () => markDrainedFailed(sessionId, drained)
+    () => {
+      reportQueueSettled("failed", referenceCount)
+      markDrainedFailed(sessionId, drained)
+    }
   )
+}
+
+/**
+ * Report how a queued follow-up that carried references left the queue: the
+ * part of "were they delivered" the send-time event cannot see, since a queued
+ * turn reaches the model (or does not) later. Counts only. Loaded on demand:
+ * the headless brain runs this module too.
+ */
+function reportQueueSettled(
+  outcome: "delivered" | "put_back" | "failed",
+  referenceCount: number
+): void {
+  if (referenceCount === 0) return
+  void import("@/lib/telemetry/events/track-event")
+    .then(({ trackEvent }) =>
+      trackEvent("chat.reference.queue_settled", { outcome, referenceCount })
+    )
+    .catch(() => undefined)
 }
 
 /** The replay payload of a derived batch: one brief, attachments ahead of it. */

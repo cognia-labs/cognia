@@ -45,8 +45,11 @@ export const MAX_REMOTE_DOC_RESPONSE_BYTES = 10 * 1024 * 1024
  * lands inside the prompt alongside the document text.
  */
 export function truncationMarker(what: string, kept: number, unit: string): string {
-  return `\n\n[Truncated by Cognia: only the first ${kept} ${unit} of ${what} were read. Ask the user for the full document if you need the rest.]`
+  return `\n\n${TRUNCATION_MARKER_LEAD}${kept} ${unit} of ${what} were read. Ask the user for the full document if you need the rest.]`
 }
+
+/** How every {@link truncationMarker} begins, for a reader that asks whether a body was cut. */
+export const TRUNCATION_MARKER_LEAD = "[Truncated by Cognia: only the first "
 
 /**
  * Clamp `text` to {@link MAX_DOC_CHARS}, appending a marker when it had to cut.

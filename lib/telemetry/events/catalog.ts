@@ -56,11 +56,51 @@ export interface TelemetryEventCatalog {
     /** Where the pick happened. */
     via: "composer" | "palette" | "surface"
   }
+  /**
+   * A reference picker's search settled: what one query, of one kind, found.
+   * The first of three questions the events answer — was it found, was it
+   * delivered, can it be traced back — each with counts and enums only.
+   */
+  "chat.reference.searched": {
+    entityKind: string
+    /** Rows the picker could offer. */
+    resultCount: number
+    /** Whether the rows cover the history, or why not. */
+    coverage: "complete" | "partial" | "indexing" | "failed"
+    /** Answered from this device's history, by the paired host, or from the device's copy when the host could not answer. */
+    reach: "local" | "host" | "device-copy"
+    /** The recent list (nothing typed) or a typed query. */
+    query: "empty" | "typed"
+    /** From the query settling to the answer. */
+    durationMs: number
+  }
   /** A sent turn carried references. `kinds` is the sorted, `+`-joined ref kinds. */
   "chat.reference.sent": {
     kinds: string
     /** How many of the sent references were flagged stale at send time. */
     staleCount: number
+    /** Context references (chips) the turn sent. */
+    referenceCount: number
+    /** Of those, how many bodies were cut to fit. */
+    truncatedCount: number
+    /** Of those, how many could not be checked against their record. */
+    unverifiedCount: number
+    /** From pressing send to handing the turn over: freshness checks and link previews. */
+    prepareMs: number
+    /** Submitted while a turn ran, so it waits in the follow-up queue. */
+    queued: boolean
+  }
+  /** A queued follow-up that carried references left the queue. */
+  "chat.reference.queue_settled": {
+    /** Reached the model, went back to the composer, or was refused. */
+    outcome: "delivered" | "put_back" | "failed"
+    referenceCount: number
+  }
+  /** A jump to a cited or citing turn ended. */
+  "chat.reference.jumped": {
+    /** From a backlinks list, or a message link (a reference card's source, a shared link). */
+    via: "backlink" | "permalink"
+    outcome: "landed" | "missing" | "left" | "unavailable"
   }
   /** A chip rendered its "source changed" badge to the user. */
   "chat.reference.stale_shown": {
@@ -902,11 +942,41 @@ export const TELEMETRY_EVENT_CATALOG: Readonly<
       via: reqEnum(["composer", "palette", "surface"]),
     },
   },
+  "chat.reference.searched": {
+    category: "chat",
+    attributes: {
+      entityKind: REQ_STR,
+      resultCount: REQ_NUM,
+      coverage: reqEnum(["complete", "partial", "indexing", "failed"]),
+      reach: reqEnum(["local", "host", "device-copy"]),
+      query: reqEnum(["empty", "typed"]),
+      durationMs: REQ_NUM,
+    },
+  },
   "chat.reference.sent": {
     category: "chat",
     attributes: {
       kinds: REQ_STR,
       staleCount: REQ_NUM,
+      referenceCount: REQ_NUM,
+      truncatedCount: REQ_NUM,
+      unverifiedCount: REQ_NUM,
+      prepareMs: REQ_NUM,
+      queued: REQ_BOOL,
+    },
+  },
+  "chat.reference.queue_settled": {
+    category: "chat",
+    attributes: {
+      outcome: reqEnum(["delivered", "put_back", "failed"]),
+      referenceCount: REQ_NUM,
+    },
+  },
+  "chat.reference.jumped": {
+    category: "chat",
+    attributes: {
+      via: reqEnum(["backlink", "permalink"]),
+      outcome: reqEnum(["landed", "missing", "left", "unavailable"]),
     },
   },
   "chat.reference.stale_shown": {

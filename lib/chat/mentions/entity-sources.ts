@@ -36,7 +36,8 @@
 
 import type { EntitySelectionKind, EntitySelectionRef } from "@/types/artifact/artifact"
 import type { HistoryReferenceKind } from "./host-references"
-import { truncationMarker } from "@/lib/docs-providers/limits"
+import { TRUNCATION_MARKER_LEAD, truncationMarker } from "@/lib/docs-providers/limits"
+import { TOOL_OUTPUT_CUT_LEAD } from "./tool-output-text"
 // The one place this repo already decided how short a CONTENT query may be —
 // titles match from one character, message bodies do not, because a
 // one-character scan over every turn is noise rather than a search. The module
@@ -356,6 +357,16 @@ export function clampEntitySnapshot(text: string): string {
     text.slice(0, MAX_ENTITY_SNAPSHOT_CHARS) +
     truncationMarker("this record", MAX_ENTITY_SNAPSHOT_CHARS, "characters")
   )
+}
+
+/**
+ * Whether a staged body was cut to fit: a record or message window clamped to
+ * its allowance, or a tool output shown in part. Read off the note the cut
+ * left, which every cutter writes, so a count of cut references never needs
+ * the body itself.
+ */
+export function isCutSnapshot(snapshot: string): boolean {
+  return snapshot.includes(TRUNCATION_MARKER_LEAD) || snapshot.includes(TOOL_OUTPUT_CUT_LEAD)
 }
 
 /**

@@ -21,6 +21,7 @@ import { mergeContextRefs } from "@/lib/chat/mentions/merge-refs"
 import { citationsForSelections } from "@/lib/chat/mentions/selection-citations"
 import { desktopElementPinsOf, mergeDesktopElementPins } from "@/lib/chat/desktop-element-selection"
 import { refreshSelectionFreshness } from "@/lib/chat/mentions/selection-freshness"
+import { isCutSnapshot } from "@/lib/chat/mentions/entity-sources"
 import {
   carriedPreambleSections,
   composeTurnText,
@@ -456,6 +457,8 @@ export async function runComposerTurn(
   submission?: ComposerSubmission,
   route?: TurnRoute | null
 ) {
+  // From pressing send to handing the turn over, for `chat.reference.sent`.
+  const turnStartedAt = performance.now()
   const {
     session,
     onOpenSettings,
@@ -659,7 +662,8 @@ export async function runComposerTurn(
   // chip carries an "edit target" badge and the others promote on click
   // (`artifact-selection-chips.tsx`) — where it used to be a `debug` log
   // nobody would ever see.
-  const contextSelections = (await freshnessPending).selections
+  const freshness = await freshnessPending
+  const contextSelections = freshness.selections
   // Formatted whether or not a conversation exists yet. The block used to be
   // gated on `session?.id`, and the new-chat composer has none — so the chips
   // of a first message were silently dropped and then cleared, which is the
@@ -809,6 +813,7 @@ export async function runComposerTurn(
     ...(submission?.followUpIntent ? { followUpIntent: submission.followUpIntent } : {}),
     ...(submission?.isolated ? { isolated: true } : {}),
   }
+  const prepareMs = Math.round(performance.now() - turnStartedAt)
   const outcome =
     Object.keys(turnMetadata).length > 0
       ? await onSend(content, manifest, templateRun, turnMetadata)
@@ -818,9 +823,17 @@ export async function runComposerTurn(
     // `kinds` is a sorted set joined with `+` — an enum-shaped string like
     // `entity+file`, never a title or anything the user typed.
     const kinds = [...new Set(citations.map((ref) => ref.kind))].sort().join("+")
+    const unchecked = new Set(freshness.unchecked)
     void trackEvent("chat.reference.sent", {
       kinds,
       staleCount: contextSelections.filter((sel) => sel.kind === "entity" && sel.stale).length,
+      referenceCount: contextSelections.length,
+      truncatedCount: contextSelections.filter((sel) => isCutSnapshot(sel.snapshot)).length,
+      unverifiedCount: contextSelections.filter(
+        (sel) => sel.kind === "entity" && (sel.fingerprint === undefined || unchecked.has(sel))
+      ).length,
+      prepareMs,
+      queued: submission?.followUpIntent !== undefined,
     })
   }
   if (session?.kind === "team" && session.teamId) clearComposerTyping(session.id)

@@ -6,6 +6,10 @@ import { PERMALINK_HYDRATION_TIMEOUT_MS, useMessagePermalink } from "./use-messa
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 
+const mockTrackEvent = jest.fn()
+jest.mock("@/lib/telemetry/events/track-event", () => ({
+  trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
+}))
 const mockLookup = jest.fn(async (id: string) => ({ id, title: id }))
 const mockReveal = jest.fn(async (..._args: unknown[]) => true)
 const mockGetSessionHistoryMode = jest.fn((_id: string): "timeline" | "local" | null => null)
@@ -54,6 +58,7 @@ beforeEach(() => {
   jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
   mockLookup.mockReset().mockImplementation(async (id: string) => ({ id, title: id }))
   mockReveal.mockClear()
+  mockTrackEvent.mockClear()
   jump = jest.fn(() => true)
   act(() => {
     useChatViewportStore.setState({ jumpToMessage: jump })
@@ -171,6 +176,11 @@ describe("useMessagePermalink", () => {
 
     act(() => jest.advanceTimersByTime(PERMALINK_HYDRATION_TIMEOUT_MS + 1))
     expect(onUnresolved).toHaveBeenCalledTimes(1)
+    // G04: a link that could be followed but never landed.
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.jumped", {
+      via: "permalink",
+      outcome: "unavailable",
+    })
   })
 
   it("still clears the link when the list refuses the jump, so it can be retried", async () => {
@@ -194,6 +204,10 @@ describe("useMessagePermalink", () => {
     expect(jump).toHaveBeenCalledWith("m1", undefined, { align: "center" })
     expect(onConsumed).toHaveBeenCalledTimes(1)
     expect(onUnresolved).toHaveBeenCalledTimes(1)
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.jumped", {
+      via: "permalink",
+      outcome: "unavailable",
+    })
   })
 
   it("re-arms for the same permalink after a refusal, not only once per target", async () => {
@@ -231,6 +245,27 @@ describe("useMessagePermalink", () => {
     )
 
     expect(onUnresolved).not.toHaveBeenCalled()
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.jumped", {
+      via: "permalink",
+      outcome: "landed",
+    })
+    expect(mockTrackEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports a link to a conversation that cannot be found as missing", async () => {
+    mockLookup.mockImplementation(async () => undefined as never)
+    seedSession("ses_1", [], false)
+    await renderPermalinkHook(() =>
+      useMessagePermalink({
+        params: params("?session=gone&message=m1"),
+        onConsumed: jest.fn(),
+        onUnresolved: jest.fn(),
+      })
+    )
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.jumped", {
+      via: "permalink",
+      outcome: "missing",
+    })
   })
 
   it("drops the link when the user navigates to another conversation first", async () => {
@@ -246,6 +281,10 @@ describe("useMessagePermalink", () => {
 
     expect(jump).not.toHaveBeenCalled()
     expect(onConsumed).not.toHaveBeenCalled()
+    expect(mockTrackEvent).toHaveBeenCalledWith("chat.reference.jumped", {
+      via: "permalink",
+      outcome: "left",
+    })
   })
 
   it("arms a second, different link", async () => {
