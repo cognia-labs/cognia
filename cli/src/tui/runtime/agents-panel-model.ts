@@ -448,9 +448,27 @@ export function formatElapsed(ms: number): string {
 }
 
 /** The dimmed metadata suffix after a row's name: origin · elapsed · tools · tokens. */
-export function agentRowHint(row: AgentPanelRow, now: number): string {
+/**
+ * Elapsed text for a run or one of its steps: the final duration once it
+ * settled, else the time since it started on the live clock. Without a clock
+ * (`now` undefined: screen-reader mode, where text changes only with real
+ * state) a span still running shows no elapsed time at all.
+ */
+export function spanElapsed(
+  startedAt: number | undefined,
+  settledAt: number | undefined,
+  now: number | undefined
+): string | null {
+  if (startedAt === undefined) return null
+  const end = settledAt ?? now
+  return end === undefined ? null : formatElapsed(end - startedAt)
+}
+
+/** The row's hint line. `now` undefined drops the live elapsed time (reader mode). */
+export function agentRowHint(row: AgentPanelRow, now: number | undefined): string {
   const parts: string[] = [row.kind === "inflight" ? "in-turn" : "background"]
-  if (row.startedAt !== undefined) parts.push(formatElapsed(now - row.startedAt))
+  const elapsed = spanElapsed(row.startedAt, undefined, now)
+  if (elapsed) parts.push(elapsed)
   if (row.toolUses !== undefined && row.toolUses > 0) parts.push(`${row.toolUses} tools`)
   // A live estimate (~4 chars per token) is marked so it never reads as the
   // exact spend the run page shows once the usage lands.
@@ -487,7 +505,7 @@ const MIN_TASK_COLUMNS = 8
  * costs a second terminal row that `windowList` never counted, which pushes
  * the scroll hint and the footer out of the panel.
  */
-export function agentRowTask(row: AgentPanelRow, now: number, columns: number): string {
+export function agentRowTask(row: AgentPanelRow, now: number | undefined, columns: number): string {
   const task = row.task ? row.task.replace(/\s+/g, " ").trim() : ""
   if (!task) return ""
   const prefix = `${"  ".repeat(1 + (row.depth ?? 0))}${row.depth ? "\u2514 " : ""}\u25c6 ${row.name} \u00b7 ${agentRowHint(row, now)} \u00b7 `

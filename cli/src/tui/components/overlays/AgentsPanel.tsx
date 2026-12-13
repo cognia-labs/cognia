@@ -11,6 +11,7 @@ import { Box, Text, type DOMElement } from "ink"
 import { useModalInput } from "../../input/input-router"
 
 import { useTheme } from "../../theme/context"
+import { useScreenReader } from "../../render/context"
 import { windowList } from "../list-window"
 import { panelColumns } from "../overlay-layout"
 import { OverlayFooter } from "../OverlayFooter"
@@ -61,13 +62,16 @@ export function AgentsPanel({
   // pins it for deterministic tests (and skips the timer). Date.now() must be
   // read in a state initializer / effect — not during render (react-hooks/purity,
   // mirrors BottomStatus).
+  // A screen reader gets no clock at all: no spinning badge and no elapsed
+  // time, so the panel only changes when a run's real state does.
+  const screenReader = useScreenReader()
   const [tickNow, setTickNow] = useState(() => Date.now())
   useEffect(() => {
-    if (nowProp !== undefined) return
+    if (nowProp !== undefined || screenReader) return
     const id = setInterval(() => setTickNow(Date.now()), 1000)
     return () => clearInterval(id)
-  }, [nowProp])
-  const now = nowProp ?? tickNow
+  }, [nowProp, screenReader])
+  const now = screenReader ? undefined : (nowProp ?? tickNow)
 
   // Live board: re-read the rows alongside the clock tick so a run that settles
   // (or spends tokens) while the panel is open updates in place. The snapshot
@@ -161,7 +165,10 @@ export function AgentsPanel({
           {visible.map((agentRow, i) => {
             const row = win.start + i
             const selected = row === safeIndex
-            const badge = agentRowBadge(agentRow.status, Math.floor(now / 1000))
+            const badge = agentRowBadge(
+              agentRow.status,
+              now === undefined ? undefined : Math.floor(now / 1000)
+            )
             const task = agentRowTask(agentRow, now, rowColumns)
             // Nested dispatches indent under their parent row (the hierarchical
             // ordering pass stamped `depth` and seated children below parents).

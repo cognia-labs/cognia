@@ -26,6 +26,7 @@ import {
   usePanelScroll,
 } from "../../hooks/usePanelScroll"
 import { useTheme } from "../../theme/context"
+import { useScreenReader } from "../../render/context"
 import { parseMouseEvent } from "../../input/mouse"
 import { toolDisplayName } from "../../format/tools"
 import { contentRows } from "../../layout/terminal-layout"
@@ -34,6 +35,7 @@ import { truncateToWidth } from "../../markdown/width"
 import { agentInkColor } from "../../theme/agent-color"
 import {
   agentRowBadge,
+  spanElapsed,
   formatElapsed,
   formatTokenCount,
   type AgentRowStatus,
@@ -81,7 +83,8 @@ function TimelineSegment({
 }: {
   segment: SubagentTimelineSegment
   runStartedAt?: number
-  now: number
+  /** Live clock; undefined in screen-reader mode (see {@link spanElapsed}). */
+  now: number | undefined
 }) {
   const theme = useTheme()
   if (segment.kind === "thinking") {
@@ -111,9 +114,8 @@ function TimelineSegment({
   if (runStartedAt !== undefined && segment.startedAt !== undefined) {
     timing.push(`+${formatElapsed(segment.startedAt - runStartedAt)}`)
   }
-  if (segment.startedAt !== undefined) {
-    timing.push(formatElapsed((segment.settledAt ?? now) - segment.startedAt))
-  }
+  const elapsed = spanElapsed(segment.startedAt, segment.settledAt, now)
+  if (elapsed) timing.push(elapsed)
   const resultMeta: string[] = []
   if (segment.resultLines !== undefined) resultMeta.push(countLabel(segment.resultLines, "line"))
   if (segment.resultChars !== undefined) resultMeta.push(countLabel(segment.resultChars, "char"))
@@ -170,8 +172,11 @@ export function AgentRunPage({
   // Self-ticking wall clock for elapsed text when uncontrolled; a provided `now`
   // pins it for deterministic tests. Date.now() must be read in a state
   // initializer / effect — not during render (react-hooks/purity).
+  // Readers get no clock: elapsed text appears once a run or step settles, so
+  // the page changes only with real state (the list follows the same rule).
+  const screenReader = useScreenReader()
   const [nowTick, setNowTick] = React.useState(() => Date.now())
-  const now = nowProp ?? nowTick
+  const now = screenReader ? undefined : (nowProp ?? nowTick)
 
   const entry = getEntry(liveId)
   const status: AgentRowStatus = entry?.status ?? "running"
@@ -182,10 +187,10 @@ export function AgentRunPage({
     const handle = setInterval(() => {
       setTick((t) => t + 1)
       // Advance the elapsed clock alongside the poll when uncontrolled.
-      if (nowProp === undefined) setNowTick(Date.now())
+      if (nowProp === undefined && !screenReader) setNowTick(Date.now())
     }, pollMs)
     return () => clearInterval(handle)
-  }, [isActive, status, pollMs, liveId, getEntry, nowProp])
+  }, [isActive, status, pollMs, liveId, getEntry, nowProp, screenReader])
 
   useModalInput(
     (input, key) => {
@@ -206,10 +211,7 @@ export function AgentRunPage({
   )
 
   const badge = agentRowBadge(status)
-  const elapsed =
-    entry?.startedAt !== undefined
-      ? formatElapsed((entry.settledAt ?? now) - entry.startedAt)
-      : null
+  const elapsed = spanElapsed(entry?.startedAt, entry?.settledAt, now)
   const tokens = entry ? liveTokenCount(entry) : null
   const statsParts: string[] = [status]
   if (elapsed) statsParts.push(elapsed)

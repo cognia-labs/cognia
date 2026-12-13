@@ -5,6 +5,8 @@ import { __fireInput, __resetInk } from "ink"
 import { AgentsPanel } from "./AgentsPanel"
 import { absoluteTopLeft } from "../../input/element-position"
 import type { AgentPanelRow } from "../../runtime/agents-panel-model"
+import { RenderPrefsProvider } from "../../render/context"
+import { RENDER_DEFAULTS } from "../../../config/schema"
 
 jest.mock("../../input/element-position", () => ({ absoluteTopLeft: jest.fn(() => null) }))
 const mockPos = absoluteTopLeft as jest.Mock
@@ -54,6 +56,21 @@ describe("AgentsPanel", () => {
   beforeEach(() => {
     __resetInk()
     mockPos.mockReturnValue(null)
+  })
+
+  it("holds still for a screen reader: no spinning badge, no elapsed clock", () => {
+    const live: AgentPanelRow[] = [{ ...rows[0], startedAt: NOW - 5_000 }]
+    const cb = { onView: jest.fn(), onStop: jest.fn(), onCancel: jest.fn() }
+    const panel = (now: number) => (
+      <RenderPrefsProvider prefs={RENDER_DEFAULTS} screenReader>
+        <AgentsPanel rows={live} now={now} {...cb} />
+      </RenderPrefsProvider>
+    )
+    const view = render(panel(NOW))
+    const before = view.container.textContent ?? ""
+    expect(before).not.toContain("5s")
+    view.rerender(panel(NOW + 1_000))
+    expect(view.container.textContent ?? "").toBe(before)
   })
 
   it("summarizes counts and lists every row with name + elapsed", () => {

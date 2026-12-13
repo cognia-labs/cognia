@@ -4,6 +4,8 @@ import { __fireInput, __resetInk } from "ink"
 
 import { AgentRunPage } from "./AgentRunPage"
 import type { SubagentLiveEntry } from "../../../agent/subagent-live-output"
+import { RenderPrefsProvider } from "../../render/context"
+import { RENDER_DEFAULTS } from "../../../config/schema"
 
 function key(input: string, k?: Record<string, boolean>) {
   act(() => __fireInput(input, k))
@@ -48,6 +50,49 @@ function wrap(props: Partial<React.ComponentProps<typeof AgentRunPage>> = {}) {
 }
 
 describe("AgentRunPage", () => {
+  it("shows a screen reader settled durations only, never a running clock", () => {
+    const live = entry({
+      timeline: [
+        {
+          kind: "tool",
+          id: "a",
+          name: "bash",
+          summary: "ls",
+          status: "running",
+          startedAt: NOW - 3_000,
+        },
+        {
+          kind: "tool",
+          id: "b",
+          name: "read",
+          summary: "f",
+          status: "done",
+          startedAt: NOW - 7_000,
+          settledAt: NOW - 5_000,
+        },
+      ],
+    })
+    const page = (now: number) => (
+      <RenderPrefsProvider prefs={RENDER_DEFAULTS} screenReader>
+        <AgentRunPage
+          liveId="live-1"
+          name="reviewer"
+          task="review the diff"
+          now={now}
+          viewportRows={30}
+          getEntry={() => live}
+          onClose={jest.fn()}
+        />
+      </RenderPrefsProvider>
+    )
+    const view = render(page(NOW))
+    const before = view.container.textContent ?? ""
+    expect(before).not.toContain("8s")
+    expect(before).toContain("read · done · +1s · 2s")
+    view.rerender(page(NOW + 1_000))
+    expect(view.container.textContent ?? "").toBe(before)
+  })
+
   beforeEach(() => __resetInk())
   afterEach(() => jest.useRealTimers())
 
