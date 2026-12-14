@@ -1638,6 +1638,42 @@ describe("verified Host-owner cross-channel continuation (F8)", () => {
     expect(resumeH.enqueued[0].text).toContain("[Desktop] Q4 Roadmap")
   })
 
+  it("refuses to continue a conversation in a lightweight SSH workspace, writing nothing", async () => {
+    const remote: ChatSession = {
+      ...session("ssh_remote", "srv app"),
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    }
+    const migrateContinuity = jest.fn()
+    const h = harness({ active: session("old_dm_session") })
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/resume ssh_remote" }),
+      makeAdapter({ controlCommands: { enabled: true, mode: "allowlist", allowedUserIds: [] } }),
+      undefined,
+      RESOLVED,
+      {
+        ...h.deps,
+        isVerifiedHostOwner: async () => true,
+        listContinuableSessions: async () => [
+          { session: remote, originKind: "desktop" as const, originLabel: "Desktop" },
+        ],
+        // The real rebind: the refusal is its own, not the dispatcher's.
+        migrateCrossChannelContinuity: migrateContinuity,
+      }
+    )
+    expect(h.enqueued[0].text).toContain("Cognia Host")
+    expect(h.enqueued[0].text).toContain("srv app")
+    expect(h.patches).toHaveLength(0)
+    expect(migrateContinuity).not.toHaveBeenCalled()
+    expect(h.audits.map((a) => a.kind)).toContain("command.denied")
+    expect(h.audits.map((a) => a.kind)).not.toContain("session.cross_channel_resumed")
+  })
+
   it("pins /resume #1 to the exact session shown by /sessions all even after live list reordering (F8)", async () => {
     __resetCrossChannelSessionSnapshotsForTesting()
     const shownFirst = session("shown_first", "Shown first")

@@ -24,5 +24,12 @@ describe("useShellJobCopy", () => {
     expect(copy.truncated).toBe(`${ns}.truncated`)
     expect(copy.movedToBackground("make")).toBe(`${ns}.movedToBackground:{"cmd":"make"}`)
     expect(copy.lost("make", "gone")).toBe(`${ns}.lost:{"cmd":"make","error":"gone"}`)
+    expect(copy.remoteMovedToBackground("make", "prod:/srv")).toBe(
+      `${ns}.remoteMovedToBackground:{"cmd":"make","host":"prod:/srv"}`
+    )
+    expect(copy.remoteFailed("make", "prod:/srv", "auth")).toBe(
+      `${ns}.remoteFailed:{"cmd":"make","host":"prod:/srv","error":"auth"}`
+    )
+    expect(copy.remoteTruncated).toBe(`${ns}.remoteTruncated`)
   })
 })

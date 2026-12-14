@@ -121,6 +121,23 @@ describe("schedule.update · preflight", () => {
     await expect(preflight({ taskId: "task-1", payload: { nope: 1 } })).rejects.toThrow(/prompt/)
   })
 
+  it("refuses a replacement payload that targets a lightweight SSH workspace", async () => {
+    await expect(
+      preflight({
+        taskId: "task-1",
+        payload: {
+          prompt: "hi",
+          executionContext: {
+            location: "local",
+            workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+            projectId: "",
+            projectRoot: "",
+          },
+        },
+      })
+    ).rejects.toMatchObject({ code: "SSH_WORKSPACE_UNSCHEDULABLE" })
+  })
+
   it("leaves a type agents cannot author to its own executor", async () => {
     scheduler.getTask.mockResolvedValue(task({ type: "script" }))
     await expect(

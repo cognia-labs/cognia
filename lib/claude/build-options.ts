@@ -4390,10 +4390,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   })
   opts.personalEgressFenced = personalNetworkOff
   const { declaredModuleTools } = await import("@/lib/modules/tool-declarations")
+  // A read that reaches another machine (an SSH host, a collaboration
+  // server) still sends what it was given off this desktop, so its
+  // declaration's `network` keeps it off the fenced turn's read list.
   opts.personalEgressReadTools = declaredModuleTools()
     .filter(
       (tool) =>
         tool.declaration.effect === "read" &&
+        tool.declaration.network !== true &&
         !/(browser|fetch|clone|shell|process|terminal|code|python)/i.test(tool.name)
     )
     .map((tool) => `mcp__cognia-plugin-tools__${tool.name}`)

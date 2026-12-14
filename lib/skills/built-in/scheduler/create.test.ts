@@ -26,6 +26,12 @@ jest.mock("@/lib/scheduler/write-authority", () => ({
     Boolean(v?.allowed && v?.requiresConfirmation),
 }))
 
+// The conversation a payload names, read by the SSH workspace target check.
+const getSession = jest.fn(async (_id: string): Promise<unknown> => undefined)
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: (id: string) => getSession(id),
+}))
+
 import { getSharedBuiltInSkillRegistry } from "../registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "../types"
 import "./index"
@@ -209,6 +215,38 @@ describe("schedule.create · preflight and confirmation", () => {
         payload: {},
       })
     ).rejects.toThrow(/workflowId/)
+  })
+
+  it("refuses a conversation in a lightweight SSH workspace before the user is asked", async () => {
+    const sshContext = {
+      location: "local",
+      workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+      projectId: "",
+      projectRoot: "",
+    }
+    getSession.mockResolvedValueOnce({ id: "remote", executionContext: sshContext })
+    await expect(
+      preflight({
+        name: "n",
+        type: "chat",
+        trigger: { type: "cron", cronExpression: "0 9 * * 1-5" },
+        payload: { prompt: "hi", sessionId: "remote" },
+      })
+    ).rejects.toMatchObject({
+      code: "SSH_WORKSPACE_UNSCHEDULABLE",
+      message: expect.stringMatching(/Cognia Host/),
+    })
+    expect(getSession).toHaveBeenCalledWith("remote")
+    // Carried in the payload instead of named: refused the same way.
+    await expect(
+      preflight({
+        name: "n",
+        type: "chat",
+        trigger: { type: "cron", cronExpression: "0 9 * * 1-5" },
+        payload: { prompt: "hi", executionContext: sshContext },
+      })
+    ).rejects.toThrow(/Cognia Host/)
+    expect(authorizeTaskWrite).not.toHaveBeenCalled()
   })
 
   it("asks the policy with the confirmation that is coming, as a create", async () => {

@@ -28,6 +28,7 @@ jest.mock("./goal-headless-runner", () => ({
 }))
 
 import { executeGoalTask } from "./goal-executor"
+import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 
 function makeTask(payload: Record<string, unknown>): ScheduledTask {
   return {
@@ -159,6 +160,26 @@ describe("executeGoalTask", () => {
     )
     expect(result.success).toBe(true)
     expect(createGoalMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "t1" }))
+  })
+
+  it("never drives a goal in a conversation bound to a lightweight SSH workspace", async () => {
+    getSessionMock.mockResolvedValue({
+      id: "remote",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+      },
+    })
+    const r = await executeGoalTask(
+      makeTask({ objective: "x", sessionId: "remote" }),
+      execution,
+      new AbortController().signal
+    )
+    expect(r).toEqual({ success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL })
+    expect(createGoalMock).not.toHaveBeenCalled()
+    expect(runGoalLoopMock).not.toHaveBeenCalled()
   })
 
   it("fails when the supplied session is missing", async () => {

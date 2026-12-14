@@ -16,6 +16,7 @@ import type {
   TaskExecutorResult,
 } from "@/types/scheduler"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
+import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { scheduledSessionAttribution } from "./session-attribution"
 import { loggers } from "@cognia/logging"
 
@@ -85,6 +86,13 @@ export async function executeGoalTask(
   if (payload.sessionId) {
     const existing = await getSession(payload.sessionId)
     if (!existing) return { success: false, error: `Session not found: ${payload.sessionId}` }
+    // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) runs only
+    // while this desktop holds its connection; every task write refuses it as
+    // a target (`../ssh-workspace-schedule.ts`), and this catches a row
+    // stored before.
+    if (existing.executionContext?.workspaceBinding?.kind === "ssh") {
+      return { success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL }
+    }
     // A paused project's coordinator and threads run nothing (ADR-0204). The
     // chat controller refuses their sends; this loop drives turns without it,
     // so it asks the same question of the persisted workspace row.

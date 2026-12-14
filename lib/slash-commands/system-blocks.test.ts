@@ -83,6 +83,14 @@ describe("isShellJobBlock", () => {
     expect(isShellJobBlock(null)).toBe(false)
   })
 
+  it("accepts a line that ran on the conversation's SSH host, and only a well-formed one", () => {
+    const remote = { kind: "ssh", profileId: "ssh-1", label: "prod:/srv/app" }
+    expect(isShellJobBlock({ ...block, cwd: "/srv/app", remote })).toBe(true)
+    expect(isShellJobBlock({ ...block, remote: { ...remote, kind: "sftp" } })).toBe(false)
+    expect(isShellJobBlock({ ...block, remote: { ...remote, profileId: "" } })).toBe(false)
+    expect(isShellJobBlock({ ...block, remote: "ssh" })).toBe(false)
+  })
+
   it("is not mistaken for a diagnostics card", () => {
     expect(isSystemMessageBlock(block)).toBe(false)
   })

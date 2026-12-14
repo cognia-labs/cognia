@@ -85,6 +85,20 @@ export interface ShellJobSnapshot {
   stopping: boolean
 }
 
+/**
+ * What a `!` card follows: a Host job ({@link ShellJobRun}), or a line run on
+ * a lightweight SSH workspace's host (`./ssh-shell-run.ts`), which cannot be
+ * stopped once sent.
+ */
+export interface ShellRunView {
+  getSnapshot: () => ShellJobSnapshot
+  subscribe: (listener: () => void) => () => void
+  moveToBackground: () => Promise<void>
+  stop: () => Promise<void>
+  /** Whether Stop can end the command; the card offers it only then. */
+  readonly canStop: boolean
+}
+
 /** Transcript writes, injected so the run is testable without Dexie. */
 export interface ShellJobTranscript {
   /** Insert or replace one message of `sessionId`, in memory and on disk. */
@@ -150,7 +164,9 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 
 type Listener = () => void
 
-export class ShellJobRun {
+export class ShellJobRun implements ShellRunView {
+  /** The Host's supervisor kills a job on request. */
+  readonly canStop = true
   private snapshot: ShellJobSnapshot
   private readonly listeners = new Set<Listener>()
   private readonly host: ShellJobHost

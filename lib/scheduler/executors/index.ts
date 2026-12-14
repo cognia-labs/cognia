@@ -147,12 +147,9 @@ import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { executeTestTask } from "./test-executor"
 import { executeWorkflowTask } from "./workflow-executor"
+import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 
 const log = loggers.scheduler
-
-/** Why a scheduled run of a lightweight SSH workspace conversation never starts. */
-export const SSH_WORKSPACE_SCHEDULE_REFUSAL =
-  "This conversation works in a folder on another machine over SSH, which only runs while this desktop is connected. Scheduled runs there need Cognia Host installed on that machine."
 
 // =============================================================================
 // Public payload aliases
@@ -736,7 +733,8 @@ async function runChatPrompt(
   // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works over a
   // connection this desktop holds only while someone is here, and nothing on
   // that machine can run it unattended. Scheduled runs there need Cognia Host
-  // installed on it; the composer says so before a task is ever created.
+  // installed on it; every task write refuses such a target
+  // (`../ssh-workspace-schedule.ts`), so this catches a row stored before.
   if (executionContext?.workspaceBinding?.kind === "ssh") {
     return { success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL }
   }

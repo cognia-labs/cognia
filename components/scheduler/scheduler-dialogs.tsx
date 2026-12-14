@@ -53,12 +53,20 @@ export interface SchedulerDialogsProps {
    * ADR-0224), shown above the form. Absent when there is no choice to make.
    */
   createPlacement?: React.ReactNode
+  /**
+   * Why the last create was refused, drawn above the form while the sheet
+   * stays open: the Host install guidance for a task that targets a
+   * lightweight SSH workspace (`lib/scheduler/ssh-workspace-schedule.ts`).
+   */
+  createNotice?: React.ReactNode
 
   // Edit task sheet
   showEditSheet: boolean
   onShowEditSheetChange: (open: boolean) => void
   onEditTask: (input: CreateScheduledTaskInput) => Promise<void>
   selectedTask: ScheduledTask | undefined
+  /** The same, for the last refused edit. */
+  editNotice?: React.ReactNode
 
   // Create system task sheet
   showSystemCreateSheet: boolean
@@ -103,12 +111,14 @@ export function SchedulerDialogs({
   createInitialValues,
   createDraftSummary,
   createPlacement,
+  createNotice,
   onCreateTask,
   isSubmitting,
   showEditSheet,
   onShowEditSheetChange,
   onEditTask,
   selectedTask,
+  editNotice,
   showSystemCreateSheet,
   onShowSystemCreateSheetChange,
   onCreateSystemTask,
@@ -166,6 +176,7 @@ export function SchedulerDialogs({
               </Surface>
             )}
             {createPlacement ? <div className="mb-4">{createPlacement}</div> : null}
+            {createNotice ? <div className="mb-4">{createNotice}</div> : null}
             <TaskForm
               // Remount on a new draft OR on a change to the user's defaults:
               // TaskForm seeds its state once, so a second hand-off into an
@@ -195,6 +206,7 @@ export function SchedulerDialogs({
             <SheetDescription className="text-sm">{t("editTaskDescription")}</SheetDescription>
           </SheetHeader>
           <div className="px-4 pb-6" data-testid="edit-task-sheet-body">
+            {editNotice ? <div className="mb-4">{editNotice}</div> : null}
             {selectedTask && (
               <TaskForm
                 initialValues={{

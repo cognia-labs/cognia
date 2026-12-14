@@ -38,6 +38,7 @@ import {
   listCrossChannelContinuableSessions,
   rebindConversationToSession,
 } from "@/lib/connectors/session-bindings"
+import { SshWorkspaceChannelRefusal } from "@/lib/connectors/ssh-workspace-channel"
 import { isVerifiedHostOwnerPlatformUser } from "@/lib/db/platform-identities"
 import {
   migrateSessionContinuityToPrivateDm,
@@ -867,7 +868,19 @@ export async function maybeHandleControlCommand(
         return true
       }
 
-      const rebound = await rebindCrossChannelSession(event, matchedEntry.session)
+      let rebound: ChatSession
+      try {
+        rebound = await rebindCrossChannelSession(event, matchedEntry.session)
+      } catch (err) {
+        // A conversation in a lightweight SSH workspace stays on the desktop
+        // that holds its connection; a channel needs Cognia Host on that machine.
+        if (!(err instanceof SshWorkspaceChannelRefusal)) throw err
+        await replyFixed(R.denyResumeSshWorkspace(matchedEntry.session.title), "denied", {
+          reason: err.code,
+          sessionId: matchedEntry.session.id,
+        })
+        return true
+      }
       const migrateContinuity =
         deps.migrateCrossChannelContinuity ??
         ((ev: NormalizedInboundEvent, sess: ChatSession) =>

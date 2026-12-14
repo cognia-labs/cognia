@@ -28,6 +28,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { roomKindOf } from "@/lib/chat/room/kind"
 import { initialRoomMemoryFields } from "@/lib/chat/room/settings"
+import { assertChannelMayLink } from "./ssh-workspace-channel"
 import type { SiblingConversation } from "@cognia/plugin-contract/lib/connectors/session-bindings"
 export type { SiblingConversation } from "@cognia/plugin-contract/lib/connectors/session-bindings"
 
@@ -377,11 +378,14 @@ export async function listCrossChannelContinuableSessions(
 /**
  * Rebind an existing Desktop or cross-channel ChatSession to the current
  * private IM conversation so subsequent turns continue that exact session (F8).
+ * Throws {@link SshWorkspaceChannelRefusal} for a conversation in a
+ * lightweight SSH workspace, and writes nothing.
  */
 export async function rebindConversationToSession(
   event: NormalizedInboundEvent,
   target: ChatSession
 ): Promise<ChatSession> {
+  assertChannelMayLink(target)
   const now = Date.now()
   const deliveryTarget = deliveryTargetFromEvent(event)
   const platformBinding: NonNullable<ChatSession["platformBinding"]> = {

@@ -16,6 +16,7 @@ import {
   listCrossChannelContinuableSessions,
   rebindConversationToSession,
 } from "./session-bindings"
+import { SshWorkspaceChannelRefusal } from "./ssh-workspace-channel"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -665,5 +666,30 @@ describe("cross-channel continuation helpers (F8)", () => {
       activeSessionId: "desk-session-1",
     })
     expect(active?.id).toBe("desk-session-1")
+  })
+
+  it("never rebinds a conversation in a lightweight SSH workspace to an IM conversation", async () => {
+    const db = getDb()
+    const remote: ChatSession = {
+      id: "ssh-session-1",
+      title: "srv app",
+      kind: "direct",
+      createdAt: 100,
+      updatedAt: 500,
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    }
+    await db.sessions.put(remote)
+    await expect(rebindConversationToSession(makeEvent(), remote)).rejects.toBeInstanceOf(
+      SshWorkspaceChannelRefusal
+    )
+    const stored = await db.sessions.get("ssh-session-1")
+    expect(stored?.platformBinding).toBeUndefined()
+    expect(stored?.platformConversationKey).toBeUndefined()
   })
 })

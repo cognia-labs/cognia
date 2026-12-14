@@ -177,6 +177,7 @@ function unrefTimer(handle: ReturnType<typeof setInterval> | null): void {
   ;(handle as unknown as { unref?: () => void } | null)?.unref?.()
 }
 import { normalizeConversationalTaskPayload } from "./conversational-task-authoring"
+import { assertScheduleTargetRunsUnattended } from "./ssh-workspace-schedule"
 import { resolveCatchupDefaults } from "./catchup-policy"
 import { latestElapsedSlot, scheduledOccurrenceExecutionId } from "./occurrence"
 import {
@@ -2305,6 +2306,9 @@ class TaskSchedulerImpl {
     }
     const now = new Date()
     const normalizedTrigger = normalizeTaskTrigger(input.trigger, { now })
+    // A conversation in a lightweight SSH workspace runs only while this
+    // desktop holds its connection: no task may target one.
+    await assertScheduleTargetRunsUnattended(input.payload)
 
     // Catch-up defaults sit BETWEEN the global defaults and the caller's config,
     // so what a missed slot does follows from the task type unless the author
@@ -2488,10 +2492,12 @@ class TaskSchedulerImpl {
     // Refuse a payload that cannot run before anything is written. The write
     // below merges it again, over the payload as it is at that moment.
     if (input.payload) {
-      normalizeConversationalTaskPayload(task.type, {
+      const nextPayload = {
         ...(task.payload || {}),
         ...withoutScheduleProvenance(input.payload),
-      })
+      }
+      normalizeConversationalTaskPayload(task.type, nextPayload)
+      await assertScheduleTargetRunsUnattended(nextPayload)
     }
 
     // The fields this edit sets. Only these are written, merged against the
@@ -6416,6 +6422,7 @@ class TaskSchedulerImpl {
           importedTask.status === "active"
             ? this.calculateNextRunTime(importedTask, { fromDate: new Date() })
             : undefined
+        await assertScheduleTargetRunsUnattended(importedTask.payload)
         await schedulerDb.createTask(importedTask)
         void getPluginEventHooks().dispatchScheduledTaskCreate(
           scheduledTaskHookSummary(importedTask)

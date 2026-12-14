@@ -10,6 +10,7 @@
 
 import type { ControlCommandName } from "./parse"
 import type { DispatchRule } from "@/lib/db/connector-types"
+import { SSH_WORKSPACE_CHANNEL_REFUSAL } from "@/lib/connectors/ssh-workspace-channel"
 
 /**
  * Every control command's one-line description, zh and en apart, so a surface
@@ -457,6 +458,13 @@ export function renderResumeSnapshotExpired(query: string): string {
   return (
     `会话列表编号 ${query} 已过期，请先重新发送 /sessions all 获取最新编号，或直接使用会话 ID 前缀 / ` +
     `Session list index ${query} has expired — run /sessions all again or pass a session ID prefix.`
+  )
+}
+
+export function denyResumeSshWorkspace(title: string): string {
+  return (
+    `「${title}」在另一台机器上的 SSH 文件夹中工作，只在桌面端保持连接时运行；机器人与 IM 渠道需要在那台机器上安装 Cognia Host。 / ` +
+    `"${title}": ${SSH_WORKSPACE_CHANNEL_REFUSAL}`
   )
 }
 

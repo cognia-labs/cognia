@@ -334,6 +334,39 @@ describe("lightweight SSH workspace (D1.2)", () => {
       await expect(ws.exec("  ")).rejects.toThrow(/must not be empty/)
       expect(call).not.toHaveBeenCalled()
     })
+
+    it("runs the person's own command in restricted mode, in the root, like the terminal tab", async () => {
+      // Not trusted, and not even pinned: the agent's `exec` refuses both.
+      const { deps, call, trust } = setup()
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      await expect(ws.exec("make test")).rejects.toBeInstanceOf(LightweightSshTrustError)
+      const out = await ws.personExec("make test", { timeoutSecs: 300 })
+      expect(out).toMatchObject({ exitCode: 0, cwd: "/home/alice/repo" })
+      expect(out.security).toBe(LIGHTWEIGHT_SSH_BADGE)
+      expect(call).toHaveBeenCalledTimes(1)
+      expect(call).toHaveBeenCalledWith(
+        "ssh_exec_command",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            command: "make test",
+            cwd: "/home/alice/repo",
+            timeoutSecs: 300,
+          }),
+        })
+      )
+      ;(trust as unknown as { repin: (next: string[]) => void }).repin([])
+      await expect(ws.personExec("uname -a")).resolves.toMatchObject({ exitCode: 0 })
+    })
+
+    it("still confines the person's command and refuses an empty one", async () => {
+      const { deps, call } = setup()
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      await expect(ws.personExec("ls", { cwd: "../other" })).rejects.toBeInstanceOf(
+        RemoteWorkspaceConfinementError
+      )
+      await expect(ws.personExec(" ")).rejects.toThrow(/must not be empty/)
+      expect(call).not.toHaveBeenCalled()
+    })
   })
 
   describe("the saved profile", () => {

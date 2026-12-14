@@ -29,12 +29,14 @@ export default defineHostModule({
   searchProviders: () => import("./search-provider"),
   // The agent's tools (S6, `./agent-tools`). Writes reach everyone in the
   // workspace, so they are outbound (ADR-0239) and ask before each call;
-  // a download writes only into the run's own working directory.
+  // a download writes only into the run's own working directory. The reads
+  // ask the collaboration server, so a personal-egress-fenced turn (ADR-0243)
+  // has none of them: the workspace and path leave this desktop.
   tools: {
     declare: {
-      team_files_list: { consent: "allow", effect: "read" },
-      team_files_read: { consent: "allow", effect: "read" },
-      team_files_versions: { consent: "allow", effect: "read" },
+      team_files_list: { consent: "allow", effect: "read", network: true },
+      team_files_read: { consent: "allow", effect: "read", network: true },
+      team_files_versions: { consent: "allow", effect: "read", network: true },
       team_files_download: { consent: "allow", effect: "write" },
       team_files_upload: { consent: "ask", effect: "outbound" },
       team_files_move: { consent: "ask", effect: "outbound", cancellable: false },

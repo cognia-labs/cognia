@@ -25,6 +25,9 @@ const copy: ShellJobCopy = {
   truncated: "(last 64 KB)",
   movedToBackground: (command) => `${command} moved`,
   lost: (command, error) => `${command} lost: ${error}`,
+  remoteMovedToBackground: (command, host) => `${command} moved on ${host}`,
+  remoteFailed: (command, host, error) => `${command} failed on ${host}: ${error}`,
+  remoteTruncated: "(remote clipped)",
 }
 
 const job = { id: "job-1", status: "running" }

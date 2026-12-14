@@ -304,6 +304,14 @@ export interface ModuleToolDeclaration {
    * stand-in for one a plugin normally registers under the same name.
    */
   precedence?: "fallback"
+  /**
+   * The call reaches another machine: what the tool is given (a path, a
+   * query, an id) leaves this desktop. A personal-egress-fenced turn
+   * (ADR-0243) denies it even when it only reads, so a `read` tool that goes
+   * over the network must say so; a `write` or `outbound` tool is denied
+   * there whatever it declares.
+   */
+  network?: true
 }
 
 /** Where a run is being resolved, for a family that offers different tools per host. */

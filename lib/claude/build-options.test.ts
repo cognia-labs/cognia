@@ -10709,6 +10709,45 @@ it("starts personally marked turns fenced and excludes opaque builtin read claim
   }
 })
 
+it("keeps a fenced SSH workspace turn's network reads off its read list", async () => {
+  // `ssh_workspace_list` and `ssh_workspace_read` only read, but the path they
+  // are given leaves this desktop for the SSH host; their declarations say
+  // `network`, and a fenced turn allows no such read.
+  mockEgressTaint.mockResolvedValue({ verified: true, marks: [{}] })
+  try {
+    const opts = await resolveSendOptions({
+      character: makeChar(),
+      session: makeSession({
+        id: "ssh-fenced",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      }),
+      personalCredentialContext: { sessionId: "ssh-fenced", executionRunId: "marked" },
+    })
+    expect(opts.personalEgressFenced).toBe(true)
+    const reads = opts.personalEgressReadTools ?? []
+    for (const name of [
+      "ssh_workspace_list",
+      "ssh_workspace_read",
+      "ssh_workspace_write",
+      "ssh_workspace_exec",
+      "team_files_list",
+      "team_files_read",
+      "team_files_versions",
+    ])
+      expect(reads).not.toContain(`mcp__cognia-plugin-tools__${name}`)
+    // A local declared read stays readable.
+    expect(reads).toContain("mcp__cognia-plugin-tools__artifact_read")
+  } finally {
+    mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+  }
+})
+
 it("keeps dynamicSystemPrompt as the suffix of appendSystemPrompt when contextual skills are injected (T05)", async () => {
   const chartId = builtinSkillId(BUILT_IN_SKILL_CATALOG.find((e) => e.id === "chart-design")!)
   mListSkillsByIds.mockResolvedValueOnce([

@@ -61,6 +61,10 @@ import {
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { terminalAvailable } from "@/lib/terminal/pick-transport"
 import { runInTerminalDock } from "@/lib/terminal/run-in-dock"
+import {
+  sshWorkspaceBindingOf,
+  type SessionSshWorkspaceBinding,
+} from "@/lib/terminal/ssh-workspace-binding"
 import { wrapUntrustedContent } from "@/lib/web/untrusted-content"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"
@@ -244,6 +248,13 @@ export async function runComposerShellSubmit(
 
   const cmd = rawCmd.trim()
   if (!cmd) return false
+  // A conversation in a lightweight SSH workspace has no local directory, and
+  // its line must never run on this machine: it runs on the SSH host, in the
+  // remote root (`lib/shell-intelligence/ssh-shell-run.ts`).
+  const sshBinding = sshWorkspaceBindingOf(session)
+  if (session && sshBinding) {
+    return runComposerSshShellSubmit(ctx, session.id, sshBinding, cmd)
+  }
   if (!cwd) {
     toast.error(tShell("needsCwd"))
     return false
@@ -366,6 +377,45 @@ export async function runComposerShellSubmit(
     return true
   }
   reportRefusal(outcome)
+  return true
+}
+
+/**
+ * A `!` line in a conversation bound to a lightweight SSH workspace: sent to
+ * the SSH host as the person, as in the interactive SSH terminal tab, so a
+ * restricted folder runs it too. Refused by name where it cannot run: off the
+ * desktop, while another Host drives this desktop, and for a command that
+ * needs a terminal (the capture has no TTY, and nothing may fall back to a
+ * local one).
+ */
+async function runComposerSshShellSubmit(
+  ctx: Pick<ComposerTurnContext, "tShell" | "shellJobCopy" | "pushSystemMessage">,
+  sessionId: string,
+  binding: SessionSshWorkspaceBinding,
+  cmd: string
+): Promise<boolean> {
+  const { tShell, shellJobCopy, pushSystemMessage } = ctx
+  const { lightweightSshWorkspaceUnavailable } =
+    await import("@/lib/terminal/lightweight-ssh-workspace")
+  const unavailable = lightweightSshWorkspaceUnavailable()
+  if (unavailable) {
+    pushSystemMessage(
+      tShell(unavailable === "not-desktop" ? "ssh.notDesktop" : "ssh.remoteHost", { cmd })
+    )
+    return true
+  }
+  if (detectInteractiveCommand(cmd).interactive) {
+    pushSystemMessage(tShell("ssh.interactive", { cmd }))
+    return true
+  }
+  const { startSshShellLine } = await import("@/lib/shell-intelligence/ssh-shell-run")
+  await startSshShellLine({
+    sessionId,
+    binding,
+    line: cmd,
+    transcript: shellJobTranscript,
+    copy: shellJobCopy,
+  })
   return true
 }
 

@@ -104,11 +104,33 @@ export default defineHostModule({
       // A conversation bound to a lightweight SSH workspace (`./ssh-workspace-tools.ts`):
       // the session's mode decides, as for the local reads, edits and shell
       // they stand in for; an untrusted folder refuses the write and the
-      // command whatever the mode. None takes a cancel signal.
-      ssh_workspace_list: { consent: "default", effect: "read", cancellable: false },
-      ssh_workspace_read: { consent: "default", effect: "read", cancellable: false },
-      ssh_workspace_write: { consent: "default", effect: "write", cancellable: false },
-      ssh_workspace_exec: { consent: "default", effect: "write", cancellable: false },
+      // command whatever the mode. None takes a cancel signal. Every one
+      // reaches the SSH host, so a personal-egress-fenced turn has none of
+      // them, not even the reads: the path leaves this desktop.
+      ssh_workspace_list: {
+        consent: "default",
+        effect: "read",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_read: {
+        consent: "default",
+        effect: "read",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_write: {
+        consent: "default",
+        effect: "write",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_exec: {
+        consent: "default",
+        effect: "write",
+        cancellable: false,
+        network: true,
+      },
     },
     load: () => import("./agent-tools"),
   },

@@ -359,8 +359,8 @@ import {
   alignConfinementRoots,
   prewarmChatLikeTask,
   CHAT_LIKE_PREWARM_TYPES,
-  SSH_WORKSPACE_SCHEDULE_REFUSAL,
 } from "./index"
+import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { Project } from "@/types"

@@ -31,6 +31,30 @@ jest.mock("@/lib/inbox/manual-send", () => ({
   sendManualMessageToConversation: (...args: unknown[]) => sendManualMessageToConversation(...args),
 }))
 
+// The `!` runners: a line in an SSH workspace must reach only the remote one.
+const mockStartSshShellLine = jest.fn(async (..._args: unknown[]) => ({}))
+jest.mock("@/lib/shell-intelligence/ssh-shell-run", () => ({
+  startSshShellLine: (...args: unknown[]) => mockStartSshShellLine(...args),
+}))
+const mockSshUnavailable = jest.fn((): "not-desktop" | "remote-host" | null => null)
+jest.mock("@/lib/terminal/lightweight-ssh-workspace", () => ({
+  lightweightSshWorkspaceUnavailable: () => mockSshUnavailable(),
+}))
+const mockStartShellJob = jest.fn()
+jest.mock("@/lib/shell-intelligence/shell-job", () => ({
+  ...jest.requireActual("@/lib/shell-intelligence/shell-job"),
+  startShellJob: (...args: unknown[]) => mockStartShellJob(...args),
+}))
+const mockRunShellLine = jest.fn()
+jest.mock("@/lib/shell-intelligence/execute", () => ({
+  ...jest.requireActual("@/lib/shell-intelligence/execute"),
+  runShellLine: (...args: unknown[]) => mockRunShellLine(...args),
+}))
+const mockRunInTerminalDock = jest.fn()
+jest.mock("@/lib/terminal/run-in-dock", () => ({
+  runInTerminalDock: (...args: unknown[]) => mockRunInTerminalDock(...args),
+}))
+
 // Pass-throughs by default, so a test can hold one of them pending.
 const buildLinkContextBlocks = jest.fn()
 jest.mock("@/lib/chat/link-context", () => {
@@ -124,6 +148,76 @@ describe("runComposerShellSubmit", () => {
     await expect(runComposerShellSubmit(ctx, "   ")).resolves.toBe(false)
     await expect(runComposerShellSubmit(ctx, "ls")).resolves.toBe(false)
     expect(toast.error).toHaveBeenCalledWith("needsCwd")
+  })
+
+  describe("in a conversation bound to a lightweight SSH workspace", () => {
+    const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+    const tWithValues = ((key: string, values?: Record<string, unknown>) =>
+      values ? `${key}:${JSON.stringify(values)}` : key) as never
+    function sshContext() {
+      return {
+        session: {
+          id: "remote",
+          kind: "direct",
+          executionContext: {
+            location: "local",
+            workspaceBinding: binding,
+            projectId: "",
+            projectRoot: "",
+          },
+        } as ChatSession,
+        tShell: tWithValues,
+        shellJobCopy: { noOutput: "none" },
+        shell: { availability: "full", shell: { path: "/bin/zsh" } },
+        // No local directory: the remote root is where the line runs.
+        cwd: null,
+        pushSystemMessage: jest.fn(),
+      } as unknown as Parameters<typeof runComposerShellSubmit>[0]
+    }
+    function expectNothingLocal() {
+      expect(mockStartShellJob).not.toHaveBeenCalled()
+      expect(mockRunShellLine).not.toHaveBeenCalled()
+      expect(mockRunInTerminalDock).not.toHaveBeenCalled()
+      expect(toast.error).not.toHaveBeenCalledWith("needsCwd")
+    }
+
+    it("runs the line on the SSH host as a session job, never on this machine", async () => {
+      const ctx = sshContext()
+      await expect(runComposerShellSubmit(ctx, "  make test ")).resolves.toBe(true)
+      expect(mockStartSshShellLine).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "remote",
+          binding,
+          line: "make test",
+          copy: ctx.shellJobCopy,
+          transcript: expect.objectContaining({ upsert: expect.any(Function) }),
+        })
+      )
+      expect(ctx.pushSystemMessage).not.toHaveBeenCalled()
+      expectNothingLocal()
+    })
+
+    it("says why it cannot run off the desktop or while another Host drives it", async () => {
+      for (const [reason, key] of [
+        ["not-desktop", "ssh.notDesktop"],
+        ["remote-host", "ssh.remoteHost"],
+      ] as const) {
+        mockSshUnavailable.mockReturnValueOnce(reason)
+        const ctx = sshContext()
+        await expect(runComposerShellSubmit(ctx, "ls")).resolves.toBe(true)
+        expect(ctx.pushSystemMessage).toHaveBeenCalledWith(`${key}:{"cmd":"ls"}`)
+      }
+      expect(mockStartSshShellLine).not.toHaveBeenCalled()
+      expectNothingLocal()
+    })
+
+    it("sends a command that needs a terminal to the SSH tab instead of a local one", async () => {
+      const ctx = sshContext()
+      await expect(runComposerShellSubmit(ctx, "vim README.md")).resolves.toBe(true)
+      expect(ctx.pushSystemMessage).toHaveBeenCalledWith('ssh.interactive:{"cmd":"vim README.md"}')
+      expect(mockStartSshShellLine).not.toHaveBeenCalled()
+      expectNothingLocal()
+    })
   })
 })
 

@@ -820,6 +820,66 @@ describe("TaskScheduler", () => {
           })
         ).rejects.toThrow("prompt")
       })
+
+      it("never stores a task that targets a lightweight SSH workspace: create, update or import", async () => {
+        const executionContext = {
+          location: "local" as const,
+          workspaceBinding: {
+            kind: "ssh" as const,
+            profileId: "ssh-1",
+            remoteRoot: "/srv/app",
+          },
+          projectId: "",
+          projectRoot: "",
+        }
+        mockSchedulerDb.createTask.mockClear()
+        await expect(
+          scheduler.createTask({
+            name: "Remote digest",
+            type: "chat",
+            trigger: { type: "cron", cronExpression: "0 9 * * *" },
+            payload: { prompt: "hi", executionContext },
+          })
+        ).rejects.toMatchObject({
+          code: "SSH_WORKSPACE_UNSCHEDULABLE",
+          message: expect.stringMatching(/Cognia Host/),
+        })
+        expect(mockSchedulerDb.createTask).not.toHaveBeenCalled()
+
+        const local = await scheduler.createTask({
+          name: "Local digest",
+          type: "chat",
+          trigger: { type: "cron", cronExpression: "0 9 * * *" },
+          payload: { prompt: "hi" },
+        })
+        mockSchedulerDb.getTask.mockResolvedValue(local)
+        mockSchedulerDb.mutateTask.mockClear()
+        await expect(
+          scheduler.updateTask(local.id, { payload: { executionContext } })
+        ).rejects.toMatchObject({ code: "SSH_WORKSPACE_UNSCHEDULABLE" })
+        expect(mockSchedulerDb.mutateTask).not.toHaveBeenCalled()
+
+        // Imported as a type this suite's host runs, so the refusal is the target's.
+        mockSchedulerDb.getTask.mockResolvedValue(null)
+        mockSchedulerDb.createTask.mockClear()
+        const imported = await scheduler.importTasks(
+          {
+            version: 1,
+            tasks: [
+              {
+                ...local,
+                id: "imported-remote",
+                type: "test",
+                payload: { prompt: "hi", executionContext },
+              },
+            ],
+          },
+          "merge"
+        )
+        expect(imported.imported).toBe(0)
+        expect(imported.errors).toEqual([expect.stringMatching(/Cognia Host/)])
+        expect(mockSchedulerDb.createTask).not.toHaveBeenCalled()
+      })
     })
 
     describe("updateTask", () => {

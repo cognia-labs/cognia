@@ -31,7 +31,7 @@ describe("the terminal manifest", () => {
     expect(typeof toolFamily.run).toBe("function")
   })
 
-  it("declares the SSH workspace tools under the global permission system: no tier, honest effects", () => {
+  it("declares the SSH workspace tools under the global permission system: no tier, honest effects, over the network", () => {
     const declare = terminal.tools!.declare
     expect({
       ssh_workspace_list: declare.ssh_workspace_list,
@@ -39,10 +39,30 @@ describe("the terminal manifest", () => {
       ssh_workspace_write: declare.ssh_workspace_write,
       ssh_workspace_exec: declare.ssh_workspace_exec,
     }).toEqual({
-      ssh_workspace_list: { consent: "default", effect: "read", cancellable: false },
-      ssh_workspace_read: { consent: "default", effect: "read", cancellable: false },
-      ssh_workspace_write: { consent: "default", effect: "write", cancellable: false },
-      ssh_workspace_exec: { consent: "default", effect: "write", cancellable: false },
+      ssh_workspace_list: {
+        consent: "default",
+        effect: "read",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_read: {
+        consent: "default",
+        effect: "read",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_write: {
+        consent: "default",
+        effect: "write",
+        cancellable: false,
+        network: true,
+      },
+      ssh_workspace_exec: {
+        consent: "default",
+        effect: "write",
+        cancellable: false,
+        network: true,
+      },
     })
     // Every declared name is one the family runs, and nothing else is declared.
     expect(Object.keys(declare).sort()).toEqual(

@@ -169,7 +169,12 @@ review read the keys from the manifest. Never add the keys to
 - Optional flags:
   - `secrets: true`;
   - `cancellable: false`, so live voice skips the tool;
-  - `precedence: "fallback"`, so it runs after a plugin tool with the same name.
+  - `precedence: "fallback"`, so it runs after a plugin tool with the same name;
+  - `network: true`, when the call reaches another machine (an SSH host, a
+    collaboration server), so what it is given leaves this desktop. A
+    personal-egress-fenced turn (ADR-0243) denies such a tool even when it
+    only reads: `lib/claude/build-options.ts` keeps it off the turn's read
+    list. A `read` tool that goes over the network must set it.
 
 `when` (`ToolSurfaceConditions`) decides whether the family is imported at
 all.

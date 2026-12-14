@@ -166,3 +166,12 @@ it("explains independent automation pause, resume and cancel semantics", () => {
   expect(R.renderAutomation("status", true)).toContain("Subscriptions paused")
   expect(R.renderHelp()).toContain("/automation pause|resume|cancel|status")
 })
+
+it("refuses a lightweight SSH workspace conversation by name, in both languages, naming Cognia Host", () => {
+  const text = R.denyResumeSshWorkspace("srv app")
+  expect(text).toContain("「srv app」")
+  expect(text).toContain(
+    '"srv app": This conversation works in a folder on another machine over SSH'
+  )
+  expect(text).toContain("Cognia Host")
+})

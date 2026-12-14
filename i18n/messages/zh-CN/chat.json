@@ -1048,6 +1048,11 @@
         "movedToBackground": "`$ {cmd}` 已转到后台，将继续在任务中心运行，结束后结果会发布在这里。",
         "noOutput": "*（无输出）*",
         "outputLabel": "{cmd} 的输出",
+        "remoteDetached": "此命令是在另一个窗口中、或在重新加载之前通过 SSH 发送到 {host} 的。结果已返回到那里，无法在此显示。",
+        "remoteFailed": "`$ {cmd}` 未能在 {host} 上完成：{error}",
+        "remoteHint": "通过 SSH 在 {host} 上运行。命令结束后才显示输出；无法从这里停止，超过 {minutes} 分钟会被中断。",
+        "remoteMovedToBackground": "`$ {cmd}` 已转到后台，将继续在 {host} 上运行，结束后结果会发布在这里。",
+        "remoteTruncated": "*（部分输出已截断：主机每个输出流最多保留 1 MB，此处显示最后 64 KB。）*",
         "running": "运行中",
         "status": {
           "exit": "退出码 {code}",
@@ -1065,6 +1070,11 @@
       "noHost": "`$ {cmd}` 未执行 — 请先连接主机再运行 shell 命令。",
       "runningHint": "在 `{cwd}` 中执行 `$ {cmd}`…",
       "shellUnavailable": "`$ {cmd}` 未执行 — 已连接的主机上没有 {shell}。",
+      "ssh": {
+        "interactive": "`$ {cmd}` 需要终端 — 请在此工作区的 SSH 终端标签页中运行。",
+        "notDesktop": "`$ {cmd}` 未执行 — SSH 工作区中的命令需在自带 SSH 的 Cognia 桌面应用中运行。",
+        "remoteHost": "`$ {cmd}` 未执行 — 此桌面正在驱动另一台 Cognia Host，那里没有你保存的 SSH 主机。切回本机后才能在 SSH 工作区中运行命令。"
+      },
       "unsupportedShell": "`$ {cmd}` 未执行 — 暂不支持使用 {shell} 执行命令。"
     },
     "skills": {

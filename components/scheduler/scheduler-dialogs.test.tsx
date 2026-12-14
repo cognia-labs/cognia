@@ -188,6 +188,32 @@ describe("SchedulerDialogs", () => {
     expect(screen.queryByTestId("placement-slot")).not.toBeInTheDocument()
   })
 
+  it("draws a refusal's notice above the create and the edit form", () => {
+    const view = render(
+      <SchedulerDialogs
+        {...buildProps({
+          showCreateSheet: true,
+          createNotice: <div data-testid="create-notice" />,
+        })}
+      />
+    )
+    expect(screen.getByTestId("create-task-sheet-body")).toContainElement(
+      screen.getByTestId("create-notice")
+    )
+    view.rerender(
+      <SchedulerDialogs
+        {...buildProps({
+          showEditSheet: true,
+          editNotice: <div data-testid="edit-notice" />,
+        })}
+      />
+    )
+    expect(screen.getByTestId("edit-task-sheet-body")).toContainElement(
+      screen.getByTestId("edit-notice")
+    )
+    expect(screen.queryByTestId("create-notice")).not.toBeInTheDocument()
+  })
+
   it("cancels the create sheet via the form's cancel callback", () => {
     const onShowCreateSheetChange = jest.fn()
     render(<SchedulerDialogs {...buildProps({ showCreateSheet: true, onShowCreateSheetChange })} />)

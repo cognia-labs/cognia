@@ -301,7 +301,19 @@ export interface LightweightSshWorkspaceHandle {
   createDir(path: string): Promise<void>
   rename(from: string, to: string): Promise<void>
   remove(path: string, isDir: boolean): Promise<void>
+  /** A command the agent runs: refused unless the folder is trusted. */
   exec(command: string, options?: LightweightSshExecOptions): Promise<LightweightSshExecResult>
+  /**
+   * A command the person typed (a `!` line in the conversation's composer).
+   * It is the person at the keyboard, as in the interactive SSH terminal tab,
+   * so Workspace Trust does not gate it: restricted mode refuses the agent's
+   * commands, not the person's. Its working directory is still confined to
+   * the root, and it runs on the SSH host only.
+   */
+  personExec(
+    command: string,
+    options?: LightweightSshExecOptions
+  ): Promise<LightweightSshExecResult>
   /**
    * The workspace tree's dependencies, root-relative. Its writes go through
    * this handle, so a restricted folder refuses them as the agent's do.
@@ -395,6 +407,46 @@ export function openLightweightSshWorkspace(
     }
   }
 
+  /** One bounded command over `ssh_exec_command`, its cwd confined to the root. */
+  const runCommand = async (
+    command: string,
+    options: LightweightSshExecOptions,
+    trusted: boolean
+  ): Promise<LightweightSshExecResult> => {
+    if (!command.trim()) throw new Error("SSH command must not be empty")
+    const host = profile()
+    if (trusted) await requireTrusted("exec")
+    const cwd = await confine(options.cwd, true)
+    const built = buildForwardedConnectRequest({
+      // A one-shot command never opens the profile's forwarding listeners.
+      profile: { ...host, localForwards: [], remoteForwards: [], dynamicForwards: [] },
+      allProfiles: deps.profiles(),
+      rows: 24,
+      cols: 80,
+      acceptHostKeyFingerprint: options.acceptHostKeyFingerprint,
+      otpCode: options.otpCode,
+    })
+    if (built.kind === "invalid") {
+      throw new Error(`Invalid SSH profile for lightweight workspace: ${built.reason}`)
+    }
+    const result = await deps.call<Omit<LightweightSshExecResult, "security" | "cwd">>(
+      "ssh_exec_command",
+      {
+        request: {
+          profile: built.request,
+          command,
+          cwd,
+          ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+          ...(options.timeoutSecs !== undefined ? { timeoutSecs: options.timeoutSecs } : {}),
+          ...(options.maxOutputBytes !== undefined
+            ? { maxOutputBytes: options.maxOutputBytes }
+            : {}),
+        },
+      }
+    )
+    return { ...result, cwd, security: LIGHTWEIGHT_SSH_BADGE }
+  }
+
   const handle: LightweightSshWorkspaceHandle = {
     binding,
     remoteRoot: root,
@@ -447,40 +499,8 @@ export function openLightweightSshWorkspace(
       if (target === (await realRoot())) throw new RemoteWorkspaceConfinementError(path, root)
       await deps.sftp.remove(profileId, target, isDir)
     },
-    exec: async (command, options = {}) => {
-      if (!command.trim()) throw new Error("SSH command must not be empty")
-      const host = profile()
-      await requireTrusted("exec")
-      const cwd = await confine(options.cwd, true)
-      const built = buildForwardedConnectRequest({
-        // A one-shot command never opens the profile's forwarding listeners.
-        profile: { ...host, localForwards: [], remoteForwards: [], dynamicForwards: [] },
-        allProfiles: deps.profiles(),
-        rows: 24,
-        cols: 80,
-        acceptHostKeyFingerprint: options.acceptHostKeyFingerprint,
-        otpCode: options.otpCode,
-      })
-      if (built.kind === "invalid") {
-        throw new Error(`Invalid SSH profile for lightweight workspace: ${built.reason}`)
-      }
-      const result = await deps.call<Omit<LightweightSshExecResult, "security" | "cwd">>(
-        "ssh_exec_command",
-        {
-          request: {
-            profile: built.request,
-            command,
-            cwd,
-            ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
-            ...(options.timeoutSecs !== undefined ? { timeoutSecs: options.timeoutSecs } : {}),
-            ...(options.maxOutputBytes !== undefined
-              ? { maxOutputBytes: options.maxOutputBytes }
-              : {}),
-          },
-        }
-      )
-      return { ...result, cwd, security: LIGHTWEIGHT_SSH_BADGE }
-    },
+    exec: (command, options = {}) => runCommand(command, options, true),
+    personExec: (command, options = {}) => runCommand(command, options, false),
     fileTreeDeps: (): ProjectFileTreeDeps => {
       const at = (treeRoot: string, relPath?: string) => {
         const rel = (relPath ?? "").replace(/^\/+/, "")

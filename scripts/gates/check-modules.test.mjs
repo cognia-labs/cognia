@@ -1736,7 +1736,7 @@ test("validateHostManifest wants tools as { declare, load } with complete declar
     errors({
       declare: {
         crate_list: { consent: "allow", effect: "read" },
-        crate_peek: { consent: "default", effect: "read" },
+        crate_peek: { consent: "default", effect: "read", network: true },
         crate_send: { consent: "per-call", effect: "outbound", cancellable: false },
         crate_stand_in: { consent: "ask", effect: "write", secrets: true, precedence: "fallback" },
       },
@@ -1751,7 +1751,7 @@ test("validateHostManifest wants tools as { declare, load } with complete declar
       "9lives": { consent: "allow", effect: "read" },
       crate_a: { consent: "maybe", effect: "send", order: 1 },
       crate_b: { consent: "allow", effect: "read", secrets: false, cancellable: true },
-      crate_c: { consent: "allow", effect: "read", precedence: "first" },
+      crate_c: { consent: "allow", effect: "read", precedence: "first", network: false },
       crate_d: "allow",
     },
     load: "./agent-tools",
@@ -1768,6 +1768,7 @@ test("validateHostManifest wants tools as { declare, load } with complete declar
     "tools.declare.crate_b.secrets is true or absent",
     "tools.declare.crate_b.cancellable is false or absent",
     'tools.declare.crate_c.precedence is "fallback" or absent',
+    "tools.declare.crate_c.network is true or absent",
     "tools.declare.crate_d is { consent, effect }",
   ])
     assert.ok(broken.includes(expected), expected)

@@ -1048,6 +1048,11 @@
         "movedToBackground": "`$ {cmd}` moved to the background. It keeps running in Job Center, and its result will be posted here when it exits.",
         "noOutput": "*(no output)*",
         "outputLabel": "Output of {cmd}",
+        "remoteDetached": "This command was sent to {host} over SSH from another window, or before a reload. Its result went there and can’t be shown here.",
+        "remoteFailed": "`$ {cmd}` didn’t finish on {host}: {error}",
+        "remoteHint": "Runs on {host} over SSH. Its output appears when it exits; it can’t be stopped from here and is cut off after {minutes} minutes.",
+        "remoteMovedToBackground": "`$ {cmd}` moved to the background. It keeps running on {host}, and its result will be posted here when it exits.",
+        "remoteTruncated": "*(Part of the output was cut: the host keeps up to 1 MB per stream, and the last 64 KB is shown.)*",
         "running": "Running",
         "status": {
           "exit": "exit {code}",
@@ -1065,6 +1070,11 @@
       "noHost": "`$ {cmd}` didn’t run — connect a Host to run shell commands.",
       "runningHint": "Running `$ {cmd}` in `{cwd}`…",
       "shellUnavailable": "`$ {cmd}` didn’t run — {shell} isn’t available on the connected Host.",
+      "ssh": {
+        "interactive": "`$ {cmd}` needs a terminal — run it in this workspace’s SSH terminal tab.",
+        "notDesktop": "`$ {cmd}` didn’t run — commands in an SSH workspace run from the Cognia desktop app, which has SSH of its own.",
+        "remoteHost": "`$ {cmd}` didn’t run — this desktop is driving another Cognia Host, which doesn’t have your saved SSH hosts. Switch back to this desktop to run commands in the SSH workspace."
+      },
       "unsupportedShell": "`$ {cmd}` didn’t run — running commands with {shell} isn’t supported."
     },
     "skills": {

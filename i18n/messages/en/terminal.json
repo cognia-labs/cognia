@@ -561,7 +561,7 @@
       "pickTitle": "Choose a folder on {name}",
       "trustAndOpen": "Trust and open",
       "trustDescription": "{workspace} is not trusted on this desktop yet.",
-      "trustExplainRestricted": "Restricted: files can be listed and read; uploads, edits, deletes, renames, new folders and commands are refused.",
+      "trustExplainRestricted": "Restricted: files can be listed and read; uploads, edits, deletes, renames, new folders and the agent’s commands are refused. Commands you type yourself (`!` lines, the SSH tab) still run.",
       "trustExplainScope": "Trust covers the folders inside it, and ends if the server’s host key changes.",
       "trustExplainTrusted": "Trusted: the agent may change files and run commands in it on that machine, as your permission mode allows. There is no sandbox there.",
       "trustRefused": "The folder could not be trusted: {reason}",
@@ -598,7 +598,7 @@
       "remoteScope": "This SSH host is dialed from another Host, not this desktop, so it cannot back a lightweight workspace.",
       "revoke": "Stop trusting",
       "state": {
-        "restricted": "Files can be listed and read. Uploads, edits, deletes, renames, new folders and commands are refused.",
+        "restricted": "Files can be listed and read. Uploads, edits, deletes, renames, new folders and the agent’s commands are refused. Commands you type yourself (`!` lines, the SSH tab) still run.",
         "trusted": "Files here can be changed and commands run on that machine, as your permission mode allows.",
         "unpinned": "This desktop has no host key for the server yet, so there is nothing to trust it under. Connect to it once (a terminal tab or the file browser) to pin its key."
       },

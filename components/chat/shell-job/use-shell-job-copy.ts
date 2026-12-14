@@ -8,7 +8,8 @@ import type { ShellJobCopy } from "@/lib/shell-intelligence/shell-job"
 /**
  * The translated phrases a `!` job's transcript lines are built from. Shared
  * by the composer, which starts the run, and the card, which re-attaches one
- * after a reload — so both write the same words for the same outcome.
+ * after a reload — so both write the same words for the same outcome. The
+ * `remote*` phrases are for a line run on a lightweight SSH workspace's host.
  */
 export function useShellJobCopy(): ShellJobCopy {
   const t = useTranslations("chat.composer.shell.job")
@@ -23,6 +24,10 @@ export function useShellJobCopy(): ShellJobCopy {
       truncated: t("truncated"),
       movedToBackground: (command) => t("movedToBackground", { cmd: command }),
       lost: (command, error) => t("lost", { cmd: command, error }),
+      remoteMovedToBackground: (command, host) =>
+        t("remoteMovedToBackground", { cmd: command, host }),
+      remoteFailed: (command, host, error) => t("remoteFailed", { cmd: command, host, error }),
+      remoteTruncated: t("remoteTruncated"),
     }),
     [t]
   )

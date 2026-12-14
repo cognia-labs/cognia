@@ -24,6 +24,7 @@ import { useScheduler, useSystemScheduler } from "@/hooks/scheduler"
 import { useLocalisedItems } from "@/hooks/scheduler/use-localised-items"
 import { useSchedulerListFilter } from "@/hooks/scheduler/use-scheduler-list-filter"
 import { useSchedulerSelection } from "@/hooks/scheduler/use-scheduler-selection"
+import { useSshScheduleRefusal } from "@/hooks/scheduler/use-ssh-schedule-refusal"
 import {
   isAppTableKind,
   taskAnnouncesOutcome,
@@ -78,6 +79,7 @@ import { DeleteItemDialog } from "@/components/scheduler/delete-item-dialog"
 import { ItemDetail } from "@/components/scheduler/detail/item-detail"
 import type { ItemActions } from "@/components/scheduler/detail/item-hero"
 import { QuickWorkflowTriggerDialog } from "@/components/scheduler/dialogs/quick-workflow-trigger-dialog"
+import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { RescheduleNextDialog } from "@/components/scheduler/dialogs/reschedule-next-dialog"
 import { SchedulerOverview } from "@/components/scheduler/overview/scheduler-overview"
 import { RunDetailSheet } from "@/components/scheduler/run-detail-sheet"
@@ -356,6 +358,11 @@ function SchedulerPageBody() {
 
   // --- Dialog state ---
   const [showCreateSheet, setShowCreateSheet] = useState(false)
+  const {
+    refusal: sshRefusal,
+    note: noteSshRefusal,
+    clear: clearSshRefusal,
+  } = useSshScheduleRefusal()
   const [createDraft, setCreateDraft] = useState<{
     input: Partial<CreateScheduledTaskInput>
     summary?: string
@@ -463,9 +470,14 @@ function SchedulerPageBody() {
         const created = await createTask(input)
         if (!created) {
           // A refusal by the permission policy keeps the sheet open and says why.
-          toast.error(useSchedulerStore.getState().error ?? t("createTaskFailed"))
+          const error = useSchedulerStore.getState().error
+          toast.error(error ?? t("createTaskFailed"))
+          // A task aimed at a lightweight SSH workspace: the sheet offers the
+          // Host install it needs.
+          void noteSshRefusal("create", input.payload, error)
           return
         }
+        clearSshRefusal()
         setShowCreateSheet(false)
         const createdId = makeUnifiedId(unifiedKindForTaskType(created.type), created.id)
         selection.selectItem(createdId)
@@ -478,7 +490,7 @@ function SchedulerPageBody() {
         setIsSubmitting(false)
       }
     },
-    [createTask, placement, placesNewTasks, selection, t]
+    [clearSshRefusal, createTask, noteSshRefusal, placement, placesNewTasks, selection, t]
   )
 
   const handleEditTask = useCallback(
@@ -507,18 +519,19 @@ function SchedulerPageBody() {
         if (!updated) {
           // The sheet stays open with the user's edits; closing it would read
           // as saved.
-          toast.error(t("updateTaskFailed"), {
-            description: useSchedulerStore.getState().error ?? undefined,
-          })
+          const error = useSchedulerStore.getState().error
+          toast.error(t("updateTaskFailed"), { description: error ?? undefined })
+          void noteSshRefusal("edit", input.payload, error)
           return
         }
+        clearSshRefusal()
         setShowEditSheet(false)
         toast.success(t("itemActions.saved", { name: updated.name }))
       } finally {
         setIsSubmitting(false)
       }
     },
-    [selectedAppTask, updateTask, t]
+    [clearSshRefusal, noteSshRefusal, selectedAppTask, updateTask, t]
   )
 
   const submitSystemTask = useCallback(
@@ -1037,18 +1050,34 @@ function SchedulerPageBody() {
         createPlacement={
           placesNewTasks ? <RunsOnField placement={placement} idPrefix="task-create" /> : undefined
         }
+        createNotice={
+          sshRefusal?.sheet === "create" ? (
+            <SshWorkspaceHostGuidance binding={sshRefusal.binding} capability="scheduledTasks" />
+          ) : undefined
+        }
         onShowCreateSheetChange={(open) => {
           setShowCreateSheet(open)
           // Closing the sheet retires the hand-off; reopening it from the
           // header must give a blank form, not the draft again.
-          if (!open) setCreateDraft(null)
+          if (!open) {
+            setCreateDraft(null)
+            clearSshRefusal()
+          }
         }}
         onCreateTask={handleCreateTask}
         isSubmitting={isSubmitting}
         showEditSheet={showEditSheet}
-        onShowEditSheetChange={setShowEditSheet}
+        onShowEditSheetChange={(open) => {
+          setShowEditSheet(open)
+          if (!open) clearSshRefusal()
+        }}
         onEditTask={handleEditTask}
         selectedTask={selectedItem?.kind === "app" ? selectedAppTask : undefined}
+        editNotice={
+          sshRefusal?.sheet === "edit" ? (
+            <SshWorkspaceHostGuidance binding={sshRefusal.binding} capability="scheduledTasks" />
+          ) : undefined
+        }
         showSystemCreateSheet={showSystemCreateSheet}
         onShowSystemCreateSheetChange={setShowSystemCreateSheet}
         onCreateSystemTask={handleCreateSystemTask}

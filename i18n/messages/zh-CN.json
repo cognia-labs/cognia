@@ -9373,6 +9373,11 @@
           "movedToBackground": "`$ {cmd}` 已转到后台，将继续在任务中心运行，结束后结果会发布在这里。",
           "noOutput": "*（无输出）*",
           "outputLabel": "{cmd} 的输出",
+          "remoteDetached": "此命令是在另一个窗口中、或在重新加载之前通过 SSH 发送到 {host} 的。结果已返回到那里，无法在此显示。",
+          "remoteFailed": "`$ {cmd}` 未能在 {host} 上完成：{error}",
+          "remoteHint": "通过 SSH 在 {host} 上运行。命令结束后才显示输出；无法从这里停止，超过 {minutes} 分钟会被中断。",
+          "remoteMovedToBackground": "`$ {cmd}` 已转到后台，将继续在 {host} 上运行，结束后结果会发布在这里。",
+          "remoteTruncated": "*（部分输出已截断：主机每个输出流最多保留 1 MB，此处显示最后 64 KB。）*",
           "running": "运行中",
           "status": {
             "exit": "退出码 {code}",
@@ -9390,6 +9395,11 @@
         "noHost": "`$ {cmd}` 未执行 — 请先连接主机再运行 shell 命令。",
         "runningHint": "在 `{cwd}` 中执行 `$ {cmd}`…",
         "shellUnavailable": "`$ {cmd}` 未执行 — 已连接的主机上没有 {shell}。",
+        "ssh": {
+          "interactive": "`$ {cmd}` 需要终端 — 请在此工作区的 SSH 终端标签页中运行。",
+          "notDesktop": "`$ {cmd}` 未执行 — SSH 工作区中的命令需在自带 SSH 的 Cognia 桌面应用中运行。",
+          "remoteHost": "`$ {cmd}` 未执行 — 此桌面正在驱动另一台 Cognia Host，那里没有你保存的 SSH 主机。切回本机后才能在 SSH 工作区中运行命令。"
+        },
         "unsupportedShell": "`$ {cmd}` 未执行 — 暂不支持使用 {shell} 执行命令。"
       },
       "skills": {
@@ -68955,7 +68965,7 @@
         "pickTitle": "在 {name} 上选择文件夹",
         "trustAndOpen": "信任并打开",
         "trustDescription": "{workspace} 尚未在此桌面上被信任。",
-        "trustExplainRestricted": "受限：可以列出和读取文件；上传、编辑、删除、重命名、新建文件夹和运行命令都会被拒绝。",
+        "trustExplainRestricted": "受限：可以列出和读取文件；上传、编辑、删除、重命名、新建文件夹和智能体运行命令都会被拒绝。你自己输入的命令（`!` 行、SSH 标签页）仍会运行。",
         "trustExplainScope": "信任覆盖其中的子文件夹；如果服务器的主机密钥发生变化，信任即失效。",
         "trustExplainTrusted": "信任：代理可以在那台机器上修改其中的文件并运行命令，具体以你的权限模式为准。那里没有沙箱。",
         "trustRefused": "无法信任此文件夹：{reason}",
@@ -68992,7 +69002,7 @@
         "remoteScope": "此 SSH 主机由另一台 Host 拨号，而不是此桌面，因此不能用作轻量工作区。",
         "revoke": "取消信任",
         "state": {
-          "restricted": "可以列出和读取文件。上传、编辑、删除、重命名、新建文件夹和运行命令都会被拒绝。",
+          "restricted": "可以列出和读取文件。上传、编辑、删除、重命名、新建文件夹和智能体运行命令都会被拒绝。你自己输入的命令（`!` 行、SSH 标签页）仍会运行。",
           "trusted": "可以在该机器上修改此处的文件并运行命令，具体以你的权限模式为准。",
           "unpinned": "此桌面还没有该服务器的主机密钥，因此无法在其名下信任。先连接一次（终端标签页或文件浏览器）以固定它的密钥。"
         },

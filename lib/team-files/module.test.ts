@@ -37,11 +37,11 @@ describe("the team-files manifest", () => {
     expect(loaded.port.prepare).toEqual(expect.any(Function))
   })
 
-  it("declares the agent's tools: reads allowed, a download a write, changes outbound and asked", async () => {
+  it("declares the agent's tools: reads allowed and over the network, a download a write, changes outbound and asked", async () => {
     expect(teamFilesModule.tools?.declare).toEqual({
-      team_files_list: { consent: "allow", effect: "read" },
-      team_files_read: { consent: "allow", effect: "read" },
-      team_files_versions: { consent: "allow", effect: "read" },
+      team_files_list: { consent: "allow", effect: "read", network: true },
+      team_files_read: { consent: "allow", effect: "read", network: true },
+      team_files_versions: { consent: "allow", effect: "read", network: true },
       team_files_download: { consent: "allow", effect: "write" },
       team_files_upload: { consent: "ask", effect: "outbound" },
       team_files_move: { consent: "ask", effect: "outbound", cancellable: false },

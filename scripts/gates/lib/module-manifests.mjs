@@ -176,7 +176,14 @@ export const GENERATED_FILES = [
 export const GENERATOR = "scripts/build/gen-module-registry.mjs"
 
 /** Fields of `ModuleToolDeclaration`, and the values each takes. */
-export const TOOL_DECLARATION_FIELDS = ["consent", "effect", "secrets", "cancellable", "precedence"]
+export const TOOL_DECLARATION_FIELDS = [
+  "consent",
+  "effect",
+  "secrets",
+  "cancellable",
+  "precedence",
+  "network",
+]
 export const TOOL_CONSENTS = ["allow", "ask", "per-call", "default"]
 export const TOOL_EFFECTS = ["read", "write", "outbound"]
 /** A bare tool name as the model and the sidecar see it; `__` is the MCP separator. */
@@ -359,6 +366,8 @@ export function toolsErrors(tools) {
       errors.push(`${at}.cancellable is false or absent`)
     if (declaration.precedence !== undefined && declaration.precedence !== "fallback")
       errors.push(`${at}.precedence is "fallback" or absent`)
+    if (declaration.network !== undefined && declaration.network !== true)
+      errors.push(`${at}.network is true or absent`)
   }
   return errors
 }

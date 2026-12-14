@@ -26,6 +26,7 @@ export type SchedulerErrorCode =
   | "MAINTENANCE_IDENTITY_COLLISION"
   | "SCHEDULE_FAILED"
   | "TASK_SAVED_NOT_SCHEDULED"
+  | "SSH_WORKSPACE_UNSCHEDULABLE"
   | "UNKNOWN"
 
 export class SchedulerError extends Error {

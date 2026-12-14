@@ -66,6 +66,31 @@ export interface ShellJobBlock {
   /** The line as typed, without the `!`. */
   command: string
   cwd: string
+  /**
+   * Set when the line ran on the conversation's SSH host (a lightweight SSH
+   * workspace, `lib/shell-intelligence/ssh-shell-run.ts`) instead of as a Host
+   * job: `cwd` is the remote root, `label` names the host and folder
+   * (`name:/srv/app`), and only the window that started it receives its result.
+   */
+  remote?: ShellJobRemote
+}
+
+/** Where a `!` line ran when it did not run as a Host job. */
+export interface ShellJobRemote {
+  kind: "ssh"
+  profileId: string
+  label: string
+}
+
+function isShellJobRemote(value: unknown): value is ShellJobRemote {
+  if (!value || typeof value !== "object") return false
+  const remote = value as Partial<Record<keyof ShellJobRemote, unknown>>
+  return (
+    remote.kind === "ssh" &&
+    typeof remote.profileId === "string" &&
+    remote.profileId.length > 0 &&
+    typeof remote.label === "string"
+  )
 }
 
 /** Narrowing guard for the `!` job block. */
@@ -79,6 +104,7 @@ export function isShellJobBlock(value: unknown): value is ShellJobBlock {
     typeof block.sessionId === "string" &&
     block.sessionId.length > 0 &&
     typeof block.command === "string" &&
-    typeof block.cwd === "string"
+    typeof block.cwd === "string" &&
+    (block.remote === undefined || isShellJobRemote(block.remote))
   )
 }

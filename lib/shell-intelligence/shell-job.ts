@@ -206,6 +206,12 @@ export interface ShellJobCopy {
   truncated: string
   movedToBackground: (command: string) => string
   lost: (command: string, error: string) => string
+  /** A line run on a lightweight SSH workspace's host (`./ssh-shell-run.ts`). */
+  remoteMovedToBackground: (command: string, host: string) => string
+  /** It did not finish: no connection, no credentials, a timeout, a refusal. */
+  remoteFailed: (command: string, host: string, error: string) => string
+  /** Shown under remote output whose front was dropped (there is no Job Center log). */
+  remoteTruncated: string
 }
 
 export function describeJobStatus(
@@ -236,8 +242,15 @@ export function fenceFor(text: string): string {
   return "`".repeat(Math.max(3, longest + 1))
 }
 
-/** The markdown a settled job leaves in the transcript. */
-export function formatShellJobResult(copy: ShellJobCopy, result: ShellJobResult): string {
+/**
+ * The markdown a settled job leaves in the transcript. `truncatedNote`
+ * replaces the Job Center pointer for output that has no log to point at.
+ */
+export function formatShellJobResult(
+  copy: ShellJobCopy,
+  result: ShellJobResult,
+  truncatedNote: string = copy.truncated
+): string {
   const header = copy.header(
     result.command,
     describeJobStatus(copy, result.status, result.exitCode)
@@ -247,6 +260,6 @@ export function formatShellJobResult(copy: ShellJobCopy, result: ShellJobResult)
   const fence = fenceFor(body)
   const block = `${fence}\n${body}\n${fence}`
   return result.output.truncated
-    ? `${header}\n\n${copy.truncated}\n\n${block}`
+    ? `${header}\n\n${truncatedNote}\n\n${block}`
     : `${header}\n\n${block}`
 }

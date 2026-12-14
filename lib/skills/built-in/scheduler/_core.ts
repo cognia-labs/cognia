@@ -150,12 +150,16 @@ export const payloadSchema = z
  * which `TaskScheduler.createTask` runs anyway, so this only moves the failure
  * earlier. The rest mirror the check at the top of each executor (named per
  * line) rather than inventing stricter rules the scheduler itself would not
- * enforce.
+ * enforce. So does the target: a payload that names a conversation in a
+ * lightweight SSH workspace is refused here as every task write refuses it.
  */
 export async function assertAgentTaskPayload(
   taskType: AgentSchedulableTaskType,
   payload: Record<string, unknown>
 ): Promise<void> {
+  const { assertScheduleTargetRunsUnattended } =
+    await import("@/lib/scheduler/ssh-workspace-schedule")
+  await assertScheduleTargetRunsUnattended(payload)
   const text = (key: string): boolean =>
     typeof payload[key] === "string" && (payload[key] as string).trim().length > 0
   const requireKey = (key: string, executor: string): void => {
