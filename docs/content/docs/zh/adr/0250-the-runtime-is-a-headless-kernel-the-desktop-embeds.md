@@ -472,6 +472,12 @@ M 开头的各行是 §14 的模块线。它们与内核各阶段并行，遵循
   - 还清平台壳的三条边，以及根布局指向模块的三条边。基础层与内核不再有文件导入桌面壳。
 - **修订（2026-11-08）：挑选移动端或桌面视图的路由归 shell。** 有 22 个路由的路由主体在紧凑布局下渲染移动端主体、否则渲染模块的桌面视图，与 `app/(app)/route-body.tsx` 对 `/` 做的事相同。它们的路由主体（含 `.mobile.tsx` 变体）以及渲染它们的页面经 `paths` 行归 shell，`app/(app)/page.tsx` 同样如此。还清 49 条边（其中 43 条是路由主体 → mobile）。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §30。
 - **修订（2026-11-08）：app 下最后几条指向壳的边。** `/fleet`、`/remote-sessions`、`/search` 是仅手机端的页面，归 mobile 壳。插件 UI 界面的 e2e 夹具按 shell 的方式挂载插件界面，归 shell。`InboxVisitTracker` 移到 `components/inbox/`：记录访问的是收件箱，移动端标签栏只读未读数。还清 13 条边；`app/` 下不再有低于壳层的文件导入壳。实施记录见 `docs/plans/2026-11-07-tools-contributions.md` §31。
+- **修订（2026-12-14）：`builtinSeeds` 贡献、首批内核清单，以及 collab 与 appearance 的依赖反转。** 已提交代码上的 `pnpm audit:modules` 大约从 2026-11-08 起一直是红的。这次用真正的反转还清，没有加基线条目（e42f1c3815、48af86f6d8、b6456ff909、a05f5b6ed0、cbec19976f）。
+  - **`builtinSeeds`。** 带内置数据的模块在清单里声明 `builtinSeeds: { load }`。该文件导出 `builtInSeeds`，每个种子是 `{ id, phase: "catalog" | "references" | "reconcile", revision?, run(db) }`。生成器写出 `lib/modules/generated/builtin-seeds.ts`，由 `lib/db/module-seeds.ts` 加载。任一模块的种子加载失败，整批加载都失败：漏掉一个种子的那一轮会记下指纹，之后再也不会重试。goal、workflow、presets 和 skills 提供种子；数据层只保留它自己拥有的角色和团队。种子指纹沿用原来六个种子键的顺序，所以迁移种子不会让已有数据库重新写入。
+  - **内核清单。** 内核成员可以声明清单（`kind: "kernel"`），用来接收贡献、列出 `api`。presets 和 skills 是第一批，它们在归属表里的行已删除。这没有新增内核成员。
+  - **collab 成为清单模块**，提供 `shared-session-access` 端口，内核通过 `lib/execution/shared-session-access.ts` 读取。没有提供方时一律拒绝：共享会话的读取和本地修改都被拒绝，也不认为有正在运行的共享任务。`lib/collab/file-host.ts` 移到 `lib/filespace/collab-file-host.ts`，解开了声明清单会造成的环。`lib/identity` 对 collab 登录与连接部分的引用仍留在基线里，要另做一个连接端口。
+  - **appearance** 通过 `pluginApi` 提供 `theme` 插件命名空间以及 `themes`、`theme-pack` 两个桥，插件管理器像其他模块桥一样用 `moduleBridge` 注册它们。
+  - **新增端口：** `personal-delivery`、`background-runs`、`wallpaper-assets-backup`、`shared-session-access`。账户数据库名和账户 ID 校验移到基础层（`lib/runtime/account-database-name.ts`），数据层不再为此引用账户内核。
 
 **模块之间怎么通信。**
 - **公开接口文件。** 一个模块只能通过另一个模块 `api` 里列出的具体文件，以及 `types/<id>/**`，来 import 它。不建 barrel，这是 `check-root-loading-boundaries` 已有的要求。对方必须写在 `dependsOn` 里，且 `dependsOn` 图无环。
