@@ -1,4 +1,4 @@
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import type { CogniaDB } from "@/lib/db/schema"
 import { setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"

@@ -6,12 +6,14 @@ import {
   ACCOUNT_REGISTRY_DB_NAME,
   CogniaAccountRegistryDB,
   LocalAccountRegistry,
-  accountDatabaseName,
-  encryptedAccountDatabaseName,
   generateAccountId,
 } from "./account-db"
 import { ACCOUNT_REGISTRY_STATE_ID, type PasswordVerifierRecord } from "./account-types"
 import { readAccountRegistryForBoot } from "./registry-boot-read"
+import {
+  accountDatabaseName,
+  encryptedAccountDatabaseName,
+} from "@/lib/runtime/account-database-name"
 
 const verifier: PasswordVerifierRecord = {
   algorithm: "test-only",
@@ -486,12 +488,6 @@ describe("LocalAccountRegistry", () => {
     randomSpy.mockRestore()
     nowSpy.mockRestore()
     Object.defineProperty(globalThis, "crypto", { configurable: true, value: originalCrypto })
-  })
-
-  it("rejects unsafe account ids before deriving a database name", () => {
-    expect(() => accountDatabaseName("acct ok")).toThrow(/account id/i)
-    expect(() => accountDatabaseName("../acct")).toThrow(/account id/i)
-    expect(() => accountDatabaseName("acct-ok_123")).not.toThrow()
   })
 })
 

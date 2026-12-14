@@ -2,6 +2,7 @@ import "fake-indexeddb/auto"
 
 import Dexie from "dexie"
 
+import { encryptedAccountDatabaseName } from "./account-database-name"
 import {
   DEFAULT_STANDALONE_TARGET_ID,
   deleteRuntimeTargetDatabases,
@@ -13,6 +14,14 @@ import {
 } from "./target-registry"
 
 const ACCOUNT_ID = "acct_runtime"
+
+it("keeps native account data distinct from target databases and validates both names", () => {
+  expect(encryptedAccountDatabaseName(ACCOUNT_ID)).toBe("cognia-account-acct_runtime-encrypted-v1")
+  expect(encryptedRuntimeTargetDatabaseName(ACCOUNT_ID, "remote")).toBe(
+    "cognia-account-acct_runtime-target-remote-encrypted-v1"
+  )
+  expect(() => encryptedAccountDatabaseName("bad/id")).toThrow()
+})
 
 beforeEach(async () => {
   delete process.env.NEXT_PUBLIC_ALLOW_INSECURE_COMPANION_HTTP

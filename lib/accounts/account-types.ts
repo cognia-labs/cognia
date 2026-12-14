@@ -1,26 +1,8 @@
+import { AccountRegistryError } from "@/lib/runtime/account-database-name"
+
 import type { QuickUnlockEnrollment } from "./quick-unlock/types"
 
-export const ACCOUNT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{5,63}$/
-
 export const ACCOUNT_REGISTRY_STATE_ID = "singleton"
-
-export type AccountRegistryErrorCode =
-  | "invalid-account-id"
-  | "invalid-display-name"
-  | "account-not-found"
-  | "account-exists"
-  | "last-account"
-  | "replacement-required"
-
-export class AccountRegistryError extends Error {
-  readonly code: AccountRegistryErrorCode
-
-  constructor(code: AccountRegistryErrorCode, message: string) {
-    super(message)
-    this.name = "AccountRegistryError"
-    this.code = code
-  }
-}
 
 export interface PasswordVerifierRecord {
   algorithm: string
@@ -65,16 +47,6 @@ export interface AccountRegistryState {
   id: typeof ACCOUNT_REGISTRY_STATE_ID
   activeAccountId: string | null
   updatedAt: number
-}
-
-export function assertAccountId(accountId: string): string {
-  if (!ACCOUNT_ID_PATTERN.test(accountId)) {
-    throw new AccountRegistryError(
-      "invalid-account-id",
-      "Account id must be 6-64 characters and contain only letters, numbers, underscores, or hyphens."
-    )
-  }
-  return accountId
 }
 
 export function normalizeAccountDisplayName(displayName: string): string {

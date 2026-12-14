@@ -12,7 +12,7 @@
  * question about the local database name.
  */
 
-import { ACCOUNT_DB_PREFIX, ENCRYPTED_ACCOUNT_DB_SUFFIX } from "@/lib/accounts/account-db"
+import { ACCOUNT_DB_PREFIX, ENCRYPTED_ACCOUNT_DB_SUFFIX } from "@/lib/runtime/account-database-name"
 import { getDb } from "@/lib/db/schema"
 
 /** Account id assumed when the runtime predates multi-account databases. */

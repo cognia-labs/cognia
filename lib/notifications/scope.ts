@@ -13,8 +13,9 @@
 // re-resolution can distinguish "never scoped" from "scoped to a host".
 
 import { getDeviceId } from "@/lib/device/device-identity"
-import { LocalAccountRegistry, encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { LocalAccountRegistry } from "@/lib/accounts/account-db"
 import { getDb, LEGACY_COGNIA_DB_NAME } from "@/lib/db/schema"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   notificationScopeKey,
   notificationAccountScopePrefix,

@@ -2,8 +2,8 @@ import Dexie, { type Table } from "dexie"
 
 import { ensureSessionListReady } from "@/lib/db/session-list"
 
-import { accountDatabaseName } from "@/lib/accounts/account-db"
 import { CogniaDB } from "@/lib/db/schema"
+import { accountDatabaseName } from "./account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "./target-registry"
 
 export const TARGET_MIGRATION_JOURNAL_DB_NAME = "cognia-runtime-target-migration-journal"

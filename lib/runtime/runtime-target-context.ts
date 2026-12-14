@@ -1,4 +1,4 @@
-import { assertAccountId } from "@/lib/accounts/account-types"
+import { assertAccountId } from "./account-database-name"
 
 export interface RuntimeTargetScope {
   accountId: string

@@ -2,7 +2,7 @@
 
 import "fake-indexeddb/auto"
 import type { Collection } from "dexie"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   AccountContentCipher,
   activateAccountContentCipher,

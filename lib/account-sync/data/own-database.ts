@@ -16,8 +16,8 @@
  * same tables of one database.
  */
 
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
 import { getDb, type CogniaDB } from "@/lib/db/schema"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import type { RuntimeTarget } from "@/lib/runtime/runtime-target"
 import { subscribeRuntimeSnapshot, getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"

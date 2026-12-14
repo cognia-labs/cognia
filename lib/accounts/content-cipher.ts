@@ -1,5 +1,5 @@
 import { decodeBase64Url, encodeBase64Url } from "@/lib/share/encoding"
-import { assertAccountId } from "./account-types"
+import { assertAccountId } from "@/lib/runtime/account-database-name"
 
 export interface EncryptedContentEnvelope {
   version: 1

@@ -1,7 +1,7 @@
 import { liveQuery } from "dexie"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
 import { getDb, LEGACY_COGNIA_DB_NAME } from "@/lib/db/schema"
 import { isCapacitor, isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   getActiveRuntimeTargetContext,
   getRuntimeTargetScopeKey,

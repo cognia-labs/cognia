@@ -1,11 +1,11 @@
 import Dexie from "dexie"
 
 import { settlePendingAccountWrites } from "@/lib/accounts/pending-write-flush"
-import { accountDatabaseName } from "@/lib/accounts/account-db"
 import { activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { classifyWsHost } from "@/lib/connectivity/lan-classify"
 import { activateAccountDatabase } from "@/lib/db/schema"
 import { getExecutionBroker } from "@/lib/execution/broker"
+import { accountDatabaseName } from "./account-database-name"
 import { getActiveBrowserVault } from "./browser-vault"
 import { getRuntimeSnapshot } from "./runtime-snapshot-store"
 import {

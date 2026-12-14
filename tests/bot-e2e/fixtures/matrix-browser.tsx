@@ -11,7 +11,7 @@ import {
   activateAccountContentCipher,
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   createAdapterInstance,
   getAdapterInstance,

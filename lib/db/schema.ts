@@ -350,7 +350,7 @@ import type {
   PetConversationRow,
   PetInventoryRow,
 } from "@/types/pet"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import { encryptedRuntimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import { rootsFromLegacy } from "@/lib/workspace/roots"
 import { isTauri } from "@/lib/platform/detect"

@@ -246,7 +246,7 @@ describe("applyPromptProfileImport", () => {
   it("aborts the entire batch with zero writes when the active account switches before commit (T12)", async () => {
     const { activateAccountDatabase, clearAccountDatabaseSelection, getDb } =
       await import("@/lib/db/schema")
-    const { encryptedAccountDatabaseName } = await import("@/lib/accounts/account-db")
+    const { encryptedAccountDatabaseName } = await import("@/lib/runtime/account-database-name")
     const { AccountContentCipher, activateAccountContentCipher, lockAccountContentCipher } =
       await import("@/lib/accounts/content-cipher")
     const acctA = "acct_profile_batch_a"

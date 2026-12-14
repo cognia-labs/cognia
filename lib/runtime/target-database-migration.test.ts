@@ -6,7 +6,7 @@ import "fake-indexeddb/auto"
 
 import Dexie from "dexie"
 
-import { accountDatabaseName } from "@/lib/accounts/account-db"
+import { accountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   AccountContentCipher,
   __resetAccountContentCipherForTesting,

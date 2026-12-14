@@ -3,13 +3,7 @@ import { notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import Dexie from "dexie"
 import { create, type UseBoundStore, type StoreApi } from "zustand"
 
-import {
-  LocalAccountRegistry,
-  accountDatabaseName,
-  encryptedAccountDatabaseName,
-  generateAccountId,
-} from "@/lib/accounts/account-db"
-import { AccountRegistryError } from "@/lib/accounts/account-types"
+import { LocalAccountRegistry, generateAccountId } from "@/lib/accounts/account-db"
 import {
   AccountRegistryBootError,
   readAccountRegistryForBoot,
@@ -91,6 +85,11 @@ import {
   unlockBrowserVault,
   verifyBrowserVaultPassword,
 } from "@/lib/runtime/browser-vault"
+import {
+  AccountRegistryError,
+  accountDatabaseName,
+  encryptedAccountDatabaseName,
+} from "@/lib/runtime/account-database-name"
 import {
   prepareAccountRuntimeTarget,
   removeAccountRuntimeTargets,

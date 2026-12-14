@@ -1,8 +1,12 @@
 import Dexie, { type Table } from "dexie"
 
-import { assertAccountId } from "@/lib/accounts/account-types"
 import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"
 import { withFusionDatabase } from "@/lib/router-fusion/gate/database-name"
+import {
+  accountDatabaseName,
+  assertAccountId,
+  ENCRYPTED_ACCOUNT_DB_SUFFIX,
+} from "./account-database-name"
 import type { CompanionRuntimeTarget, RuntimeTarget } from "./runtime-target"
 
 export const RUNTIME_TARGET_REGISTRY_DB_NAME = "cognia-runtime-target-registry"
@@ -261,14 +265,14 @@ function companionTargetRow(
 }
 
 export function runtimeTargetDatabaseName(localAccountId: string, targetId: string): string {
-  return `cognia-account-${assertAccountId(localAccountId)}-target-${assertTargetId(targetId)}`
+  return `${accountDatabaseName(localAccountId)}-target-${assertTargetId(targetId)}`
 }
 
 export function encryptedRuntimeTargetDatabaseName(
   localAccountId: string,
   targetId: string
 ): string {
-  return `${runtimeTargetDatabaseName(localAccountId, targetId)}-encrypted-v1`
+  return `${runtimeTargetDatabaseName(localAccountId, targetId)}${ENCRYPTED_ACCOUNT_DB_SUFFIX}`
 }
 
 /**

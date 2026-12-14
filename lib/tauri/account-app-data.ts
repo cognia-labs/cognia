@@ -18,10 +18,10 @@
  * other host these directories do not exist and each function is a no-op.
  */
 
-import { assertAccountId } from "@/lib/accounts/account-types"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { detectHostProfile } from "@/lib/platform/capabilities"
+import { assertAccountId } from "@/lib/runtime/account-database-name"
 import { listAppDataDirectory, removeAppDataDirectory } from "@/lib/tauri/app-data-files"
 
 /** The videos `action.media.generateVideo` jobs produce. */

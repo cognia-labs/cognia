@@ -110,8 +110,6 @@ jest.mock("@/lib/accounts/account-db", () => ({
     setActiveAccountId: mockSetActiveAccountId,
     deleteAccount: mockDeleteRegistryAccount,
   })),
-  accountDatabaseName: (accountId: string) => `cognia-account-${accountId}`,
-  encryptedAccountDatabaseName: (accountId: string) => `cognia-account-${accountId}-encrypted-v1`,
   generateAccountId: () => "acct_generated",
 }))
 

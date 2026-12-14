@@ -4,7 +4,7 @@
  * @jest-environment node
  */
 import { installFakeIndexedDb } from "@/lib/headless/node-indexeddb"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import { getActiveAccountContentCipher } from "@/lib/accounts/content-cipher"
 import {
   clearPartitionArtifactKeyBase,

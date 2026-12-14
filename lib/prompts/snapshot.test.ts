@@ -3,7 +3,7 @@
 import { publishPromptOverride, resetPromptOverride } from "@/lib/db/prompt-overrides"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { TITLE_CHAT_PROMPT } from "@/lib/ai/generation/title"
-import { encryptedAccountDatabaseName } from "@/lib/accounts/account-db"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   AccountContentCipher,
   activateAccountContentCipher,

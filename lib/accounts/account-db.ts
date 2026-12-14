@@ -1,12 +1,12 @@
 import Dexie, { type Table, type Transaction } from "dexie"
 
+import { AccountRegistryError, assertAccountId } from "@/lib/runtime/account-database-name"
+
 import type { QuickUnlockEnrollment } from "./quick-unlock/types"
 import type { AccountRegistryBootSnapshot } from "./registry-boot-read"
 
 import {
   ACCOUNT_REGISTRY_STATE_ID,
-  AccountRegistryError,
-  assertAccountId,
   clonePasswordVerifier,
   normalizeAccountDisplayName,
   type AccountRegistryState,
@@ -15,7 +15,6 @@ import {
 } from "./account-types"
 
 export const ACCOUNT_REGISTRY_DB_NAME = "cognia-account-registry"
-export const ACCOUNT_DB_PREFIX = "cognia-account-"
 
 export interface PerformanceQuotaReservationRow {
   id: string
@@ -122,17 +121,6 @@ export interface DeleteAccountOptions {
    * boots again straight away, which provisions a fresh one.
    */
   allowLastAccount?: boolean
-}
-
-export function accountDatabaseName(localAccountId: string): string {
-  return `${ACCOUNT_DB_PREFIX}${assertAccountId(localAccountId)}`
-}
-
-/** Appended to an account's database name once its content is encrypted. */
-export const ENCRYPTED_ACCOUNT_DB_SUFFIX = "-encrypted-v1"
-
-export function encryptedAccountDatabaseName(localAccountId: string): string {
-  return `${accountDatabaseName(localAccountId)}${ENCRYPTED_ACCOUNT_DB_SUFFIX}`
 }
 
 export class LocalAccountRegistry {

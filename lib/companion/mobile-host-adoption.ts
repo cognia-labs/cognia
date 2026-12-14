@@ -2,9 +2,9 @@
 
 import Dexie, { type Table } from "dexie"
 
-import { accountDatabaseName } from "@/lib/accounts/account-db"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { CogniaDB, LEGACY_COGNIA_DB_NAME } from "@/lib/db/schema"
+import { accountDatabaseName } from "@/lib/runtime/account-database-name"
 import { migrateAccountDatabaseToTarget } from "@/lib/runtime/target-database-migration"
 import { runtimeTargetDatabaseName } from "@/lib/runtime/target-registry"
 import {

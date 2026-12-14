@@ -1,7 +1,7 @@
 import Dexie, { type Table } from "dexie"
 import { argon2idAsync } from "@noble/hashes/argon2.js"
 
-import { assertAccountId } from "@/lib/accounts/account-types"
+import { assertAccountId } from "./account-database-name"
 import { AccountContentCipher } from "@/lib/accounts/content-cipher"
 import type { QuickUnlockMethod } from "@/lib/accounts/quick-unlock/types"
 
