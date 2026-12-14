@@ -1,0 +1,52 @@
+# ADR-0261 §5–§6 — the Artifact App policy the desktop host enforces: which
+# install an OS entry opens (the locator over `cognia-desktop-entries`), the
+# launch queue that cold and warm launches feed, the run leases that bind an
+# app window to one install and one account session, the storage bridge
+# between an app window and the main window, and the authorisation state
+# machine between them. Domain layer. The Tauri command shells and the
+# `AppHandle` adapters sit behind `tauri-host`, which only `src-tauri` enables;
+# the window builder itself stays in `src-tauri` (`artifact_app_window`).
+#
+# `native/macos/cognia-app-launcher.c` is the launcher every entry runs; it is
+# built by `scripts/build/build-entry-launcher.mjs`, not by Cargo.
+[package]
+name = "cognia-artifact-apps"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Artifact App launch queue, run leases, storage bridge and Tauri commands (ADR-0261)."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cognia_artifact_apps"
+path = "src/lib.rs"
+
+[features]
+default = []
+# The `artifact_app_*` Tauri commands and the `AppHandle` adapters (focus,
+# show, close, events to the main window). Only `src-tauri` turns this on.
+tauri-host = ["dep:tauri"]
+
+[dependencies]
+cognia-desktop-entries = { path = "../cognia-desktop-entries" }
+tauri = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+# Opaque window labels, launch ids and host request ids.
+uuid = { workspace = true, features = ["v4"] }
+# The entry icon crosses IPC as base64 (`lib/artifact-app/native.ts`).
+base64.workspace = true
+# `oneshot` carries a storage answer to the waiting shell request and
+# `timeout_at` bounds the wait; no runtime is started by this crate.
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
+
+[lints]
+workspace = true

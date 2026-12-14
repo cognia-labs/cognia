@@ -62,6 +62,7 @@
     "cognia-codex-app": "domain",
     "cognia-codeserver": "domain",
     "cognia-local-browser": "domain",
+    "cognia-artifact-apps": "domain",
 
     "cognia-companion": "companion",
     "cognia-companion-rpc": "companion",

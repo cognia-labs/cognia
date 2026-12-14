@@ -1765,6 +1765,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cognia-artifact-apps"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cognia-desktop-entries",
+ "log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "cognia-automation"
 version = "0.1.0"
 dependencies = [
