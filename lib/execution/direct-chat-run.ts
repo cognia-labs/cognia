@@ -20,7 +20,7 @@ import {
   recordChatCanonicalEvents,
   recordChatSdkMessage,
 } from "@/lib/chat/canonical-sink"
-import { finishSharedSessionRun } from "@/lib/collab/shared-run-coordinator"
+import { finishSharedSessionRun } from "./shared-session-access"
 import { recordedRunMetadata, LOCAL_PERSON_RUN, type LocalPersonRun } from "./acting-authority"
 import { isTerminalRunStatus } from "@/types/execution/run"
 import { loadPort } from "@/lib/modules/ports"

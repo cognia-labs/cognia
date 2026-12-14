@@ -22,6 +22,7 @@
 
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { getDb } from "@/lib/db/schema"
+import { readSharedRunRequester } from "@/lib/execution/shared-session-access"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 
 import type { OutboundTarget } from "./outbound-targets"
@@ -119,8 +120,7 @@ async function resolveRequester(session: ChatSession | undefined): Promise<Actio
     return { kind: "local" }
   }
   if (!session.collaboration) return { kind: "local" }
-  const { getSharedRunRequester } = await import("@/lib/collab/shared-run-coordinator")
-  const member = getSharedRunRequester(session.id)
+  const member = await readSharedRunRequester(session.id)
   return member ? { kind: "member", userId: member } : { kind: "local" }
 }
 

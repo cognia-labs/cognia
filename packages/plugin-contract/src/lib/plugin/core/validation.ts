@@ -177,7 +177,7 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[a-z0-9]+)?$/i
 //   - export is a non-empty JS identifier
 //   - duplicate ids inside the same field reject
 //
-// Mirrors the path-traversal guard `lib/plugin/bridge/themes-bridge.ts`
+// Mirrors the path-traversal guard `lib/appearance/plugin-api/themes-bridge.ts`
 // applies to `vscodeJsonPath`, keeping security policy consistent across
 // every manifest plugin-supplied path.
 

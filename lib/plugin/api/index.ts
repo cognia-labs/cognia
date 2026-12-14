@@ -7,7 +7,6 @@
 export { createSessionAPI } from "./session-api"
 export { createProjectAPI } from "./project-api"
 export { createVectorAPI } from "./vector-api"
-export { createThemeAPI } from "./theme-api"
 export { createExportAPI } from "./export-api"
 export { createImportAPI } from "./import-api"
 export { createConfigAPI, emitPluginConfigChange } from "./config-api"

@@ -1,5 +1,6 @@
 import appearanceModule from "./module"
 import { port } from "./wallpaper-assets-backup"
+import { pluginApi } from "./plugin-api/plugin-api"
 
 describe("appearance module manifest", () => {
   it("declares a stable module whose real-world smoke is still owed", () => {
@@ -13,6 +14,17 @@ describe("appearance module manifest", () => {
     ])
     const loaded = (await appearanceModule.provides![0].load()) as { port: unknown }
     expect(loaded.port).toBe(port)
+  })
+
+  it("contributes ctx.theme and the theme bridges as its plugin host API", async () => {
+    expect(appearanceModule.pluginApi).toMatchObject({
+      namespaces: ["theme"],
+      bridges: ["themes", "theme-pack"],
+    })
+    const loaded = await appearanceModule.pluginApi!.load()
+    expect(loaded.pluginApi).toBe(pluginApi)
+    expect(Object.keys(pluginApi.namespaces ?? {})).toEqual(["theme"])
+    expect(Object.keys(pluginApi.bridges ?? {})).toEqual(["themes", "theme-pack"])
   })
 
   it("depends on the chat surface it styles and the theme palettes it resolves", () => {
@@ -29,5 +41,9 @@ describe("appearance module manifest", () => {
     )
     // The backup writer reaches the bytes through the port, not an import.
     expect(appearanceModule.api).not.toContain("lib/appearance/wallpaper-assets-backup.ts")
+    // The plugin host reaches the theme API through `pluginApi`, not an import.
+    expect(appearanceModule.api).not.toEqual(
+      expect.arrayContaining([expect.stringContaining("lib/appearance/plugin-api/")])
+    )
   })
 })

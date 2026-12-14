@@ -1,7 +1,10 @@
 /**
  * Plugin Theme API Implementation
  *
- * Provides theme customization capabilities to plugins. Custom themes are
+ * Provides theme customization capabilities to plugins as `ctx.theme`. The
+ * appearance module contributes it through its manifest's `pluginApi`
+ * (`./plugin-api.ts`), so the plugin host builds it without importing this
+ * file (ADR-0250 §9, §14). Custom themes are
  * tracked per owning plugin (mirroring the chat-api `ownedByPlugin` pattern)
  * so `clearCustomThemesForPluginContext` can garbage-collect orphan rows when
  * a plugin is disabled — otherwise plugin-injected `CustomTheme` rows linger
@@ -11,10 +14,10 @@
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { resolveActiveThemeColors } from "@/lib/themes"
 import { getPluginTheme } from "@/lib/theme/theme-registry"
-import { themeColorCssVar } from "../bridge/themes-bridge"
-import { createPluginSystemLogger } from "../core/logger"
-import { createApiGuardedAPI } from "./api-permission-gate"
-import { readAppliedThemeTokens } from "./theme-tokens"
+import { createPluginSystemLogger } from "@/lib/plugin/core/logger"
+import { createApiGuardedAPI } from "@/lib/plugin/api/api-permission-gate"
+import { readAppliedThemeTokens } from "@/lib/plugin/api/theme-tokens"
+import { themeColorCssVar } from "./themes-bridge"
 import type {
   PluginThemeAPI,
   ThemeMode,

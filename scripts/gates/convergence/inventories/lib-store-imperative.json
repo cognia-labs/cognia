@@ -2595,8 +2595,8 @@
       ]
     },
     {
-      "key": "lib/plugin/api/theme-api.ts",
-      "owner": "lib/plugin",
+      "key": "lib/appearance/plugin-api/theme-api.ts",
+      "owner": "lib/appearance",
       "note": "",
       "imports": [
         "static"

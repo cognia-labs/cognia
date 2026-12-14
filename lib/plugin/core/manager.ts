@@ -91,11 +91,11 @@ import {
 } from "@/lib/plugin/core/context"
 import { buildExtensionDescriptor } from "@/lib/plugin/core/descriptor"
 import {
+  moduleBridge,
   modulePluginApiHostOf,
   preloadModulePluginApis,
   unloadModulePluginApis,
 } from "./module-plugin-api"
-import { PluginThemesBridge } from "@/lib/plugin/bridge/themes-bridge"
 import { PluginLifecycleHooks, getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isPluginSuspendEligible } from "@/lib/plugin/core/idle-policy"
 import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
@@ -341,7 +341,6 @@ import {
   unregisterPluginI18n,
 } from "@/lib/i18n/plugin-i18n-registry"
 import { registerExtensionsForPlugin } from "@/lib/plugin/bridge/extension-bridge"
-import { clearCustomThemesForPluginContext } from "@/lib/plugin/api/theme-api"
 import {
   clearTemplatesForPluginContext,
   registerLegacyPluginTemplateCompatibility,
@@ -1039,7 +1038,6 @@ export class PluginManager {
   private loader: PluginLoader
   private registry: PluginRegistry
   private hooksManager: PluginLifecycleHooks
-  private themesBridge: PluginThemesBridge | null = null
   private contexts: Map<string, PluginContext> = new Map()
   private readonly managedIdeWakeups = new Map<string, number>()
   private readonly libraryModules = new PluginLibraryModules({
@@ -2484,13 +2482,6 @@ export class PluginManager {
       this.releaseActivationLease(pluginId)
       return true
     }
-  }
-
-  private ensureThemesBridge(): PluginThemesBridge {
-    if (!this.themesBridge) {
-      this.themesBridge = new PluginThemesBridge()
-    }
-    return this.themesBridge
   }
 
   private buildDiscoveryProjection(
@@ -7547,35 +7538,6 @@ export class PluginManager {
       }
     }
 
-    // Register theme contributions. Failures inside the bridge are collected
-    // and logged per-contribution; we never throw here so a single bad theme
-    // can't block the rest of the plugin's contributions.
-    if (plugin.manifest.themes?.length) {
-      const result = await this.ensureThemesBridge().registerPluginThemes(
-        pluginId,
-        plugin.manifest.name,
-        plugin.manifest,
-        plugin.path
-      )
-      if (result.errors.length > 0) {
-        loggers.manager.warn(
-          `[plugin:${pluginId}] ${result.errors.length} theme contribution(s) failed; ${result.registered} registered.`
-        )
-      }
-    }
-
-    // Theme packs — register the applyable bundles into the theme-pack
-    // registry. The bridge method exists but was never called from enable
-    // (ADR-0029 wiring gap); packs become discoverable via `listThemePacks()`.
-    if (plugin.manifest.themePacks?.length) {
-      await this.ensureThemesBridge().registerPluginThemePacks(
-        pluginId,
-        plugin.manifest.name,
-        plugin.manifest,
-        plugin.path
-      )
-    }
-
     // M1·T5 — Plugin-first Computer Use capability contributions.
     //
     // PR-D consolidated the 4 overlay-registry capabilities
@@ -7627,6 +7589,23 @@ export class PluginManager {
           }
         }
       },
+    }
+    // Theme contributions and theme packs (ADR-0007, ADR-0029): the appearance
+    // module answers both bridges (`pluginApi.bridges`). Each collects and logs
+    // its per-contribution failures; one that cannot load is logged and
+    // skipped, so a bad theme never blocks the rest of the plugin.
+    for (const [capability, field] of [
+      ["themes", "themes"],
+      ["theme-pack", "themePacks"],
+    ] as const) {
+      if (!plugin.manifest[field]?.length) continue
+      try {
+        const bridge = await moduleBridge(capability)
+        if (!bridge) throw new Error(`no module answers the ${capability} module bridge`)
+        await bridge.register(moduleBridgeCtx)
+      } catch (err) {
+        loggers.manager.warn(`[plugin:${pluginId}] failed to register ${capability} bridge:`, err)
+      }
     }
     for (const cap of MODULE_BRIDGE_CAPABILITY_KEYS) {
       const descriptor = MODULE_BRIDGE_CAPABILITIES[cap]
@@ -7949,13 +7928,25 @@ export class PluginManager {
         error
       )
     }
-    this.themesBridge?.unregisterPluginThemes(pluginId)
-    this.themesBridge?.unregisterPluginThemePacks(pluginId)
-    // GC any `CustomTheme` rows the plugin created via `ctx.theme.registerCustomTheme`.
-    // The manifest-themes path above handles in-memory plugin themes; this
-    // line handles the persistent Dexie-backed rows. Both are required to
-    // avoid orphan entries lingering after disable.
-    clearCustomThemesForPluginContext(pluginId)
+    // The appearance module's theme bridges drop the plugin's manifest themes
+    // and theme packs; dropping `themes` also deletes the `CustomTheme` rows it
+    // created through `ctx.theme.registerCustomTheme`, persisted ones included,
+    // so none linger after disable. Both load on demand and are idempotent.
+    for (const capability of ["themes", "theme-pack"]) {
+      try {
+        await (await moduleBridge(capability))?.unregister(pluginId)
+      } catch (error) {
+        recordSilentFailure(
+          pluginId,
+          {
+            site: "manager.unregisterPluginContributions.themeBridges",
+            message: `Failed to drop the plugin's ${capability} contributions.`,
+            expected: false,
+          },
+          error
+        )
+      }
+    }
     const templateRuntime = getTemplateRuntime()
     try {
       await templateRuntime.service.tombstoneCatalogSource(`plugin:${pluginId}`)

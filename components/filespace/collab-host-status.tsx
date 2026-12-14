@@ -33,7 +33,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { endCollabFileHost } from "@/lib/collab/file-host"
+import { endCollabFileHost } from "@/lib/filespace/collab-file-host"
 import { fileShareErrorDetails, getCollabHostStatus } from "@/lib/filespace/grants-client"
 import type { CollabHostStatus } from "@/types/filespace/live"
 

@@ -80,7 +80,7 @@ import {
 import {
   assertLocalMutationAllowed,
   assertSharedSessionRead,
-} from "@/lib/collab/shared-session-access"
+} from "@/lib/execution/shared-session-access"
 
 const UPDATE_EVENT = "companion://message-update-request"
 const DELETE_EVENT = "companion://message-delete-request"
@@ -503,7 +503,7 @@ async function respondUpdate(req: UpdateRequestEvent, bridge: RuntimeBridge): Pr
     ])
     if (!session || !message || message.sessionId !== req.sessionId)
       throw new Error("SESSION_NOT_FOUND")
-    assertLocalMutationAllowed(session, "message.correctOwn")
+    await assertLocalMutationAllowed(session, "message.correctOwn")
     await assertPairedMessageMutation(
       message,
       req.pairedReader,
@@ -532,7 +532,7 @@ async function respondDelete(req: DeleteRequestEvent, bridge: RuntimeBridge): Pr
     ])
     if (!session || !message || message.sessionId !== req.sessionId)
       throw new Error("SESSION_NOT_FOUND")
-    assertLocalMutationAllowed(session, "message.redactOwn")
+    await assertLocalMutationAllowed(session, "message.redactOwn")
     await assertPairedMessageMutation(message, req.pairedReader)
     await messageRepository.delete(req.messageId)
     await bridge.invoke(RESPONSE_COMMAND, {
@@ -1373,7 +1373,7 @@ export async function persistIncomingMessage(
   if (!session || !isSessionExposed(session, "external-connector")) {
     throw new Error("SESSION_NOT_FOUND")
   }
-  assertLocalMutationAllowed(session, "session.post")
+  await assertLocalMutationAllowed(session, "session.post")
   const normalizedRole: "user" | "assistant" = role === "assistant" ? "assistant" : "user"
   const message: UIMessage = {
     id: generateMessageId(),

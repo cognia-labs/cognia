@@ -3,7 +3,9 @@ import { defineHostModule } from "@/lib/modules/define"
 // Appearance (ADR-0007, ADR-0148): themes, backgrounds and wallpapers, style
 // packs, density, motion and the lock screen backdrop. Its wallpaper image
 // store is its own, so the kernel's backup writer and restorer reach the bytes
-// through the `wallpaper-assets-backup` port rather than importing it.
+// through the `wallpaper-assets-backup` port rather than importing it, and the
+// plugin host builds `ctx.theme` and registers plugin themes through its
+// `pluginApi` rather than importing the theme parsers.
 export default defineHostModule({
   id: "appearance",
   kind: "module",
@@ -15,6 +17,13 @@ export default defineHostModule({
   dependsOn: ["chat", "theme"],
   // Uploaded wallpaper bytes in a backup (A11).
   provides: [{ port: "wallpaper-assets-backup", load: () => import("./wallpaper-assets-backup") }],
+  // A plugin's `ctx.theme`, and the bridges that register the themes and theme
+  // packs its manifest declares; the plugin host imports none of this code.
+  pluginApi: {
+    namespaces: ["theme"],
+    bridges: ["themes", "theme-pack"],
+    load: () => import("./plugin-api/plugin-api"),
+  },
   // What other modules use: the app palette and theme tokens (shell, canvas,
   // code themes), the lock screen's backdrop and preferences (account), the
   // density and motion appliers the chat list and theme packs drive, contrast

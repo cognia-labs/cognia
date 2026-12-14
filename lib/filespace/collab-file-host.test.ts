@@ -1,11 +1,11 @@
-import { CollabError } from "./client"
+import { CollabError } from "@/lib/collab/client"
 import {
   endCollabFileHost,
   ensureCollabFileHost,
   registrationMatches,
   type CollabFileHostDeps,
-} from "./file-host"
-import type { CurrentCollabContext } from "./runtime-client"
+} from "./collab-file-host"
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import type { CollabHostStatus } from "@/types/filespace/live"
 
 const session = {

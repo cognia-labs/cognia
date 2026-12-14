@@ -1,13 +1,19 @@
 "use client"
 
 import type { ChatSession, SessionAction } from "@cognia/agent-config-types"
+import {
+  SHARED_SESSION_READ_REFUSED,
+  SHARED_SESSION_SERVER_REQUIRED,
+} from "@/types/modules/ports/shared-session-access"
 import { CollabError } from "./client"
 import { authorizeSessionAction } from "./session-permissions"
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "./runtime-client"
 
 export class SharedSessionAccessError extends Error {
   constructor(readonly reason: "not_found" | "forbidden" | "server_required") {
-    super(reason === "server_required" ? "SHARED_SESSION_SERVER_REQUIRED" : "SESSION_NOT_FOUND")
+    super(
+      reason === "server_required" ? SHARED_SESSION_SERVER_REQUIRED : SHARED_SESSION_READ_REFUSED
+    )
     this.name = "SharedSessionAccessError"
   }
 }

@@ -1,5 +1,5 @@
 /**
- * The plugin contract's share of `lib/plugin/bridge/themes-bridge.ts`, which re-exports these.
+ * The plugin contract's share of `lib/appearance/plugin-api/themes-bridge.ts`, which re-exports these.
  */
 
 export interface ThemesBridgeError {

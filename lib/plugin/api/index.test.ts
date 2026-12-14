@@ -14,7 +14,6 @@ describe("lib/plugin/api barrel", () => {
     "createContextPanelAPI",
     "createProjectAPI",
     "createVectorAPI",
-    "createThemeAPI",
     "createExportAPI",
     "createI18nAPI",
     "createCanvasAPI",

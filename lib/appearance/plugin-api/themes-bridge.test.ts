@@ -25,10 +25,10 @@ import {
 } from "@/lib/theme/theme-registry"
 import type { PluginManifest } from "@/types/plugin/plugin"
 
-jest.mock("./plugin-file-path", () => ({
-  ...jest.requireActual("./plugin-file-path"),
+jest.mock("@/lib/plugin/bridge/plugin-file-path", () => ({
+  ...jest.requireActual("@/lib/plugin/bridge/plugin-file-path"),
   readContainedPluginAsset: jest.fn((...args: unknown[]) =>
-    jest.requireActual("./plugin-file-path").readContainedPluginAsset(...args)
+    jest.requireActual("@/lib/plugin/bridge/plugin-file-path").readContainedPluginAsset(...args)
   ),
 }))
 
@@ -393,7 +393,7 @@ describe("portable theme-pack previews", () => {
       light: "/plugins/p/assets/light.webp",
       dark: "/plugins/p/assets/dark.webp",
     })
-    const { readContainedPluginAsset } = await import("./plugin-file-path")
+    const { readContainedPluginAsset } = await import("@/lib/plugin/bridge/plugin-file-path")
     const read = jest.mocked(readContainedPluginAsset)
     read.mockResolvedValue("data:image/webp;base64,AAAA")
     try {
@@ -403,7 +403,7 @@ describe("portable theme-pack previews", () => {
       expect(getThemePack("p", "portable")?.preview?.light).toBe("data:image/webp;base64,AAAA")
     } finally {
       read.mockImplementation((...args) =>
-        jest.requireActual("./plugin-file-path").readContainedPluginAsset(...args)
+        jest.requireActual("@/lib/plugin/bridge/plugin-file-path").readContainedPluginAsset(...args)
       )
       unregisterThemePacksByPlugin("p")
     }

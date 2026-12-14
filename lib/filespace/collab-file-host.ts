@@ -12,20 +12,18 @@
  * made under it, on both sides, so an existing usable registration is reused.
  *
  * The registration is made with the person's own sign-in, here; the host
- * never sees that sign-in, only the token.
+ * never sees that sign-in, only the token. It lives with the file space, which
+ * builds on the collab module's client, so the collab module never imports
+ * the file space.
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import {
-  getCollabHostStatus,
-  setCollabHost,
-  type FileShareTarget,
-} from "@/lib/filespace/grants-client"
+import { getCollabHostStatus, setCollabHost, type FileShareTarget } from "./grants-client"
 import { CommandInvokeError } from "@/lib/tauri/command-error"
 import type { CollabHostStatus } from "@/types/filespace/live"
 
-import { CollabError } from "./client"
-import { resolveCurrentCollabContext, type CurrentCollabContext } from "./runtime-client"
+import { CollabError } from "@/lib/collab/client"
+import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 export interface CollabFileHostDeps {
   resolveContext: () => Promise<CurrentCollabContext | null>

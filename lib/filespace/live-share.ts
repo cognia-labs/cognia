@@ -20,7 +20,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import { suggestDeviceName } from "@/lib/account-sync/enrollment/platform"
-import { ensureCollabFileHost } from "@/lib/collab/file-host"
+import { ensureCollabFileHost } from "./collab-file-host"
 import {
   assertSharedSessionFileShare,
   SharedSessionAccessError,

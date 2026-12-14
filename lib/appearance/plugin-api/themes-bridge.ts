@@ -3,7 +3,10 @@
  *
  * Resolves `manifest.themes` contributions on plugin enable and registers
  * each one with the in-memory `theme-registry`. On disable, removes every
- * theme owned by that plugin so the appearance UI updates immediately.
+ * theme owned by that plugin so the appearance UI updates immediately. The
+ * appearance module answers the `themes` and `theme-pack` module bridges with
+ * it (`./plugin-api.ts`, ADR-0250 §14 `pluginApi`); the plugin host reaches it
+ * only through `lib/plugin/core/module-plugin-api.ts`.
  *
  * Two contribution shapes are accepted:
  *   - inline `{ id, name, colors, isDark? }` — direct ThemeColors object.
@@ -32,19 +35,16 @@ import {
   unregisterThemePacksByPlugin,
   themePackPreviewSrc,
 } from "@/lib/theme/theme-pack-registry"
-import { pluginImageMimeType } from "../core/plugin-asset-resolver"
+import { pluginImageMimeType } from "@/lib/plugin/core/plugin-asset-resolver"
 import {
   isUnsafeRelativePath,
   readContainedPluginFile,
   readContainedPluginAsset,
-} from "./plugin-file-path"
+} from "@/lib/plugin/bridge/plugin-file-path"
 import { parseJsonc } from "@/lib/jsonc"
-import {
-  vscodeThemeToCustomTheme,
-  type VscodeThemeJson,
-} from "@/lib/appearance/vscode-theme/parse-json"
-import { DEFAULT_FALLBACKS, THEME_COLOR_KEYS } from "@/lib/appearance/vscode-theme/token-mapping"
-import { themeKeyToCssVar } from "@/lib/appearance/css-var"
+import { vscodeThemeToCustomTheme, type VscodeThemeJson } from "../vscode-theme/parse-json"
+import { DEFAULT_FALLBACKS, THEME_COLOR_KEYS } from "../vscode-theme/token-mapping"
+import { themeKeyToCssVar } from "../css-var"
 import { loggers } from "@/lib/plugin/core/logger"
 import type {
   ThemesBridgeError,

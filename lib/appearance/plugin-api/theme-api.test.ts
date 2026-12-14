@@ -8,7 +8,7 @@ import {
   clearCustomThemesForPluginContext,
   __resetThemeApiOwnershipForTesting,
 } from "./theme-api"
-import { initializePluginPermissions } from "./permission-api"
+import { initializePluginPermissions } from "@/lib/plugin/api/permission-api"
 import { registerPluginTheme, __resetThemeRegistryForTesting } from "@/lib/theme/theme-registry"
 import type { CustomTheme, ThemeColors } from "@/types/plugin/plugin"
 

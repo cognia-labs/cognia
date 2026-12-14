@@ -11,6 +11,7 @@ import { getDb } from "@/lib/db/schema"
 import { __resetSearchIndexerForTesting } from "@/lib/chat/search/indexer"
 import * as messageMedia from "@/lib/db/message-media"
 import { putMessageMedia } from "@/lib/db/message-media"
+import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 
 jest.mock("@/lib/db/message-media", () => {
   const actual = jest.requireActual("@/lib/db/message-media")
@@ -659,6 +660,84 @@ describe("readMessagesPage", () => {
     const page = await readMessagesPage("legacy-session", 1, 0)
 
     expect((page.rows[0]?.parts[0] as { url?: string }).url).toBe("data:image/png;base64,AQID")
+  })
+})
+
+describe("shared conversations (shared-session-access port)", () => {
+  const binding = {
+    orgId: "org-1",
+    workspaceId: "ws-1",
+    sessionId: "remote-1",
+    policyRevision: 1,
+    syncCursor: 0,
+  }
+  const port = {
+    assertRead: jest.fn(async (_session: unknown) => undefined),
+    assertLocalMutation: jest.fn(async (_session: unknown, _action: unknown) => undefined),
+    runRequester: jest.fn(async (_id: string) => undefined),
+    finishRun: jest.fn(async (_id: string, _status: unknown) => undefined),
+  }
+
+  beforeEach(async () => {
+    __resetInstalledForTests()
+    __resetPortsForTesting()
+    jest.clearAllMocks()
+    await getDb().messages.clear()
+    await getDb().sessions.clear()
+    await getDb().sessions.put({
+      id: "shared",
+      title: "shared",
+      kind: "direct",
+      createdAt: 1,
+      updatedAt: 1,
+      collaboration: binding,
+    } as never)
+  })
+  afterAll(() => __resetPortsForTesting())
+
+  it("reads a shared conversation only once the collab module's read check passes", async () => {
+    __setPortForTesting("shared-session-access", port)
+    await expect(readMessagesPage("shared")).resolves.toMatchObject({ rows: [] })
+    expect(port.assertRead).toHaveBeenCalledWith(expect.objectContaining({ id: "shared" }))
+
+    port.assertRead.mockRejectedValueOnce(new Error("SESSION_NOT_FOUND"))
+    await expect(readMessagesPage("shared")).rejects.toThrow("SESSION_NOT_FOUND")
+  })
+
+  it("refuses a shared conversation to every paired reader when no module provides the port", async () => {
+    __setPortForTesting("shared-session-access", null)
+    await expect(readMessagesPage("shared")).rejects.toThrow("SESSION_NOT_FOUND")
+    const page = await readSessionPage(10, 0, undefined, "owner")
+    expect(page.rows.map((row) => row.id)).not.toContain("shared")
+  })
+
+  it("leaves a local conversation's reads and writes to the local checks alone", async () => {
+    __setPortForTesting("shared-session-access", port)
+    await putExposedSession("local")
+    await expect(readMessagesPage("local")).resolves.toMatchObject({ rows: [] })
+    await expect(persistIncomingMessage("local", "hello", undefined)).resolves.toMatchObject({
+      message_id: expect.any(String),
+    })
+    expect(port.assertRead).not.toHaveBeenCalled()
+    expect(port.assertLocalMutation).not.toHaveBeenCalled()
+  })
+
+  it("posts into a shared conversation only through its server", async () => {
+    __setPortForTesting("shared-session-access", port)
+    port.assertLocalMutation.mockRejectedValueOnce(new Error("SHARED_SESSION_SERVER_REQUIRED"))
+    await expect(persistIncomingMessage("shared", "hello", undefined)).rejects.toThrow(
+      "SHARED_SESSION_SERVER_REQUIRED"
+    )
+    expect(port.assertLocalMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "shared" }),
+      "session.post"
+    )
+
+    __setPortForTesting("shared-session-access", null)
+    await expect(persistIncomingMessage("shared", "hello", undefined)).rejects.toThrow(
+      "SHARED_SESSION_SERVER_REQUIRED"
+    )
+    expect(await getDb().messages.where("sessionId").equals("shared").count()).toBe(0)
   })
 })
 
@@ -2238,7 +2317,7 @@ describe("searchSessionHistory (F6 / F16)", () => {
       }))
       const [{ searchSessionHistory }, { assertSharedSessionRead }] = await Promise.all([
         import("./desktop-message-source"),
-        import("@/lib/collab/shared-session-access"),
+        import("@/lib/execution/shared-session-access"),
       ])
       const payload = { query: "pnpm", pairedReader: "owner" }
       await expect(searchSessionHistory(payload)).resolves.toEqual({ hits: [] })

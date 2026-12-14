@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import type { ChatSession, SessionRole } from "@cognia/agent-config-types"
-import { useClientLiveQuery } from "@/hooks/data"
+import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
 import {
   canManageSharedRoomSettings,

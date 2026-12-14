@@ -232,21 +232,6 @@
     "cogsets": {
       "class": "module"
     },
-    "collab": {
-      "class": "module",
-      "api": [
-        "hooks/collab/use-shared-session-members.ts",
-        "lib/collab/capabilities.ts",
-        "lib/collab/client.ts",
-        "lib/collab/file-host.ts",
-        "lib/collab/file-sharing-policy.ts",
-        "lib/collab/refresh.ts",
-        "lib/collab/runtime-client.ts",
-        "lib/collab/scope-events.ts",
-        "lib/collab/shared-session-access.ts",
-        "lib/collab/shared-workspaces.ts"
-      ]
-    },
     "commands-import": {
       "class": "module"
     },
@@ -352,7 +337,8 @@
       ]
     },
     "diagnostic-service": {
-      "class": "module"
+      "class": "module",
+      "api": ["lib/diagnostic-service/client.ts"]
     },
     "diagnostics": {
       "class": "foundation"
@@ -408,7 +394,8 @@
       "class": "kernel"
     },
     "export": {
-      "class": "module"
+      "class": "module",
+      "api": ["lib/export/resolve-session-messages.ts"]
     },
     "external-bridge": {
       "class": "module",
@@ -474,6 +461,7 @@
         "lib/git/diff-presentation.ts",
         "lib/git/load.ts",
         "lib/git/target.ts",
+        "lib/git/unified-patch.ts",
         "stores/git/git-store.ts"
       ]
     },
@@ -1030,7 +1018,11 @@
     },
     "theme": {
       "class": "module",
-      "api": ["lib/theme/theme-registry.ts", "lib/themes/index.ts"]
+      "api": [
+        "lib/theme/theme-pack-registry.ts",
+        "lib/theme/theme-registry.ts",
+        "lib/themes/index.ts"
+      ]
     },
     "thread-handoff": {
       "class": "module"
@@ -1651,11 +1643,6 @@
       "prefix": "lib/db/cogpack-installs.ts",
       "owner": "cogsets",
       "why": "Single-user data file (ADR-0250 M2): only `cogsets` imports it."
-    },
-    {
-      "prefix": "lib/db/collab-chat-mirror.ts",
-      "owner": "collab",
-      "why": "Single-user data file (ADR-0250 M2): only `collab` imports it."
     },
     {
       "prefix": "lib/db/external-agent-configs.ts",

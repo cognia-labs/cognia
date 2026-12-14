@@ -327,7 +327,10 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     support: "supported",
     manifestFields: [],
     runtimeBinding: "Declarative manifest.themes wired via themes bridge + ctx.theme API",
-    hostBindings: ["lib/plugin/api/theme-api.ts", "lib/plugin/bridge/themes-bridge.ts"],
+    hostBindings: [
+      "lib/appearance/plugin-api/theme-api.ts",
+      "lib/appearance/plugin-api/themes-bridge.ts",
+    ],
     typescriptSdk: [
       "packages/plugin-sdk/src/define/define-theme.ts",
       "packages/plugin-sdk/src/index.ts",
@@ -1444,7 +1447,10 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     manifestFields: ["themePacks"],
     runtimeBinding:
       "Theme packs registered via the themes bridge (registerPluginThemePacks) into the theme-pack registry",
-    hostBindings: ["lib/plugin/bridge/themes-bridge.ts", "lib/theme/theme-pack-registry.ts"],
+    hostBindings: [
+      "lib/appearance/plugin-api/themes-bridge.ts",
+      "lib/theme/theme-pack-registry.ts",
+    ],
     typescriptSdk: [
       "packages/plugin-sdk/src/define/define-theme-pack.ts",
       "packages/plugin-sdk/src/index.ts",
