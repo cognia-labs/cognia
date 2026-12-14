@@ -3037,15 +3037,7 @@ impl HostedSshExec {
         wait: Duration,
         max_output_bytes: usize,
     ) -> Result<SshExecOutput, SshExecError> {
-        let mut channel = self
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|error| SshExecError::NotSent(error.to_string()))?;
-        channel
-            .exec(true, command)
-            .await
-            .map_err(|error| SshExecError::NotSent(error.to_string()))?;
+        let mut channel = self.open_exec_channel(command).await?;
         let collected = tokio::time::timeout(wait, async {
             // The command may already be running: a failed write is an
             // unknown outcome, not a refusal.
@@ -3077,6 +3069,26 @@ impl HostedSshExec {
     /// A new SFTP session on this connection.
     pub async fn sftp(&self) -> Result<russh_sftp::client::SftpSession, String> {
         open_sftp_subsystem(&self.handle).await
+    }
+
+    /// Open a session channel and ask the server to run `command` on it,
+    /// for a caller that reads the channel itself: [`Self::exec`] collects it,
+    /// `crate::ssh_exec_job` streams it and can stop it. The server's answer
+    /// to the request (`Success` or `Failure`) is the first thing it reads.
+    pub async fn open_exec_channel(
+        &self,
+        command: &str,
+    ) -> Result<Channel<ClientMsg>, SshExecError> {
+        let channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|error| SshExecError::NotSent(error.to_string()))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|error| SshExecError::NotSent(error.to_string()))?;
+        Ok(channel)
     }
 }
 
@@ -3208,6 +3220,9 @@ EkUgg9byMeDuVd92H8WqAAAAEmNvZ25pYS10ZXN0LWNsaWVudAECAw==
         pub knock_on_forward: bool,
         /// Exec channels running `cat`: input is echoed until end of file.
         pub cat_channels: std::collections::HashSet<ChannelId>,
+        /// Exec channels running `stream`: a `signal` request ends them,
+        /// reported back as `exit-signal`, the way sshd's `killpg` does.
+        pub signalable_channels: std::collections::HashSet<ChannelId>,
     }
 
     impl server::Server for TestServerHandler {
@@ -3274,8 +3289,10 @@ EkUgg9byMeDuVd92H8WqAAAAEmNvZ25pYS10ZXN0LWNsaWVudAECAw==
         /// A scripted command runner, enough to drive the exec client:
         /// `refuse` is declined, `hang` is accepted and never answered, `big`
         /// prints 10 000 bytes, `signal` ends without a status, `cat` echoes
-        /// its input and exits 0 at end of file, and anything else echoes the
-        /// command line, writes `to-stderr` and exits 7.
+        /// its input and exits 0 at end of file, `stream` prints a line to
+        /// each stream and runs until a `signal` request ends it, `deaf`
+        /// prints a line and runs on whatever it is sent, and anything else
+        /// echoes the command line, writes `to-stderr` and exits 7.
         async fn exec_request(
             &mut self,
             channel: ChannelId,
@@ -3293,6 +3310,16 @@ EkUgg9byMeDuVd92H8WqAAAAEmNvZ25pYS10ZXN0LWNsaWVudAECAw==
             }
             if command == b"cat" {
                 self.cat_channels.insert(channel);
+                return Ok(());
+            }
+            if command == b"stream" || command == b"deaf" {
+                if command == b"stream" {
+                    self.signalable_channels.insert(channel);
+                    session.data(channel, b"tick-1\n".to_vec())?;
+                    session.extended_data(channel, 1, b"warn-1\n".to_vec())?;
+                } else {
+                    session.data(channel, b"deaf\n".to_vec())?;
+                }
                 return Ok(());
             }
             let handle = session.handle();
@@ -3336,6 +3363,23 @@ EkUgg9byMeDuVd92H8WqAAAAEmNvZ25pYS10ZXN0LWNsaWVudAECAw==
         ) -> Result<(), Self::Error> {
             if self.cat_channels.remove(&channel) {
                 session.exit_status_request(channel, 0)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            }
+            Ok(())
+        }
+
+        /// What OpenSSH 7.9+ does with a `signal` request on a command
+        /// session: deliver it, so the command dies of it and the server
+        /// reports `exit-signal`. A `deaf` command never hears it.
+        async fn signal(
+            &mut self,
+            channel: ChannelId,
+            signal: russh::Sig,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if self.signalable_channels.remove(&channel) {
+                session.exit_signal_request(channel, signal, false, "", "")?;
                 session.eof(channel)?;
                 session.close(channel)?;
             }

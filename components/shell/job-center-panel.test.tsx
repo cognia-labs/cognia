@@ -61,6 +61,21 @@ jest.mock("@/lib/jobs/background-jobs", () => ({
   cancelBackgroundMonitor: (...args: unknown[]) => cancelBackgroundMonitor(...args),
 }))
 
+// `!` lines on SSH workspace hosts: this desktop's registry, listed only on a desktop.
+let tauriDesktop = false
+jest.mock("@/lib/tauri", () => ({
+  ...jest.requireActual("@/lib/tauri"),
+  isTauri: () => tauriDesktop,
+}))
+const listSshExecJobs = jest.fn()
+const readSshExecJobTail = jest.fn()
+const cancelSshExec = jest.fn()
+jest.mock("@/lib/terminal/ssh-exec-jobs", () => ({
+  listSshExecJobs: (...args: unknown[]) => listSshExecJobs(...args),
+  readSshExecJobTail: (...args: unknown[]) => readSshExecJobTail(...args),
+  cancelSshExec: (...args: unknown[]) => cancelSshExec(...args),
+}))
+
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
 const pushMock = jest.fn()
@@ -152,6 +167,10 @@ beforeEach(() => {
   readBackgroundJobTail.mockResolvedValue({ data: "build ready" })
   killBackgroundJob.mockResolvedValue({})
   cancelBackgroundMonitor.mockResolvedValue({})
+  tauriDesktop = false
+  listSshExecJobs.mockReset().mockResolvedValue([])
+  readSshExecJobTail.mockReset().mockResolvedValue({ data: "tick-1\n" })
+  cancelSshExec.mockReset().mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -412,6 +431,143 @@ it("shows supervised jobs and monitors with log and cancellation controls", asyn
 
   await user.click(screen.getByRole("button", { name: "Cancel" }))
   expect(cancelBackgroundMonitor).toHaveBeenCalledWith("monitor-1")
+})
+
+function sshJob(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "ssh-job-1",
+    sessionId: "session-1",
+    command: "make test",
+    cwd: "/srv/app",
+    label: "Chat command",
+    host: "me@10.0.0.5",
+    status: "running",
+    exitCode: null,
+    signal: null,
+    startedAtMs: Date.now() - 2_000,
+    endedAtMs: null,
+    totalOutputBytes: 7,
+    firstRetainedOffset: 0,
+    stopping: false,
+    stopConfirmed: null,
+    detail: null,
+    hostKeyFingerprint: "SHA256:x",
+    transport: "russh",
+    ...overrides,
+  }
+}
+
+describe("commands on SSH hosts", () => {
+  it("lists a running one with its host, shows its tail, and stops it through the registry", async () => {
+    tauriDesktop = true
+    listSshExecJobs.mockResolvedValue([sshJob()])
+    const user = userEvent.setup()
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listSshExecJobs).toHaveBeenCalledWith())
+    // It counts like any process (three journaled tasks plus this one), and
+    // opens the sheet on the Processes tab.
+    await waitFor(() => expect(screen.getByTestId("status-job-center")).toHaveTextContent("4"))
+    await user.click(screen.getByTestId("status-job-center"))
+    expect(screen.getByRole("tab", { name: /Processes/ })).toHaveAttribute("aria-selected", "true")
+
+    const row = screen.getByTestId("ssh-job-row")
+    expect(row).toHaveTextContent("Chat command")
+    expect(row).toHaveTextContent("make test")
+    expect(row).toHaveTextContent("SSH · me@10.0.0.5")
+    expect(row).toHaveTextContent("/srv/app")
+    expect(screen.getByRole("heading", { name: "Commands on SSH hosts" })).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Log" }))
+    expect(readSshExecJobTail).toHaveBeenCalledWith(expect.objectContaining({ id: "ssh-job-1" }))
+    await waitFor(() => expect(row).toHaveTextContent("tick-1"))
+
+    await user.click(screen.getByRole("button", { name: "Stop" }))
+    expect(cancelSshExec).toHaveBeenCalledWith("ssh-job-1")
+    expect(killBackgroundJob).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith("Stopping the command on me@10.0.0.5.")
+    )
+  })
+
+  it("says so when the command had already ended, and shows a stop the host never confirmed", async () => {
+    tauriDesktop = true
+    listSshExecJobs.mockResolvedValue([
+      sshJob(),
+      sshJob({
+        id: "ssh-job-2",
+        label: null,
+        command: "tail -f log",
+        status: "killed",
+        endedAtMs: Date.now(),
+        stopConfirmed: false,
+      }),
+      sshJob({
+        id: "ssh-job-3",
+        label: null,
+        command: "deploy",
+        status: "failed",
+        endedAtMs: Date.now(),
+        detail: "the server refused the command",
+      }),
+    ])
+    cancelSshExec.mockResolvedValue(false)
+    const user = userEvent.setup()
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listSshExecJobs).toHaveBeenCalled())
+    await user.click(screen.getByTestId("status-job-center"))
+
+    const rows = screen.getAllByTestId("ssh-job-row")
+    expect(rows).toHaveLength(3)
+    expect(rows[1]).toHaveTextContent(
+      "me@10.0.0.5 did not confirm that it ended. Without a terminal it can keep running until it next writes output."
+    )
+    expect(rows[2]).toHaveTextContent("the server refused the command")
+    // Only the running one can be stopped.
+    expect(screen.getAllByRole("button", { name: "Stop" })).toHaveLength(1)
+    await user.click(screen.getByRole("button", { name: "Stop" }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("That command is no longer running.")
+    )
+  })
+
+  it("shows Stopping, and no second Stop, while a stop is under way", async () => {
+    tauriDesktop = true
+    listSshExecJobs.mockResolvedValue([sshJob({ stopping: true })])
+    const user = userEvent.setup()
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listSshExecJobs).toHaveBeenCalled())
+    await user.click(screen.getByTestId("status-job-center"))
+    expect(screen.getByTestId("ssh-job-row")).toHaveTextContent("Stopping")
+    expect(screen.getByRole("button", { name: "Stop" })).toBeDisabled()
+  })
+
+  it("asks no registry off the desktop, and keeps the Host's rows when the registry fails", async () => {
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listBackgroundJobs).toHaveBeenCalled())
+    expect(listSshExecJobs).not.toHaveBeenCalled()
+    cleanup()
+
+    tauriDesktop = true
+    listSshExecJobs.mockRejectedValue(new Error("ipc down"))
+    listBackgroundJobs.mockResolvedValue([
+      {
+        id: "job-1",
+        command: "pnpm build",
+        cwd: "/workspace",
+        owner: { kind: "session", sessionId: "session-1" },
+        status: "running",
+        startedAtMs: Date.now() - 2_000,
+        totalOutputBytes: 42,
+        droppedOutputBytes: 0,
+      },
+    ])
+    const user = userEvent.setup()
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listSshExecJobs).toHaveBeenCalled())
+    await user.click(screen.getByTestId("status-job-center"))
+    expect(screen.getByText("pnpm build")).toBeInTheDocument()
+    expect(screen.queryByTestId("ssh-job-row")).not.toBeInTheDocument()
+  })
 })
 
 // The Job Center is the only surface that can stop these processes, and its

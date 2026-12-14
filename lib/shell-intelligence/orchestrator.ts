@@ -114,9 +114,15 @@ export class CompletionScheduler {
 
   /**
    * Schedule a query. `onResult` fires at most once, and never for a request
-   * that a newer one has already superseded.
+   * that a newer one has already superseded. `sources` overrides the
+   * scheduler's own for this query: a conversation in an SSH workspace asks
+   * its remote folder, never this machine.
    */
-  request(request: ShellIntelligenceRequest, onResult: (result: CompletionResult) => void): number {
+  request(
+    request: ShellIntelligenceRequest,
+    onResult: (result: CompletionResult) => void,
+    sources: CompletionSources = this.sources
+  ): number {
     this.cancel()
     const requestId = ++this.sequence
     this.latest = requestId
@@ -124,7 +130,7 @@ export class CompletionScheduler {
       this.timer = null
       const controller = new AbortController()
       this.controller = controller
-      void collectCandidates(request, this.sources, controller.signal)
+      void collectCandidates(request, sources, controller.signal)
         .then((candidates) => {
           if (controller.signal.aborted || requestId !== this.latest) return
           onResult({ requestId, request, completions: rankCompletions(candidates) })

@@ -1179,6 +1179,7 @@
       "children": {
         "config": {},
         "exec": {},
+        "exec_job": {},
         "host_key": {},
         "host_profile": {},
         "openssh": {},

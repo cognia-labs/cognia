@@ -30,6 +30,12 @@ describe("useShellJobCopy", () => {
     expect(copy.remoteFailed("make", "prod:/srv", "auth")).toBe(
       `${ns}.remoteFailed:{"cmd":"make","host":"prod:/srv","error":"auth"}`
     )
+    expect(copy.remoteLost("make", "prod:/srv", "gone")).toBe(
+      `${ns}.remoteLost:{"cmd":"make","host":"prod:/srv","error":"gone"}`
+    )
+    expect(copy.remoteStopUnconfirmed("prod:/srv")).toBe(
+      `${ns}.remoteStopUnconfirmed:{"host":"prod:/srv"}`
+    )
     expect(copy.remoteTruncated).toBe(`${ns}.remoteTruncated`)
   })
 })

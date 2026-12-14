@@ -5,6 +5,7 @@ import {
   LIGHTWEIGHT_SSH_BADGE,
   LIGHTWEIGHT_SSH_CAPABILITIES,
   LightweightSshTrustError,
+  RemoteCommandStoppedError,
   RemoteWorkspaceConfinementError,
   RemoteWorkspaceProfileError,
   canOpenWorkspaceOn,
@@ -366,6 +367,182 @@ describe("lightweight SSH workspace (D1.2)", () => {
       )
       await expect(ws.personExec(" ")).rejects.toThrow(/must not be empty/)
       expect(call).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("stopping a command", () => {
+    type Request = { request: Record<string, unknown> }
+
+    /** A call whose `ssh_exec_command` answers when the test says so. */
+    function held(cancelAnswers: boolean[]) {
+      let answer!: (value: unknown) => void
+      const call = jest.fn(async (command: string, _args?: unknown) => {
+        if (command === "ssh_exec_command") return new Promise((resolve) => (answer = resolve))
+        if (command === "ssh_exec_cancel") return cancelAnswers.shift() ?? true
+        throw new Error(`unexpected ${command}`)
+      })
+      return { call, answer: (value: unknown) => answer(value) }
+    }
+
+    function stoppedResult(stopped: { sent: boolean; confirmed: boolean }) {
+      return {
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        truncated: false,
+        durationMs: 5,
+        hostKeyFingerprint: "SHA256:old",
+        transport: "russh",
+        stopped,
+      }
+    }
+
+    it("sends an exec id with a signal, and none without one", async () => {
+      const { deps, call } = setup()
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      await ws.personExec("ls")
+      await ws.personExec("ls", { signal: new AbortController().signal })
+      const [first, second] = call.mock.calls as unknown as Array<[string, Request]>
+      expect(first?.[1].request).not.toHaveProperty("execId")
+      expect(second?.[1].request.execId).toMatch(/^ssh-exec-[0-9a-f-]{36}$/)
+    })
+
+    it("cancels by exec id, retrying until the command is registered, and says the host did not confirm", async () => {
+      const { deps } = setup()
+      // Not registered yet at the first cancel, registered at the second.
+      const { call, answer } = held([false, true])
+      const ws = openLightweightSshWorkspace(BINDING, {
+        ...deps,
+        call: call as unknown as LightweightSshWorkspaceDeps["call"],
+      })
+      const controller = new AbortController()
+      const pending = ws.personExec("tail -f log", { signal: controller.signal })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      controller.abort()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      const sent = (call.mock.calls as unknown as Array<[string, Request]>).find(
+        ([command]) => command === "ssh_exec_command"
+      )
+      const execId = sent?.[1].request.execId
+      const cancels = call.mock.calls.filter(([command]) => command === "ssh_exec_cancel")
+      expect(cancels).toEqual([
+        ["ssh_exec_cancel", { id: execId }],
+        ["ssh_exec_cancel", { id: execId }],
+      ])
+      answer(stoppedResult({ sent: true, confirmed: false }))
+      const error = await pending.catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(RemoteCommandStoppedError)
+      expect(error).toMatchObject({ code: "ssh_workspace_command_stopped", confirmed: false })
+      expect((error as Error).message).toMatch(/did not confirm that it ended/)
+    })
+
+    it("reports a confirmed stop and a stop that landed before the command was sent", async () => {
+      const { deps } = setup()
+      for (const [stopped, pattern] of [
+        [{ sent: true, confirmed: true }, /was stopped on/],
+        [{ sent: false, confirmed: true }, /cancelled before it was sent/],
+      ] as const) {
+        const { call, answer } = held([])
+        const ws = openLightweightSshWorkspace(BINDING, {
+          ...deps,
+          call: call as unknown as LightweightSshWorkspaceDeps["call"],
+        })
+        const controller = new AbortController()
+        const pending = ws.personExec("make", { signal: controller.signal })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        controller.abort()
+        answer(stoppedResult(stopped))
+        const error = await pending.catch((caught: unknown) => caught)
+        expect(error).toBeInstanceOf(RemoteCommandStoppedError)
+        expect((error as RemoteCommandStoppedError).confirmed).toBe(true)
+        expect((error as Error).message).toMatch(pattern)
+      }
+    })
+
+    it("sends nothing when the call was cancelled before it started", async () => {
+      const { deps, call } = setup()
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      const controller = new AbortController()
+      controller.abort()
+      await expect(ws.personExec("ls", { signal: controller.signal })).rejects.toMatchObject({
+        code: "ssh_workspace_command_stopped",
+        confirmed: true,
+      })
+      expect(call).not.toHaveBeenCalled()
+    })
+
+    it("stops cancelling once the command has answered on its own", async () => {
+      const { deps } = setup()
+      const { call, answer } = held([false, false, false])
+      const ws = openLightweightSshWorkspace(BINDING, {
+        ...deps,
+        call: call as unknown as LightweightSshWorkspaceDeps["call"],
+      })
+      const controller = new AbortController()
+      const pending = ws.personExec("ls", { signal: controller.signal })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      controller.abort()
+      answer({ ...stoppedResult({ sent: true, confirmed: true }), stopped: null, exitCode: 0 })
+      await expect(pending).resolves.toMatchObject({ exitCode: 0 })
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const cancels = call.mock.calls.filter(([command]) => command === "ssh_exec_cancel")
+      expect(cancels.length).toBeLessThanOrEqual(1)
+    })
+  })
+
+  describe("a `!` job", () => {
+    it("starts the person's line in a restricted folder, confined to the root, with no forwards", async () => {
+      const { deps, call, trust } = setup()
+      call.mockResolvedValueOnce({ id: "ssh-job-1", status: "running" } as never)
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      // Restricted: the agent's exec refuses, the person's job does not.
+      await expect(ws.exec("make test")).rejects.toBeInstanceOf(LightweightSshTrustError)
+      await expect(
+        ws.personStart("make test", {
+          jobId: "ssh-job-1",
+          sessionId: "sess-1",
+          label: "Chat command",
+          cwd: "src",
+        })
+      ).resolves.toMatchObject({ id: "ssh-job-1" })
+      expect(trust.grant).not.toHaveBeenCalled()
+      const [command, args] = call.mock.calls[0] as unknown as [
+        string,
+        { request: Record<string, unknown> },
+      ]
+      expect(command).toBe("ssh_exec_job_start")
+      expect(args.request).toMatchObject({
+        sessionId: "sess-1",
+        jobId: "ssh-job-1",
+        command: "make test",
+        cwd: "/home/alice/repo/src",
+        label: "Chat command",
+      })
+      const profile = args.request.profile as Record<string, unknown>
+      expect(profile.localForwards ?? []).toEqual([])
+      expect(profile.dynamicForwards ?? []).toEqual([])
+    })
+
+    it("runs in the root by default and refuses a folder outside it or an empty line", async () => {
+      const { deps, call } = setup()
+      const ws = openLightweightSshWorkspace(BINDING, deps)
+      await expect(
+        ws.personStart("ls", { jobId: "j", sessionId: "s", cwd: "/etc" })
+      ).rejects.toBeInstanceOf(RemoteWorkspaceConfinementError)
+      await expect(ws.personStart("  ", { jobId: "j", sessionId: "s" })).rejects.toThrow(
+        /must not be empty/
+      )
+      expect(call).not.toHaveBeenCalled()
+      await ws.personStart("ls", { jobId: "j", sessionId: "s" })
+      expect(call).toHaveBeenCalledWith(
+        "ssh_exec_job_start",
+        expect.objectContaining({
+          request: expect.objectContaining({ cwd: "/home/alice/repo", jobId: "j" }),
+        })
+      )
+      expect(
+        (call.mock.calls[0] as unknown as [string, { request: object }])[1].request
+      ).not.toHaveProperty("label")
     })
   })
 

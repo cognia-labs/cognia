@@ -63,6 +63,7 @@ import {
 import { isRemotePathWithin, normalizeRemoteRoot } from "@/lib/workspace/remote-trust"
 
 import { readSavedSshHosts } from "./saved-ssh-hosts"
+import { cancelSshExec, mintSshExecId, type SshExecJobRecord } from "./ssh-exec-jobs"
 import type { SessionSshWorkspaceBinding } from "./ssh-workspace-binding"
 import { buildForwardedConnectRequest } from "./ssh-forwarding"
 import { isLocalSshHostScope, type SshHostProfile } from "./ssh-profiles"
@@ -215,6 +216,29 @@ export class RemoteWorkspaceProfileError extends Error {
   }
 }
 
+/**
+ * A command stopped from here before it finished: its call was cancelled.
+ * `confirmed` is whether the host reported that the command ended. When it
+ * did not, the channel was closed anyway, and a command with no terminal can
+ * keep running until it next writes output (`crates/cognia-terminal/src/ssh_exec_job.rs`).
+ */
+export class RemoteCommandStoppedError extends Error {
+  readonly code = "ssh_workspace_command_stopped"
+  readonly retryable = false
+  readonly confirmed: boolean
+  constructor(workspace: string, command: string, outcome: "unsent" | "confirmed" | "unconfirmed") {
+    super(
+      outcome === "unsent"
+        ? `"${command}" was cancelled before it was sent to ${workspace}`
+        : outcome === "confirmed"
+          ? `"${command}" was stopped on ${workspace}`
+          : `"${command}" was stopped from here, but ${workspace} did not confirm that it ended; without a terminal it may keep running until it next writes output`
+    )
+    this.name = "RemoteCommandStoppedError"
+    this.confirmed = outcome !== "unconfirmed"
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The facade
 // ---------------------------------------------------------------------------
@@ -227,6 +251,23 @@ export interface LightweightSshExecOptions {
   maxOutputBytes?: number
   acceptHostKeyFingerprint?: string
   otpCode?: string
+  /**
+   * Stops the command when aborted: it is sent TERM, then KILL, and its
+   * channel is closed. The call then rejects with {@link RemoteCommandStoppedError}.
+   */
+  signal?: AbortSignal
+}
+
+/** A `!` line started as a job (`./ssh-exec-jobs.ts`). */
+export interface LightweightSshJobOptions {
+  /** Minted by the caller, so its card can go in before the host is dialled. */
+  jobId: string
+  /** The conversation the job belongs to. */
+  sessionId: string
+  /** Job Center label, already translated. */
+  label?: string
+  /** Remote working directory, inside the root; the root when omitted. */
+  cwd?: string
 }
 
 export interface LightweightSshExecResult {
@@ -241,6 +282,18 @@ export interface LightweightSshExecResult {
   cwd: string
   security: LightweightSshSecurityBadge
 }
+
+/** What `ssh_exec_command` answers. */
+type SshExecCommandResult = Omit<LightweightSshExecResult, "security" | "cwd"> & {
+  /**
+   * Set when the command was stopped through its `execId`. `sent` is false
+   * when the stop landed while the host was still being dialled.
+   */
+  stopped?: { sent: boolean; confirmed: boolean } | null
+}
+
+/** How often a cancel is retried while the command is not registered yet. */
+const CANCEL_RETRY_MS = 100
 
 /** The default ceiling on a file read through the workspace (8 MiB). */
 export const REMOTE_WORKSPACE_READ_LIMIT = 8 * 1024 * 1024
@@ -314,6 +367,13 @@ export interface LightweightSshWorkspaceHandle {
     command: string,
     options?: LightweightSshExecOptions
   ): Promise<LightweightSshExecResult>
+  /**
+   * A `!` line the person typed, started as a job that streams, runs on and
+   * is stopped by id (`./ssh-exec-jobs.ts`). Like {@link personExec}, not
+   * gated by Workspace Trust; its working directory is confined to the root.
+   * Resolves once the job is registered, before the host is dialled.
+   */
+  personStart(command: string, options: LightweightSshJobOptions): Promise<SshExecJobRecord>
   /**
    * The workspace tree's dependencies, root-relative. Its writes go through
    * this handle, so a restricted folder refuses them as the agent's do.
@@ -407,18 +467,13 @@ export function openLightweightSshWorkspace(
     }
   }
 
-  /** One bounded command over `ssh_exec_command`, its cwd confined to the root. */
-  const runCommand = async (
-    command: string,
-    options: LightweightSshExecOptions,
-    trusted: boolean
-  ): Promise<LightweightSshExecResult> => {
-    if (!command.trim()) throw new Error("SSH command must not be empty")
+  /** The profile as `ssh_exec_command` and `ssh_exec_job_start` take it. */
+  const profileRequest = (
+    options: Pick<LightweightSshExecOptions, "acceptHostKeyFingerprint" | "otpCode">
+  ) => {
     const host = profile()
-    if (trusted) await requireTrusted("exec")
-    const cwd = await confine(options.cwd, true)
     const built = buildForwardedConnectRequest({
-      // A one-shot command never opens the profile's forwarding listeners.
+      // A command never opens the profile's forwarding listeners.
       profile: { ...host, localForwards: [], remoteForwards: [], dynamicForwards: [] },
       allProfiles: deps.profiles(),
       rows: 24,
@@ -429,11 +484,48 @@ export function openLightweightSshWorkspace(
     if (built.kind === "invalid") {
       throw new Error(`Invalid SSH profile for lightweight workspace: ${built.reason}`)
     }
-    const result = await deps.call<Omit<LightweightSshExecResult, "security" | "cwd">>(
-      "ssh_exec_command",
-      {
+    return built.request
+  }
+
+  /**
+   * One bounded command over `ssh_exec_command`, its cwd confined to the
+   * root. With a signal it carries an `execId`, and an abort stops it
+   * through `ssh_exec_cancel`; a cancel that lands before the command is
+   * registered is retried until it is, or until the command returns.
+   */
+  const runCommand = async (
+    command: string,
+    options: LightweightSshExecOptions,
+    trusted: boolean
+  ): Promise<LightweightSshExecResult> => {
+    if (!command.trim()) throw new Error("SSH command must not be empty")
+    profile()
+    const { signal } = options
+    if (signal?.aborted) throw new RemoteCommandStoppedError(label(), command, "unsent")
+    if (trusted) await requireTrusted("exec")
+    const cwd = await confine(options.cwd, true)
+    const request = profileRequest(options)
+    if (signal?.aborted) throw new RemoteCommandStoppedError(label(), command, "unsent")
+    const execId = signal ? mintSshExecId("exec") : undefined
+    let settled = false
+    const onAbort = async () => {
+      if (!execId) return
+      while (!settled) {
+        try {
+          if (await cancelSshExec(execId, deps.call)) return
+        } catch {
+          // Retried below; the command's own answer ends the loop.
+        }
+        await new Promise((resolve) => setTimeout(resolve, CANCEL_RETRY_MS))
+      }
+    }
+    const listener = () => void onAbort()
+    signal?.addEventListener("abort", listener, { once: true })
+    let result: SshExecCommandResult
+    try {
+      result = await deps.call<SshExecCommandResult>("ssh_exec_command", {
         request: {
-          profile: built.request,
+          profile: request,
           command,
           cwd,
           ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
@@ -441,10 +533,23 @@ export function openLightweightSshWorkspace(
           ...(options.maxOutputBytes !== undefined
             ? { maxOutputBytes: options.maxOutputBytes }
             : {}),
+          ...(execId ? { execId } : {}),
         },
-      }
-    )
-    return { ...result, cwd, security: LIGHTWEIGHT_SSH_BADGE }
+      })
+    } finally {
+      settled = true
+      signal?.removeEventListener("abort", listener)
+    }
+    if (result.stopped) {
+      const { sent, confirmed } = result.stopped
+      throw new RemoteCommandStoppedError(
+        label(),
+        command,
+        !sent ? "unsent" : confirmed ? "confirmed" : "unconfirmed"
+      )
+    }
+    const { stopped: _stopped, ...rest } = result
+    return { ...rest, cwd, security: LIGHTWEIGHT_SSH_BADGE }
   }
 
   const handle: LightweightSshWorkspaceHandle = {
@@ -501,6 +606,21 @@ export function openLightweightSshWorkspace(
     },
     exec: (command, options = {}) => runCommand(command, options, true),
     personExec: (command, options = {}) => runCommand(command, options, false),
+    personStart: async (command, options) => {
+      if (!command.trim()) throw new Error("SSH command must not be empty")
+      profile()
+      const cwd = await confine(options.cwd, true)
+      return deps.call<SshExecJobRecord>("ssh_exec_job_start", {
+        request: {
+          profile: profileRequest({}),
+          sessionId: options.sessionId,
+          jobId: options.jobId,
+          command,
+          cwd,
+          ...(options.label ? { label: options.label } : {}),
+        },
+      })
+    },
     fileTreeDeps: (): ProjectFileTreeDeps => {
       const at = (treeRoot: string, relPath?: string) => {
         const rel = (relPath ?? "").replace(/^\/+/, "")

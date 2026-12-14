@@ -19,14 +19,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::replay::ReplayBuffer;
 use crate::session::{EventSink, SpawnRequest};
 use crate::ssh::{
-    HostKeyTrustPolicy, HostedSshSpawn, SshAuthMethod, SshExecError, SshExecOutput,
-    SshSpawnRequest, SshTerminalSession,
+    HostKeyTrustPolicy, HostedSshSpawn, SshAuthMethod, SshExecError, SshSpawnRequest,
+    SshTerminalSession,
 };
 use crate::ssh_forward::{ForwardRegistry, FORWARD_BIND_ADDRESS};
 
@@ -246,16 +245,19 @@ pub fn build_openssh_args(
     Ok(args)
 }
 
-/// Execute a single bounded command via the system `ssh` binary (reusing
-/// `ControlMaster` when available).
-pub async fn exec_via_openssh(
+/// Start `command` on the remote host through the system `ssh` binary
+/// (reusing its `ControlMaster` when available), with stdin, stdout and
+/// stderr piped, for `crate::ssh_exec_job` to stream, bound and stop.
+///
+/// No terminal is requested (`-T`, `BatchMode=yes`), so a prompt can never
+/// hang the command, and nothing outside the `ssh` client can send the remote
+/// command a `signal` request: ending this child closes the channel, which
+/// does not signal a remote command that has no terminal.
+pub fn spawn_openssh_exec(
     req: &SshSpawnRequest,
     known_hosts_path: &Path,
     command: &str,
-    stdin_bytes: &[u8],
-    wait: Duration,
-    max_output_bytes: usize,
-) -> Result<SshExecOutput, SshExecError> {
+) -> Result<Child, SshExecError> {
     let binary = locate_ssh_binary(std::env::var_os("PATH").as_deref()).ok_or_else(|| {
         SshExecError::NotSent("system OpenSSH (`ssh`) was not found in PATH".into())
     })?;
@@ -270,96 +272,8 @@ pub async fn exec_via_openssh(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|error| SshExecError::NotSent(format!("failed to spawn system ssh: {error}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        if !stdin_bytes.is_empty() {
-            stdin
-                .write_all(stdin_bytes)
-                .await
-                .map_err(|error| SshExecError::Interrupted(error.to_string()))?;
-        }
-        drop(stdin);
-    }
-
-    let stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| SshExecError::NotSent("ssh stdout pipe unavailable".into()))?;
-    let stderr_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| SshExecError::NotSent("ssh stderr pipe unavailable".into()))?;
-
-    let read_capped = |mut pipe: tokio::process::ChildStdout, cap: usize| async move {
-        let mut buf = Vec::new();
-        let mut truncated = false;
-        let mut chunk = [0u8; 8192];
-        loop {
-            match pipe.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let room = cap.saturating_sub(buf.len());
-                    if n > room {
-                        truncated = true;
-                    }
-                    buf.extend_from_slice(&chunk[..n.min(room)]);
-                }
-                Err(_) => break,
-            }
-        }
-        (buf, truncated)
-    };
-    let read_err_capped = |mut pipe: tokio::process::ChildStderr, cap: usize| async move {
-        let mut buf = Vec::new();
-        let mut truncated = false;
-        let mut chunk = [0u8; 8192];
-        loop {
-            match pipe.read(&mut chunk).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let room = cap.saturating_sub(buf.len());
-                    if n > room {
-                        truncated = true;
-                    }
-                    buf.extend_from_slice(&chunk[..n.min(room)]);
-                }
-                Err(_) => break,
-            }
-        }
-        (buf, truncated)
-    };
-
-    let work = async {
-        let out_task = tokio::spawn(read_capped(stdout_pipe, max_output_bytes));
-        let err_task = tokio::spawn(read_err_capped(stderr_pipe, max_output_bytes));
-        let status = child
-            .wait()
-            .await
-            .map_err(|error| SshExecError::Interrupted(error.to_string()))?;
-        let (stdout, out_trunc) = out_task.await.unwrap_or_default();
-        let (stderr, err_trunc) = err_task.await.unwrap_or_default();
-        Ok(SshExecOutput {
-            exit_code: status.code(),
-            stdout,
-            stderr,
-            truncated: out_trunc || err_trunc,
-        })
-    };
-
-    match tokio::time::timeout(wait, work).await {
-        Ok(result) => result,
-        Err(_) => {
-            let _ = child.start_kill();
-            Err(SshExecError::Interrupted(format!(
-                "OpenSSH command timed out after {}s",
-                wait.as_secs()
-            )))
-        }
-    }
+    cmd.spawn()
+        .map_err(|error| SshExecError::NotSent(format!("failed to spawn system ssh: {error}")))
 }
 
 /// Spawn an interactive system OpenSSH terminal session inside a local PTY

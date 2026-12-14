@@ -208,9 +208,13 @@ export interface ShellJobCopy {
   lost: (command: string, error: string) => string
   /** A line run on a lightweight SSH workspace's host (`./ssh-shell-run.ts`). */
   remoteMovedToBackground: (command: string, host: string) => string
-  /** It did not finish: no connection, no credentials, a timeout, a refusal. */
+  /** It never ran: no connection, no credentials, an unknown host key, a refusal. */
   remoteFailed: (command: string, host: string, error: string) => string
-  /** Shown under remote output whose front was dropped (there is no Job Center log). */
+  /** The run gave up following it; it may still be running on the host. */
+  remoteLost: (command: string, host: string, error: string) => string
+  /** Under a stopped line whose end the host never reported. */
+  remoteStopUnconfirmed: (host: string) => string
+  /** Shown under remote output whose front was dropped (there is no full log). */
   remoteTruncated: string
 }
 

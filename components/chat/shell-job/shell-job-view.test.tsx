@@ -30,6 +30,16 @@ jest.mock("@/lib/jobs/background-jobs", () => ({
   waitBackgroundJobOutput: jest.fn(),
 }))
 
+// A remote card follows this desktop's SSH job registry instead.
+jest.mock("@/lib/terminal/ssh-exec-jobs", () => ({
+  listSshExecJobs: jest.fn(async () => []),
+  readSshExecJob: jest.fn(),
+  readSshExecJobTail: jest.fn(),
+  waitSshExecJob: jest.fn(() => new Promise(() => {})),
+  cancelSshExec: jest.fn(async () => true),
+  mintSshExecId: (kind: string) => `ssh-${kind}-test`,
+}))
+
 jest.mock("@/lib/chat/shell-job-transcript", () => ({
   shellJobTranscript: { upsert: jest.fn(async () => undefined) },
 }))
@@ -41,11 +51,7 @@ import {
   type ShellJobHost,
 } from "@/lib/shell-intelligence/shell-job-run"
 import type { ShellJobCopy } from "@/lib/shell-intelligence/shell-job"
-import {
-  __resetSshShellRunsForTests,
-  startSshShellRun,
-  type SshShellJobBlock,
-} from "@/lib/shell-intelligence/ssh-shell-run"
+import type { SshShellJobBlock } from "@/lib/shell-intelligence/ssh-shell-run"
 import { ShellJobCard, ShellJobView } from "./shell-job-view"
 
 const block: ShellJobBlock = {
@@ -68,6 +74,8 @@ const copy: ShellJobCopy = {
   lost: (command) => `${command} lost`,
   remoteMovedToBackground: (command, host) => `${command} moved on ${host}`,
   remoteFailed: (command, host, error) => `${command} failed on ${host}: ${error}`,
+  remoteLost: (command, host, error) => `${command} lost on ${host}: ${error}`,
+  remoteStopUnconfirmed: (host) => `${host} never confirmed`,
   remoteTruncated: "(remote clipped)",
 }
 
@@ -83,7 +91,6 @@ function startRun(host: Partial<ShellJobHost>) {
 
 afterEach(() => {
   __resetShellJobRunsForTests()
-  __resetSshShellRunsForTests()
   jest.clearAllMocks()
 })
 
@@ -182,32 +189,74 @@ describe("a line run on a lightweight SSH workspace's host", () => {
     remote: { kind: "ssh", profileId: "ssh-1", label: "prod:/srv/app" },
   }
 
-  it("names the host and folder, says how it runs, and offers no Stop", () => {
-    const run = startSshShellRun(remoteBlock, {
-      transcript: { upsert: jest.fn(async () => undefined) },
-      copy,
-      exec: () => new Promise(() => {}),
+  function sshJobs() {
+    return jest.requireMock("@/lib/terminal/ssh-exec-jobs") as {
+      listSshExecJobs: jest.Mock
+      waitSshExecJob: jest.Mock
+      cancelSshExec: jest.Mock
+    }
+  }
+
+  it("re-attaches to the job on this desktop: names the host, streams, and offers Stop", async () => {
+    const jobs = sshJobs()
+    jobs.listSshExecJobs.mockResolvedValueOnce([
+      {
+        id: "ssh-job-1",
+        sessionId: "sess-1",
+        command: "make test",
+        cwd: "/srv/app",
+        label: null,
+        host: "me@10.0.0.5",
+        status: "running",
+        exitCode: null,
+        signal: null,
+        startedAtMs: 0,
+        endedAtMs: null,
+        totalOutputBytes: 0,
+        firstRetainedOffset: 0,
+        stopping: false,
+        stopConfirmed: null,
+        detail: null,
+        hostKeyFingerprint: null,
+        transport: "russh",
+      },
+    ])
+    // Then the factory's never-settling long poll: the job keeps running.
+    jobs.waitSshExecJob.mockResolvedValueOnce({
+      fromOffset: 0,
+      nextOffset: 7,
+      data: "tick-1\n",
+      status: "running",
+      exitCode: null,
+      hasMore: false,
+      droppedBytes: 0,
     })
     render(<ShellJobView block={remoteBlock} />)
-    expect(screen.getByTestId("shell-job-card").getAttribute("data-phase")).toBe("running")
-    expect(run.canStop).toBe(false)
+
+    await waitFor(() => expect(screen.getByRole("log").textContent).toBe("tick-1\n"))
+    expect(jobs.listSshExecJobs).toHaveBeenCalledWith("sess-1")
     expect(screen.getByText("prod:/srv/app")).toBeTruthy()
-    expect(screen.getByTestId("shell-job-remote-hint").textContent).toBe(
-      'remoteHint:{"host":"prod:/srv/app","minutes":5}'
-    )
     expect(screen.getByRole("button", { name: "moveToBackground" })).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "stop" })).toBeNull()
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "stop" }))
+    })
+    expect(jobs.cancelSshExec).toHaveBeenCalledWith("ssh-job-1")
+    expect(screen.getByText("stopping")).toBeTruthy()
   })
 
-  it("is detached in a window that did not send it, and never asks a Host for it", async () => {
+  it("is detached where this desktop does not have the job, and never asks a Host for it", async () => {
     const { listBackgroundJobs } = jest.requireMock("@/lib/jobs/background-jobs") as {
       listBackgroundJobs: jest.Mock
     }
     render(<ShellJobView block={remoteBlock} />)
-    expect(screen.getByTestId("shell-job-detached").textContent).toBe(
-      'remoteDetached:{"host":"prod:/srv/app"}'
+    await waitFor(() =>
+      expect(screen.getByTestId("shell-job-detached").textContent).toBe(
+        'remoteDetached:{"host":"prod:/srv/app"}'
+      )
     )
+    expect(sshJobs().waitSshExecJob).not.toHaveBeenCalled()
     expect(listBackgroundJobs).not.toHaveBeenCalled()
     expect(screen.queryByRole("button", { name: "moveToBackground" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "stop" })).toBeNull()
   })
 })

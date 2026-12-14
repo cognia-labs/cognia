@@ -9233,6 +9233,7 @@
           "pathKind": "文件",
           "runsUnder": "使用 {shell} 运行",
           "shellUnavailable": "已连接的主机上没有 {shell} — 无法执行命令。",
+          "sshUnavailable": "补全 SSH 主机上的文件需要使用保存了该主机、且连接自身 Host 的 Cognia 桌面端。",
           "unsupportedShell": "暂不支持使用 {shell} 执行命令。"
         },
         "skillTitle": "启用技能",
@@ -9373,11 +9374,12 @@
           "movedToBackground": "`$ {cmd}` 已转到后台，将继续在任务中心运行，结束后结果会发布在这里。",
           "noOutput": "*（无输出）*",
           "outputLabel": "{cmd} 的输出",
-          "remoteDetached": "此命令是在另一个窗口中、或在重新加载之前通过 SSH 发送到 {host} 的。结果已返回到那里，无法在此显示。",
-          "remoteFailed": "`$ {cmd}` 未能在 {host} 上完成：{error}",
-          "remoteHint": "通过 SSH 在 {host} 上运行。命令结束后才显示输出；无法从这里停止，超过 {minutes} 分钟会被中断。",
-          "remoteMovedToBackground": "`$ {cmd}` 已转到后台，将继续在 {host} 上运行，结束后结果会发布在这里。",
-          "remoteTruncated": "*（部分输出已截断：主机每个输出流最多保留 1 MB，此处显示最后 64 KB。）*",
+          "remoteDetached": "此命令通过 SSH 在 {host} 上运行，来自另一台设备，或是在 Cognia 重启之前运行的。无法在此跟踪它的输出。",
+          "remoteFailed": "`$ {cmd}` 无法在 {host} 上启动：{error}",
+          "remoteLost": "已无法跟踪 {host} 上的 `$ {cmd}`（{error}）。它可能仍在那里运行。",
+          "remoteMovedToBackground": "`$ {cmd}` 已转到后台，将继续在 {host} 上运行（可在任务中心停止），结束后结果会发布在这里。",
+          "remoteStopUnconfirmed": "*{host} 未确认命令已结束。没有终端时，忽略停止请求的命令会继续运行，直到它下次输出或自行结束。*",
+          "remoteTruncated": "*（仅显示最后 64 KB：此桌面端为 SSH 主机上的命令保留最后 1 MB 输出。）*",
           "running": "运行中",
           "status": {
             "exit": "退出码 {code}",
@@ -16002,7 +16004,11 @@
           "app": "应用",
           "scheduledTask": "任务 {id}",
           "session": "对话 {id}"
-        }
+        },
+        "sshHost": "SSH · {host}",
+        "sshJobs": "SSH 主机上的命令",
+        "sshStopUnconfirmed": "{host} 未确认命令已结束。没有终端时，它可能一直运行，直到下次输出。",
+        "sshStopping": "正在停止"
       },
       "tabs": {
         "active": "活动",
@@ -16025,7 +16031,9 @@
         "monitorCancelFailed": "无法取消 Monitor：{error}",
         "monitorCancelled": "Monitor 已取消。",
         "rerunFailed": "无法重新运行：{reason}",
-        "rerunStarted": "已在后台重新运行。"
+        "rerunStarted": "已在后台重新运行。",
+        "sshJobNotRunning": "该命令已不在运行。",
+        "sshJobStopping": "正在停止 {host} 上的命令。"
       },
       "trigger": "任务"
     },

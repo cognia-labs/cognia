@@ -191,6 +191,8 @@ describe("runComposerShellSubmit", () => {
           line: "make test",
           copy: ctx.shellJobCopy,
           transcript: expect.objectContaining({ upsert: expect.any(Function) }),
+          // The Job Center lists it under the same label as a local line.
+          label: "job.label",
         })
       )
       expect(ctx.pushSystemMessage).not.toHaveBeenCalled()

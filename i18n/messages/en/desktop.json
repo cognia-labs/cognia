@@ -443,7 +443,11 @@
         "app": "App",
         "scheduledTask": "Task {id}",
         "session": "Conversation {id}"
-      }
+      },
+      "sshHost": "SSH · {host}",
+      "sshJobs": "Commands on SSH hosts",
+      "sshStopUnconfirmed": "{host} did not confirm that it ended. Without a terminal it can keep running until it next writes output.",
+      "sshStopping": "Stopping"
     },
     "tabs": {
       "active": "Active",
@@ -466,7 +470,9 @@
       "monitorCancelFailed": "Could not cancel monitor: {error}",
       "monitorCancelled": "Monitor cancelled.",
       "rerunFailed": "Could not re-run: {reason}",
-      "rerunStarted": "Re-running in the background."
+      "rerunStarted": "Re-running in the background.",
+      "sshJobNotRunning": "That command is no longer running.",
+      "sshJobStopping": "Stopping the command on {host}."
     },
     "trigger": "Jobs"
   },

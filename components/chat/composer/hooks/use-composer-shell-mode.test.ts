@@ -76,3 +76,31 @@ it("says why the panel is empty: off, no Host, or no match for the token", () =>
   intelligence.availability = "full"
   expect(render({ trigger: bash }).shellEmptyMessage).toBe('shell.noMatches:{"query":"gre"}')
 })
+
+describe("a conversation in a lightweight SSH workspace", () => {
+  const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  const session = { executionContext: { workspaceBinding: binding } } as never
+
+  it("hands the intelligence its binding, so the line completes on the host", () => {
+    render({ textValue: "!ls sr", caret: 6, trigger: bash, cwd: null, session })
+    expect(useShellIntelligence).toHaveBeenCalledWith(
+      expect.objectContaining({ line: "ls sr", sshWorkspace: binding })
+    )
+  })
+
+  it("hands none for a local conversation", () => {
+    render({ textValue: "!ls", caret: 3, trigger: bash })
+    expect(useShellIntelligence).toHaveBeenCalledWith(
+      expect.objectContaining({ sshWorkspace: null })
+    )
+  })
+
+  it("names the desktop, not a Host, when the remote folder cannot be listed here", () => {
+    intelligence.availability = "static-only"
+    expect(render({ trigger: bash, session }).shellEmptyMessage).toBe("shell.sshUnavailable")
+    intelligence.availability = "full"
+    expect(render({ trigger: bash, session }).shellEmptyMessage).toBe(
+      'shell.noMatches:{"query":"gre"}'
+    )
+  })
+})

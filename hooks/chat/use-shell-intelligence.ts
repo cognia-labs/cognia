@@ -15,6 +15,13 @@
  * question waiting to happen. With it off the hook reports `enabled: false` and
  * every list is empty, which leaves `!` mode exactly as it was.
  *
+ * In a conversation bound to a lightweight SSH workspace (`sshWorkspace`) the
+ * line runs on the SSH host, so this machine is kept out of it entirely: its
+ * files, its `$PATH` and its shell are never offered or probed. Paths come
+ * from the remote folder instead, the line is read as POSIX `sh`, and a name
+ * the static lists miss is never called "not found"
+ * (`lib/shell-intelligence/ssh-completion.ts`).
+ *
  * Both "clocks" below are written as *derived* state rather than as a flag an
  * effect resets: `idle` is "the timer last fired for THIS line", not a boolean
  * an effect has to clear on every keystroke. Same for `submitted`. That is what
@@ -50,6 +57,11 @@ import { describeCursor } from "@/lib/shell-intelligence/segments"
 import { shellUsesBackslashEscapes } from "@/lib/terminal/completion/tokenize"
 import { hostCompletionSources, type CompletionSources } from "@/lib/shell-intelligence/providers"
 import {
+  sshWorkspaceCompletionSources,
+  sshWorkspaceShellContext,
+} from "@/lib/shell-intelligence/ssh-completion"
+import type { SessionSshWorkspaceBinding } from "@/lib/terminal/ssh-workspace-binding"
+import {
   COMPLETION_DEBOUNCE_MS,
   DIAGNOSTIC_IDLE_MS,
   type ResolvedShell,
@@ -71,6 +83,12 @@ export interface UseShellIntelligenceOptions {
   cwd: string | null
   /** Translated diagnostic text. Must be referentially stable (memoise it). */
   messages: DiagnosticMessages
+  /**
+   * The conversation's lightweight SSH workspace, when it is bound to one: the
+   * line then runs on that host, completes from its remote folder, and never
+   * touches this machine.
+   */
+  sshWorkspace?: SessionSshWorkspaceBinding | null
   /** Test seams. */
   sources?: CompletionSources
   hostReachable?: boolean
@@ -192,13 +210,35 @@ interface ProbeCache {
 }
 
 export function useShellIntelligence(options: UseShellIntelligenceOptions): ShellIntelligence {
-  const { line, cursor, cwd, messages } = options
+  const { line, cursor, messages } = options
   const active = line !== null
+  // One remote folder per binding, by value: the session row is re-read often,
+  // and its sources keep the directory they last listed.
+  const sshProfileId = options.sshWorkspace?.profileId ?? null
+  const sshRoot = options.sshWorkspace?.remoteRoot ?? null
+  const remote = sshProfileId !== null && sshRoot !== null
+  const remoteSources = useMemo(
+    () =>
+      sshProfileId !== null && sshRoot !== null
+        ? sshWorkspaceCompletionSources({
+            kind: "ssh",
+            profileId: sshProfileId,
+            remoteRoot: sshRoot,
+          })
+        : null,
+    [sshProfileId, sshRoot]
+  )
+  // The line runs in the remote root; there is no local directory to offer.
+  const cwd = remote ? sshRoot : options.cwd
 
   const autocompleteEnabled = useSettingsStore(
     (s) => s.settings?.terminal?.autocomplete?.enabled === true
   )
-  const context = useShellContext({ hostReachable: options.hostReachable })
+  const localContext = useShellContext({ hostReachable: options.hostReachable })
+  // Read per render, not memoised: whether this desktop drives its own Host
+  // can change under the composer, and the shell and verdict it yields are
+  // stable values either way.
+  const context = remote ? sshWorkspaceShellContext(options.hostReachable) : localContext
   const { shell, availability } = context
   // Only for the probe cache key below — a plain store read, not a second host
   // probe. `useShellContext` deliberately answers "which shell / may it run",
@@ -229,7 +269,7 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
     }
   }, [])
 
-  const sources = options.sources ?? hostCompletionSources
+  const sources = remoteSources ?? options.sources ?? hostCompletionSources
   const schedulerRef = useRef<CompletionScheduler | null>(null)
   if (schedulerRef.current === null) {
     schedulerRef.current = new CompletionScheduler({ sources })
@@ -245,9 +285,17 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
   // names the machine: two paired Hosts that both run `/bin/zsh` are otherwise
   // indistinguishable here, and reusing one's verdicts on the other underlines
   // a command that exists (or clears one that does not).
-  const hostId = runtimeSnapshot.target?.id ?? "local"
+  const hostId = remote ? `ssh:${sshProfileId}:${sshRoot}` : (runtimeSnapshot.target?.id ?? "local")
   const cacheKey = `${hostId}|${shell.path}|${availability}`
-  const completionKey = JSON.stringify([line, cursor, cwd, shell.path, shell.kind, availability])
+  const completionKey = JSON.stringify([
+    line,
+    cursor,
+    cwd,
+    shell.path,
+    shell.kind,
+    availability,
+    hostId,
+  ])
 
   // ── Completion ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -257,11 +305,13 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
       scheduler.cancel()
       return
     }
-    scheduler.request({ line: line ?? "", cursor, cwd: cwd ?? "", shell, availability }, (result) =>
-      setCompletionResult({ key: completionKey, completions: result.completions })
+    scheduler.request(
+      { line: line ?? "", cursor, cwd: cwd ?? "", shell, availability },
+      (result) => setCompletionResult({ key: completionKey, completions: result.completions }),
+      sources
     )
     return () => scheduler.cancel()
-  }, [active, autocompleteEnabled, line, cursor, cwd, shell, availability, completionKey])
+  }, [active, autocompleteEnabled, line, cursor, cwd, shell, availability, completionKey, sources])
 
   // ── The idle clock behind delayed diagnostics ─────────────────────────
   useEffect(() => {
@@ -275,6 +325,9 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
   useEffect(() => {
     if (!active || !autocompleteEnabled || !line) return
     if (availability === "static-only") return
+    // Only the SSH host could say what is on its `$PATH`, and this machine's
+    // answer would be about the wrong machine.
+    if (remote) return
 
     // A host or shell change invalidates every answer — they were about a
     // different machine — and takes the in-flight set with them.
@@ -346,7 +399,7 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
       })
     }, COMPLETION_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [active, autocompleteEnabled, line, shell, availability, cacheKey, sources, probes])
+  }, [active, autocompleteEnabled, line, shell, availability, cacheKey, sources, probes, remote])
 
   const diagnostics = useMemo(() => {
     if (!active || !autocompleteEnabled || line === null) return []
@@ -364,7 +417,8 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
         if (isStaticallyKnownCommand(name, builtins, specNames)) return "known"
         // Without a Host there is nothing to ask, and "unresolved" is the honest
         // answer — better than underlining every command the static lists miss.
-        if (availability === "static-only") return "pending"
+        // An SSH workspace's host is never asked (see the probe above).
+        if (availability === "static-only" || remote) return "pending"
         return cache?.get(name) ?? "pending"
       },
       messages,
@@ -381,6 +435,7 @@ export function useShellIntelligence(options: UseShellIntelligenceOptions): Shel
     idleLine,
     probes,
     messages,
+    remote,
   ])
 
   const query = useMemo(() => {

@@ -9233,6 +9233,7 @@
           "pathKind": "file",
           "runsUnder": "Runs under {shell}",
           "shellUnavailable": "{shell} isn’t available on the connected Host — commands can’t run.",
+          "sshUnavailable": "Completing files on the SSH host needs the Cognia desktop app that saved this host, driving its own Host.",
           "unsupportedShell": "Running commands with {shell} isn’t supported."
         },
         "skillTitle": "Enable a skill",
@@ -9373,11 +9374,12 @@
           "movedToBackground": "`$ {cmd}` moved to the background. It keeps running in Job Center, and its result will be posted here when it exits.",
           "noOutput": "*(no output)*",
           "outputLabel": "Output of {cmd}",
-          "remoteDetached": "This command was sent to {host} over SSH from another window, or before a reload. Its result went there and can’t be shown here.",
-          "remoteFailed": "`$ {cmd}` didn’t finish on {host}: {error}",
-          "remoteHint": "Runs on {host} over SSH. Its output appears when it exits; it can’t be stopped from here and is cut off after {minutes} minutes.",
-          "remoteMovedToBackground": "`$ {cmd}` moved to the background. It keeps running on {host}, and its result will be posted here when it exits.",
-          "remoteTruncated": "*(Part of the output was cut: the host keeps up to 1 MB per stream, and the last 64 KB is shown.)*",
+          "remoteDetached": "This command runs on {host} over SSH from another device, or ran before Cognia restarted. Its output can’t be followed here.",
+          "remoteFailed": "`$ {cmd}` couldn’t start on {host}: {error}",
+          "remoteLost": "Lost track of `$ {cmd}` on {host} ({error}). It may still be running there.",
+          "remoteMovedToBackground": "`$ {cmd}` moved to the background. It keeps running on {host} (you can stop it from Job Center), and its result will be posted here when it exits.",
+          "remoteStopUnconfirmed": "*{host} didn’t confirm that the command ended. Without a terminal, a command that ignores the stop request keeps running until it next prints output or finishes.*",
+          "remoteTruncated": "*(Last 64 KB shown — this desktop keeps the last 1 MB of a command on an SSH host.)*",
           "running": "Running",
           "status": {
             "exit": "exit {code}",
@@ -16002,7 +16004,11 @@
           "app": "App",
           "scheduledTask": "Task {id}",
           "session": "Conversation {id}"
-        }
+        },
+        "sshHost": "SSH · {host}",
+        "sshJobs": "Commands on SSH hosts",
+        "sshStopUnconfirmed": "{host} did not confirm that it ended. Without a terminal it can keep running until it next writes output.",
+        "sshStopping": "Stopping"
       },
       "tabs": {
         "active": "Active",
@@ -16025,7 +16031,9 @@
         "monitorCancelFailed": "Could not cancel monitor: {error}",
         "monitorCancelled": "Monitor cancelled.",
         "rerunFailed": "Could not re-run: {reason}",
-        "rerunStarted": "Re-running in the background."
+        "rerunStarted": "Re-running in the background.",
+        "sshJobNotRunning": "That command is no longer running.",
+        "sshJobStopping": "Stopping the command on {host}."
       },
       "trigger": "Jobs"
     },

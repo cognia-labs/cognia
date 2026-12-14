@@ -14,9 +14,11 @@
  * see is shown as detached; nothing is written for it.
  *
  * A line run on a lightweight SSH workspace's host (`block.remote`,
- * `lib/shell-intelligence/ssh-shell-run.ts`) has no stream and no Stop: the
- * card says where it runs and that its output arrives when it exits. Only the
- * window that sent it receives its result, so anywhere else it is detached.
+ * `lib/shell-intelligence/ssh-shell-run.ts`) is a job on this desktop's SSH
+ * job registry and behaves the same: it streams, stops and moves to the
+ * background. The card names the host it runs on. Where this desktop does
+ * not have the job (another device, or after the app restarted) it is
+ * detached.
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
@@ -33,11 +35,7 @@ import {
   reattachShellJobRun,
   type ShellRunView,
 } from "@/lib/shell-intelligence/shell-job-run"
-import {
-  detachedSshShellRun,
-  getSshShellRun,
-  REMOTE_SHELL_TIMEOUT_SECS,
-} from "@/lib/shell-intelligence/ssh-shell-run"
+import { reattachSshShellRun } from "@/lib/shell-intelligence/ssh-shell-run"
 import type { ShellJobBlock, ShellJobRemote } from "@/lib/slash-commands/system-blocks"
 import { loggers } from "@cognia/logging"
 import { useShellJobCopy } from "./use-shell-job-copy"
@@ -48,14 +46,12 @@ export function ShellJobView({ block }: { block: ShellJobBlock }) {
   // for the same job return the run already following it, so a re-render, a
   // Strict Mode double mount or a split view cannot start two.
   const [run] = useState<ShellRunView>(() => {
+    const existing = getShellJobRun(block.jobId)
+    if (existing) return existing
     const remote = block.remote
-    if (remote) {
-      return getSshShellRun(block.jobId) ?? detachedSshShellRun({ ...block, remote })
-    }
-    return (
-      getShellJobRun(block.jobId) ??
-      reattachShellJobRun(block, { transcript: shellJobTranscript, copy })
-    )
+    return remote
+      ? reattachSshShellRun({ ...block, remote }, { transcript: shellJobTranscript, copy })
+      : reattachShellJobRun(block, { transcript: shellJobTranscript, copy })
   })
   return <ShellJobCard run={run} remote={block.remote} />
 }
@@ -130,14 +126,6 @@ export function ShellJobCard({ run, remote }: { run: ShellRunView; remote?: Shel
           >
             {output.text || <span className="text-muted-foreground">{t("waiting")}</span>}
           </pre>
-          {live && remote && (
-            <p className="text-2xs text-muted-foreground" data-testid="shell-job-remote-hint">
-              {t("remoteHint", {
-                host: remote.label,
-                minutes: Math.round(REMOTE_SHELL_TIMEOUT_SECS / 60),
-              })}
-            </p>
-          )}
         </>
       )}
 

@@ -27,6 +27,8 @@ export function useShellJobCopy(): ShellJobCopy {
       remoteMovedToBackground: (command, host) =>
         t("remoteMovedToBackground", { cmd: command, host }),
       remoteFailed: (command, host, error) => t("remoteFailed", { cmd: command, host, error }),
+      remoteLost: (command, host, error) => t("remoteLost", { cmd: command, host, error }),
+      remoteStopUnconfirmed: (host) => t("remoteStopUnconfirmed", { host }),
       remoteTruncated: t("remoteTruncated"),
     }),
     [t]

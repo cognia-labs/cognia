@@ -57,10 +57,10 @@ describe("the terminal manifest", () => {
         cancellable: false,
         network: true,
       },
+      // The command honours the call's cancel signal: it is stopped on the host.
       ssh_workspace_exec: {
         consent: "default",
         effect: "write",
-        cancellable: false,
         network: true,
       },
     })

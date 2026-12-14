@@ -53,6 +53,9 @@ pub mod sftp_memory;
 pub mod sftp_service;
 pub mod ssh;
 pub mod ssh_exec;
+// Streaming, cancellable remote commands: the engine every SSH workspace
+// command runs through, and the `!` jobs (ADR-0082 D1.2).
+pub mod ssh_exec_job;
 pub mod ssh_forward;
 pub mod ssh_openssh;
 // ADR-0067 Tier C — the durable terminal-host service moved in from

@@ -36,6 +36,13 @@ import {
   type BackgroundJobRecord,
   type BackgroundMonitorRecord,
 } from "@/lib/jobs/background-jobs"
+import { isTauri } from "@/lib/tauri"
+import {
+  cancelSshExec,
+  listSshExecJobs,
+  readSshExecJobTail,
+  type SshExecJobRecord,
+} from "@/lib/terminal/ssh-exec-jobs"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useClientLiveQuery } from "@/hooks/data"
 import { ExecutionMonitorPanel } from "@/components/execution/execution-monitor-panel"
@@ -112,6 +119,9 @@ export function JobCenterPanel({
   const [now, setNow] = useState(() => Date.now())
   const [jobs, setJobs] = useState<BackgroundJobRecord[]>([])
   const [monitors, setMonitors] = useState<BackgroundMonitorRecord[]>([])
+  // `!` lines run on lightweight SSH workspace hosts: this desktop's own
+  // registry (`lib/terminal/ssh-exec-jobs.ts`), not the Host's supervisor.
+  const [sshJobs, setSshJobs] = useState<SshExecJobRecord[]>([])
   // This panel lives in the status bar (and the mobile shell), so it is mounted
   // for the whole life of the app while its sheet is shut almost all of it.
   // Both timers below are scoped to that fact.
@@ -125,6 +135,7 @@ export function JobCenterPanel({
   const anyRunning =
     records.some((record) => record.status === "running") ||
     jobs.some((job) => job.status === "running") ||
+    sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting")
 
   // The elapsed read-outs only exist inside the sheet, and only move while
@@ -149,6 +160,14 @@ export function JobCenterPanel({
       // an active remote transport starts returning rows without remounting.
       setJobs([])
       setMonitors([])
+    }
+    // Only a desktop has an SSH job registry; its failure leaves the Host's
+    // rows alone.
+    if (!isTauri()) return
+    try {
+      setSshJobs(await listSshExecJobs())
+    } catch {
+      setSshJobs([])
     }
   }, [])
 
@@ -178,9 +197,10 @@ export function JobCenterPanel({
     active.length > 0 ||
     runningCount > 0 ||
     jobs.some((job) => job.status === "running") ||
+    sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
     history.some((record) => record.status === "interrupted")
-  const supervisorCount = jobs.length + monitors.length
+  const supervisorCount = jobs.length + sshJobs.length + monitors.length
   const badgeCount = records.length + runningCount + supervisorCount
   const idle = badgeCount === 0
   useEffect(() => {
@@ -188,6 +208,7 @@ export function JobCenterPanel({
   }, [idle, onIdleChange])
   const defaultTab =
     jobs.some((job) => job.status === "running") ||
+    sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting")
       ? "supervisor"
       : runningCount > 0
@@ -320,6 +341,7 @@ export function JobCenterPanel({
           <TabsContent value="supervisor" className="min-h-0">
             <SupervisorList
               jobs={jobs}
+              sshJobs={sshJobs}
               monitors={monitors}
               now={now}
               onChanged={refreshSupervisor}
@@ -333,12 +355,15 @@ export function JobCenterPanel({
 
 function SupervisorList({
   jobs,
+  sshJobs,
   monitors,
   now,
   onChanged,
   resolveTaskNames = resolveScheduledTaskNames,
 }: {
   jobs: BackgroundJobRecord[]
+  /** `!` lines on lightweight SSH workspace hosts, from this desktop's registry. */
+  sshJobs: SshExecJobRecord[]
   monitors: BackgroundMonitorRecord[]
   now: number
   onChanged: () => Promise<void>
@@ -423,7 +448,7 @@ function SupervisorList({
       : t("duration.seconds", { seconds: elapsed.seconds })
   }
 
-  if (jobs.length === 0 && monitors.length === 0) {
+  if (jobs.length === 0 && sshJobs.length === 0 && monitors.length === 0) {
     return (
       <div className="flex min-h-[22rem] p-4">
         <Empty className="min-h-0 border">
@@ -453,6 +478,32 @@ function SupervisorList({
       await killBackgroundJob(jobId)
       await onChanged()
       toast.success(t("toast.jobStopped"))
+    } catch (error) {
+      toast.error(t("toast.jobStopFailed", { error: errorMessage(error) }))
+    }
+  }
+
+  const showSshTail = async (job: SshExecJobRecord) => {
+    try {
+      const output = await readSshExecJobTail(job)
+      setTails((current) => ({ ...current, [job.id]: output.data || t("supervisor.noOutput") }))
+    } catch (error) {
+      toast.error(t("toast.logFailed", { error: errorMessage(error) }))
+    }
+  }
+
+  /**
+   * Ask the registry to stop it: the host is sent TERM, then KILL, and the
+   * channel is closed. That takes a few seconds, so the row says "Stopping"
+   * until the registry reports how it ended.
+   */
+  const stopSshJob = async (job: SshExecJobRecord) => {
+    const host = job.host ?? "?"
+    try {
+      const stopping = await cancelSshExec(job.id)
+      await onChanged()
+      if (stopping) toast.success(t("toast.sshJobStopping", { host }))
+      else toast.error(t("toast.sshJobNotRunning"))
     } catch (error) {
       toast.error(t("toast.jobStopFailed", { error: errorMessage(error) }))
     }
@@ -510,6 +561,87 @@ function SupervisorList({
                         variant="destructive"
                         size="sm"
                         onClick={() => void stopJob(job.id)}
+                      >
+                        <SquareIcon data-icon="inline-start" />
+                        {t("actions.stop")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                {tails[job.id] ? (
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">
+                    {tails[job.id]}
+                  </pre>
+                ) : null}
+              </article>
+            ))}
+          </section>
+        ) : null}
+
+        {sshJobs.length > 0 ? (
+          <section className="space-y-2" aria-label={t("supervisor.sshJobs")}>
+            <h3 className="text-sm font-semibold">{t("supervisor.sshJobs")}</h3>
+            {sshJobs.map((job) => (
+              <article
+                key={job.id}
+                data-testid="ssh-job-row"
+                className="space-y-2 rounded-md border bg-background p-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-medium" title={job.command}>
+                        {job.label ?? job.command}
+                      </span>
+                      <Badge variant={job.status === "running" ? "secondary" : "outline"}>
+                        {job.stopping && job.status === "running"
+                          ? t("supervisor.sshStopping")
+                          : t(`supervisor.jobStatus.${job.status}`)}
+                      </Badge>
+                      {job.host ? (
+                        <Badge variant="outline">
+                          {t("supervisor.sshHost", { host: job.host })}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="outline">
+                        {t("supervisor.owner.session", { id: job.sessionId })}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
+                      {job.command}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">{job.cwd}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {t("fields.elapsed", {
+                        value: displayDuration(job.startedAtMs, job.endedAtMs ?? undefined),
+                      })}
+                    </p>
+                    {job.status === "killed" && job.stopConfirmed === false ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("supervisor.sshStopUnconfirmed", { host: job.host ?? "?" })}
+                      </p>
+                    ) : null}
+                    {(job.status === "failed" || job.status === "interrupted") && job.detail ? (
+                      <p className="text-xs text-muted-foreground">{job.detail}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void showSshTail(job)}
+                    >
+                      <EyeIcon data-icon="inline-start" />
+                      {t("actions.logTail")}
+                    </Button>
+                    {job.status === "running" ? (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={job.stopping}
+                        onClick={() => void stopSshJob(job)}
                       >
                         <SquareIcon data-icon="inline-start" />
                         {t("actions.stop")}

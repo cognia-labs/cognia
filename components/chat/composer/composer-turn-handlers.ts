@@ -415,6 +415,7 @@ async function runComposerSshShellSubmit(
     line: cmd,
     transcript: shellJobTranscript,
     copy: shellJobCopy,
+    label: tShell("job.label"),
   })
   return true
 }

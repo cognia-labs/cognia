@@ -443,7 +443,11 @@
         "app": "应用",
         "scheduledTask": "任务 {id}",
         "session": "对话 {id}"
-      }
+      },
+      "sshHost": "SSH · {host}",
+      "sshJobs": "SSH 主机上的命令",
+      "sshStopUnconfirmed": "{host} 未确认命令已结束。没有终端时，它可能一直运行，直到下次输出。",
+      "sshStopping": "正在停止"
     },
     "tabs": {
       "active": "活动",
@@ -466,7 +470,9 @@
       "monitorCancelFailed": "无法取消 Monitor：{error}",
       "monitorCancelled": "Monitor 已取消。",
       "rerunFailed": "无法重新运行：{reason}",
-      "rerunStarted": "已在后台重新运行。"
+      "rerunStarted": "已在后台重新运行。",
+      "sshJobNotRunning": "该命令已不在运行。",
+      "sshJobStopping": "正在停止 {host} 上的命令。"
     },
     "trigger": "任务"
   },

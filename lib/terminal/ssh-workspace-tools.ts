@@ -24,6 +24,11 @@
  * folder that is not trusted is refused, even in full access. The refusal is
  * returned to the model as the call's result, never thrown.
  *
+ * `ssh_workspace_exec` honours the call's cancel signal: a cancelled call
+ * stops the command on the host (TERM, then KILL, then the channel is
+ * closed) and returns `ssh_workspace_command_stopped`, saying whether the
+ * host confirmed that it ended.
+ *
  * Paths are remote POSIX paths, relative to the workspace root or absolute
  * inside it. They are deliberately not declared as `pathParams`: those name
  * local filesystem paths for the sidecar's local confinement, and a remote
@@ -34,6 +39,7 @@ import type { ModuleToolEntry, ToolCallContext } from "@/lib/modules/manifest-ty
 
 import {
   LightweightSshTrustError,
+  RemoteCommandStoppedError,
   RemoteWorkspaceConfinementError,
   RemoteWorkspaceProfileError,
   openLightweightSshWorkspace,
@@ -202,7 +208,8 @@ function refusal(error: unknown): SshWorkspaceToolResult {
   if (
     error instanceof LightweightSshTrustError ||
     error instanceof RemoteWorkspaceConfinementError ||
-    error instanceof RemoteWorkspaceProfileError
+    error instanceof RemoteWorkspaceProfileError ||
+    error instanceof RemoteCommandStoppedError
   ) {
     return { ok: false, code: error.code, reason: error.message }
   }
@@ -218,7 +225,7 @@ function refusal(error: unknown): SshWorkspaceToolResult {
 export async function runSshWorkspaceTool(
   name: SshWorkspaceToolName,
   args: Record<string, unknown>,
-  call: Pick<ToolCallContext, "sessionId">,
+  call: Pick<ToolCallContext, "sessionId" | "signal">,
   deps: SshWorkspaceToolDeps = DEFAULT_SSH_WORKSPACE_TOOL_DEPS
 ): Promise<SshWorkspaceToolResult> {
   try {
@@ -289,6 +296,7 @@ export async function runSshWorkspaceTool(
             intArg(args, "timeoutSecs", 1, SSH_WORKSPACE_EXEC_MAX_TIMEOUT_SECS) ??
             SSH_WORKSPACE_EXEC_DEFAULT_TIMEOUT_SECS,
           maxOutputBytes: SSH_WORKSPACE_EXEC_MAX_OUTPUT_BYTES,
+          ...(call.signal ? { signal: call.signal } : {}),
         })
         return {
           ok: true,

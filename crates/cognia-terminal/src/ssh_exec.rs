@@ -1,19 +1,26 @@
 //! Pooled remote command execution for Zero-Deployment Lightweight SSH
 //! Workspaces (D1.2).
 //!
-//! Runs bounded one-shot commands over a saved SSH profile without deploying
-//! any binary onto the remote host:
+//! Runs commands over a saved SSH profile without deploying any binary onto
+//! the remote host:
 //! - For `russh` profiles: pools authenticated [`HostedSshExec`] connections
-//!   keyed by [`pool_fingerprint`] (TTL 300s) so consecutive agent commands
-//!   reuse one handshake without re-authenticating.
-//! - For desktop `openssh` profiles: delegates to [`crate::ssh_openssh::exec_via_openssh`]
-//!   reusing the system OpenSSH `ControlMaster` socket.
+//!   keyed by [`pool_fingerprint`] (TTL 300s) so consecutive commands reuse
+//!   one handshake without re-authenticating.
+//! - For desktop `openssh` profiles: runs the system `ssh` client
+//!   ([`crate::ssh_openssh::spawn_openssh_exec`]), reusing its
+//!   `ControlMaster` socket.
+//!
+//! Every command, the one-shot [`SshExecPool::execute`] here and a `!` job
+//! (`crate::ssh_exec_job`), streams through the same engine
+//! ([`crate::ssh_exec_job::drive_exec`]) and is stopped the same way; that
+//! module's docs say what a stop does to the remote process.
 //!
 //! Security contract (D1.2):
 //! - Zero sandbox isolation on the remote host: explicitly shell-equivalent,
 //!   bound to the active session, and gated by Workspace Trust on the caller.
-//! - Stdout and stderr are each bounded to at most 1 MiB; timeout is bounded
-//!   to 1..=300 seconds.
+//! - A one-shot command's stdout and stderr are each bounded to at most
+//!   1 MiB, and its timeout to 1..=600 seconds (the agent tool's ceiling);
+//!   past it the command is stopped, not merely abandoned.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -22,16 +29,21 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::sftp::{pool_fingerprint, IDLE_TTL};
 use crate::ssh::{
     open_hosted_exec, HostedSshExec, SshExecError, SshSpawnRequest, SshTransportKind,
 };
-use crate::ssh_openssh::exec_via_openssh;
+use crate::ssh_exec_job::{
+    cancelled, drive_exec, never_cancelled, ChannelTransport, CollectedOutput, ExecEnd,
+    ExecLauncher, ExecTransport, OpenedExec, ProcessTransport, StopCause, StopPolicy,
+};
+use crate::ssh_openssh::spawn_openssh_exec;
 
 pub const DEFAULT_EXEC_TIMEOUT_SECS: u64 = 60;
-pub const MAX_EXEC_TIMEOUT_SECS: u64 = 300;
+pub const MAX_EXEC_TIMEOUT_SECS: u64 = 600;
 pub const DEFAULT_EXEC_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const MAX_EXEC_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -48,6 +60,21 @@ pub struct SshExecCommandRequest {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub max_output_bytes: Option<usize>,
+    /// An id `ssh_exec_cancel` can stop the command by while it runs.
+    #[serde(default)]
+    pub exec_id: Option<String>,
+}
+
+/// How a cancelled one-shot command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshExecStop {
+    /// False when the cancel landed while the host was still being dialled:
+    /// the command never reached it.
+    pub sent: bool,
+    /// The host reported the command's end after the stop request (always
+    /// true for a command that was never sent).
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +87,9 @@ pub struct SshExecCommandResult {
     pub duration_ms: u64,
     pub host_key_fingerprint: String,
     pub transport: String,
+    /// Set when `ssh_exec_cancel` stopped it.
+    #[serde(default)]
+    pub stopped: Option<SshExecStop>,
 }
 
 /// Quote an argument safely for a remote POSIX shell using single quotes.
@@ -163,10 +193,43 @@ impl SshExecPool {
         Ok(conn)
     }
 
+    /// A connection that can start a command on `profile`: a pooled
+    /// `russh` connection, or the system `ssh` client. Dialling happens here,
+    /// so a stop before it returns sends nothing.
+    pub(crate) async fn connect(
+        &self,
+        profile: &SshSpawnRequest,
+        known_hosts_path: PathBuf,
+    ) -> Result<ExecConnection, String> {
+        profile.validate()?;
+        match profile.transport {
+            SshTransportKind::OpenSsh => Ok(ExecConnection::OpenSsh {
+                profile: Box::new(profile.clone()),
+                known_hosts_path,
+            }),
+            SshTransportKind::Russh => Ok(ExecConnection::Russh(
+                self.acquire(profile, known_hosts_path).await?,
+            )),
+        }
+    }
+
+    /// Run one bounded command and answer with its collected output.
     pub async fn execute(
         &self,
         request: SshExecCommandRequest,
         known_hosts_path: PathBuf,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<SshExecCommandResult, String> {
+        self.execute_with(request, known_hosts_path, cancel, StopPolicy::STANDARD)
+            .await
+    }
+
+    pub(crate) async fn execute_with(
+        &self,
+        request: SshExecCommandRequest,
+        known_hosts_path: PathBuf,
+        cancel: Option<watch::Receiver<bool>>,
+        policy: StopPolicy,
     ) -> Result<SshExecCommandResult, String> {
         request.profile.validate()?;
         let full_command = wrap_command_with_cwd(request.cwd.as_deref(), &request.command)?;
@@ -180,48 +243,117 @@ impl SshExecPool {
             .clamp(1024, MAX_EXEC_OUTPUT_BYTES);
         let stdin_bytes = request.stdin.as_deref().unwrap_or("").as_bytes();
         let started = Instant::now();
+        let mut cancel = cancel.unwrap_or_else(never_cancelled);
 
-        match request.profile.transport {
-            SshTransportKind::OpenSsh => {
-                let out = exec_via_openssh(
-                    &request.profile,
-                    &known_hosts_path,
-                    &full_command,
-                    stdin_bytes,
-                    Duration::from_secs(timeout_secs),
-                    max_bytes,
-                )
-                .await
-                .map_err(map_exec_error)?;
-                Ok(SshExecCommandResult {
-                    exit_code: out.exit_code,
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                    truncated: out.truncated,
+        let connection = tokio::select! {
+            biased;
+            _ = cancelled(&mut cancel) => {
+                return Ok(SshExecCommandResult {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    truncated: false,
                     duration_ms: started.elapsed().as_millis() as u64,
-                    host_key_fingerprint: "system-openssh".into(),
-                    transport: "openssh".into(),
-                })
+                    host_key_fingerprint: String::new(),
+                    transport: String::new(),
+                    stopped: Some(SshExecStop {
+                        sent: false,
+                        confirmed: true,
+                    }),
+                });
             }
-            SshTransportKind::Russh => {
-                let conn = self.acquire(&request.profile, known_hosts_path).await?;
-                let out = conn
-                    .exec(
-                        &full_command,
-                        stdin_bytes,
-                        Duration::from_secs(timeout_secs),
-                        max_bytes,
-                    )
+            connection = self.connect(&request.profile, known_hosts_path) => connection?,
+        };
+        let mut opened = connection.launch(full_command).await?;
+        let mut output = CollectedOutput::new(max_bytes);
+        let end = drive_exec(
+            &mut opened.transport,
+            stdin_bytes,
+            &mut |stream, data: &[u8]| output.push(stream, data),
+            &mut cancel,
+            Some(Duration::from_secs(timeout_secs)),
+            policy,
+        )
+        .await;
+        let (exit_code, stopped) = match end {
+            ExecEnd::Exited(code) => (Some(code), None),
+            // No exit status: the command was ended by a signal.
+            ExecEnd::Signalled(_) => (None, None),
+            ExecEnd::Stopped(report) if report.cause == StopCause::Requested => (
+                report.exit_code,
+                Some(SshExecStop {
+                    sent: true,
+                    confirmed: report.confirmed,
+                }),
+            ),
+            ExecEnd::Stopped(report) => {
+                return Err(map_exec_error(SshExecError::Interrupted(format!(
+                    "no exit within {timeout_secs}s; {}",
+                    if report.confirmed {
+                        "the command was stopped"
+                    } else {
+                        "it was sent TERM and KILL, but the host did not confirm that it ended"
+                    }
+                ))));
+            }
+            ExecEnd::Refused => {
+                return Err(map_exec_error(SshExecError::Rejected(
+                    "the server would not start the command".into(),
+                )));
+            }
+            ExecEnd::Lost(detail) => {
+                return Err(map_exec_error(SshExecError::Interrupted(detail)));
+            }
+        };
+        Ok(SshExecCommandResult {
+            exit_code,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            truncated: output.truncated,
+            duration_ms: started.elapsed().as_millis() as u64,
+            host_key_fingerprint: opened.host_key_fingerprint,
+            transport: opened.transport_kind.into(),
+            stopped,
+        })
+    }
+}
+
+/// A dialled connection, ready to start one command.
+pub(crate) enum ExecConnection {
+    Russh(Arc<HostedSshExec>),
+    OpenSsh {
+        profile: Box<SshSpawnRequest>,
+        known_hosts_path: PathBuf,
+    },
+}
+
+impl ExecLauncher for ExecConnection {
+    async fn launch(self, command: String) -> Result<OpenedExec, String> {
+        match self {
+            ExecConnection::Russh(connection) => {
+                let channel = connection
+                    .open_exec_channel(&command)
                     .await
                     .map_err(map_exec_error)?;
-                Ok(SshExecCommandResult {
-                    exit_code: out.exit_code,
-                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                    truncated: out.truncated,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    host_key_fingerprint: conn.host_key_fingerprint.clone(),
-                    transport: "russh".into(),
+                let host_key_fingerprint = connection.host_key_fingerprint.clone();
+                Ok(OpenedExec {
+                    transport: ExecTransport::Channel(Box::new(ChannelTransport::new(
+                        connection, channel,
+                    ))),
+                    host_key_fingerprint,
+                    transport_kind: "russh",
+                })
+            }
+            ExecConnection::OpenSsh {
+                profile,
+                known_hosts_path,
+            } => {
+                let child = spawn_openssh_exec(&profile, &known_hosts_path, &command)
+                    .map_err(map_exec_error)?;
+                Ok(OpenedExec {
+                    transport: ExecTransport::Process(Box::new(ProcessTransport::new(child))),
+                    host_key_fingerprint: "system-openssh".into(),
+                    transport_kind: "openssh",
                 })
             }
         }

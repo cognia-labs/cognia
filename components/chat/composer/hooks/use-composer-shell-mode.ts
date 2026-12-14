@@ -2,6 +2,7 @@
 
 import { type ComposerTrigger } from "../../composer-trigger"
 import { useShellIntelligence } from "@/hooks/chat/use-shell-intelligence"
+import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { type useTranslations } from "next-intl"
 import { useMemo } from "react"
 
@@ -11,6 +12,12 @@ export interface ComposerShellModeInput {
   cwd: string | null
   trigger: ComposerTrigger | null
   tShellUi: ReturnType<typeof useTranslations<"chat.composer.popover">>
+  /**
+   * The conversation. One bound to a lightweight SSH workspace runs its line
+   * on that host, so it completes from the remote folder and never from this
+   * machine.
+   */
+  session?: Parameters<typeof sshWorkspaceBindingOf>[0]
 }
 
 /**
@@ -19,6 +26,7 @@ export interface ComposerShellModeInput {
  */
 export function useComposerShellMode(input: ComposerShellModeInput) {
   const { textValue, caret, cwd, trigger, tShellUi } = input
+  const sshWorkspace = sshWorkspaceBindingOf(input.session)
 
   // ── `!` mode shell intelligence ──────────────────────────────────────
   // The line is `value` minus the leading `!`, up to the first newline — the
@@ -49,6 +57,7 @@ export function useComposerShellMode(input: ComposerShellModeInput) {
     cursor: shellLine === null ? 0 : Math.max(0, Math.min(caret - 1, shellLine.length)),
     cwd,
     messages: shellMessages,
+    sshWorkspace,
   })
 
   // Pulled out so the key handler can depend on the callback rather than on the
@@ -75,12 +84,17 @@ export function useComposerShellMode(input: ComposerShellModeInput) {
   // alone — `!` mode exactly as it was before this feature.
   const shellEmptyMessage = useMemo(() => {
     if (!shell.enabled) return ""
+    // The remote folder is listed from the desktop that holds the saved host;
+    // "connect a Host" would name the wrong fix.
+    if (shell.availability === "static-only" && sshWorkspace) {
+      return tShellUi("shell.sshUnavailable")
+    }
     if (shell.availability === "static-only") return tShellUi("shell.noHost")
     // `shell.query` is the TOKEN under the cursor, not the line: in
     // `cat foo | gre` the panel is completing `gre`, and naming the whole line
     // reads as "all of this is wrong" for a miss on one word.
     return tShellUi("shell.noMatches", { query: shell.query })
-  }, [shell.enabled, shell.availability, shell.query, tShellUi])
+  }, [shell.enabled, shell.availability, shell.query, tShellUi, sshWorkspace])
   return {
     dismissShell,
     markShellSubmitted,

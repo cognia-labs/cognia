@@ -65,6 +65,7 @@ export default defineHostModule({
     "lib/terminal/shell-detect.ts",
     "lib/terminal/spawn-orchestrator.ts",
     "lib/terminal/ssh-connect.ts",
+    "lib/terminal/ssh-exec-jobs.ts",
     "lib/terminal/ssh-forwarding.ts",
     "lib/terminal/ssh-host-key.ts",
     "lib/terminal/ssh-probe.ts",
@@ -104,9 +105,10 @@ export default defineHostModule({
       // A conversation bound to a lightweight SSH workspace (`./ssh-workspace-tools.ts`):
       // the session's mode decides, as for the local reads, edits and shell
       // they stand in for; an untrusted folder refuses the write and the
-      // command whatever the mode. None takes a cancel signal. Every one
-      // reaches the SSH host, so a personal-egress-fenced turn has none of
-      // them, not even the reads: the path leaves this desktop.
+      // command whatever the mode. Only the command takes a cancel signal:
+      // a cancelled call stops it on the host. Every one reaches the SSH
+      // host, so a personal-egress-fenced turn has none of them, not even
+      // the reads: the path leaves this desktop.
       ssh_workspace_list: {
         consent: "default",
         effect: "read",
@@ -128,7 +130,6 @@ export default defineHostModule({
       ssh_workspace_exec: {
         consent: "default",
         effect: "write",
-        cancellable: false,
         network: true,
       },
     },

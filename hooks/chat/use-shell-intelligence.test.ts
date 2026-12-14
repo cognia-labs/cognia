@@ -33,6 +33,13 @@ jest.mock("@/hooks/use-runtime-snapshot", () => ({
   useRuntimeSnapshot: () => mockRuntimeSnapshot,
 }))
 
+// An SSH workspace's folder, listed on its host through the workspace facade.
+const mockSshList = jest.fn()
+jest.mock("@/lib/terminal/lightweight-ssh-workspace", () => ({
+  ...jest.requireActual("@/lib/terminal/lightweight-ssh-workspace"),
+  openLightweightSshWorkspace: () => ({ list: (path?: string) => mockSshList(path) }),
+}))
+
 const messages = {
   commandNotFound: (name: string) => `not found: ${name}`,
   incompleteSyntax: () => "incomplete",
@@ -68,6 +75,7 @@ beforeEach(() => {
     defaultShell: "/bin/zsh",
     availableShells: [{ path: "/bin/zsh", kind: "zsh" }],
   })
+  mockSshList.mockReset().mockResolvedValue([])
 })
 
 describe("useShellContext", () => {
@@ -243,5 +251,74 @@ describe("useShellIntelligence", () => {
       code: "shell-unavailable",
       message: "no shell: /usr/bin/fish",
     })
+  })
+})
+
+describe("useShellIntelligence in an SSH workspace", () => {
+  const sshWorkspace = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  const entry = (name: string, kind: "dir" | "file") => ({
+    name,
+    path: `/srv/app/${name}`,
+    kind,
+    size: 1,
+    modified: 1,
+    permissions: null,
+  })
+  const render = (line: string, opts: Record<string, unknown> = {}) =>
+    renderHook(() =>
+      useShellIntelligence({
+        line,
+        cursor: line.length,
+        // A local directory must never be offered for a remote line.
+        cwd: "/Users/me/local",
+        messages,
+        sshWorkspace,
+        ...opts,
+      })
+    )
+
+  it("completes paths from the remote folder and never asks this machine", async () => {
+    mockSshList.mockResolvedValue([
+      entry("src", "dir"),
+      entry("srv.txt", "file"),
+      entry(".srcrc", "file"),
+    ])
+    const local = sources({
+      listPathExecutables: jest.fn().mockResolvedValue(["srvctl"]),
+      completePaths: jest.fn().mockResolvedValue([{ name: "srv-local", isDir: false }]),
+    })
+    const { result } = render(" cat sr", { sources: local })
+    await waitFor(() => expect(result.current.completions.length).toBeGreaterThan(0))
+
+    expect(result.current.completions.map((c) => c.insertText).sort()).toEqual(["src/", "srv.txt"])
+    expect(mockSshList).toHaveBeenCalledWith(undefined)
+    expect(local.listPathExecutables).not.toHaveBeenCalled()
+    expect(local.completePaths).not.toHaveBeenCalled()
+  })
+
+  it("reads the line as POSIX sh, offers no host commands, and never calls one not found", async () => {
+    const local = sources({ listPathExecutables: jest.fn().mockResolvedValue([]) })
+    const { result } = render(" abcdef", { sources: local })
+    await settle()
+    expect(result.current.shell).toMatchObject({ path: "sh", kind: "sh" })
+    expect(result.current.availability).toBe("full")
+    expect(result.current.diagnostics).toEqual([])
+    expect(result.current.completions).toEqual([])
+    expect(local.listPathExecutables).not.toHaveBeenCalled()
+  })
+
+  it("still completes the static builtins and CLI specs for the head word", async () => {
+    const { result } = render(" kub")
+    await waitFor(() => expect(result.current.completions.length).toBeGreaterThan(0))
+    expect(result.current.completions.map((c) => c.insertText)).toContain("kubectl")
+    expect(mockSshList).not.toHaveBeenCalled()
+  })
+
+  it("is static-only where the remote folder cannot be reached, and lists nothing", async () => {
+    const { result } = render(" cat sr", { hostReachable: false })
+    await settle()
+    expect(result.current.availability).toBe("static-only")
+    expect(result.current.completions).toEqual([])
+    expect(mockSshList).not.toHaveBeenCalled()
   })
 })

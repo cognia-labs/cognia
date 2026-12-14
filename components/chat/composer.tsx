@@ -817,7 +817,7 @@ function ComposerInner(props: ComposerInnerProps) {
     })
   const tShellUi = useTranslations("chat.composer.popover")
   const { dismissShell, markShellSubmitted, shellDiagnosticsForOverlay, shell, shellEmptyMessage } =
-    useComposerShellMode({ textValue, caret, cwd, trigger, tShellUi })
+    useComposerShellMode({ textValue, caret, cwd, trigger, tShellUi, session: props.session })
   const {
     dismissPopover,
     removeCommandSegment,

@@ -1005,19 +1005,95 @@ pub async fn ssh_read_local_config() -> Result<SshLocalConfigSource, String> {
         .map_err(|error| format!("SSH config read task failed: {error}"))?
 }
 
-fn ssh_exec_pool() -> &'static crate::ssh_exec::SshExecPool {
-    static POOL: std::sync::OnceLock<crate::ssh_exec::SshExecPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(crate::ssh_exec::SshExecPool::new)
+fn ssh_exec_pool() -> &'static Arc<crate::ssh_exec::SshExecPool> {
+    static POOL: std::sync::OnceLock<Arc<crate::ssh_exec::SshExecPool>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| Arc::new(crate::ssh_exec::SshExecPool::new()))
+}
+
+/// This desktop's remote `!` jobs and its one-shot commands' cancel handles:
+/// one registry for every window, so a reload or the Job Center follows the
+/// same job the composer started.
+fn ssh_exec_jobs() -> &'static Arc<crate::ssh_exec_job::SshExecJobs> {
+    static JOBS: std::sync::OnceLock<Arc<crate::ssh_exec_job::SshExecJobs>> =
+        std::sync::OnceLock::new();
+    JOBS.get_or_init(|| Arc::new(crate::ssh_exec_job::SshExecJobs::new()))
 }
 
 /// Execute one bounded remote command over a saved SSH profile for
-/// Zero-Deployment Lightweight SSH Workspaces (D1.2).
+/// Zero-Deployment Lightweight SSH Workspaces (D1.2). With an `execId`,
+/// `ssh_exec_cancel` stops it while it runs.
 #[tauri::command]
 pub async fn ssh_exec_command(
     request: crate::ssh_exec::SshExecCommandRequest,
 ) -> Result<crate::ssh_exec::SshExecCommandResult, String> {
     let known_hosts = ssh_known_hosts_path();
-    ssh_exec_pool().execute(request, known_hosts).await
+    let registration = match request.exec_id.as_deref() {
+        Some(id) => Some(ssh_exec_jobs().register_exec(id)?),
+        None => None,
+    };
+    let cancel = registration
+        .as_ref()
+        .map(|registration| registration.receiver());
+    ssh_exec_pool().execute(request, known_hosts, cancel).await
+}
+
+/// Start a `!` line on a lightweight SSH workspace's host as a job: answers
+/// once the job is registered, and the job streams, runs on and is stopped
+/// by id (`crate::ssh_exec_job`).
+#[tauri::command]
+pub async fn ssh_exec_job_start(
+    request: crate::ssh_exec_job::SshExecJobStartRequest,
+) -> Result<crate::ssh_exec_job::SshExecJobRecord, String> {
+    ssh_exec_jobs().start_on_pool(Arc::clone(ssh_exec_pool()), request, ssh_known_hosts_path())
+}
+
+/// The remote jobs this desktop knows, one conversation's when given.
+#[tauri::command]
+pub async fn ssh_exec_job_list(
+    session_id: Option<String>,
+) -> Vec<crate::ssh_exec_job::SshExecJobRecord> {
+    ssh_exec_jobs().list(session_id.as_deref())
+}
+
+/// A remote job's merged output from a byte offset.
+#[tauri::command]
+pub async fn ssh_exec_job_read(
+    job_id: String,
+    from_offset: Option<u64>,
+    max_bytes: Option<u64>,
+) -> Result<crate::ssh_exec_job::SshExecJobSlice, String> {
+    ssh_exec_jobs().read(
+        &job_id,
+        from_offset.unwrap_or(0),
+        usize::try_from(max_bytes.unwrap_or(30_000)).unwrap_or(usize::MAX),
+    )
+}
+
+/// Long-poll a remote job's output: answers as soon as bytes past
+/// `fromOffset` land or the job ends, or after `waitMs` (at most 30 s).
+#[tauri::command]
+pub async fn ssh_exec_job_wait(
+    job_id: String,
+    from_offset: Option<u64>,
+    max_bytes: Option<u64>,
+    wait_ms: Option<u64>,
+) -> Result<crate::ssh_exec_job::SshExecJobSlice, String> {
+    ssh_exec_jobs()
+        .wait(
+            &job_id,
+            from_offset.unwrap_or(0),
+            usize::try_from(max_bytes.unwrap_or(30_000)).unwrap_or(usize::MAX),
+            Duration::from_millis(wait_ms.unwrap_or(0)),
+        )
+        .await
+}
+
+/// Stop a remote job, or a one-shot command started with this `execId`.
+/// False when nothing by that id is running.
+#[tauri::command]
+pub async fn ssh_exec_cancel(id: String) -> bool {
+    ssh_exec_jobs().cancel(&id)
 }
 
 /// Probe whether the system OpenSSH (`ssh`) binary is installed on `PATH`

@@ -26,6 +26,8 @@ const copy: ShellJobCopy = {
   lost: (command, error) => `${command} lost: ${error}`,
   remoteMovedToBackground: (command, host) => `${command} moved on ${host}`,
   remoteFailed: (command, host, error) => `${command} failed on ${host}: ${error}`,
+  remoteLost: (command, host, error) => `${command} lost on ${host}: ${error}`,
+  remoteStopUnconfirmed: (host) => `${host} never confirmed`,
   remoteTruncated: "(remote clipped)",
 }
 

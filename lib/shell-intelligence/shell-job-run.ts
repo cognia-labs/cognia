@@ -22,6 +22,10 @@
  * long-polls `background_job_wait`. That command is client-local in the
  * protocol, so a paired client — or a desktop whose execution Host is a
  * remote one — polls `background_job_read`, which every Host serves.
+ *
+ * A line in a lightweight SSH workspace runs as a job on this desktop's SSH
+ * job registry instead (`./ssh-shell-run.ts`), with the same lifecycle: its
+ * run is a subclass that swaps the Host calls and words its own lines.
  */
 
 import type { UIMessage } from "ai"
@@ -49,6 +53,7 @@ import {
   keepTailBytes,
   type OutputTail,
   type ShellJobCopy,
+  type ShellJobResult,
 } from "./shell-job"
 
 /** Host-side ceiling on one `background_job_wait` (`crates/cognia-jobs/src/host.rs`). */
@@ -87,8 +92,7 @@ export interface ShellJobSnapshot {
 
 /**
  * What a `!` card follows: a Host job ({@link ShellJobRun}), or a line run on
- * a lightweight SSH workspace's host (`./ssh-shell-run.ts`), which cannot be
- * stopped once sent.
+ * a lightweight SSH workspace's host (`./ssh-shell-run.ts`).
  */
 export interface ShellRunView {
   getSnapshot: () => ShellJobSnapshot
@@ -111,7 +115,8 @@ export interface ShellJobHost {
   read: typeof readBackgroundJobOutput
   list: typeof listBackgroundJobs
   tail: typeof readBackgroundJobTail
-  kill: typeof killBackgroundJob
+  /** Stop the job; what it answers is not read. */
+  kill: (jobId: string) => Promise<unknown>
   /** Whether `background_job_wait` reaches the Host the job runs on. */
   canLongPoll: () => boolean
   sleep: (ms: number) => Promise<void>
@@ -167,9 +172,9 @@ type Listener = () => void
 export class ShellJobRun implements ShellRunView {
   /** The Host's supervisor kills a job on request. */
   readonly canStop = true
-  private snapshot: ShellJobSnapshot
+  protected snapshot: ShellJobSnapshot
   private readonly listeners = new Set<Listener>()
-  private readonly host: ShellJobHost
+  protected readonly host: ShellJobHost
   private offset: number
   private failures = 0
   private disposed = false
@@ -192,7 +197,7 @@ export class ShellJobRun implements ShellRunView {
 
   constructor(
     block: ShellJobBlock,
-    private readonly deps: ShellJobRunDeps,
+    protected readonly deps: ShellJobRunDeps,
     host: ShellJobHost
   ) {
     this.host = host
@@ -221,7 +226,7 @@ export class ShellJobRun implements ShellRunView {
    * is a detached promise, and the job's state is already settled in the
    * snapshot either way.
    */
-  private async write(message: UIMessage): Promise<void> {
+  protected async write(message: UIMessage): Promise<void> {
     try {
       await this.deps.transcript.upsert(this.snapshot.sessionId, message)
     } catch (error) {
@@ -232,14 +237,42 @@ export class ShellJobRun implements ShellRunView {
     }
   }
 
-  private update(patch: Partial<ShellJobSnapshot>): void {
+  protected update(patch: Partial<ShellJobSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch }
     for (const listener of this.listeners) listener()
+  }
+
+  /**
+   * Runs once before a started job is followed. False when the run is
+   * already over and wrote its own line (a job that could not be started).
+   * Synchronous by default, so a Host job's first poll goes out at once.
+   */
+  protected begin(): boolean | Promise<boolean> {
+    return true
+  }
+
+  /** The note the card becomes when the job moves to the background. */
+  protected movedToBackgroundText(command: string): string {
+    return this.deps.copy.movedToBackground(command)
+  }
+
+  /** The note written when the run gives up on the job. */
+  protected lostText(command: string, detail: string): string {
+    return this.deps.copy.lost(command, detail)
+  }
+
+  /** The line a settled job leaves in the transcript. */
+  protected async settledText(result: ShellJobResult): Promise<string> {
+    return formatShellJobResult(this.deps.copy, result)
   }
 
   /** Follow the job until it settles. Resolves once its result is written. */
   async run(options: { reattach?: boolean } = {}): Promise<void> {
     try {
+      if (!options.reattach) {
+        const begun = this.begin()
+        if (!(typeof begun === "boolean" ? begun : await begun)) return
+      }
       if (options.reattach && !(await this.prime())) return
       while (!this.disposed) {
         if (this.snapshot.phase === "background") {
@@ -347,7 +380,7 @@ export class ShellJobRun implements ShellRunView {
     const id =
       phase === "background" ? shellJobResultMessageId(jobId) : shellJobCardMessageId(jobId)
     this.update({ phase: "lost" })
-    await this.write(textMessage(id, this.deps.copy.lost(command, detail)))
+    await this.write(textMessage(id, this.lostText(command, detail)))
     return true
   }
 
@@ -385,7 +418,7 @@ export class ShellJobRun implements ShellRunView {
     const { jobId, command, phase } = this.snapshot
     const wasBackground = phase === "background"
     this.update({ phase: "settled", status, exitCode, output, stopping: false })
-    const text = formatShellJobResult(this.deps.copy, { command, status, exitCode, output })
+    const text = await this.settledText({ command, status, exitCode, output })
     const id = wasBackground ? shellJobResultMessageId(jobId) : shellJobCardMessageId(jobId)
     await this.write(textMessage(id, text))
   }
@@ -399,9 +432,7 @@ export class ShellJobRun implements ShellRunView {
     const { jobId, command } = this.snapshot
     this.update({ phase: "background" })
     this.wake?.()
-    await this.write(
-      textMessage(shellJobCardMessageId(jobId), this.deps.copy.movedToBackground(command))
-    )
+    await this.write(textMessage(shellJobCardMessageId(jobId), this.movedToBackgroundText(command)))
   }
 
   /** Kill the job. The run settles from the `killed` status it reports. */
@@ -440,16 +471,29 @@ function resolveHost(deps: ShellJobRunDeps): ShellJobHost {
 }
 
 /**
+ * Follow `jobId` with the run `create` builds, unless one already follows it
+ * (then that one is returned). The registry is shared by every kind of run,
+ * so `getShellJobRun` finds an SSH line's run too.
+ */
+export function followShellJobRun(
+  jobId: string,
+  create: () => ShellJobRun,
+  options: { reattach?: boolean } = {}
+): ShellJobRun {
+  const existing = registry.get(jobId)
+  if (existing) return existing
+  const run = create()
+  registry.set(jobId, run)
+  void run.run(options)
+  return run
+}
+
+/**
  * Begin following a job the composer just started. Returns the existing run
  * when one is already following it.
  */
 export function startShellJobRun(block: ShellJobBlock, deps: ShellJobRunDeps): ShellJobRun {
-  const existing = registry.get(block.jobId)
-  if (existing) return existing
-  const run = new ShellJobRun(block, deps, resolveHost(deps))
-  registry.set(block.jobId, run)
-  void run.run()
-  return run
+  return followShellJobRun(block.jobId, () => new ShellJobRun(block, deps, resolveHost(deps)))
 }
 
 /**
@@ -458,12 +502,9 @@ export function startShellJobRun(block: ShellJobBlock, deps: ShellJobRunDeps): S
  * nothing — it may well be running fine on a Host this view is not attached to.
  */
 export function reattachShellJobRun(block: ShellJobBlock, deps: ShellJobRunDeps): ShellJobRun {
-  const existing = registry.get(block.jobId)
-  if (existing) return existing
-  const run = new ShellJobRun(block, deps, resolveHost(deps))
-  registry.set(block.jobId, run)
-  void run.run({ reattach: true })
-  return run
+  return followShellJobRun(block.jobId, () => new ShellJobRun(block, deps, resolveHost(deps)), {
+    reattach: true,
+  })
 }
 
 /** The run following `jobId`, if this client has one. */

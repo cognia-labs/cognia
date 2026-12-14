@@ -174,6 +174,19 @@ describe("CompletionScheduler", () => {
     expect(onResult).not.toHaveBeenCalled()
   })
 
+  it("asks the sources a request names instead of its own", () => {
+    const own = deferredSources()
+    const other = deferredSources()
+    const scheduler = new CompletionScheduler({ sources: own.sources, debounceMs: 0 })
+    scheduler.request(request("kub"), () => {}, other.sources)
+    jest.advanceTimersByTime(0)
+    expect(own.pending).toHaveLength(0)
+    expect(other.pending).toHaveLength(1)
+    scheduler.request(request("kub"), () => {})
+    jest.advanceTimersByTime(0)
+    expect(own.pending).toHaveLength(1)
+  })
+
   it("never surfaces a source failure as an error", async () => {
     const scheduler = new CompletionScheduler({
       sources: {

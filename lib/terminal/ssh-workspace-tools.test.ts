@@ -1,6 +1,7 @@
 import type { LightweightSshWorkspaceHandle } from "./lightweight-ssh-workspace"
 import {
   LightweightSshTrustError,
+  RemoteCommandStoppedError,
   RemoteWorkspaceConfinementError,
 } from "./lightweight-ssh-workspace"
 import { createSshWorkspaceExecutionContext } from "./ssh-workspace-binding"
@@ -157,6 +158,33 @@ describe("SSH workspace tools", () => {
     expect(handle.exec).toHaveBeenLastCalledWith(
       "ls",
       expect.objectContaining({ timeoutSecs: SSH_WORKSPACE_EXEC_DEFAULT_TIMEOUT_SECS })
+    )
+  })
+
+  it("stops the command when the call is cancelled, and says whether the host confirmed it", async () => {
+    const controller = new AbortController()
+    const handle = makeHandle({
+      exec: jest.fn(async (command: string, options?: { signal?: AbortSignal }) => {
+        expect(options?.signal).toBe(controller.signal)
+        throw new RemoteCommandStoppedError("Build:/srv/app", command, "unconfirmed")
+      }),
+    })
+    const result = await runSshWorkspaceTool(
+      "ssh_workspace_exec",
+      { command: "make" },
+      { ...CALL, signal: controller.signal },
+      deps(handle)
+    )
+    expect(result).toMatchObject({
+      ok: false,
+      code: "ssh_workspace_command_stopped",
+      reason: expect.stringMatching(/did not confirm that it ended/),
+    })
+    // A call with no signal sends none.
+    await runSshWorkspaceTool("ssh_workspace_exec", { command: "ls" }, CALL, deps(handle))
+    expect(handle.exec).toHaveBeenLastCalledWith(
+      "ls",
+      expect.not.objectContaining({ signal: expect.anything() })
     )
   })
 

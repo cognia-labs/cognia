@@ -4,272 +4,277 @@
  *
  * Such a conversation has no local working directory, and its line must never
  * run on this machine. It runs on the SSH host instead, in the workspace's
- * remote root, through the workspace facade's `personExec`: the same
- * `ssh_exec_command` path, confinement and saved profile the agent's
- * `ssh_workspace_exec` uses. It is the person typing, as in the interactive
- * SSH terminal tab, so a restricted (untrusted) folder runs it too.
+ * remote root, through the workspace facade's `personStart`: the saved
+ * profile and confinement the agent's `ssh_workspace_exec` uses. It is the
+ * person typing, as in the interactive SSH terminal tab, so a restricted
+ * (untrusted) folder runs it too.
  *
- * It fits the `!` job model (`./shell-job-run.ts`): the same card, the same
- * transcript rows under ids derived from the job id, the same "Move to
- * background" that turns the card into a note and posts the result as a new
- * message, and a registry that outlives the composer. What `ssh_exec_command`
- * cannot do, the card says rather than fakes:
+ * It runs as a job on this desktop's SSH job registry
+ * (`crates/cognia-terminal/src/ssh_exec_job.rs`, `lib/terminal/ssh-exec-jobs.ts`),
+ * the remote twin of a Host job, and follows the `!` job model
+ * (`./shell-job-run.ts`) with the same run: its output streams into the card,
+ * Stop ends it, "Move to background" turns the card into a note and posts the
+ * result as a new message, and it is listed in the Job Center. The registry
+ * outlives the composer and serves every window, so a reloaded conversation
+ * picks the card back up where the job is.
  *
- * - **No streaming.** The command returns once, when the remote command exits:
- *   exit code, stdout and stderr. The card waits; the result lands whole.
- * - **No Stop.** The command takes no cancel signal and has no cancel command
- *   (`crates/cognia-terminal/src/ssh_exec.rs`), so the card offers none
- *   (`canStop: false`).
- * - **Bounded.** {@link REMOTE_SHELL_TIMEOUT_SECS} (the command's own
- *   ceiling) and {@link REMOTE_SHELL_MAX_OUTPUT_BYTES} per stream; past the
- *   timeout the channel closes and the outcome is reported as unknown.
- * - **Held by this window.** Only the window that started a line receives its
- *   result. A reload, or another window on the same conversation, shows the
- *   card as detached and writes nothing.
+ * Where it differs, the lines say so rather than fake it:
  *
- * Errors are reported as they come: a missing saved host, a folder that no
- * longer resolves, a refused or unknown host key, missing credentials, a
- * dropped connection.
+ * - **Stop** asks the host to send the command TERM, then KILL, and closes
+ *   the channel. When the host never reports that the command ended, the
+ *   result says so: with no terminal, the command can keep running until it
+ *   next writes output.
+ * - **No full log.** The registry keeps the last 1 MiB; the card shows the
+ *   last 64 KiB, as for a Host job.
+ * - **This desktop only.** The job lives in this app. Another device viewing
+ *   the conversation, or this one after the app restarted, shows the card as
+ *   detached and writes nothing.
+ * - **Starting can fail** before anything runs: a missing saved host, a
+ *   folder that no longer resolves, a refused or unknown host key, missing
+ *   credentials. The card is posted first (the host may take seconds to
+ *   dial) and becomes that error.
  */
 
 import type { UIMessage } from "ai"
 
-import type { BackgroundJobStatus } from "@/lib/jobs/background-jobs"
+import type { BackgroundJobOutput, BackgroundJobRecord } from "@/lib/jobs/background-jobs"
 import type { ShellJobBlock, ShellJobRemote } from "@/lib/slash-commands/system-blocks"
-import {
-  openLightweightSshWorkspace,
-  type LightweightSshExecResult,
-} from "@/lib/terminal/lightweight-ssh-workspace"
+import { openLightweightSshWorkspace } from "@/lib/terminal/lightweight-ssh-workspace"
 import { readSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
+import {
+  cancelSshExec,
+  listSshExecJobs,
+  mintSshExecId,
+  readSshExecJob,
+  readSshExecJobTail,
+  waitSshExecJob,
+  type SshExecJobRecord,
+  type SshExecJobSlice,
+} from "@/lib/terminal/ssh-exec-jobs"
 import {
   sshWorkspaceLabel,
   type SessionSshWorkspaceBinding,
 } from "@/lib/terminal/ssh-workspace-binding"
 import { loggers } from "@cognia/logging"
-import { appendTail, EMPTY_TAIL, formatShellJobResult, type ShellJobCopy } from "./shell-job"
+import { formatShellJobResult, type ShellJobCopy, type ShellJobResult } from "./shell-job"
 import {
   buildShellJobCardMessage,
+  followShellJobRun,
   shellJobCardMessageId,
-  shellJobResultMessageId,
-  type ShellJobSnapshot,
+  ShellJobRun,
+  type ShellJobHost,
   type ShellJobTranscript,
   type ShellRunView,
 } from "./shell-job-run"
 
-/** The longest a remote line may run: `ssh_exec_command`'s own ceiling. */
-export const REMOTE_SHELL_TIMEOUT_SECS = 300
-/** The most output kept per stream on the host side: the command's own ceiling. */
-export const REMOTE_SHELL_MAX_OUTPUT_BYTES = 1024 * 1024
-
-/** A `!` card for a line that ran on an SSH host. */
+/** A `!` card for a line that runs on an SSH host. */
 export type SshShellJobBlock = ShellJobBlock & { remote: ShellJobRemote }
 
-/** Runs the line on the host as the person, in the workspace root. */
-export type SshShellExec = (command: string) => Promise<LightweightSshExecResult>
+/** The registry calls a run makes, injected for tests. */
+export interface SshShellJobApi {
+  list: (sessionId: string) => Promise<SshExecJobRecord[]>
+  read: (jobId: string, fromOffset: number, maxBytes: number) => Promise<SshExecJobSlice>
+  wait: (
+    jobId: string,
+    fromOffset: number,
+    options: { maxBytes?: number; waitMs?: number }
+  ) => Promise<SshExecJobSlice>
+  tail: (
+    job: Pick<SshExecJobRecord, "id" | "totalOutputBytes">,
+    maxBytes: number
+  ) => Promise<SshExecJobSlice>
+  cancel: (jobId: string) => Promise<boolean>
+}
+
+export const DEFAULT_SSH_SHELL_JOB_API: SshShellJobApi = {
+  list: (sessionId) => listSshExecJobs(sessionId),
+  read: (jobId, fromOffset, maxBytes) => readSshExecJob(jobId, fromOffset, maxBytes),
+  wait: (jobId, fromOffset, options) => waitSshExecJob(jobId, fromOffset, options),
+  tail: (job, maxBytes) => readSshExecJobTail(job, maxBytes),
+  cancel: (jobId) => cancelSshExec(jobId),
+}
 
 export interface SshShellRunDeps {
   transcript: ShellJobTranscript
   copy: ShellJobCopy
-  exec: SshShellExec
+  /** Test seam: defaults to {@link DEFAULT_SSH_SHELL_JOB_API}. */
+  api?: SshShellJobApi
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function asOutput(slice: SshExecJobSlice): BackgroundJobOutput {
+  return {
+    fromOffset: slice.fromOffset,
+    nextOffset: slice.nextOffset,
+    data: slice.data,
+    status: slice.status,
+    ...(slice.exitCode !== null ? { exitCode: slice.exitCode } : {}),
+    hasMore: slice.hasMore,
+  }
+}
+
+function asRecord(record: SshExecJobRecord): BackgroundJobRecord {
+  return {
+    id: record.id,
+    command: record.command,
+    cwd: record.cwd,
+    owner: { kind: "session", sessionId: record.sessionId },
+    status: record.status,
+    ...(record.exitCode !== null ? { exitCode: record.exitCode } : {}),
+    startedAtMs: record.startedAtMs,
+    ...(record.endedAtMs !== null ? { endedAtMs: record.endedAtMs } : {}),
+    totalOutputBytes: record.totalOutputBytes,
+    // The ring dropped everything before its oldest retained byte.
+    droppedOutputBytes: record.firstRetainedOffset,
+    ...(record.label ? { label: record.label } : {}),
+  }
+}
+
+/**
+ * The registry, in the shape a run polls a Host with. `wait` always reaches
+ * it: the jobs live on this desktop, never on a selected remote Host.
+ */
+function sshJobHost(api: SshShellJobApi, sessionId: string): ShellJobHost {
+  return {
+    wait: async (jobId, fromOffset, options = {}) =>
+      asOutput(await api.wait(jobId, fromOffset, options)),
+    read: async (jobId, fromOffset, maxBytes = 8192) =>
+      asOutput(await api.read(jobId, fromOffset, maxBytes)),
+    list: async () => (await api.list(sessionId)).map(asRecord),
+    tail: async (job, maxBytes = 8192) => asOutput(await api.tail(job, maxBytes)),
+    kill: (jobId) => api.cancel(jobId),
+    canLongPoll: () => true,
+    sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  }
+}
+
 function textMessage(id: string, text: string): UIMessage {
   return { id, role: "system", parts: [{ type: "text", text }] as UIMessage["parts"] }
 }
 
-/** Stdout, then stderr: the command reports them apart, so they cannot interleave here. */
-function mergedOutput(result: Pick<LightweightSshExecResult, "stdout" | "stderr">): string {
-  if (!result.stderr) return result.stdout
-  if (!result.stdout) return result.stderr
-  return result.stdout.endsWith("\n")
-    ? `${result.stdout}${result.stderr}`
-    : `${result.stdout}\n${result.stderr}`
-}
-
-type Listener = () => void
-
-export class SshShellRun implements ShellRunView {
-  /** `ssh_exec_command` has no cancel: once sent, a line runs to its end or the timeout. */
-  readonly canStop = false
-  private snapshot: ShellJobSnapshot
-  private readonly listeners = new Set<Listener>()
+/** A `!` line on an SSH host: a Host job's run, over the SSH job registry. */
+export class SshShellRun extends ShellJobRun {
+  /** Set while the job is being registered; a Stop then waits for it. */
+  private starting = false
+  private stopRequested = false
 
   constructor(
     private readonly block: SshShellJobBlock,
-    private readonly deps: SshShellRunDeps
+    deps: SshShellRunDeps,
+    private readonly api: SshShellJobApi,
+    /** Registers the job; `null` when re-attaching to one that exists. */
+    private readonly start: (() => Promise<unknown>) | null
   ) {
-    this.snapshot = {
-      jobId: block.jobId,
-      sessionId: block.sessionId,
-      command: block.command,
-      cwd: block.cwd,
-      phase: "running",
-      output: EMPTY_TAIL,
-      status: "running",
-      stopping: false,
-    }
+    super(block, deps, sshJobHost(api, block.sessionId))
   }
 
-  getSnapshot = (): ShellJobSnapshot => this.snapshot
-
-  subscribe = (listener: Listener): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+  private get hostLabel(): string {
+    return this.block.remote.label
   }
 
-  private update(patch: Partial<ShellJobSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch }
-    for (const listener of this.listeners) listener()
-  }
-
-  /** A failed write is logged, not thrown: the run is a detached promise. */
-  private async write(message: UIMessage): Promise<void> {
+  protected override async begin(): Promise<boolean> {
+    if (!this.start) return true
+    this.starting = true
     try {
-      await this.deps.transcript.upsert(this.snapshot.sessionId, message)
+      await this.start()
     } catch (error) {
-      loggers.chat.error("writing a remote shell line's transcript row failed", error, {
-        jobId: this.snapshot.jobId,
-        messageId: message.id,
+      const detail = errorText(error)
+      loggers.chat.warn("a remote shell line did not start", {
+        jobId: this.block.jobId,
+        error: detail,
       })
-    }
-  }
-
-  /** The row the outcome goes in: the card, or a new message once it was moved away. */
-  private outcomeId(): string {
-    const { jobId, phase } = this.snapshot
-    return phase === "background" ? shellJobResultMessageId(jobId) : shellJobCardMessageId(jobId)
-  }
-
-  /** Send the line and write its outcome. Resolves once that is written. */
-  async run(): Promise<void> {
-    try {
-      let result: LightweightSshExecResult
-      try {
-        result = await this.deps.exec(this.block.command)
-      } catch (error) {
-        await this.fail(errorText(error))
-        return
-      }
-      await this.settle(result)
-    } finally {
-      registry.delete(this.snapshot.jobId)
-    }
-  }
-
-  private async settle(result: LightweightSshExecResult): Promise<void> {
-    const id = this.outcomeId()
-    const tail = appendTail(EMPTY_TAIL, mergedOutput(result))
-    const output = { text: tail.text, truncated: tail.truncated || result.truncated }
-    // No exit status means the remote command was ended by a signal.
-    const status: BackgroundJobStatus = result.exitCode === null ? "interrupted" : "exited"
-    const exitCode = result.exitCode ?? undefined
-    this.update({ phase: "settled", status, exitCode, output })
-    await this.write(
-      textMessage(
-        id,
-        formatShellJobResult(
-          this.deps.copy,
-          { command: this.block.command, status, exitCode, output },
-          this.deps.copy.remoteTruncated
+      this.update({ phase: "settled", status: "failed", stopping: false })
+      await this.write(
+        textMessage(
+          shellJobCardMessageId(this.block.jobId),
+          this.deps.copy.remoteFailed(this.block.command, this.hostLabel, detail)
         )
       )
-    )
+      return false
+    } finally {
+      this.starting = false
+    }
+    if (this.stopRequested) {
+      try {
+        await super.stop()
+      } catch (error) {
+        loggers.chat.warn("stopping a remote shell line failed", {
+          jobId: this.block.jobId,
+          error: errorText(error),
+        })
+        this.update({ stopping: false })
+      }
+    }
+    return true
   }
 
-  private async fail(detail: string): Promise<void> {
-    const id = this.outcomeId()
-    loggers.chat.warn("a remote shell line did not finish", {
-      jobId: this.snapshot.jobId,
-      error: detail,
-    })
-    this.update({ phase: "settled", status: "failed" })
-    await this.write(
-      textMessage(
-        id,
-        this.deps.copy.remoteFailed(this.block.command, this.block.remote.label, detail)
+  /** A Stop pressed while the job is still being registered lands once it is. */
+  override async stop(): Promise<void> {
+    if (this.starting) {
+      this.stopRequested = true
+      this.update({ stopping: true })
+      return
+    }
+    await super.stop()
+  }
+
+  protected override movedToBackgroundText(command: string): string {
+    return this.deps.copy.remoteMovedToBackground(command, this.hostLabel)
+  }
+
+  protected override lostText(command: string, detail: string): string {
+    return this.deps.copy.remoteLost(command, this.hostLabel, detail)
+  }
+
+  /** The registry's own record: why it failed, and whether a stop was confirmed. */
+  private async record(): Promise<SshExecJobRecord | undefined> {
+    try {
+      return (await this.api.list(this.block.sessionId)).find(
+        (candidate) => candidate.id === this.block.jobId
       )
-    )
+    } catch {
+      return undefined
+    }
   }
 
-  /**
-   * Stop showing the card and post the result as a new message when the line
-   * exits. The line itself is unaffected: it was already sent.
-   */
-  async moveToBackground(): Promise<void> {
-    if (this.snapshot.phase !== "running") return
-    const { jobId, command } = this.snapshot
-    this.update({ phase: "background" })
-    await this.write(
-      textMessage(
-        shellJobCardMessageId(jobId),
-        this.deps.copy.remoteMovedToBackground(command, this.block.remote.label)
-      )
-    )
-  }
-
-  /** Never offered (`canStop` is false): the line cannot be stopped once sent. */
-  async stop(): Promise<void> {
-    throw new Error(
-      `"${this.block.command}" was sent to ${this.block.remote.label} over SSH and cannot be stopped from here`
-    )
+  protected override async settledText(result: ShellJobResult): Promise<string> {
+    const { copy } = this.deps
+    if (result.status === "failed") {
+      const record = await this.record()
+      return copy.remoteFailed(result.command, this.hostLabel, record?.detail ?? copy.statusFailed)
+    }
+    const text = formatShellJobResult(copy, result, copy.remoteTruncated)
+    if (result.status !== "killed") return text
+    const record = await this.record()
+    return record?.stopConfirmed === false
+      ? `${text}\n\n${copy.remoteStopUnconfirmed(this.hostLabel)}`
+      : text
   }
 }
 
-const registry = new Map<string, SshShellRun>()
-
-/** The run following `jobId` in this window, if it started it. */
-export function getSshShellRun(jobId: string): SshShellRun | undefined {
-  return registry.get(jobId)
-}
-
-/** Begin a run for a card already in the transcript. Returns the existing run for its id. */
-export function startSshShellRun(block: SshShellJobBlock, deps: SshShellRunDeps): SshShellRun {
-  const existing = registry.get(block.jobId)
-  if (existing) return existing
-  const run = new SshShellRun(block, deps)
-  registry.set(block.jobId, run)
-  void run.run()
-  return run
+/** The saved host's label for `binding`, as the card names it. */
+function hostLabelOf(binding: SessionSshWorkspaceBinding): string {
+  return sshWorkspaceLabel(
+    binding,
+    readSavedSshHosts().find((profile) => profile.id === binding.profileId)
+  )
 }
 
 /**
- * A card with no run behind it: a reload, or a window that did not start the
- * line. Its result went to the window that sent it, so nothing is followed
- * and nothing is written.
+ * Pick up a card after a reload, or in the Job Center's window: follow the
+ * job when this desktop has it, else show it detached and write nothing. It
+ * may be running fine elsewhere (another device viewing the conversation), or
+ * it ended with an app that has since restarted.
  */
-export function detachedSshShellRun(block: SshShellJobBlock): ShellRunView {
-  const snapshot: ShellJobSnapshot = {
-    jobId: block.jobId,
-    sessionId: block.sessionId,
-    command: block.command,
-    cwd: block.cwd,
-    phase: "detached",
-    output: EMPTY_TAIL,
-    status: "running",
-    stopping: false,
-  }
-  return {
-    canStop: false,
-    getSnapshot: () => snapshot,
-    subscribe: () => () => undefined,
-    moveToBackground: async () => undefined,
-    stop: async () => {
-      throw new Error(`"${block.command}" is not followed in this window`)
-    },
-  }
-}
-
-/** The facade's `personExec` on `binding`, bounded as the command allows. */
-export function sshWorkspaceShellExec(binding: SessionSshWorkspaceBinding): SshShellExec {
-  return async (command) =>
-    openLightweightSshWorkspace(binding).personExec(command, {
-      timeoutSecs: REMOTE_SHELL_TIMEOUT_SECS,
-      maxOutputBytes: REMOTE_SHELL_MAX_OUTPUT_BYTES,
-    })
+export function reattachSshShellRun(block: SshShellJobBlock, deps: SshShellRunDeps): ShellRunView {
+  return followShellJobRun(
+    block.jobId,
+    () => new SshShellRun(block, deps, deps.api ?? DEFAULT_SSH_SHELL_JOB_API, null),
+    { reattach: true }
+  )
 }
 
 export interface StartSshShellLineInput {
@@ -279,45 +284,54 @@ export interface StartSshShellLineInput {
   line: string
   transcript: ShellJobTranscript
   copy: ShellJobCopy
-  /** Test seam: defaults to {@link sshWorkspaceShellExec}. */
-  exec?: SshShellExec
+  /** Job Center label, already translated. */
+  label?: string
+  /** Test seam: registers the job; defaults to the facade's `personStart`. */
+  start?: (jobId: string) => Promise<unknown>
+  /** Test seam: defaults to {@link DEFAULT_SSH_SHELL_JOB_API}. */
+  api?: SshShellJobApi
   /** Test seam: the saved host the label names. */
   hostLabel?: string
 }
 
 /**
- * Post the card for `line` in the conversation and send it to the host. The
- * card goes in first: the run rewrites that row, and a fast `ls` must not
+ * Post the card for `line` in the conversation and start it on the host.
+ * The card goes in first: the run rewrites that row, and a fast `ls` must not
  * settle before it exists.
  */
-export async function startSshShellLine(input: StartSshShellLineInput): Promise<SshShellRun> {
-  const label =
-    input.hostLabel ??
-    sshWorkspaceLabel(
-      input.binding,
-      readSavedSshHosts().find((profile) => profile.id === input.binding.profileId)
-    )
+export async function startSshShellLine(input: StartSshShellLineInput): Promise<ShellRunView> {
+  const jobId = mintSshExecId("job")
   const block: SshShellJobBlock = {
     kind: "shell-job",
-    jobId: `ssh-${globalThis.crypto.randomUUID()}`,
+    jobId,
     sessionId: input.sessionId,
     command: input.line,
     cwd: input.binding.remoteRoot,
-    remote: { kind: "ssh", profileId: input.binding.profileId, label },
+    remote: {
+      kind: "ssh",
+      profileId: input.binding.profileId,
+      label: input.hostLabel ?? hostLabelOf(input.binding),
+    },
   }
   try {
     await input.transcript.upsert(input.sessionId, buildShellJobCardMessage(block))
   } catch (error) {
-    loggers.chat.error("posting a remote shell line's card failed", error, { jobId: block.jobId })
+    loggers.chat.error("posting a remote shell line's card failed", error, { jobId })
   }
-  return startSshShellRun(block, {
-    transcript: input.transcript,
-    copy: input.copy,
-    exec: input.exec ?? sshWorkspaceShellExec(input.binding),
-  })
-}
-
-/** Test seam: forget every run. */
-export function __resetSshShellRunsForTests(): void {
-  registry.clear()
+  const start =
+    input.start ??
+    ((id: string) =>
+      openLightweightSshWorkspace(input.binding).personStart(input.line, {
+        jobId: id,
+        sessionId: input.sessionId,
+        ...(input.label ? { label: input.label } : {}),
+      }))
+  const api = input.api ?? DEFAULT_SSH_SHELL_JOB_API
+  return followShellJobRun(
+    jobId,
+    () =>
+      new SshShellRun(block, { transcript: input.transcript, copy: input.copy, api }, api, () =>
+        start(jobId)
+      )
+  )
 }
