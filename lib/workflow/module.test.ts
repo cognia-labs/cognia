@@ -29,4 +29,12 @@ describe("the workflow manifest", () => {
     const { prompts } = await workflow.prompts!()
     expect(prompts.length).toBeGreaterThan(0)
   })
+
+  it("contributes the built-in templates and the publication reconciliation as seeds", async () => {
+    const { builtInSeeds } = await workflow.builtinSeeds!.load()
+    expect(builtInSeeds.map(({ id, phase }) => [id, phase])).toEqual([
+      ["templates", "catalog"],
+      ["publications", "reconcile"],
+    ])
+  })
 })

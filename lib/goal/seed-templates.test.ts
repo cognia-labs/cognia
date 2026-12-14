@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
-import { BUILTIN_GOAL_TEMPLATES, seedGoalTemplates } from "./seed-templates"
+import goalModule from "./module"
+import { BUILTIN_GOAL_TEMPLATES, builtInSeeds, seedGoalTemplates } from "./seed-templates"
 
 beforeEach(async () => {
   await getDb().delete()
@@ -31,5 +32,26 @@ describe("seedGoalTemplates", () => {
     await getDb().goalTemplates.put({ ...existing, title: "EDITED BY USER" })
     await seedGoalTemplates()
     expect((await getDb().goalTemplates.get(id))?.title).toBe("EDITED BY USER")
+  })
+})
+
+describe("goal builtInSeeds", () => {
+  it("is what the goal manifest names", async () => {
+    expect((await goalModule.builtinSeeds!.load()).builtInSeeds).toBe(builtInSeeds)
+  })
+
+  it("contributes the templates as a catalog seed with the historical revision", () => {
+    expect(builtInSeeds).toHaveLength(1)
+    const [seed] = builtInSeeds
+    expect(seed).toMatchObject({ id: "templates", phase: "catalog" })
+    // Byte-identical to the part the data layer's seeder used to compute itself.
+    expect(seed.revision?.()).toBe(`goals:${BUILTIN_GOAL_TEMPLATES.map((g) => g.id).join(",")}`)
+  })
+
+  it("seeds every built-in template when run", async () => {
+    await getDb().goalTemplates.clear()
+    await builtInSeeds[0].run(getDb())
+    const ids = (await getDb().goalTemplates.toArray()).map((r) => r.id).sort()
+    expect(ids).toEqual(BUILTIN_GOAL_TEMPLATES.map((t) => t.id).sort())
   })
 })

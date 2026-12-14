@@ -4,7 +4,12 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
-import { GENERATED_FILES, GENERATED_HOST, GENERATED_RUNTIMES } from "../gates/lib/module-manifests.mjs"
+import {
+  GENERATED_BUILTIN_SEEDS,
+  GENERATED_FILES,
+  GENERATED_HOST,
+  GENERATED_RUNTIMES,
+} from "../gates/lib/module-manifests.mjs"
 import { generateModuleRegistries } from "./gen-module-registry.mjs"
 
 const MANIFEST = `import { defineHostModule } from "@/lib/modules/define"
@@ -74,6 +79,44 @@ export default defineHostModule({
     assert.match(read("mobile"), /export const MOBILE_RUNTIMES: readonly RendererRuntimeEntry\[\] = \[\]/)
     // The host-neutral registry holds the manifests, whose adapters are only specifiers.
     assert.doesNotMatch(readFileSync(join(root, GENERATED_HOST), "utf8"), /runtime\//)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("writes each seeding module's built-in seed file into the seed registry", () => {
+  const root = tree({
+    "lib/modules/define.ts": "",
+    "lib/crew/module.ts": MANIFEST,
+    "lib/goal/module.ts": `import { defineHostModule } from "@/lib/modules/define"
+export default defineHostModule({
+  id: "goal",
+  kind: "module",
+  stage: "stable",
+  builtinSeeds: { load: () => import("./seed-templates") },
+})
+`,
+    "lib/presets/module.ts": `import { defineHostModule } from "@/lib/modules/define"
+export default defineHostModule({
+  id: "presets",
+  kind: "kernel",
+  stage: "kernel",
+  builtinSeeds: { load: () => import("./seed") },
+})
+`,
+  })
+  try {
+    assert.equal(generateModuleRegistries({ root }).ok, true)
+    const seeds = readFileSync(join(root, GENERATED_BUILTIN_SEEDS), "utf8")
+    assert.match(seeds, /import type \{ ModuleBuiltinSeedsEntry \} from "@\/lib\/modules\/manifest-types"/)
+    assert.match(seeds, /export const MODULE_BUILTIN_SEEDS: readonly ModuleBuiltinSeedsEntry\[\] = \[/)
+    assert.ok(seeds.indexOf('module: "goal"') < seeds.indexOf('module: "presets"'))
+    assert.match(seeds, /stage: "kernel",\n    load: \(\) => import\("@\/lib\/presets\/seed"\),/)
+    assert.match(seeds, /load: \(\) => import\("@\/lib\/goal\/seed-templates"\),/)
+    assert.doesNotMatch(seeds, /crew/)
+    // The registry holds lazy imports only, so the data layer loads no module eagerly.
+    assert.doesNotMatch(seeds, /^import \{/m)
+    assert.deepEqual(generateModuleRegistries({ root, check: true }).stale, [])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

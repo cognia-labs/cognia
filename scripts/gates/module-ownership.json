@@ -153,6 +153,7 @@
         "lib/canvas/monaco-diff-disposal.ts",
         "lib/canvas/monaco-loader.ts",
         "lib/canvas/pending-edits.ts",
+        "lib/canvas/themes/cognia-active-theme.ts",
         "lib/canvas/utils.ts",
         "stores/canvas/canvas-layout-store.ts",
         "stores/canvas/canvas-settings-store.ts"
@@ -727,6 +728,7 @@
       "class": "kernel",
       "api": [
         "components/plugins/plugin-extension-slot.tsx",
+        "components/plugins/scroll-shadow-row.tsx",
         "hooks/plugins/use-plugin-context-menu-items.ts"
       ]
     },
@@ -747,9 +749,6 @@
     },
     "power": {
       "class": "module"
-    },
-    "presets": {
-      "class": "kernel"
     },
     "profile": {
       "class": "foundation"
@@ -928,19 +927,28 @@
       "class": "kernel"
     },
     "skill-marketplace": {
-      "class": "module"
+      "class": "module",
+      "api": [
+        "lib/skills/marketplace-install.ts",
+        "lib/skills/marketplace-registry.ts",
+        "lib/skills/marketplace-skillssh.ts",
+        "lib/skills/marketplace-types.ts",
+        "lib/skills/skillssh-github.ts",
+        "lib/skills/skillssh-http.ts",
+        "lib/skills/skillssh-install.ts",
+        "lib/skills/skillssh-updates.ts"
+      ]
     },
     "skill-recorder": {
       "class": "module",
       "api": [
+        "components/skills/recorder/recorder-root.tsx",
         "lib/skills/recording/recorder-availability.ts",
         "lib/skills/recording/recorder-client.ts",
+        "lib/skills/recording/state-machine.ts",
+        "lib/skills/recording/step-model.ts",
         "lib/skills/recording/types.ts"
       ]
-    },
-    "skills": {
-      "class": "kernel",
-      "api": ["hooks/skills/use-plugin-skills.ts"]
     },
     "source-control": {
       "class": "module",
@@ -1062,7 +1070,10 @@
     },
     "vscode-compat": {
       "class": "module",
-      "api": ["lib/plugin/vscode-shim/terminal-handlers.ts"]
+      "api": [
+        "lib/plugin/vscode-shim/lsp-workspace-manager.ts",
+        "lib/plugin/vscode-shim/terminal-handlers.ts"
+      ]
     },
     "web": {
       "class": "kernel",

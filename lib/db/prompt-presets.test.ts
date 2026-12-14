@@ -1,10 +1,10 @@
-// Coverage for the prompt-presets CRUD layer + built-in seeder. Uses
+// Coverage for the prompt-presets CRUD layer (the built-in seeder's own
+// coverage is `lib/presets/seed.test.ts`). Uses
 // fake-indexeddb so the real Dexie indexes / transactions / upgrade hook
 // run against an in-memory IDB.
 
 import Dexie from "dexie"
 import {
-  builtInPresetSeedRevision,
   clearDefaultPreset,
   createPreset,
   deletePreset,
@@ -12,17 +12,15 @@ import {
   getDefaultPreset,
   getPreset,
   getPresetsByIds,
-  isBuiltInPreset,
   listPresets,
   recordPresetUsage,
   reorderPresets,
-  resetPresetsToBuiltIns,
-  seedBuiltInPresets,
   setDefaultPreset,
   togglePresetFavorite,
   updatePreset,
 } from "./prompt-presets"
 import { BUILT_IN_PRESET_IDS, buildBuiltInPresets } from "@/lib/presets/built-ins"
+import { seedBuiltInPresets } from "@/lib/presets/seed"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -89,7 +87,7 @@ describe("listPresets", () => {
 
 describe("updatePreset", () => {
   it("rejects edits to built-in presets", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const builtIn = (await listPresets()).find((p) => p.isBuiltIn)!
     await expect(updatePreset(builtIn.id, { name: "x" })).rejects.toThrow(/Built-in/)
   })
@@ -126,7 +124,7 @@ describe("deletePreset", () => {
   })
 
   it("rejects deletion of built-ins", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const builtIn = (await listPresets()).find((p) => p.isBuiltIn)!
     await expect(deletePreset(builtIn.id)).rejects.toThrow(/Built-in/)
   })
@@ -138,7 +136,7 @@ describe("deletePreset", () => {
 
 describe("duplicatePreset", () => {
   it("clones every field but resets usage / id / built-in flag", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const builtIn = (await listPresets()).find((p) => p.isBuiltIn)!
     const copy = await duplicatePreset(builtIn.id)
     expect(copy.id).not.toBe(builtIn.id)
@@ -287,42 +285,6 @@ describe("getPresetsByIds", () => {
   })
 })
 
-describe("seedBuiltInPresets / resetPresetsToBuiltIns", () => {
-  it("reports what it seeds for the boot seed fingerprint", () => {
-    expect(builtInPresetSeedRevision()).toBe(`presets:${[...BUILT_IN_PRESET_IDS].join(",")}`)
-  })
-
-  it("seeds the canonical 12 built-ins", async () => {
-    await seedBuiltInPresets()
-    const all = await listPresets()
-    expect(all.filter((p) => p.isBuiltIn).length).toBe(12)
-    for (const id of BUILT_IN_PRESET_IDS) {
-      expect(all.find((p) => p.id === id)).toBeDefined()
-    }
-  })
-
-  it("re-seeding is idempotent and refreshes seed data", async () => {
-    await seedBuiltInPresets()
-    const before = await listPresets()
-    // Mutate a built-in directly via Dexie (simulates older seed data).
-    const target = before[0]
-    await getDb().promptPresets.update(target.id, { description: "stale" })
-    await seedBuiltInPresets()
-    const after = await getPreset(target.id)
-    // bulkPut overwrites — built-in seed payload is canonical.
-    expect(after?.description).not.toBe("stale")
-    expect((await listPresets()).filter((p) => p.isBuiltIn).length).toBe(12)
-  })
-
-  it("resetPresetsToBuiltIns wipes user rows and reseeds", async () => {
-    await seedBuiltInPresets()
-    const user = await createPreset({ name: "Mine", content: "x" })
-    await resetPresetsToBuiltIns()
-    expect(await getPreset(user.id)).toBeUndefined()
-    expect((await listPresets()).filter((p) => p.isBuiltIn).length).toBe(12)
-  })
-})
-
 describe("buildBuiltInPresets / BUILT_IN_PRESET_IDS", () => {
   it("returns 12 distinct rows with the configured timestamp", () => {
     const rows = buildBuiltInPresets(42)
@@ -336,31 +298,5 @@ describe("buildBuiltInPresets / BUILT_IN_PRESET_IDS", () => {
     for (const r of rows) {
       expect(BUILT_IN_PRESET_IDS.has(r.id)).toBe(true)
     }
-  })
-})
-
-describe("isBuiltInPreset", () => {
-  it("returns true for rows with isBuiltIn=true", async () => {
-    await seedBuiltInPresets()
-    const builtIn = (await listPresets()).find((p) => p.isBuiltIn)!
-    expect(isBuiltInPreset(builtIn)).toBe(true)
-  })
-
-  it("returns true for rows with stable built-in ids even when flag missing", () => {
-    const id = [...BUILT_IN_PRESET_IDS][0]
-    expect(
-      isBuiltInPreset({
-        id,
-        name: "x",
-        content: "y",
-        createdAt: 0,
-        updatedAt: 0,
-      })
-    ).toBe(true)
-  })
-
-  it("returns false for user-created rows", async () => {
-    const user = await createPreset({ name: "Mine", content: "x" })
-    expect(isBuiltInPreset(user)).toBe(false)
   })
 })

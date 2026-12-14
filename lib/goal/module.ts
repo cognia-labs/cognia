@@ -33,4 +33,7 @@ export default defineHostModule({
   // Its workflow nodes (ADR-0250 §14 `workflowNodes`): the goal and goal-template actions. The
   // workflow engine loads them before it looks an executor up.
   workflowNodes: { load: () => import("./workflow-nodes") },
+  // The built-in goal templates the data layer seeds at boot (ADR-0250 §14
+  // `builtinSeeds`).
+  builtinSeeds: { load: () => import("./seed-templates") },
 })

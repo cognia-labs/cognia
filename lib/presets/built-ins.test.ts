@@ -2,7 +2,7 @@
 // invariants the seeder relies on (stable ids, ascending sortOrder, single
 // timestamp, uniqueness of ids/categories within expected sets).
 
-import { BUILT_IN_PRESET_IDS, buildBuiltInPresets } from "./built-ins"
+import { BUILT_IN_PRESET_IDS, buildBuiltInPresets, isBuiltInPreset } from "./built-ins"
 
 describe("buildBuiltInPresets", () => {
   it("returns 12 distinct rows", () => {
@@ -74,5 +74,19 @@ describe("BUILT_IN_PRESET_IDS", () => {
 
   it("does not include made-up ids", () => {
     expect(BUILT_IN_PRESET_IDS.has("preset_builtin_made_up")).toBe(false)
+  })
+})
+
+describe("isBuiltInPreset", () => {
+  it("is true for a row flagged built-in", () => {
+    expect(isBuiltInPreset({ id: "p_user", isBuiltIn: true })).toBe(true)
+  })
+
+  it("is true for a built-in id even when the flag is missing", () => {
+    expect(isBuiltInPreset({ id: [...BUILT_IN_PRESET_IDS][0] })).toBe(true)
+  })
+
+  it("is false for a person's own row", () => {
+    expect(isBuiltInPreset({ id: "p_abc_123", isBuiltIn: false })).toBe(false)
   })
 })

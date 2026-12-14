@@ -35,6 +35,11 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
 
 - Table accessor modules live in `lib/db/` (one file per domain). Reuse the
   existing patterns there; don't invent a new access layer.
+- **Built-in rows** for a table come from the owning module's `builtinSeeds`
+  manifest contribution (`docs/development/MODULES.md` §6), which the boot
+  seeder (`lib/db/seed.ts`) runs; never import a module's catalog into the
+  data layer. A seed's `revision()` joins the boot seed fingerprint, and the
+  schema version does too, so either change reseeds every database once.
 - If the schema change updates a contract recorded in an ADR, update its
   English and Chinese copies (and mention the new version number in the ADR's
   schema column). Agent instruction files carry no schema version number:

@@ -1,6 +1,9 @@
 import type {
+  BuiltInSeed,
+  BuiltInSeedPhase,
   HostModuleManifest,
   ModuleAcceptance,
+  ModuleBuiltinSeedsEntry,
   ModuleHost,
   ModuleSettingsSection,
   ModuleSlashCommand,
@@ -142,6 +145,34 @@ describe("manifest-types", () => {
       "passed:2026-11-05",
       "passed",
     ])
+  })
+
+  it("declares built-in seeds as a lazy file of phased, revisioned seeds", async () => {
+    const templates: BuiltInSeed = {
+      id: "templates",
+      phase: "catalog",
+      revision: () => "goals:a,b",
+      run: async (db) => void db,
+    }
+    // A reconciliation ships no catalog, so it carries no revision.
+    const sweep: BuiltInSeed = { id: "sweep", phase: "reconcile", run: async () => {} }
+    // @ts-expect-error -- phases are a closed list.
+    const late: BuiltInSeed = { id: "late", phase: "after-boot", run: async () => {} }
+    const manifest: HostModuleManifest = {
+      id: "goal",
+      kind: "module",
+      stage: "stable",
+      builtinSeeds: { load: async () => ({ builtInSeeds: [templates, sweep] }) },
+    }
+    const entry: ModuleBuiltinSeedsEntry = {
+      module: "goal",
+      stage: "stable",
+      load: manifest.builtinSeeds!.load,
+    }
+    const phases: BuiltInSeedPhase[] = ["catalog", "references", "reconcile"]
+    const { builtInSeeds } = await entry.load()
+    expect(builtInSeeds.map((seed) => seed.revision?.() ?? null)).toEqual(["goals:a,b", null])
+    expect([late.id, phases]).toEqual(["late", ["catalog", "references", "reconcile"]])
   })
 
   it("names the hosts and stages the gate and generator use", () => {

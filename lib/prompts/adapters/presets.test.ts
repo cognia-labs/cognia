@@ -1,8 +1,10 @@
 /** @jest-environment jsdom */
 
-import { createPreset, getPreset, listPresets, seedBuiltInPresets } from "@/lib/db/prompt-presets"
+import { createPreset, getPreset, listPresets } from "@/lib/db/prompt-presets"
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { BUILT_IN_PRESET_IDS } from "@/lib/presets/built-ins"
+import { seedBuiltInPresets } from "@/lib/presets/seed"
 import { resourceKey } from "../resources"
 import { presetPromptAdapter } from "./presets"
 
@@ -15,7 +17,7 @@ const builtInId = [...BUILT_IN_PRESET_IDS][0]
 
 describe("presetPromptAdapter", () => {
   it("lists built-ins as custom-copy and the user's presets as editable in place", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const mine = await createPreset({ name: "Mine", content: "Be terse." })
     const listed = await presetPromptAdapter.list({})
     expect(listed.find((entry) => entry.key === resourceKey("preset", builtInId))).toMatchObject({
@@ -33,7 +35,7 @@ describe("presetPromptAdapter", () => {
   })
 
   it("reads a built-in as read-only and refuses to save it in place", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const key = resourceKey("preset", builtInId)
     const doc = await presetPromptAdapter.read(key, {})
     expect(doc?.readOnlyReason).toBe("built-in")
@@ -50,7 +52,7 @@ describe("presetPromptAdapter", () => {
   })
 
   it("copies a built-in into a named custom preset carrying the edited text", async () => {
-    await seedBuiltInPresets()
+    await seedBuiltInPresets(getDb())
     const before = (await listPresets()).length
     const copyKey = await presetPromptAdapter.saveCustom!(
       resourceKey("preset", builtInId),

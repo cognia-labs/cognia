@@ -18,7 +18,7 @@ import {
   updateCharacter,
 } from "@/lib/db/characters"
 import { createChatTemplate } from "@/lib/db/chat-templates"
-import { createPreset, getPreset, listPresets, seedBuiltInPresets } from "@/lib/db/prompt-presets"
+import { createPreset, getPreset, listPresets } from "@/lib/db/prompt-presets"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { WorkspaceFileConflictError } from "@/lib/files/workspace-fs"
@@ -32,6 +32,7 @@ import { resourceKey, type PromptResourceSummary } from "@/lib/prompts/resources
 import { settingsHref } from "@/lib/settings/deep-link"
 import { WORKSPACE_INSTRUCTIONS_MAX_CHARS } from "@/lib/workspace/workspace-instructions"
 import { BUILT_IN_PRESET_IDS } from "@/lib/presets/built-ins"
+import { seedBuiltInPresets } from "@/lib/presets/seed"
 import { useProjectStore } from "@/stores/project/project-store"
 import { OwnerPromptDetail } from "./owner-prompt-detail"
 
@@ -88,7 +89,7 @@ it("saves a user preset in place and compares with the saved text", async () => 
 })
 
 it("saves a built-in preset as the user's own copy and opens it", async () => {
-  await seedBuiltInPresets()
+  await seedBuiltInPresets(getDb())
   const builtInId = [...BUILT_IN_PRESET_IDS][0]
   const shipped = await getPreset(builtInId)
   const { onSelect } = renderDetail(await summaryFor(resourceKey("preset", builtInId)))

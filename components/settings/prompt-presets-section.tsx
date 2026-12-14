@@ -63,17 +63,18 @@ import {
   createPreset,
   deletePreset,
   duplicatePreset,
-  isBuiltInPreset,
   listPresets,
   reorderPresets,
-  resetPresetsToBuiltIns,
   setDefaultPreset,
   clearDefaultPreset,
   togglePresetFavorite,
   updatePreset,
 } from "@/lib/db/prompt-presets"
+import { getDb } from "@/lib/db/schema"
 import type { PresetCategory, SystemPromptPreset } from "@cognia/agent-config-types"
+import { isBuiltInPreset } from "@/lib/presets/built-ins"
 import { PRESET_CATEGORIES } from "@/lib/presets/categories"
+import { resetPresetsToBuiltIns } from "@/lib/presets/seed"
 import {
   applyDomainImport,
   buildDomainExport,
@@ -323,7 +324,7 @@ export function PromptPresetsSection({ mobile = false }: PromptPresetsSectionPro
   const handleReset = async () => {
     try {
       log.warn("preset_reset_initiated")
-      await resetPresetsToBuiltIns()
+      await resetPresetsToBuiltIns(getDb())
       log.warn("preset_reset_completed")
       toast.success(safeT("toast.reset", "Reset to built-in presets."))
     } catch (err) {

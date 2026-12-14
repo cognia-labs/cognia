@@ -12,11 +12,11 @@
 import {
   duplicatePreset,
   getPreset,
-  isBuiltInPreset,
   listPresets,
   setDefaultPreset,
   updatePreset,
 } from "@/lib/db/prompt-presets"
+import { isBuiltInPreset } from "@/lib/presets/built-ins"
 import {
   parseResourceKey,
   resourceKey,

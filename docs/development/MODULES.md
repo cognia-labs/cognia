@@ -100,6 +100,7 @@ agent loaders named by bare file name live in
 | Companion sync table | `syncHandlers`            | `lib/sync/module-handlers.ts`                               | a handler import in `lib/sync/companion-sync.ts`                                       |
 | Paired write command | `hostWriteCommands`       | `lib/companion/module-write-commands.ts`                    | an arm in `lib/companion/desktop-write-source.ts`                                      |
 | Plugin host API      | `pluginApi`               | `lib/plugin/core/module-plugin-api.ts`                      | a `ctx.<namespace>` built from module internals                                        |
+| Built-in seed rows   | `builtinSeeds`            | `lib/db/module-seeds.ts`                                    | an import in `lib/db/seed.ts`                                                          |
 
 - **Settings sections.** A section that needs a paired host's operation off
   the desktop names it in `hostOperation` (for example the pet's `pet_get`)
@@ -258,6 +259,24 @@ A `per-call` tool must also be on `PER_CALL_PLUGIN_TOOL_NAMES`
   before it builds a context, so a test that builds one must preload first.
 - **`workflowNodes.load`** registers executors on import and exports
   `workflowNodeKinds`.
+- **`builtinSeeds: { load }`** exports `builtInSeeds`, the built-in rows the
+  module writes into the local database at boot. Each seed is
+  `{ id, phase, revision?, run(db) }`:
+  - `phase` places it in one seeding pass: every `catalog` seed runs
+    concurrently, then the `references` seeds (rows that point at another
+    seed's rows), then the `reconcile` seeds (derived state, such as workflow
+    publications).
+  - `revision()` names what the build seeds (ids, versions, counts). The data
+    layer fingerprints every revision and the schema version, and skips the
+    whole pass on a restart where none changed. A seed without one never
+    triggers a pass.
+  - `run(db)` is idempotent and keeps what the person changed. It gets the
+    database the pass opened, so a kernel member can seed without importing
+    the data layer at run time.
+
+  `lib/db/seed.ts` runs the data layer's own seeds (characters, teams) beside
+  them. A contribution that fails to load, or a seed that throws, fails the
+  pass before the fingerprint is recorded, so the next open retries it.
 
 ## 7. Lifecycle fields
 
@@ -265,7 +284,10 @@ A `per-call` tool must also be on `PER_CALL_PLUGIN_TOOL_NAMES`
   - An `experimental` module contributes nothing (`isActiveModule` in
     `lib/modules/registry.ts`).
   - This is how a whole module is dormant under Working Rule 7.
-- **`kind`**: `module`. `kernel` is a closed list.
+- **`kind`**: `module`. `kernel` is a closed list. A kernel member that
+  contributes declares a manifest with `kind: "kernel"` and `stage: "kernel"`
+  in place of its table row (`lib/presets/module.ts`, `lib/skills/module.ts`).
+  Its UI module then joins G3 and G4 like any manifest module's.
 - **`acceptance.realSmoke`**: `"pending"` or `"passed:<YYYY-MM-DD>"`. The gate
   warns while a `stable` module is still `pending`. Evidence goes in
   `docs/evidence/`.

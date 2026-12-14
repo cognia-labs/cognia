@@ -11,6 +11,7 @@
  */
 
 import { seedBuiltInWorkflows } from "@/lib/db/workflows"
+import type { BuiltInSeed } from "@/lib/modules/manifest-types"
 import { DEFAULT_WORKFLOW_SETTINGS, type VisualWorkflow } from "@/types/workflow/visual"
 import { httpRetryFallbackTemplate } from "./templates/http-retry-fallback"
 import { parallelAnalystsTemplate } from "./templates/parallel-analysts"
@@ -780,9 +781,9 @@ export function buildBuiltInWorkflowTemplates(): VisualWorkflow[] {
 }
 
 /**
- * Idempotent insert wrapper. Called from `lib/db/seed.ts` on app boot.
- * Returns the count of rows actually written so the caller can log a
- * one-line summary.
+ * Idempotent insert wrapper. Run on app boot as this module's `templates`
+ * seed (`builtInSeeds`). Returns the count of rows actually written so the
+ * caller can log a one-line summary.
  */
 export async function seedBuiltInWorkflowTemplates(): Promise<number> {
   const templates = buildBuiltInWorkflowTemplates()
@@ -790,3 +791,37 @@ export async function seedBuiltInWorkflowTemplates(): Promise<number> {
   await seedBuiltInWorkflows(templates)
   return templates.length
 }
+
+/**
+ * What the data layer's boot seeder runs for the workflow module (ADR-0250
+ * §14 `builtinSeeds`):
+ *
+ * - `templates`: the built-in template gallery, a catalog of its own. The
+ *   revision names each template's id, timestamp and node count, so editing a
+ *   template's graph reseeds once.
+ * - `publications`: reconciling every published workflow with its skill,
+ *   versions and deployments, once every built-in row is in place. It ships
+ *   no catalog, so it runs whenever the seeds do and never triggers them. Its
+ *   code loads only then.
+ */
+export const builtInSeeds: readonly BuiltInSeed[] = [
+  {
+    id: "templates",
+    phase: "catalog",
+    revision: () =>
+      `workflows:${buildBuiltInWorkflowTemplates()
+        .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
+        .join(",")}`,
+    async run() {
+      await seedBuiltInWorkflowTemplates()
+    },
+  },
+  {
+    id: "publications",
+    phase: "reconcile",
+    async run() {
+      const { reconcileWorkflowPublications } = await import("../publish/publication-lifecycle")
+      await reconcileWorkflowPublications()
+    },
+  },
+]

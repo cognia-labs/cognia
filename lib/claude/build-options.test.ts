@@ -107,8 +107,6 @@ jest.mock("@/lib/db/skills", () => ({
   recordSkillUsage: jest.fn(),
   renderSkillsSection: jest.fn(),
   renderSkillsCatalog: jest.fn(),
-  seedBuiltInSkills: jest.fn().mockResolvedValue(undefined),
-  builtInSkillSeedRevision: jest.requireActual("@/lib/db/skills").builtInSkillSeedRevision,
   // Pure resolver — keep the real implementation so the effective-skill
   // precedence the send path depends on is exercised, not stubbed.
   activeEffectiveSkillIds: jest.requireActual("@/lib/db/skills").activeEffectiveSkillIds,

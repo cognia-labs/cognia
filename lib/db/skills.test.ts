@@ -2,7 +2,6 @@
 
 import {
   activeEffectiveSkillIds,
-  builtInSkillSeedRevision,
   bulkImportSkills,
   createSkill,
   deleteSkill,
@@ -17,7 +16,6 @@ import {
   recordSkillUsage,
   renderSkillsCatalog,
   renderSkillsSection,
-  seedBuiltInSkills,
   setSkillStatus,
   updateSkill,
   SkillDeletedDuringUpdateError,
@@ -27,7 +25,7 @@ import { createResource, listResourcesForSkill } from "./skill-resources"
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
-import { BUILT_IN_SKILL_CATALOG } from "@/lib/skills/built-in-catalog"
+import { seedBuiltInSkills } from "@/lib/skills/builtin-seed"
 import type { Project } from "@/types"
 
 const dbFixture = createDbTestFixture()
@@ -687,100 +685,6 @@ describe("upsertSkillByCanonicalId", () => {
   })
 })
 
-describe("seedBuiltInSkills", () => {
-  it("seeds generic and catalog built-ins idempotently and preserves status", async () => {
-    await seedBuiltInSkills()
-    const all = await listSkills()
-    const builtIns = all.filter((s) => s.isBuiltIn)
-    expect(builtIns.length).toBe(5 + BUILT_IN_SKILL_CATALOG.length)
-    // Disable one, then reseed; status must be preserved.
-    await setSkillStatus(builtIns[0].id, "disabled")
-    await seedBuiltInSkills()
-    expect((await getSkill(builtIns[0].id))?.status).toBe("disabled")
-    // No duplicates introduced.
-    const after = await listSkills()
-    expect(after.filter((s) => s.isBuiltIn).length).toBe(5 + BUILT_IN_SKILL_CATALOG.length)
-  })
-
-  it("seeds contextual catalog skills enabled by default, keyed by canonical id", async () => {
-    await seedBuiltInSkills()
-    const im = await getSkill("skill_builtin_im_auto_reply")
-    expect(im).toBeDefined()
-    expect(im?.isBuiltIn).toBe(true)
-    expect(im?.status).toBe("enabled")
-    expect(im?.canonicalId).toBe("builtin:im-auto-reply")
-    expect(im?.content.length).toBeGreaterThan(0)
-    expect((await getSkill("skill_builtin_plugin_authoring"))?.status).toBe("disabled")
-    // The generic style skills stay enabled.
-    expect((await getSkill("skill_builtin_concise"))?.status).toBe("enabled")
-  })
-
-  it("enables diagram design by default while preserving a user disable", async () => {
-    await seedBuiltInSkills()
-    const diagram = await getSkill("skill_builtin_diagram_design")
-    expect(diagram?.status).toBe("enabled")
-
-    const implicitCatalog = renderSkillsCatalog([diagram!])
-    expect(implicitCatalog).toContain("Diagram Design")
-    expect(implicitCatalog).toContain("full instructions are NOT loaded")
-    expect(implicitCatalog).not.toContain("Required output contract")
-
-    await setSkillStatus(diagram!.id, "disabled")
-    await seedBuiltInSkills()
-    expect((await getSkill(diagram!.id))?.status).toBe("disabled")
-  })
-
-  it("serves curated diagram resources from the read-only overlay without seeding Dexie", async () => {
-    await seedBuiltInSkills()
-    const resources = await listResourcesForSkill("skill_builtin_diagram_design")
-    expect(
-      resources.filter((resource) => resource.path.startsWith("references/type-"))
-    ).toHaveLength(27)
-    expect(
-      resources.filter((resource) => /^assets\/example-.*\.html$/.test(resource.path))
-    ).toHaveLength(27)
-    expect(resources.some((resource) => resource.path === "assets/template.html")).toBe(true)
-    expect(
-      await getDb().skillResources.where("skillId").equals("skill_builtin_diagram_design").count()
-    ).toBe(0)
-  })
-
-  it("serves each functional skill's resources deterministically across reseeds", async () => {
-    await seedBuiltInSkills()
-    const refs = await listResourcesForSkill("skill_builtin_im_auto_reply")
-    expect(refs.length).toBeGreaterThan(0)
-    expect(refs.every((r) => r.kind === "reference")).toBe(true)
-    expect(refs.some((r) => r.path.startsWith("references/"))).toBe(true)
-    // Reseeding must not duplicate resources (idempotent guard).
-    await seedBuiltInSkills()
-    const after = await listResourcesForSkill("skill_builtin_im_auto_reply")
-    expect(after.length).toBe(refs.length)
-  })
-
-  it("skips redundant row writes on an unchanged reseed", async () => {
-    await seedBuiltInSkills()
-    const db = getDb()
-    const putSpy = jest.spyOn(db.skills, "put")
-    await seedBuiltInSkills()
-    expect(putSpy).not.toHaveBeenCalled()
-    putSpy.mockRestore()
-  })
-
-  it("rewrites a row whose content drifted from the catalog", async () => {
-    await seedBuiltInSkills()
-    const target = (await listSkills()).find((s) => s.isBuiltIn)!
-    const fresh = target.content
-    await updateSkill(target.id, { content: "stale drifted body" })
-    const db = getDb()
-    const putSpy = jest.spyOn(db.skills, "put")
-    await seedBuiltInSkills()
-    expect(putSpy).toHaveBeenCalled()
-    // Reseed restores the catalog content for the drifted row.
-    expect((await getSkill(target.id))?.content).toBe(fresh)
-    putSpy.mockRestore()
-  })
-})
-
 // A SKILL.md with `context: fork` and `agent:` parsed into both fields, and
 // every writer then dropped them, so the imported skill ran inline.
 describe("a skill's fork settings survive every write", () => {
@@ -914,18 +818,5 @@ describe("upsertSkillByCanonicalId update invariants (HU-11, HU-12, HU-14, HU-19
         },
       })
     ).rejects.toMatchObject({ code: "database_scope_changed" })
-  })
-})
-
-describe("builtInSkillSeedRevision", () => {
-  it("names every built-in by id, canonical id, delivery and resource count", () => {
-    const revision = builtInSkillSeedRevision()
-    expect(revision.startsWith("skills:")).toBe(true)
-    const entries = revision.slice("skills:".length).split(",")
-    expect(entries).toHaveLength(BUILT_IN_SKILL_CATALOG.length)
-    const [first] = BUILT_IN_SKILL_CATALOG
-    expect(entries[0]).toBe(
-      `${first.id}:${first.canonicalId}:${first.delivery}:${first.resourceManifest?.length ?? 0}`
-    )
   })
 })

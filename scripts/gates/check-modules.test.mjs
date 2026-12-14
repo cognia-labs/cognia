@@ -34,6 +34,7 @@ import {
   GENERATED_CONTEXT,
   GENERATED_WORKFLOW_NODES,
   GENERATED_BUILTIN_SKILLS,
+  GENERATED_BUILTIN_SEEDS,
   GENERATED_HOST,
   GENERATED_TASK_EXECUTORS,
   GENERATED_SYNC_HANDLERS,
@@ -1328,6 +1329,74 @@ test("the built-in skill registry lazily imports each contributing module's file
   )
   assert.ok(registry.indexOf('module: "bot"') < registry.indexOf('module: "connectors"'))
   assert.ok(registry.includes('load: () => import("@/lib/connectors/builtin-skills")'))
+  assert.ok(!registry.includes("crew"))
+})
+
+test("validateHostManifest wants builtinSeeds as { load } with a lazy entry", () => {
+  const base = { id: "goal", kind: "module", stage: "stable" }
+  assert.ok(
+    validateHostManifest({ ...base, builtinSeeds: "./seed-templates" }, "goal").includes(
+      'builtinSeeds.load is a lazy entry `() => import("…")`'
+    )
+  )
+  assert.ok(
+    validateHostManifest(
+      { ...base, builtinSeeds: { load: { $lazy: "./seed-templates" }, phase: "catalog" } },
+      "goal"
+    ).includes('builtinSeeds: unknown field "phase"')
+  )
+  assert.deepEqual(
+    validateHostManifest(
+      { ...base, builtinSeeds: { load: { $lazy: "./seed-templates" } } },
+      "goal"
+    ),
+    []
+  )
+  // A kernel member seeds through a manifest of its own kind.
+  assert.deepEqual(
+    validateHostManifest(
+      {
+        id: "presets",
+        kind: "kernel",
+        stage: "kernel",
+        builtinSeeds: { load: { $lazy: "./seed" } },
+      },
+      "presets"
+    ),
+    []
+  )
+})
+
+test("the built-in seed registry lazily imports each seeding module's file, by module id", () => {
+  const files = renderRegistries({
+    host: [
+      {
+        id: "workflow",
+        file: "lib/workflow/module.ts",
+        value: { stage: "stable", builtinSeeds: { load: { $lazy: "./definition/seed" } } },
+      },
+      {
+        id: "presets",
+        file: "lib/presets/module.ts",
+        value: { stage: "kernel", builtinSeeds: { load: { $lazy: "./seed" } } },
+      },
+      { id: "crew", file: "lib/crew/module.ts", value: { stage: "beta" } },
+      {
+        id: "bot",
+        file: "lib/bot/module.ts",
+        value: { stage: "experimental", builtinSeeds: { load: { $lazy: "./seed" } } },
+      },
+    ],
+    ui: [],
+  })
+  const registry = files[GENERATED_BUILTIN_SEEDS]
+  assert.match(registry, /export const MODULE_BUILTIN_SEEDS: readonly ModuleBuiltinSeedsEntry\[\]/)
+  assert.ok(registry.indexOf('module: "bot"') < registry.indexOf('module: "presets"'))
+  assert.ok(registry.indexOf('module: "presets"') < registry.indexOf('module: "workflow"'))
+  // The loader skips an experimental module, so its stage travels with it.
+  assert.ok(registry.includes('stage: "experimental"'))
+  assert.ok(registry.includes('load: () => import("@/lib/presets/seed")'))
+  assert.ok(registry.includes('load: () => import("@/lib/workflow/definition/seed")'))
   assert.ok(!registry.includes("crew"))
 })
 

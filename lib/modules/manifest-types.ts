@@ -42,13 +42,15 @@
  * host registry, and `prompts`, `capabilityContributions`, `tools` and
  * `context` (M3) by the prompt catalog, the send resolver and the tool
  * dispatcher, each from its own generated registry. `builtinSkills`,
- * `taskExecutors`, `syncHandlers`, `hostWriteCommands`, `pluginApi` and
- * `workflowNodes` are generated too and loaded by the built-in skill
- * registry, the scheduler, the companion sync orchestrator, the paired-device
- * write source, the plugin manager and the workflow node registry
+ * `taskExecutors`, `syncHandlers`, `hostWriteCommands`, `pluginApi`,
+ * `workflowNodes` and `builtinSeeds` are generated too and loaded by the
+ * built-in skill registry, the scheduler, the companion sync orchestrator, the
+ * paired-device write source, the plugin manager, the workflow node registry
+ * and the data layer's boot seeder
  * (`lib/skills/built-in/module-skills.ts`, `lib/scheduler/module-executors.ts`,
  * `lib/sync/module-handlers.ts`, `lib/companion/module-write-commands.ts`,
- * `lib/plugin/core/module-plugin-api.ts`, `lib/workflow/nodes/module-nodes.ts`).
+ * `lib/plugin/core/module-plugin-api.ts`, `lib/workflow/nodes/module-nodes.ts`,
+ * `lib/db/module-seeds.ts`).
  * `stage` decides whether a module is active at all (`isActiveModule`).
  * `flags`, `messages` and `settings.load` are shape-checked by the gate and
  * read by nothing yet.
@@ -71,6 +73,7 @@ import type { ScheduledTaskType } from "@/types/scheduler"
 import type { SyncableTable, SyncTableHandler } from "@/lib/sync/types"
 import type { TaskExecutor } from "@/lib/scheduler/task-scheduler"
 import type { BuiltInSkillAvailability } from "@/lib/skills/built-in/types"
+import type { CogniaDB } from "@/lib/db/schema"
 import type { Project } from "@/types"
 import type { CapabilityId, HostProfile } from "@/lib/platform/capabilities"
 import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-points"
@@ -551,6 +554,60 @@ export interface ModuleBuiltinSkillsEntry {
 }
 
 /**
+ * When a built-in seed runs within one seeding pass (`lib/db/seed.ts`), in
+ * pass order. A closed list, so a migrated seed keeps the place the data
+ * layer's seeder gave it:
+ *
+ * - `"catalog"`: built-in rows that reference no other seed's rows. Every
+ *   catalog seed runs concurrently.
+ * - `"references"`: rows that point at another seed's rows (a built-in team's
+ *   member characters). They run once every catalog seed has finished.
+ * - `"reconcile"`: derived state over the seeded rows and the person's own
+ *   (workflow publications). It runs last, once every row is in place.
+ */
+export type BuiltInSeedPhase = "catalog" | "references" | "reconcile"
+
+/**
+ * One built-in catalog a module writes into the local database at boot
+ * (ADR-0250 §14 `builtinSeeds`). The data layer runs every active module's
+ * seeds when the database opens and records a fingerprint of their
+ * revisions, so a steady-state restart skips them all.
+ *
+ * `run` writes the rows and must be idempotent: stable ids, safe to repeat,
+ * never clobbering what the person changed. It runs in its own transactions;
+ * a throw fails the whole pass, which leaves the fingerprint unrecorded and
+ * retries on the next open. It receives the database the pass opened and
+ * records the fingerprint in (what `getDb()` returned when the pass began),
+ * so a seed can write without importing the data layer at run time.
+ */
+export interface BuiltInSeed {
+  /** Lower-case kebab, unique within the module; its key elsewhere is `<module>.<id>`. */
+  id: string
+  phase: BuiltInSeedPhase
+  /**
+   * What this build seeds, as a short deterministic string (ids, versions,
+   * counts). It joins the boot seed fingerprint, so changing it reruns every
+   * seed once. Absent for a seed that ships no catalog of its own (a
+   * reconciliation): it runs whenever the others do and never triggers them.
+   */
+  revision?(): string
+  run(db: CogniaDB): Promise<void>
+}
+
+/** What a module's `builtinSeeds.load` resolves to. */
+export interface ModuleBuiltinSeedsModule {
+  builtInSeeds: readonly BuiltInSeed[]
+}
+
+/** One module's seeds as `lib/modules/generated/builtin-seeds.ts` lists them. */
+export interface ModuleBuiltinSeedsEntry {
+  /** The contributing module, and its stage: an `experimental` one contributes nothing. */
+  module: string
+  stage: ModuleStage
+  load: LazyModule<ModuleBuiltinSeedsModule>
+}
+
+/**
  * What a module's `taskExecutors.load` resolves to: the executor of each
  * scheduled task type the manifest's `taskExecutors.types` names. The
  * scheduler registers them when one of those types first comes due
@@ -808,6 +865,13 @@ export interface HostModuleManifest {
    * §14 `builtinSkills`), loaded before the skill registry is read.
    */
   builtinSkills?: { load: LazyModule<ModuleBuiltinSkillsModule> }
+  /**
+   * The built-in rows this module seeds into the local database at boot
+   * (ADR-0250 §14 `builtinSeeds`): the file that exports them as
+   * `builtInSeeds`, loaded by the data layer's seeder (`lib/db/seed.ts`),
+   * which never imports a module's catalog itself.
+   */
+  builtinSeeds?: { load: LazyModule<ModuleBuiltinSeedsModule> }
   /**
    * The plugin host API this module contributes (ADR-0250 §9, §14
    * `pluginApi`): the `ctx.<namespace>` objects it builds (catalog

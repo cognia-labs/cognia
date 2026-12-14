@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import "fake-indexeddb/auto"
-import { buildBuiltInWorkflowTemplates, seedBuiltInWorkflowTemplates } from "./seed"
+import { buildBuiltInWorkflowTemplates, builtInSeeds, seedBuiltInWorkflowTemplates } from "./seed"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { listTemplateWorkflows } from "@/lib/db/workflows"
 import { validateWorkflow } from "./validate"
@@ -131,5 +131,41 @@ describe("seedBuiltInWorkflowTemplates", () => {
     await seedBuiltInWorkflowTemplates()
     const after = await getDb().workflows.get(sample.id)
     expect(after?.isBuiltIn).toBe(true)
+  })
+})
+
+describe("workflow builtInSeeds", () => {
+  const seed = (id: string) => builtInSeeds.find((entry) => entry.id === id)!
+
+  it("seeds the templates as a catalog with the historical revision", async () => {
+    // Byte-identical to the part the data layer's seeder used to compute itself.
+    expect(seed("templates").revision?.()).toBe(
+      `workflows:${buildBuiltInWorkflowTemplates()
+        .map((w) => `${w.id}:${w.updatedAt}:${w.nodes.length}`)
+        .join(",")}`
+    )
+    await getDb().workflows.clear()
+    await seed("templates").run(getDb())
+    const stored = await listTemplateWorkflows()
+    expect(stored.map((w) => w.id).sort()).toEqual(
+      buildBuiltInWorkflowTemplates()
+        .map((w) => w.id)
+        .sort()
+    )
+  })
+
+  it("reconciles publications last and adds nothing to the fingerprint", async () => {
+    const publications = seed("publications")
+    expect(publications.phase).toBe("reconcile")
+    expect(publications.revision).toBeUndefined()
+    const reconcile = jest.fn(async () => ({}))
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("../publish/publication-lifecycle", () => ({
+        reconcileWorkflowPublications: reconcile,
+      }))
+      const isolated = await import("./seed")
+      await isolated.builtInSeeds.find((entry) => entry.id === "publications")!.run(getDb())
+    })
+    expect(reconcile).toHaveBeenCalledTimes(1)
   })
 })

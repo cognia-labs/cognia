@@ -177,3 +177,12 @@ export function buildBuiltInPresets(now: number): SystemPromptPreset[] {
 export const BUILT_IN_PRESET_IDS: ReadonlySet<string> = new Set(
   buildBuiltInPresets(0).map((p) => p.id)
 )
+
+/**
+ * Whether a row is a built-in preset: flagged so, or carrying a built-in's
+ * stable id even when the flag is missing. The section UI and the Prompt
+ * Center read it to make built-ins read-only (Duplicate instead of edit).
+ */
+export function isBuiltInPreset(preset: Pick<SystemPromptPreset, "id" | "isBuiltIn">): boolean {
+  return preset.isBuiltIn === true || BUILT_IN_PRESET_IDS.has(preset.id)
+}

@@ -126,6 +126,10 @@ export default defineHostModule({
   // The companion pull of the definitions a paired client mirrors, which
   // holds back a row the client's queued Host write has not landed for yet.
   syncHandlers: { tables: ["workflows"], load: () => import("./sync/sync-handlers") },
+  // The built-in workflow templates the data layer seeds at boot, and the
+  // publication reconciliation it runs after every seeding pass (ADR-0250 §14
+  // `builtinSeeds`).
+  builtinSeeds: { load: () => import("./definition/seed") },
   // The Workflow Copilot a conversation in the editor runs as, which the send
   // resolver asks for by the session kind.
   provides: [{ port: "workflow-editor-session", load: () => import("./ports/editor-session") }],

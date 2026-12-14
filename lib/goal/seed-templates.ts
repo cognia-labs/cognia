@@ -3,10 +3,12 @@
  * install has useful presets without the user authoring any. Idempotent: the
  * seed only inserts a built-in id that doesn't already exist, so user edits
  * to a cloned copy (a different id) are never clobbered, and re-running is a
- * no-op. Mirrors the character/skill seed-on-access pattern in `lib/db/seed.ts`.
+ * no-op. The goal manifest contributes the seed (`builtInSeeds`, ADR-0250 §14
+ * `builtinSeeds`), and the data layer's boot seeder (`lib/db/seed.ts`) runs it.
  */
 
 import type { GoalTemplate } from "@/types/goal"
+import type { BuiltInSeed } from "@/lib/modules/manifest-types"
 import { getDb } from "@/lib/db/schema"
 
 /** Stable built-in id prefix — `seedGoalTemplates` keys idempotency on these. */
@@ -79,3 +81,17 @@ export async function seedGoalTemplates(): Promise<void> {
     })
   )
 }
+
+/**
+ * What the boot seeder runs: the built-in goal templates, a catalog of their
+ * own. The revision names the shipped ids, so adding or dropping a built-in
+ * reseeds once.
+ */
+export const builtInSeeds: readonly BuiltInSeed[] = [
+  {
+    id: "templates",
+    phase: "catalog",
+    revision: () => `goals:${BUILTIN_GOAL_TEMPLATES.map((g) => g.id).join(",")}`,
+    run: () => seedGoalTemplates(),
+  },
+]

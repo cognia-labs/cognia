@@ -43,6 +43,7 @@ export const HOST_FIELDS = [
   "syncHandlers",
   "hostWriteCommands",
   "builtinSkills",
+  "builtinSeeds",
   "pluginApi",
   "workflowNodes",
   "searchProviders",
@@ -146,6 +147,8 @@ export const GENERATED_CONTEXT = "lib/modules/generated/context.ts"
 export const GENERATED_WORKFLOW_NODES = "lib/modules/generated/workflow-nodes.ts"
 /** Every module's `builtinSkills` file, lazily: the built-in skill registry's only route to one. */
 export const GENERATED_BUILTIN_SKILLS = "lib/modules/generated/builtin-skills.ts"
+/** Every module's `builtinSeeds` file, lazily: the data layer's boot seeder's only route to one. */
+export const GENERATED_BUILTIN_SEEDS = "lib/modules/generated/builtin-seeds.ts"
 /** Every module's `taskExecutors` file, lazily, with the task types it owns: the scheduler's only route to one. */
 export const GENERATED_TASK_EXECUTORS = "lib/modules/generated/task-executors.ts"
 /** Every module's `syncHandlers` file, lazily, with the tables it owns: the sync orchestrator's and the host reader's only route to one. */
@@ -163,6 +166,7 @@ export const GENERATED_FILES = [
   GENERATED_CONTEXT,
   GENERATED_WORKFLOW_NODES,
   GENERATED_BUILTIN_SKILLS,
+  GENERATED_BUILTIN_SEEDS,
   GENERATED_TASK_EXECUTORS,
   GENERATED_SYNC_HANDLERS,
   GENERATED_HOST_WRITE_COMMANDS,
@@ -718,6 +722,14 @@ export function validateHostManifest(manifest, id, vocabulary = {}) {
       for (const key of Object.keys(skills))
         if (key !== "load") errors.push(`builtinSkills: unknown field "${key}"`)
   }
+  if (manifest.builtinSeeds !== undefined) {
+    const seeds = manifest.builtinSeeds
+    if (!seeds || typeof seeds !== "object" || !isLazy(seeds.load))
+      errors.push('builtinSeeds.load is a lazy entry `() => import("…")`')
+    else
+      for (const key of Object.keys(seeds))
+        if (key !== "load") errors.push(`builtinSeeds: unknown field "${key}"`)
+  }
   if (manifest.taskExecutors !== undefined) {
     const executors = manifest.taskExecutors
     if (!executors || typeof executors !== "object" || !isLazy(executors.load))
@@ -1016,6 +1028,15 @@ const LAZY_REGISTRIES = {
       "// built-in skill tier before its registry is (`lib/skills/built-in/module-skills.ts`).",
     ],
   },
+  builtinSeeds: {
+    spec: (value) => value?.builtinSeeds?.load?.$lazy,
+    constName: "MODULE_BUILTIN_SEEDS",
+    type: "ModuleBuiltinSeedsEntry",
+    reader: [
+      "// Every module's `builtinSeeds`: the built-in rows it writes at boot, read by the",
+      "// data layer's seeder (`lib/db/module-seeds.ts`, `lib/db/seed.ts`).",
+    ],
+  },
 }
 
 /** The modules that contribute to `registry`, in module id order. */
@@ -1243,6 +1264,7 @@ export function renderRegistries({ host, ui }) {
     [GENERATED_CONTEXT]: renderLazyRegistry("context", host),
     [GENERATED_WORKFLOW_NODES]: renderLazyRegistry("workflowNodes", host),
     [GENERATED_BUILTIN_SKILLS]: renderLazyRegistry("builtinSkills", host),
+    [GENERATED_BUILTIN_SEEDS]: renderLazyRegistry("builtinSeeds", host),
     [GENERATED_TASK_EXECUTORS]: renderKeyedRegistry("taskExecutors", host),
     [GENERATED_SYNC_HANDLERS]: renderKeyedRegistry("syncHandlers", host),
     [GENERATED_HOST_WRITE_COMMANDS]: renderKeyedRegistry("hostWriteCommands", host),

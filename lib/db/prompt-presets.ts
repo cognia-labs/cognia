@@ -5,15 +5,13 @@
 // additive over the v2 baseline (id/name/content/timestamps), so legacy rows
 // keep working after the v12 schema upgrade.
 //
-// Built-in presets (seeded via `seedBuiltInPresets`) are read-only:
-// `deletePreset` / `updatePreset` / `setDefaultPreset` for built-ins reject
-// (the UI only offers Duplicate). User-created rows use the `p_` id prefix;
-// built-ins use the stable `preset_builtin_<slug>` ids declared in
-// `lib/presets/built-ins.ts`.
+// Built-in presets (seeded by the presets module, `lib/presets/seed.ts`) are
+// read-only: `deletePreset` / `updatePreset` for built-ins reject (the UI only
+// offers Duplicate). User-created rows use the `p_` id prefix; built-ins use
+// the stable `preset_builtin_<slug>` ids declared in `lib/presets/built-ins.ts`.
 
 import type { SystemPromptPreset } from "@cognia/agent-config-types"
 import { getDb } from "./schema"
-import { BUILT_IN_PRESET_IDS, buildBuiltInPresets } from "@/lib/presets/built-ins"
 
 function newId() {
   return "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
@@ -270,44 +268,4 @@ export async function recordPresetUsage(
     usageCount: (existing.usageCount ?? 0) + 1,
     lastUsedAt: Date.now(),
   })
-}
-
-/**
- * The built-in presets this build seeds, as the boot seed fingerprint
- * (`lib/db/seed.ts`) reads it: when it changes, boot re-runs the seeders.
- */
-export function builtInPresetSeedRevision(): string {
-  return `presets:${[...BUILT_IN_PRESET_IDS].join(",")}`
-}
-
-/**
- * Idempotent built-in seed. Identified by stable ids so repeat calls never
- * duplicate built-ins or stomp on user-created rows. Re-puts the canonical
- * built-in payload every time, so seed-data improvements (typos, prompt
- * tuning) propagate to existing installs on the next launch.
- */
-export async function seedBuiltInPresets(): Promise<void> {
-  const db = getDb()
-  const now = Date.now()
-  const builtIns = buildBuiltInPresets(now)
-  await db.promptPresets.bulkPut(builtIns)
-}
-
-/**
- * Wipe every preset (built-in and user-created) and reseed the built-ins.
- * Used by the section's "Reset to built-ins" action. The user is expected to
- * confirm in a dialog before reaching this; the helper does no extra
- * confirmation of its own.
- */
-export async function resetPresetsToBuiltIns(): Promise<void> {
-  const db = getDb()
-  await db.transaction("rw", db.promptPresets, async () => {
-    await db.promptPresets.clear()
-  })
-  await seedBuiltInPresets()
-}
-
-/** Quick check used by the section UI to gate edit / delete affordances. */
-export function isBuiltInPreset(preset: SystemPromptPreset): boolean {
-  return preset.isBuiltIn === true || BUILT_IN_PRESET_IDS.has(preset.id)
 }

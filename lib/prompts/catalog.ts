@@ -112,11 +112,6 @@ import {
 import { COPILOT_QUESTION_PROMPTS } from "@/lib/reply-copilot/questions"
 import { FETCH_EXTRACT_PROMPT } from "@/lib/web/web-tools-core"
 import { READER_DISTILL_PROMPT } from "@/lib/web/reader/configured-reader"
-import {
-  SKILL_AI_INTENT_PROMPTS,
-  SKILL_AI_REQUEST_PROMPT,
-  SKILL_AI_SYSTEM_PROMPT,
-} from "@/lib/skills/ai-prompts"
 import { SKILL_RECORDING_PROMPT } from "@/lib/skills/recording/generation-envelope"
 import {
   CLI_BASH_ANALYSIS_PROMPT,
@@ -223,9 +218,6 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   COMMIT_FREEFORM_FORMAT_PROMPT,
   COMMIT_AGENT_CLAUSE_PROMPT,
   DIFF_EXPLAIN_PROMPT,
-  SKILL_AI_SYSTEM_PROMPT,
-  ...Object.values(SKILL_AI_INTENT_PROMPTS),
-  SKILL_AI_REQUEST_PROMPT,
   SKILL_RECORDING_PROMPT,
   CLI_COMMIT_MESSAGE_PROMPT,
   CLI_PR_SUMMARY_PROMPT,
