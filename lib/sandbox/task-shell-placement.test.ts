@@ -129,6 +129,25 @@ describe("resolveTaskShellPlacement", () => {
     expect(prepare).not.toHaveBeenCalled()
   })
 
+  it("refuses a conversation in a lightweight SSH workspace, whatever it is listed under", async () => {
+    const { all, prepare } = sources({
+      session: async () => ({
+        projectId: "listing-workspace",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      }),
+    })
+    await expect(
+      resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
+    ).rejects.toMatchObject({ code: "placement-unavailable" })
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
   it.each<SandboxPlacementOutcome>([
     { kind: "refused", code: "environment_approval_pending", notices: [] },
     { kind: "fallback", code: "sandbox_fallback_pool_disabled", notices: [] },

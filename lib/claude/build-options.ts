@@ -1666,9 +1666,16 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // workspace wins over the UI pointer for the same reason the cwd does: a
   // background turn in a conversation the user has navigated away from must
   // keep the skills and servers of the repo it is working in, not of whatever
-  // is on screen. Only a turn with no workspace at all falls back.
+  // is on screen. Only a turn with no workspace at all falls back. A
+  // conversation in a lightweight SSH workspace runs in no local workspace
+  // (`resolveSessionWorkspace` answers none): the one it is listed under lends
+  // it neither skills nor servers.
+  const remoteWorkspaceTurn = session?.executionContext?.workspaceBinding?.kind === "ssh"
   const capabilityScope = {
-    projectId: scratchWorkspace ? null : (session?.projectId ?? ctx.activeProject?.id ?? null),
+    projectId:
+      scratchWorkspace || remoteWorkspaceTurn
+        ? null
+        : (session?.projectId ?? ctx.activeProject?.id ?? null),
   }
   // Name the turn for lifecycle-hook scoping. Everything resolved here is a
   // chat-session turn; the surfaces that are NOT (teammate dispatch, plan
@@ -2714,6 +2721,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     scratchWorkspace && session?.executionContext
       ? resolveSessionWorkspaceRoot(session.executionContext)
       : resolveEffectiveCwd({
+          // A lightweight SSH workspace has no directory here (ADR-0082 D1.2):
+          // nothing local is discovered or placed for it.
+          workspaceBinding: session?.executionContext?.workspaceBinding,
           sessionWorkingDir: session?.workingDir,
           // The durable execution binding wins over the workspace root: a
           // `managedWorktree` session is leased into a bundle alias, and everything

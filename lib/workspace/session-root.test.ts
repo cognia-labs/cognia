@@ -52,7 +52,28 @@ function leasedContext(aliasPath: string): SessionExecutionContext {
   } as unknown as SessionExecutionContext
 }
 
+function sshContext(): SessionExecutionContext {
+  return {
+    location: "local",
+    projectId: "",
+    projectRoot: "",
+    workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+    taskWorkspace: { taskId: "task-workspace:t", workspaceKey: "ssh:ssh-1:/srv/app" },
+  }
+}
+
 describe("resolveExecutionRoot", () => {
+  it("answers no local root for a lightweight SSH workspace, never the workspace it is listed under", () => {
+    expect(resolveExecutionRoot({ executionContext: sshContext(), project: project(REPO) })).toBe(
+      NO_EXECUTION_ROOT
+    )
+    expect(
+      resolveSessionExecutionRoot({ projectId: "p1", executionContext: sshContext() }, [
+        project(REPO),
+      ]).root
+    ).toBeNull()
+  })
+
   it("prefers the conversation's execution root over the workspace root", () => {
     expect(
       resolveExecutionRoot({ executionContext: managedContext(WORKTREE), project: project(REPO) })

@@ -359,6 +359,7 @@ import {
   alignConfinementRoots,
   prewarmChatLikeTask,
   CHAT_LIKE_PREWARM_TYPES,
+  SSH_WORKSPACE_SCHEDULE_REFUSAL,
 } from "./index"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -826,6 +827,28 @@ describe("executeChatTask", () => {
     expect(context.executionIdentity).toEqual(
       exists ? { runId: "exec-1", sessionId: "session-created" } : undefined
     )
+  })
+  it("never starts a run in a conversation bound to a lightweight SSH workspace", async () => {
+    getSessionMock.mockResolvedValueOnce({
+      id: "remote",
+      title: "x",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+      },
+    })
+    const r = await executeChatTask(
+      makeTask({ payload: { prompt: "hi", sessionId: "remote" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(r).toEqual({ success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL })
+    expect(SSH_WORKSPACE_SCHEDULE_REFUSAL).toMatch(/Cognia Host/)
+    // Refused before the send options are resolved: nothing ran anywhere.
+    expect(resolveSendOptionsMock).not.toHaveBeenCalled()
   })
   it("returns an error when sessionId is set but session is missing", async () => {
     getSessionMock.mockResolvedValueOnce(undefined)

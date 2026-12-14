@@ -118,6 +118,7 @@ import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execut
 import { useSettingsStore } from "@/stores/settings"
 import { providerSettingsHref } from "@/lib/settings/deep-link"
 import { resolveEffectiveCwd } from "@/lib/workspace/effective-cwd"
+import { sshWorkspaceBindingOfContext } from "@/lib/terminal/ssh-workspace-binding"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { SessionExecutionWorkspace } from "./session-execution-workspace"
 import { SessionCommunicationSheet } from "./session-communication-sheet"
@@ -339,7 +340,12 @@ export function SessionSettingsSheet({
   const executionRoot = session.executionContext
     ? resolveSessionWorkspaceRoot(session.executionContext)
     : undefined
+  // A lightweight SSH workspace has no directory here: no fallback names one,
+  // and the per-session override would be ignored, so the field is replaced
+  // by the folder it does work in.
+  const sshBinding = sshWorkspaceBindingOfContext(session.executionContext)
   const fallbackCwd = resolveEffectiveCwd({
+    workspaceBinding: session.executionContext?.workspaceBinding,
     executionWorkspaceRoot: executionRoot,
     activeProject,
     characterWorkingDir: character?.workingDir,
@@ -989,47 +995,62 @@ export function SessionSettingsSheet({
                   <Label htmlFor="session-workdir" className="text-xs">
                     {t("workingDirLabel")}
                   </Label>
-                  <InputGroup>
-                    <InputGroupAddon>
-                      <FolderOpenIcon className="size-4" />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      id="session-workdir"
-                      value={form.workingDir}
-                      onChange={(e) => setForm((f) => ({ ...f, workingDir: e.target.value }))}
-                      placeholder={t("workingDirPlaceholder")}
-                      className="font-mono text-xs"
-                    />
-                    <InputGroupAddon align="inline-end" className="gap-0.5">
-                      {form.workingDir && (
-                        <InputGroupButton
-                          size="icon-xs"
-                          onClick={() => setForm((f) => ({ ...f, workingDir: "" }))}
-                          aria-label={t("cwdReset")}
-                        >
-                          <XIcon className="size-3.5" />
-                        </InputGroupButton>
-                      )}
-                      {/* Absent, not disabled: the field is the control where
-                          no picker exists, and a permanently-dead addon button
-                          inside an InputGroup reads as a broken control. */}
-                      {directoryPicker.available && (
-                        <InputGroupButton
-                          size="icon-xs"
-                          variant="outline"
-                          onClick={handlePickDir}
-                          disabled={directoryPicker.busy}
-                          aria-label={t("pickDirAria")}
-                        >
-                          <FolderOpenIcon className="size-3.5" />
-                        </InputGroupButton>
-                      )}
-                    </InputGroupAddon>
-                  </InputGroup>
-                  {!form.workingDir && fallbackCwd && (
-                    <p className="truncate text-[11px] text-muted-foreground" title={fallbackCwd}>
-                      {t("cwdFallbackHint", { path: fallbackCwd })}
+                  {sshBinding ? (
+                    <p
+                      className="truncate font-mono text-xs text-muted-foreground"
+                      title={sshBinding.remoteRoot}
+                      data-testid="session-workdir-ssh"
+                    >
+                      {t("workingDirSsh", { path: sshBinding.remoteRoot })}
                     </p>
+                  ) : (
+                    <>
+                      <InputGroup>
+                        <InputGroupAddon>
+                          <FolderOpenIcon className="size-4" />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          id="session-workdir"
+                          value={form.workingDir}
+                          onChange={(e) => setForm((f) => ({ ...f, workingDir: e.target.value }))}
+                          placeholder={t("workingDirPlaceholder")}
+                          className="font-mono text-xs"
+                        />
+                        <InputGroupAddon align="inline-end" className="gap-0.5">
+                          {form.workingDir && (
+                            <InputGroupButton
+                              size="icon-xs"
+                              onClick={() => setForm((f) => ({ ...f, workingDir: "" }))}
+                              aria-label={t("cwdReset")}
+                            >
+                              <XIcon className="size-3.5" />
+                            </InputGroupButton>
+                          )}
+                          {/* Absent, not disabled: the field is the control where
+                            no picker exists, and a permanently-dead addon button
+                            inside an InputGroup reads as a broken control. */}
+                          {directoryPicker.available && (
+                            <InputGroupButton
+                              size="icon-xs"
+                              variant="outline"
+                              onClick={handlePickDir}
+                              disabled={directoryPicker.busy}
+                              aria-label={t("pickDirAria")}
+                            >
+                              <FolderOpenIcon className="size-3.5" />
+                            </InputGroupButton>
+                          )}
+                        </InputGroupAddon>
+                      </InputGroup>
+                      {!form.workingDir && fallbackCwd && (
+                        <p
+                          className="truncate text-[11px] text-muted-foreground"
+                          title={fallbackCwd}
+                        >
+                          {t("cwdFallbackHint", { path: fallbackCwd })}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

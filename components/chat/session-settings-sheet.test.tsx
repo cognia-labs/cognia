@@ -531,6 +531,29 @@ describe("SessionSettingsSheet", () => {
     expect(after.value).toBe("/new")
   })
 
+  it("names the remote folder instead of a local working directory for an SSH workspace", async () => {
+    const session = mkSession({
+      workingDir: "/stale/local/override",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+      },
+    })
+    render(
+      <DataAdapterProvider adapter={makeAdapter()}>
+        <SessionSettingsSheet session={session} open onOpenChange={jest.fn()} />
+      </DataAdapterProvider>
+    )
+    const folder = await screen.findByTestId("session-workdir-ssh")
+    expect(folder).toHaveTextContent("/srv/app")
+    // No field to type a local directory into, and no local fallback claimed.
+    expect(document.getElementById("session-workdir")).toBeNull()
+    expect(screen.queryByText(/Falls back to/)).not.toBeInTheDocument()
+  })
+
   it("renders the preset Select when presets resolve", async () => {
     const presets: SystemPromptPreset[] = [
       {

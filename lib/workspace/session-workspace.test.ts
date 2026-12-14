@@ -48,6 +48,20 @@ describe("resolveSessionWorkspace", () => {
   })
 })
 
+describe("resolveSessionWorkspace for a lightweight SSH workspace", () => {
+  it("has no run workspace even though the row is listed under one", () => {
+    const executionContext = {
+      projectId: "",
+      workspaceBinding: { kind: "ssh" },
+    }
+    expect(
+      resolveSessionWorkspace({ projectId: "proj-a", executionContext }, projects, "proj-a")
+    ).toBeNull()
+    // Attribution still follows the row, which is what lists it.
+    expect(sessionWorkspaceId({ projectId: "proj-a", executionContext })).toBe("proj-a")
+  })
+})
+
 describe("sessionWorkspaceId", () => {
   it("reads the session's own workspace, then its binding's", () => {
     expect(sessionWorkspaceId({ projectId: "p1" })).toBe("p1")

@@ -421,6 +421,56 @@ export interface AgentChatSendContext {
 }
 
 /**
+ * A turn in a lightweight SSH workspace (ADR-0082 D1.2) works in a folder on
+ * another machine through this desktop's built-in agent and the terminal
+ * module's workspace facade. It has no directory here: its execution context's
+ * `projectRoot` is an empty mirror, never a cwd.
+ */
+export function isRemoteWorkspaceTurn(
+  executionContext: { workspaceBinding?: { kind: string } } | null | undefined
+): boolean {
+  return executionContext?.workspaceBinding?.kind === "ssh"
+}
+
+/**
+ * The cwd a local execution context pins on the turn, or `null` to keep what
+ * the options resolved: a zero-tool turn opens no files, and a lightweight SSH
+ * workspace has no local directory to pin.
+ */
+export function pinnedLocalTurnCwd(
+  executionContext:
+    | { location: string; projectRoot: string; workspaceBinding?: { kind: string } }
+    | null
+    | undefined,
+  hasNoToolSurface: boolean
+): string | null {
+  if (hasNoToolSurface || executionContext?.location !== "local") return null
+  if (isRemoteWorkspaceTurn(executionContext)) return null
+  return executionContext.projectRoot
+}
+
+/**
+ * The refusal a lightweight SSH workspace turn gets on any lane but the
+ * built-in agent, or `null`. The runtime selector keeps such a conversation on
+ * the built-in agent; a lane that reaches a send anyway (an agent's default
+ * runtime applied after the conversation was bound) would run an external CLI
+ * or a Host turn somewhere the folder is not.
+ */
+export function remoteWorkspaceLaneRefusal(input: {
+  remoteWorkspaceTurn: boolean
+  turnRuntimeRef: AgentRuntimeRef | null
+  sessionId: string
+  tInlineErr: AgentChatSendContext["tInlineErr"]
+}): CogniaDiagnostic | null {
+  if (!input.remoteWorkspaceTurn || !input.turnRuntimeRef) return null
+  return createDiagnostic("capabilityUnsatisfied", {
+    source: "chat",
+    message: input.tInlineErr("sshWorkspaceBuiltinOnly"),
+    meta: { sessionId: input.sessionId },
+  })
+}
+
+/**
  * The send pipeline of a chat turn (`useAgentChat`'s `sendUnexcluded`): resolves
  * the session and its lane, builds and appends the user turn, admits its run,
  * and dispatches it to the Host, a Squad, Router + Fusion, an external agent
@@ -2897,9 +2947,14 @@ export async function runChatSend(
   // adoption windows so their durable agent identity reflects the runtime
   // that will actually write the files.
   let delegation: import("@/lib/ai/agent/external/delegation-router").RoutingDecision | null = null
+  // A conversation in a lightweight SSH workspace stays on the built-in agent
+  // (ADR-0082 D1.2): a rule moving it to a local external agent would run that
+  // agent where the folder is not.
+  const remoteWorkspaceTurn = isRemoteWorkspaceTurn(executionContext)
   if (
     !hasNoToolSurface &&
     !manualExternal &&
+    !remoteWorkspaceTurn &&
     !isSessionAside &&
     !callOptions?.skipUserAppend &&
     !callOptions?.bypassDelegation &&
@@ -3152,9 +3207,8 @@ export async function runChatSend(
       : { available: true as const }
   const turnUsesWorkingCopy =
     !hasNoToolSurface && !standaloneEngineTurn && !hostOwnedExternalTurn && captureSupport.available
-  if (!hasNoToolSurface && executionContext?.location === "local") {
-    sendOptions = { ...sendOptions, cwd: executionContext.projectRoot }
-  }
+  const pinnedCwd = pinnedLocalTurnCwd(executionContext, hasNoToolSurface)
+  if (pinnedCwd !== null) sendOptions = { ...sendOptions, cwd: pinnedCwd }
   // ADR-0130 cost ceiling. Evaluated BEFORE any durable acceptance so a
   // refused overrun leaves no half-open run behind. A ceiling it cannot read
   // asks the user rather than letting the turn through unchecked, and near a
@@ -3369,6 +3423,18 @@ export async function runChatSend(
       })
     }
     return rejectSend(input.cause ?? (input.diagnostic.message || input.errorCode))
+  }
+  const remoteWorkspaceRefusal = remoteWorkspaceLaneRefusal({
+    remoteWorkspaceTurn,
+    turnRuntimeRef,
+    sessionId,
+    tInlineErr,
+  })
+  if (remoteWorkspaceRefusal) {
+    return await refuseTurn({
+      diagnostic: remoteWorkspaceRefusal,
+      errorCode: "ssh_workspace_builtin_only",
+    })
   }
   if (turnRuntimeRef) {
     try {
@@ -4222,7 +4288,9 @@ export async function runChatSend(
         sessionId,
         options: sendOptions,
         reused: Boolean(opts),
-        workspaceId: session?.projectId ?? null,
+        // A lightweight SSH workspace names no local workspace, so no route
+        // delegates into a checkout of the one it is listed under.
+        workspaceId: remoteWorkspaceTurn ? null : (session?.projectId ?? null),
         settings: readSettings(),
       })
       if (fusionSend.kind === "refused") {

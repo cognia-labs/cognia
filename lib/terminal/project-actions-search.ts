@@ -96,6 +96,3 @@ export function createProjectActionsProvider(
 }
 
 export const projectActionsProvider = createProjectActionsProvider()
-
-/** What `lib/terminal/module.ts` contributes to global search. */
-export const searchProviders = [projectActionsProvider]

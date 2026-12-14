@@ -81,6 +81,27 @@ describe("resolveEffectiveCwdForSession", () => {
   it("returns null when nothing resolves", async () => {
     await expect(resolveEffectiveCwdForSession(null)).resolves.toBeNull()
   })
+
+  it("answers no directory for a conversation in a lightweight SSH workspace", async () => {
+    // Listed under the active workspace, with a character and an app default:
+    // none of them is where it works.
+    seedStores({ project: makeProject("/ws"), active: true, defaultWorkingDir: "/def" })
+    resolveCharacterByIdMock.mockResolvedValue({ id: "char-1", workingDir: "/char" })
+    await expect(
+      resolveEffectiveCwdForSession({
+        projectId: "proj-1",
+        characterId: "char-1",
+        workingDir: "/session",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      })
+    ).resolves.toBeNull()
+  })
 })
 
 describe("the app default, for the reactive hook", () => {

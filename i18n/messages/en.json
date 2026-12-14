@@ -3274,6 +3274,7 @@
     "needsAuth": "Needs sign-in — connect it under Manage agents.",
     "noMatches": "No engine matches that.",
     "searchPlaceholder": "Filter engines",
+    "sshWorkspaceBuiltinOnly": "A conversation in an SSH workspace runs on the built-in agent, which works on that machine through its SSH workspace tools.",
     "tooltip": "Engine for this conversation: Claude Code, Cognia's own loop or an external agent"
   },
   "agentStatus": {
@@ -9301,7 +9302,8 @@
           "external": "Agent sandbox — external engine",
           "microvm": "Sandbox active — microVM tier",
           "off": "Sandbox off",
-          "os": "Sandbox active — OS tier"
+          "os": "Sandbox active — OS tier",
+          "ssh": "No sandbox: SSH workspace"
         },
         "pinnedDetail": "This conversation keeps its own sandbox tier, so changing the default elsewhere will not re-tier it.",
         "tooltip": {
@@ -9310,7 +9312,8 @@
           "external": "This conversation runs on an external agent. Its process always runs inside Cognia's mandatory agent sandbox, which can write to the workspace and reach the network.",
           "microvm": "Bash / Edit / Write run inside an ephemeral Firecracker microVM via cognia-e2b-sandbox.",
           "off": "Sandbox disabled — SDK builtin Bash / Edit / Write are unrestricted for this conversation.",
-          "os": "Bash / Edit / Write run inside the per-platform OS sandbox."
+          "os": "Bash / Edit / Write run inside the per-platform OS sandbox.",
+          "ssh": "Commands in this workspace run as your SSH user on that machine, shell-equivalent. The built-in sandbox switch does not apply there."
         },
         "unavailableDetail": {
           "container": "This tier runs only on an always-on host, in the project's runtime environment. This device cannot run it, and sandboxed tools refuse instead of running here.",
@@ -10032,17 +10035,17 @@
         "modes": {
           "local": "Local",
           "managed": "Worktree",
-          "permanent": "Permanent"
+          "permanent": "Permanent",
+          "ssh": "SSH workspace"
         },
         "placement": {
           "lightweightSsh": "Lightweight SSH · {label}",
           "local": "This machine",
-          "localDocker": "Local Docker",
           "remoteHost": "Remote Host · {label}"
         },
+        "restricted": "Restricted",
         "state": "State",
         "tiers": {
-          "container": "Container Sandbox",
           "fullHost": "Full Host",
           "noSandboxSsh": "No Sandbox · Shell-Equivalent",
           "osSandbox": "OS Sandbox"
@@ -10226,7 +10229,8 @@
       "unreadArtifacts": "New artifacts — open panel",
       "untitledSession": "(untitled)",
       "workingDirLabel": "Working directory",
-      "workingDirPlaceholder": "/path/to/project"
+      "workingDirPlaceholder": "/path/to/project",
+      "workingDirSsh": "Works in {path} on the SSH machine. This conversation has no working directory on this computer."
     },
     "history": {
       "cachedOfflineNotice": "Showing cached local messages while offline. Reconnect to load full Host history.",
@@ -10431,6 +10435,7 @@
       "providerConcurrencyCapReached": "This provider is already running its maximum number of concurrent turns. Try again once one finishes, or switch provider.",
       "retry": "Retry",
       "sidecarExited": "The assistant stopped unexpectedly and the turn was interrupted. Retry to continue.",
+      "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines.",
       "teamFileInputs": {
         "aFile": "a team file",
         "digestMismatch": "{path} is no longer the version you picked. Pick it again.",
@@ -17749,6 +17754,14 @@
       "forwardsNone": "No forwarding rules.",
       "lightweightWorkspace": {
         "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+        "blocked": {
+          "chainBroken": "A jump host this machine goes through is missing, so a workspace cannot reach it.",
+          "incomplete": "This host is dialed from another Host, or its name, address or user is missing, so it cannot back a workspace.",
+          "not-desktop": "Opening a workspace needs the Cognia desktop app, which has SSH and SFTP of its own.",
+          "remote-host": "This desktop is driving another Cognia Host. Switch back to this desktop to open a workspace here."
+        },
+        "description": "Open a folder on this machine as a workspace: its files over SFTP, a terminal in the folder, and a conversation whose built-in agent works there through its SSH workspace tools. Nothing is installed on the machine, and a folder you have not trusted stays read-only.",
+        "open": "Open as workspace…",
         "title": "Lightweight SSH workspace"
       },
       "noHostBody": "SSH runs on a machine, not in a browser tab. Pair a host, or open the desktop app, and this host becomes connectable again.",
@@ -63692,6 +63705,19 @@
       "noTrusted": "No folders trusted yet.",
       "promptOnSwitchHint": "Ask to trust as soon as you switch to an untrusted workspace, instead of waiting for the first message.",
       "promptOnSwitchLabel": "Prompt when switching workspaces",
+      "remote": {
+        "changeFailed": "Trust could not be changed: {error}",
+        "hint": "Folders this desktop trusts for lightweight SSH workspaces. Each is tied to the saved SSH host and the server’s host key; if that key changes, the folder has to be trusted again.",
+        "hostRemoved": "saved host removed",
+        "keys": "Host key {keys}",
+        "label": "Folders on SSH machines",
+        "none": "No folder on an SSH machine is trusted.",
+        "revoke": "Revoke",
+        "revokeAria": "Stop trusting {folder}",
+        "unavailable": "This desktop’s trust file could not be read: {error}",
+        "unknownHost": "Unknown host",
+        "unreadable": "This entry cannot be read."
+      },
       "revoke": "Revoke",
       "title": "Workspace Trust",
       "trustedFoldersLabel": "Trusted folders"
@@ -63711,6 +63737,10 @@
       "home": "Go to the home folder",
       "noBoundary": "This browses the whole machine. There is no folder limit to enforce: the paths are that machine's own, and it resolves its own symlinks.",
       "pathLabel": "Path on the remote machine",
+      "pick": {
+        "hint": "Double-click a folder to step into it, then choose Use this folder. The workspace stays inside the folder you choose.",
+        "useFolder": "Use this folder"
+      },
       "queuedDownload": "Queued {name} for download.",
       "queuedUpload": "Queued {name} for upload.",
       "refresh": "Reload this folder",
@@ -68840,6 +68870,13 @@
       "sshLabel": "SSH hosts",
       "sshLabelThisDesktop": "SSH hosts · dialed from this desktop",
       "sshManage": "Manage SSH hosts…",
+      "sshOpenWorkspace": "Open as workspace…",
+      "sshTerminalOnly": "Terminal only",
+      "sshWorkspaceBlocked": {
+        "not-desktop": "Needs the Cognia desktop app",
+        "remote-host": "Switch back to this desktop first",
+        "remote-scope": "Dialed from another Host"
+      },
       "tmuxLabel": "tmux sessions",
       "tmuxSession": "{name} ({count, plural, =1 {# window} other {# windows}})",
       "zsh": "zsh"
@@ -68883,6 +68920,89 @@
         "title": "Two-factor verification required"
       },
       "unknownHost": "This SSH host is no longer saved."
+    },
+    "sshWorkspace": {
+      "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+      "hostOnly": {
+        "capability": {
+          "bots": "Bots and IM channels need a Cognia Host on that machine.",
+          "externalClis": "External agent CLIs need a Cognia Host on that machine.",
+          "offlineRuns": "Runs that continue while this desktop is offline need a Cognia Host on that machine.",
+          "sandboxIsolation": "Sandbox isolation needs a Cognia Host on that machine.",
+          "scheduledTasks": "Scheduled tasks need a Cognia Host on that machine."
+        },
+        "explain": "This conversation works on the machine over SSH from this desktop, with nothing installed there. Install Cognia Host on it to get this."
+      },
+      "open": {
+        "addHost": "Add an SSH host",
+        "back": "Back",
+        "badPath": "The machine did not resolve {path} to a folder.",
+        "binding": "Starting a conversation in this folder…",
+        "bindingTitle": "Opening the workspace",
+        "cancel": "Cancel",
+        "checking": "Resolving the folder on the machine and checking its trust…",
+        "checkingTitle": "Checking the folder",
+        "failed": "The workspace could not be opened: {reason}",
+        "hostDescription": "Choose a saved SSH host. The folder you pick is worked on from this desktop over SSH and SFTP; nothing is installed on that machine.",
+        "hostIncomplete": "Fill in its name, address and user in Settings → Terminal first.",
+        "hostList": "Saved SSH hosts",
+        "hostMissing": "That saved SSH host no longer exists. Choose another.",
+        "hostTitle": "Open SSH workspace",
+        "hostUnusable": "That SSH host cannot back a workspace: it is dialed from another Host, or its details are incomplete.",
+        "noHosts": "No SSH host saved on this desktop yet.",
+        "openRestricted": "Open in restricted mode",
+        "pickDescription": "The workspace is confined to this folder: its files, the agent’s tools and its commands stay inside it.",
+        "pickTitle": "Choose a folder on {name}",
+        "trustAndOpen": "Trust and open",
+        "trustDescription": "{workspace} is not trusted on this desktop yet.",
+        "trustExplainRestricted": "Restricted: files can be listed and read; uploads, edits, deletes, renames, new folders and commands are refused.",
+        "trustExplainScope": "Trust covers the folders inside it, and ends if the server’s host key changes.",
+        "trustExplainTrusted": "Trusted: the agent may change files and run commands in it on that machine, as your permission mode allows. There is no sandbox there.",
+        "trustRefused": "The folder could not be trusted: {reason}",
+        "trustTitle": "Trust this folder?"
+      },
+      "pane": {
+        "binary": "This file is not text, so it is not shown here.",
+        "invalidTitle": "This SSH workspace cannot be opened",
+        "loadFailed": "The file could not be read: {reason}",
+        "loading": "Reading the file…",
+        "openFileHint": "Choose a file in the tree to read it here.",
+        "outsideRoot": "Refused: {path} is outside the workspace folder.",
+        "readOnly": "Read only: the folder is not trusted",
+        "refusedUntrusted": "Refused: this folder is not trusted, so it can only be listed and read.",
+        "save": "Save",
+        "saveFailed": "The file could not be saved: {reason}",
+        "saved": "Saved {name}.",
+        "tooLarge": "This file is {size} KB, too large to open here.",
+        "unavailableTitle": "SSH workspace not available here",
+        "unsaved": "unsaved"
+      },
+      "trust": {
+        "changeFailed": "Trust could not be changed: {reason}",
+        "checking": "Asking this desktop’s trust file.",
+        "label": {
+          "checking": "Checking trust…",
+          "noProfile": "Saved host unavailable",
+          "restricted": "Restricted mode",
+          "trusted": "Trusted folder",
+          "unavailable": "Restricted: trust unknown",
+          "unpinned": "Restricted: server key not pinned"
+        },
+        "profileMissing": "The saved SSH host this workspace uses no longer exists. Add it again in Settings → Terminal to work here.",
+        "remoteScope": "This SSH host is dialed from another Host, not this desktop, so it cannot back a lightweight workspace.",
+        "revoke": "Stop trusting",
+        "state": {
+          "restricted": "Files can be listed and read. Uploads, edits, deletes, renames, new folders and commands are refused.",
+          "trusted": "Files here can be changed and commands run on that machine, as your permission mode allows.",
+          "unpinned": "This desktop has no host key for the server yet, so there is nothing to trust it under. Connect to it once (a terminal tab or the file browser) to pin its key."
+        },
+        "trustFolder": "Trust this folder",
+        "unavailable": "The trust file could not be read, so the folder stays restricted. {reason}"
+      },
+      "unavailable": {
+        "notDesktop": "SSH workspaces open on the Cognia desktop app, which has SSH and SFTP of its own.",
+        "remoteHost": "This desktop is driving another Cognia Host, where the conversation would run without your saved SSH hosts. Switch back to this desktop to open an SSH workspace."
+      }
     },
     "stickyScroll": {
       "label": "Sticky command header"
@@ -69056,6 +69176,7 @@
       "remoteUnavailable": "Host authorization or protocol upgrade required",
       "retry": "Retry delivery",
       "retryQueued": "Handoff delivery queued again.",
+      "sshWorkspace": "This conversation works on another machine over SSH from this desktop, with this desktop’s saved host and keys, and stops when this desktop disconnects. Another device cannot continue it.",
       "started": "The source is frozen and the handoff offer is queued.",
       "starting": "Freezing source…",
       "statusDescription": "Current ownership state: {state}",

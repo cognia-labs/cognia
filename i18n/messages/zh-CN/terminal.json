@@ -391,7 +391,14 @@
     "sshLabelThisDesktop": "SSH 主机 · 从本桌面端发起连接",
     "sshManage": "管理 SSH 主机…",
     "sshAdd": "添加 SSH 主机…",
-    "openRecording": "打开录像…"
+    "openRecording": "打开录像…",
+    "sshTerminalOnly": "仅终端",
+    "sshOpenWorkspace": "作为工作区打开…",
+    "sshWorkspaceBlocked": {
+      "not-desktop": "需要 Cognia 桌面应用",
+      "remote-host": "请先切回此桌面",
+      "remote-scope": "由另一台 Host 拨号"
+    }
   },
   "stickyScroll": {
     "label": "固定的命令标题"
@@ -519,5 +526,88 @@
     "menuLabel": "运行项目动作",
     "startFailed": "{name} 无法启动",
     "succeeded": "{name} 已完成"
+  },
+  "sshWorkspace": {
+    "badge": "无沙箱 · 等同 Shell · 断开即停止",
+    "hostOnly": {
+      "capability": {
+        "bots": "机器人和 IM 渠道需要在该机器上安装 Cognia Host。",
+        "externalClis": "外部代理 CLI 需要在该机器上安装 Cognia Host。",
+        "offlineRuns": "在此桌面离线时继续运行，需要在该机器上安装 Cognia Host。",
+        "sandboxIsolation": "沙箱隔离需要在该机器上安装 Cognia Host。",
+        "scheduledTasks": "定时任务需要在该机器上安装 Cognia Host。"
+      },
+      "explain": "此会话由此桌面通过 SSH 在该机器上工作，那里没有安装任何东西。在其上安装 Cognia Host 即可获得此功能。"
+    },
+    "open": {
+      "addHost": "添加 SSH 主机",
+      "back": "返回",
+      "badPath": "该机器未能将 {path} 解析为文件夹。",
+      "binding": "正在此文件夹中开始会话…",
+      "bindingTitle": "正在打开工作区",
+      "cancel": "取消",
+      "checking": "正在机器上解析文件夹并检查信任状态…",
+      "checkingTitle": "正在检查文件夹",
+      "failed": "无法打开工作区：{reason}",
+      "hostDescription": "选择一个已保存的 SSH 主机。你选择的文件夹将由此桌面通过 SSH 和 SFTP 操作，不会在那台机器上安装任何东西。",
+      "hostIncomplete": "请先在“设置 → 终端”中填写名称、地址和用户名。",
+      "hostList": "已保存的 SSH 主机",
+      "hostMissing": "该 SSH 主机已不存在，请选择其他主机。",
+      "hostTitle": "打开 SSH 工作区",
+      "hostUnusable": "该 SSH 主机不能用作工作区：它由另一台 Host 拨号，或信息不完整。",
+      "noHosts": "此桌面还没有保存任何 SSH 主机。",
+      "openRestricted": "以受限模式打开",
+      "pickDescription": "工作区被限制在此文件夹内：其中的文件、代理的工具和命令都不会超出它。",
+      "pickTitle": "在 {name} 上选择文件夹",
+      "trustAndOpen": "信任并打开",
+      "trustDescription": "{workspace} 尚未在此桌面上被信任。",
+      "trustExplainRestricted": "受限：可以列出和读取文件；上传、编辑、删除、重命名、新建文件夹和运行命令都会被拒绝。",
+      "trustExplainScope": "信任覆盖其中的子文件夹；如果服务器的主机密钥发生变化，信任即失效。",
+      "trustExplainTrusted": "信任：代理可以在那台机器上修改其中的文件并运行命令，具体以你的权限模式为准。那里没有沙箱。",
+      "trustRefused": "无法信任此文件夹：{reason}",
+      "trustTitle": "信任此文件夹？"
+    },
+    "pane": {
+      "binary": "此文件不是文本，因此不在这里显示。",
+      "invalidTitle": "无法打开此 SSH 工作区",
+      "loadFailed": "无法读取文件：{reason}",
+      "loading": "正在读取文件…",
+      "openFileHint": "在文件树中选择一个文件，在这里阅读。",
+      "outsideRoot": "已拒绝：{path} 在工作区文件夹之外。",
+      "readOnly": "只读：此文件夹未被信任",
+      "refusedUntrusted": "已拒绝：此文件夹未被信任，只能列出和读取。",
+      "save": "保存",
+      "saveFailed": "无法保存文件：{reason}",
+      "saved": "已保存 {name}。",
+      "tooLarge": "此文件大小为 {size} KB，太大无法在这里打开。",
+      "unavailableTitle": "此处无法使用 SSH 工作区",
+      "unsaved": "未保存"
+    },
+    "trust": {
+      "changeFailed": "无法更改信任状态：{reason}",
+      "checking": "正在查询此桌面的信任文件。",
+      "label": {
+        "checking": "正在检查信任状态…",
+        "noProfile": "已保存的主机不可用",
+        "restricted": "受限模式",
+        "trusted": "已信任的文件夹",
+        "unavailable": "受限：信任状态未知",
+        "unpinned": "受限：服务器密钥未固定"
+      },
+      "profileMissing": "此工作区使用的 SSH 主机已不存在。请在“设置 → 终端”中重新添加后再在此工作。",
+      "remoteScope": "此 SSH 主机由另一台 Host 拨号，而不是此桌面，因此不能用作轻量工作区。",
+      "revoke": "取消信任",
+      "state": {
+        "restricted": "可以列出和读取文件。上传、编辑、删除、重命名、新建文件夹和运行命令都会被拒绝。",
+        "trusted": "可以在该机器上修改此处的文件并运行命令，具体以你的权限模式为准。",
+        "unpinned": "此桌面还没有该服务器的主机密钥，因此无法在其名下信任。先连接一次（终端标签页或文件浏览器）以固定它的密钥。"
+      },
+      "trustFolder": "信任此文件夹",
+      "unavailable": "无法读取信任文件，文件夹保持受限。{reason}"
+    },
+    "unavailable": {
+      "notDesktop": "SSH 工作区需要在 Cognia 桌面应用中打开，桌面应用自带 SSH 和 SFTP。",
+      "remoteHost": "此桌面正在驱动另一台 Cognia Host，会话会在那里运行，而那里没有你保存的 SSH 主机。请切回此桌面后再打开 SSH 工作区。"
+    }
   }
 }

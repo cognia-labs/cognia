@@ -102,6 +102,8 @@ import { TerminalPaneGroup } from "./terminal-pane-group"
 import { TerminalSearchOverlay } from "./terminal-search-overlay"
 import { TerminalShareDialog } from "./terminal-share-dialog"
 import { TerminalShellPicker } from "./terminal-shell-picker"
+import { lightweightSshWorkspaceUnavailable } from "@/lib/terminal/lightweight-ssh-workspace"
+import { requestSshWorkspaceOpen } from "@/lib/terminal/ssh-workspace-open"
 import {
   listVscodeTerminalProfiles,
   openVscodeTerminalProfile,
@@ -909,6 +911,10 @@ export function TerminalDock({
                 onNewExtensionProfile={handleNewExtensionProfile}
                 sshHosts={pickerSshHosts}
                 onNewSshHost={handleNewSshHost}
+                // A saved host's folder as a lightweight SSH workspace
+                // (ADR-0082 D1.2): the open flow's dialog host takes it from here.
+                onOpenSshWorkspace={(hostId) => requestSshWorkspaceOpen({ profileId: hostId })}
+                sshWorkspaceUnavailable={lightweightSshWorkspaceUnavailable()}
                 onManageSshHosts={() => router.push(sshHostSettingsHref())}
                 sshDialsFromThisDesktop={remoteHostActive && isTauri()}
                 onNewSerialPort={isTauri() ? handleNewSerialPort : undefined}

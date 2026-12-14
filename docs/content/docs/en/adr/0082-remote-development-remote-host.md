@@ -335,7 +335,7 @@ retargeted.
 
 - **Dual-mode SSH (`D1.1` / `D1.2`)**: Alongside full Cognia Host deployment,
   desktop shells support a zero-deployment **Lightweight SSH Workspace**
-  (`lib/ssh-workspace/lightweight-ssh-workspace.ts` + `ssh_exec_command` pooled
+  (`lib/terminal/lightweight-ssh-workspace.ts` + `ssh_exec_command` pooled
   execution in `crates/cognia-terminal/src/ssh_exec.rs`) providing terminal,
   SFTP files, port forwarding, and Workspace-Trust-gated command execution. It
   is explicitly labeled **No Sandbox · Shell-Equivalent · Stops on Disconnect**
@@ -361,3 +361,64 @@ retargeted.
   confinement (`windows_path_to_wsl` / `build_wsl_bwrap_args`) and remains
   strictly fail-closed when unavailable. Remote Host management is consolidated
   onto `/devices` and surfaced in chat headers via `SessionEnvironmentChip`.
+
+## 2026-12-14 amendment — the Lightweight SSH Workspace is wired (`D1.2`)
+
+The facade above shipped dormant. It is now part of the terminal module
+(`lib/terminal/`, the old `lib/ssh-workspace/` directory is gone) and reachable
+from three places, all of which open the same flow
+(`components/terminal/ssh-workspace/ssh-workspace-open-host.tsx`, a terminal UI
+effect mounted in the main window):
+
+- **Entry points.** "Open as workspace…" on the `/devices` SSH host card, beside
+  Connect, with the No Sandbox · Shell-Equivalent · Stops on Disconnect
+  explanation and the Host-install guidance; each SSH host in the terminal
+  dock's "+" menu ("Terminal only" / "Open as workspace…"); and the command
+  palette, through the terminal manifest's `searchProviders`: recent remote
+  workspaces (derived from the conversations bound to one, no new store) and
+  "Open SSH workspace…" per saved host.
+- **Flow.** Pick a folder in the SFTP browser, resolve it with `sftp_realpath`,
+  ask about trust on the first open only, then start a NEW conversation on the
+  built-in agent bound to the folder. The terminal dock opens an SSH tab that
+  changes into the folder.
+- **Binding.** `SessionSshWorkspaceBinding` (`{ kind: "ssh", profileId,
+  remoteRoot }`) is a third `workspaceBinding` kind in the existing execution
+  context. Its `projectId` / `projectRoot` mirrors stay empty, and every
+  local-root resolver answers none for it: `resolveExecutionRoot`,
+  `resolveSessionWorkspace`, `resolveEffectiveCwd` (so a turn has no local cwd,
+  no local instruction discovery and no workspace capability overlay),
+  `resolveSessionCwd`, the conversation file space and the container shell
+  placement. Moving the conversation to another workspace re-files it and keeps
+  the binding. The chat environment chip derives `lightweight-ssh` from the
+  binding, and the dock shows a remote file tree and editor for it.
+- **Trust.** Remote trust lives in the existing Workspace Trust file, as a
+  `remotes` list beside `folders`, keyed by SSH profile id, host-key
+  fingerprint and normalized remote root
+  (`ssh-remote://<profile>/<fingerprints>/<root>`). Subdirectories inherit it.
+  The fingerprints are read fresh at every check, so a changed host key makes
+  the folder untrusted again. The prompt offers "Trust and open" and "Open in
+  restricted mode". Restricted mode lists and reads only: the facade, which
+  every caller passes through, refuses SFTP writes (upload, overwrite, delete,
+  mkdir, rename) and command execution, and confines every path to the root
+  through `sftp_realpath`, which catches both `..` and symlink escapes. The
+  restricted tree is read-only with a "trust this folder" action, and the trust
+  state can be changed from the environment chip. The standalone `/devices`
+  SFTP browser is unchanged.
+- **Agent tools.** A bound conversation gets `ssh_workspace_list`, `_read`,
+  `_write` and `_exec`. Their `effect` is honest and their consent is
+  `default`, so they follow the global permission mode like every other tool.
+  Writes and commands are refused while the folder is untrusted, whatever the
+  mode. A per-run capability grant (ADR-0198) removes the local filesystem and
+  shell tools for these conversations, and the terminal manifest's `context`
+  tells the model which host and folder it works in, and that folder's trust
+  state.
+- **Host-only capabilities.** Offline runs (the thread-handoff dialog), sandbox
+  isolation (the composer shield), scheduled tasks (the composer suggestion,
+  and the scheduler refuses such a run) and external CLIs (the runtime
+  selector, and the send path refuses a non-built-in lane) show "install
+  Cognia Host" guidance at the point where they are gated, reusing
+  `SshHostInstallEntry`. Bots have no per-conversation surface to gate; the
+  model context says they need a Host.
+- **Desktop only.** The entry points are disabled, with the reason, on web and
+  mobile and while a remote Host is active, because the turns would run on
+  that Host rather than on this desktop.

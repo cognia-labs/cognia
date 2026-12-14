@@ -27,13 +27,17 @@ import { splitToolName } from "./tool-catalog/names.ts"
  * dispatched child inherits `permissionMode: "plan"` (its own gate stays
  * read-only) and the built-in Explore/Plan agents additionally carry a
  * read-only tool allowlist. The Skill loaders only read scoped instructions and
- * resources.
+ * resources. The lightweight SSH workspace's list and read are the remote
+ * stand-ins for the local reads plan mode already lets through; its write and
+ * its command stay out, like a local edit and a local shell.
  */
 export const PLAN_ALLOWED_PLUGIN_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_agent",
   "Task",
   "load_skill",
   "load_skill_resource",
+  "ssh_workspace_list",
+  "ssh_workspace_read",
 ])
 
 export interface PlanModeOptions {

@@ -71,9 +71,15 @@ export interface ResolveExecutionRootInput {
 /**
  * The chain: the conversation's execution root → the workspace's primary root
  * → nothing.
+ *
+ * A conversation bound to a lightweight SSH workspace works in a folder on
+ * another machine and has no local directory at all, so it answers nothing:
+ * falling back to the workspace it is listed under would hand a local
+ * checkout to a conversation that never runs there.
  */
 export function resolveExecutionRoot(input: ResolveExecutionRootInput): ExecutionRootTarget {
   const context = input.executionContext
+  if (context?.workspaceBinding?.kind === "ssh") return NO_EXECUTION_ROOT
   if (context) {
     const executionRoot = resolveSessionWorkspaceRoot(context)?.trim()
     if (executionRoot) {

@@ -1,5 +1,11 @@
 import { useChatStore } from "@/stores/chat/chat-store"
-import { runChatSend, type AgentChatSendContext } from "./agent-chat-send"
+import {
+  runChatSend,
+  isRemoteWorkspaceTurn,
+  pinnedLocalTurnCwd,
+  remoteWorkspaceLaneRefusal,
+  type AgentChatSendContext,
+} from "./agent-chat-send"
 
 function context(overrides: Partial<AgentChatSendContext> = {}) {
   return {
@@ -39,4 +45,71 @@ it("rejects a turn while another surface holds the session's turn", async () => 
     "session_turn_busy"
   )
   expect(ctx.refuseCapturedTurn).toHaveBeenCalledWith("chat")
+})
+
+describe("a turn in a lightweight SSH workspace", () => {
+  const ssh = {
+    location: "local",
+    projectRoot: "",
+    workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+  }
+  const local = { location: "local", projectRoot: "/repo", workspaceBinding: undefined }
+
+  it("is recognized from the conversation's binding alone", () => {
+    expect(isRemoteWorkspaceTurn(ssh)).toBe(true)
+    expect(isRemoteWorkspaceTurn(local)).toBe(false)
+    expect(isRemoteWorkspaceTurn({ workspaceBinding: { kind: "project" } })).toBe(false)
+    expect(isRemoteWorkspaceTurn(null)).toBe(false)
+  })
+
+  it("never pins its empty projectRoot mirror as the cwd", () => {
+    expect(pinnedLocalTurnCwd(ssh, false)).toBeNull()
+    // A local folder still pins its root; a zero-tool turn and a managed
+    // worktree never do.
+    expect(pinnedLocalTurnCwd(local, false)).toBe("/repo")
+    expect(pinnedLocalTurnCwd(local, true)).toBeNull()
+    expect(pinnedLocalTurnCwd({ ...local, location: "managedWorktree" }, false)).toBeNull()
+    expect(pinnedLocalTurnCwd(undefined, false)).toBeNull()
+  })
+
+  it("is refused on any lane but the built-in agent, saying why", () => {
+    const tInlineErr = ((key: string) =>
+      `inline:${key}`) as unknown as AgentChatSendContext["tInlineErr"]
+    const external = remoteWorkspaceLaneRefusal({
+      remoteWorkspaceTurn: true,
+      turnRuntimeRef: { kind: "external", agentId: "codex" },
+      sessionId: "s1",
+      tInlineErr,
+    })
+    expect(external).toMatchObject({
+      code: "capabilityUnsatisfied",
+      message: "inline:sshWorkspaceBuiltinOnly",
+    })
+    expect(
+      remoteWorkspaceLaneRefusal({
+        remoteWorkspaceTurn: true,
+        turnRuntimeRef: { kind: "host", configId: "cfg" } as never,
+        sessionId: "s1",
+        tInlineErr,
+      })
+    ).not.toBeNull()
+    // The built-in agent (no routed lane) runs; another conversation's
+    // external lane is none of this guard's business.
+    expect(
+      remoteWorkspaceLaneRefusal({
+        remoteWorkspaceTurn: true,
+        turnRuntimeRef: null,
+        sessionId: "s1",
+        tInlineErr,
+      })
+    ).toBeNull()
+    expect(
+      remoteWorkspaceLaneRefusal({
+        remoteWorkspaceTurn: false,
+        turnRuntimeRef: { kind: "external", agentId: "codex" },
+        sessionId: "s1",
+        tInlineErr,
+      })
+    ).toBeNull()
+  })
 })

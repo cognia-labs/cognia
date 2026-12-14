@@ -108,7 +108,19 @@ description: 桌面外向传输路由、远程主机注册表,以及会话级「
 
 ## 2026-11-29 修订 — SSH 双模式、混合引擎、显式 `hostScope` 与 `/devices` 收口
 
-- **SSH 双模式（`D1.1` / `D1.2`）**：在完整 Cognia Host 部署之外，桌面端支持零远端部署的 **轻量 SSH 工作区**（`lib/ssh-workspace/lightweight-ssh-workspace.ts` + `crates/cognia-terminal/src/ssh_exec.rs` 连接池执行），提供终端、SFTP 文件、端口转发及受 Workspace Trust 门控的命令执行，并在 UI 中显式标明 **无沙箱 · 等价 Shell · 断开即停**，不宣称容器隔离或离机常驻。
+- **SSH 双模式（`D1.1` / `D1.2`）**：在完整 Cognia Host 部署之外，桌面端支持零远端部署的 **轻量 SSH 工作区**（`lib/terminal/lightweight-ssh-workspace.ts` + `crates/cognia-terminal/src/ssh_exec.rs` 连接池执行），提供终端、SFTP 文件、端口转发及受 Workspace Trust 门控的命令执行，并在 UI 中显式标明 **无沙箱 · 等价 Shell · 断开即停**，不宣称容器隔离或离机常驻。
 - **混合 SSH 引擎（`D1.3`）**：默认保持纯 Rust `russh` 引擎并补齐 `keyboard-interactive`（2FA/PAM）、`-D` 仅回环 SOCKS5 动态转发、`ProxyCommand` stdio 管道、原子 `0o600` `known_hosts` 写入及认证前严格主机密钥 TOFU 确认；桌面端同时提供可选 **系统 OpenSSH 传输**（`crates/cognia-terminal/src/ssh_openssh.rs`、`ssh_openssh_probe`），在不启用存在安全隐患的 `russh/rsa` 特性的前提下兼容旧 RSA 服务器、主机证书与 FIDO2 硬件密钥。
 - **显式 `hostScope` 与无头 Host SSH 配置（`D1.4`）**：SFTP、端口转发与 SSH 配置同步显式携带 `hostScope` 作用域（本机 vs 当前远端 Host），消除跨主机串台；无头 `cognia-server` 提供 owner 级 `ssh_host_profiles_{list,upsert,delete}`，原子 `0o600` 持久化至 `host-ssh-profiles.json` 并实时同步到 `terminal-host`。
 - **桌面本地容器与 UI 收口（`D3.1`–`D3.4`）**：桌面端 `cognia-sandbox-pool` 启用本地 Docker Driver（`localDockerEnabled`）；内置 Agent `container` 档位通过桌面 `environment_local_call` 对齐容器执行面；Windows 支持可选 WSL2 `bwrap` 隔离且无后端时严格 fail-closed。远程主机 CRUD 统一收敛至 `/devices`，聊天顶栏通过 `SessionEnvironmentChip` 持续展示执行位置与隔离级别。
+
+## 2026-12-14 修订 — 轻量 SSH 工作区已接入（`D1.2`）
+
+上文的门面此前处于未接入状态。现在它并入终端模块（`lib/terminal/`，原 `lib/ssh-workspace/` 目录已删除），可从三处进入，三处都打开同一个流程（`components/terminal/ssh-workspace/ssh-workspace-open-host.tsx`，挂载在主窗口的终端 UI effect）：
+
+- **入口。** `/devices` 的 SSH 主机卡片在“连接”旁提供“作为工作区打开…”，并附“无沙箱 · 等价 Shell · 断开即停”的说明与安装 Host 的引导；终端面板“+”菜单中的每个 SSH 主机提供“仅终端”与“作为工作区打开…”；命令面板通过终端模块清单的 `searchProviders` 列出最近的远程工作区（从绑定了远程工作区的对话推导，不新增存储）以及每个已保存主机的“打开 SSH 工作区…”。
+- **流程。** 在 SFTP 浏览器中选择文件夹，用 `sftp_realpath` 解析，仅在首次打开时询问是否信任，然后以内置智能体新建一个绑定到该文件夹的对话；终端面板打开一个 SSH 标签页并进入该文件夹。
+- **绑定。** `SessionSshWorkspaceBinding`（`{ kind: "ssh", profileId, remoteRoot }`）是现有执行上下文中 `workspaceBinding` 的第三种类型。它的 `projectId` / `projectRoot` 镜像保持为空，所有本地根目录解析器对它都返回“无”：`resolveExecutionRoot`、`resolveSessionWorkspace`、`resolveEffectiveCwd`（因此这类对话的回合没有本地 cwd、不做本地指令发现、不套用工作区能力覆盖）、`resolveSessionCwd`、对话文件空间以及容器 Shell 的放置。把对话移动到另一个工作区只会重新归档，绑定保持不变。聊天环境标签从绑定推导出 `lightweight-ssh`，面板为它显示远程文件树与编辑器。
+- **信任。** 远程信任保存在现有的 Workspace Trust 文件中，作为 `folders` 旁的 `remotes` 列表，键由 SSH 配置 id、主机密钥指纹与规范化后的远程根目录组成（`ssh-remote://<profile>/<fingerprints>/<root>`），子目录继承信任。每次检查都会重新读取指纹，因此主机密钥变化后该文件夹重新变为不受信任。提示提供“信任并打开”与“以受限模式打开”。受限模式只能列出与读取：所有调用方都经过的门面会拒绝 SFTP 写入（上传、覆盖、删除、新建目录、重命名）与命令执行，并通过 `sftp_realpath` 把每个路径限制在根目录内，`..` 与符号链接逃逸都会被拦下。受限的文件树为只读并提供“信任此文件夹”操作，信任状态也可以在环境标签中更改。独立的 `/devices` SFTP 浏览器保持不变。
+- **智能体工具。** 绑定的对话获得 `ssh_workspace_list`、`_read`、`_write` 与 `_exec`，`effect` 如实声明、consent 为 `default`，因此和其他工具一样遵循全局权限模式；文件夹未受信任时，无论处于哪种模式，写入与命令都会被拒绝。按回合的能力授权（ADR-0198）为这类对话移除本地文件系统与 Shell 工具，终端模块清单的 `context` 告诉模型它在哪台主机的哪个文件夹中工作以及该文件夹的信任状态。
+- **仅 Host 提供的能力。** 离线运行（线程交接对话框）、沙箱隔离（输入框的沙箱盾牌）、定时任务（输入框中的建议，调度器也会拒绝此类运行）与外部 CLI（运行时选择器，发送路径也会拒绝非内置通道）在各自真正的门控点显示“安装 Cognia Host”引导，复用 `SshHostInstallEntry`。机器人没有按对话的入口可供门控，模型上下文会说明它们需要 Host。
+- **仅限桌面端。** 在 Web 与移动端，以及激活了远程 Host 时（回合会在那台 Host 上运行，而不是本机），入口处于禁用状态并说明原因。

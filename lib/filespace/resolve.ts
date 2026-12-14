@@ -89,6 +89,11 @@ function diskMounts(
   input: ResolveConversationFileSpaceInput
 ): FileSpaceMount[] {
   const mounts: FileSpaceMount[] = []
+  // A lightweight SSH workspace (ADR-0082 D1.2) has no folder on this disk: the
+  // workspace it is listed under is not where it works, so none of that
+  // workspace's roots is this conversation's. Its remote folder is browsed in
+  // the dock's remote workspace pane, over the connection.
+  if (context?.workspaceBinding?.kind === "ssh") return mounts
   const leases = (context?.execution?.roots ?? []).filter((lease) => lease.aliasPath?.trim())
   const primaryLease = leases.find((lease) => lease.role === "primary") ?? leases[0]
   const projectPrimary = project ? primaryRootOf(project) : undefined

@@ -85,6 +85,34 @@ describe("resolveSessionCwd", () => {
     ).resolves.toBe("/home/default")
   })
 
+  it("resolves nothing for a conversation bound to a lightweight SSH workspace", async () => {
+    const getProject = jest.fn(async () => ({
+      id: "p1",
+      roots: [{ id: "r", path: "/repo/project", isPrimary: true }],
+    }))
+    const onHost = jest.fn(async (cwd: string | undefined) => cwd)
+    const d = deps({
+      getSession: async () =>
+        session({
+          // Listed under a local workspace, working in a folder on another machine.
+          projectId: "p1",
+          workingDir: "/repo/override",
+          executionContext: {
+            location: "local",
+            workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+            projectId: "",
+            projectRoot: "",
+            taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+          },
+        }),
+      getProject,
+      onHost,
+    })
+    await expect(resolveSessionCwd("ses_1", d)).resolves.toBeUndefined()
+    expect(getProject).not.toHaveBeenCalled()
+    expect(onHost).not.toHaveBeenCalled()
+  })
+
   it("does not borrow a workspace the session never named", async () => {
     const d = deps({
       getSession: async () => session(),

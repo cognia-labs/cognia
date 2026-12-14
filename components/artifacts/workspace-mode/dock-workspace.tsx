@@ -32,6 +32,8 @@ import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layo
 import { useProjectEditorSessionStore } from "@/stores/editor/project-editor-session-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { WorkspaceFilePreview } from "./workspace-file-preview"
+import { RemoteWorkspacePane } from "@/components/terminal/ssh-workspace/remote-workspace-pane"
+import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { usePort } from "@/hooks/modules/use-port"
 import {
   beginRightPanelAttempt,
@@ -101,6 +103,20 @@ export function DockWorkspace({ activeSessionId, layout = "desktop" }: DockWorks
   const targetSessionId = resolvedSession?.id ?? activeSessionId
   const projects = useProjectStore((state) => state.projects)
   const { project, root: followedRoot } = resolveSessionExecutionRoot(resolvedSession, projects)
+
+  // A conversation bound to a lightweight SSH workspace (ADR-0082 D1.2) works
+  // in a folder on another machine: its tree and editor are that folder's,
+  // over SFTP, whatever this device's own filesystem backend is.
+  const sshBinding = sshWorkspaceBindingOf(resolvedSession)
+  if (sshBinding) {
+    return (
+      <RemoteWorkspacePane
+        key={`${sshBinding.profileId}:${sshBinding.remoteRoot}`}
+        binding={sshBinding}
+        layout={layout}
+      />
+    )
+  }
 
   if (!hasWorkspaceFsBackend()) {
     return (

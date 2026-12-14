@@ -9,6 +9,19 @@
   "noTrusted": "No folders trusted yet.",
   "promptOnSwitchHint": "Ask to trust as soon as you switch to an untrusted workspace, instead of waiting for the first message.",
   "promptOnSwitchLabel": "Prompt when switching workspaces",
+  "remote": {
+    "changeFailed": "Trust could not be changed: {error}",
+    "hint": "Folders this desktop trusts for lightweight SSH workspaces. Each is tied to the saved SSH host and the server’s host key; if that key changes, the folder has to be trusted again.",
+    "hostRemoved": "saved host removed",
+    "keys": "Host key {keys}",
+    "label": "Folders on SSH machines",
+    "none": "No folder on an SSH machine is trusted.",
+    "revoke": "Revoke",
+    "revokeAria": "Stop trusting {folder}",
+    "unavailable": "This desktop’s trust file could not be read: {error}",
+    "unknownHost": "Unknown host",
+    "unreadable": "This entry cannot be read."
+  },
   "revoke": "Revoke",
   "title": "Workspace Trust",
   "trustedFoldersLabel": "Trusted folders"

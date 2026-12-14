@@ -550,3 +550,50 @@ describe("installing a Cognia Host (ADR-0235 P5)", () => {
     expect(screen.queryByTestId("host-install-unavailable")).toBeNull()
   })
 })
+
+describe("opening the host as a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  it("asks the open flow for this host's workspace", async () => {
+    const openWorkspace = jest.fn()
+    render(
+      <SshHostControls row={row()} workspaceUnavailable={null} openWorkspace={openWorkspace} />
+    )
+    const button = screen.getByTestId("ssh-open-workspace")
+    expect(button).toHaveTextContent("devices.ssh.lightweightWorkspace.open")
+    // The amber card is the button's explanation, badge and Host guidance included.
+    expect(button).toHaveAttribute("aria-describedby", "ssh-lightweight-workspace-explanation")
+    expect(screen.getByTestId("ssh-lightweight-workspace-badge")).toHaveTextContent(
+      "devices.ssh.lightweightWorkspace.badge"
+    )
+    expect(screen.getByTestId("ssh-lightweight-workspace-badge")).toHaveTextContent(
+      "devices.ssh.shellOnly"
+    )
+    await userEvent.click(button)
+    expect(openWorkspace).toHaveBeenCalledWith({ profileId: "s1" })
+    expect(screen.queryByTestId("ssh-open-workspace-blocked")).toBeNull()
+  })
+
+  it.each([
+    ["not-desktop" as const, "devices.ssh.lightweightWorkspace.blocked.not-desktop"],
+    ["remote-host" as const, "devices.ssh.lightweightWorkspace.blocked.remote-host"],
+  ])("is disabled with the reason when %s", (reason, text) => {
+    render(<SshHostControls row={row()} workspaceUnavailable={reason} openWorkspace={jest.fn()} />)
+    expect(screen.getByTestId("ssh-open-workspace")).toBeDisabled()
+    expect(screen.getByTestId("ssh-open-workspace-blocked")).toHaveTextContent(text)
+  })
+
+  it("is disabled for a host dialed from another Host", () => {
+    sshHosts = [{ ...PROFILE, hostScope: "host-2" }]
+    render(<SshHostControls row={row()} workspaceUnavailable={null} openWorkspace={jest.fn()} />)
+    expect(screen.getByTestId("ssh-open-workspace")).toBeDisabled()
+    expect(screen.getByTestId("ssh-open-workspace-blocked")).toHaveTextContent(
+      "devices.ssh.lightweightWorkspace.blocked.incomplete"
+    )
+  })
+
+  it("is disabled, without a sentence, on a row no saved profile describes", () => {
+    sshHosts = []
+    render(<SshHostControls row={row()} workspaceUnavailable={null} openWorkspace={jest.fn()} />)
+    expect(screen.getByTestId("ssh-open-workspace")).toBeDisabled()
+    expect(screen.queryByTestId("ssh-open-workspace-blocked")).toBeNull()
+  })
+})

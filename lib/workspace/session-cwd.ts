@@ -70,6 +70,10 @@ export async function resolveSessionCwd(
 ): Promise<string | undefined> {
   const session = await quiet(() => deps.getSession(sessionId))
   if (!session) return undefined
+  // A lightweight SSH workspace has no directory here, and the workspace the
+  // conversation is listed under is not where it works: a child inherits none
+  // rather than that workspace's checkout (or, on a Host, a clone of it).
+  if (session.executionContext?.workspaceBinding?.kind === "ssh") return undefined
   const [project, characterWorkingDir, defaultWorkingDir] = await Promise.all([
     session.projectId ? quiet(() => deps.getProject(session.projectId as string)) : undefined,
     session.characterId

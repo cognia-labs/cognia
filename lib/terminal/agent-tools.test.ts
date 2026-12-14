@@ -4,6 +4,11 @@ import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspac
 import { TERMINAL_DOCK_TOOL_NAMES, buildTerminalDockToolEntries, toolFamily } from "./agent-tools"
 
 jest.mock("./dock-tool-handler", () => ({ runTerminalDockAction: jest.fn() }))
+const mockRunSshWorkspaceTool = jest.fn()
+jest.mock("./ssh-workspace-tools", () => ({
+  ...jest.requireActual("./ssh-workspace-tools"),
+  runSshWorkspaceTool: (...args: unknown[]) => mockRunSshWorkspaceTool(...args),
+}))
 jest.mock("@/lib/task-workspace/managed-workspace", () => ({
   isSessionScratchWorkspace: jest.fn(() => false),
 }))
@@ -225,3 +230,47 @@ it.each([
     }
   }
 )
+
+describe("a conversation bound to a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  const sshSession = {
+    id: "sess-1",
+    executionContext: {
+      location: "local",
+      projectId: "",
+      projectRoot: "",
+      workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+    },
+  } as never
+
+  it("is offered the SSH workspace tools instead of the dock's, whatever the dock setting", async () => {
+    const surface = await toolFamily.surface(
+      surfaceContext({ session: sshSession, settings: null })
+    )
+    expect(surface?.tools.map((tool) => tool.name)).toEqual([
+      "ssh_workspace_list",
+      "ssh_workspace_read",
+      "ssh_workspace_write",
+      "ssh_workspace_exec",
+    ])
+  })
+
+  it("is offered nothing off the desktop, where there is no SSH or SFTP", async () => {
+    expect(
+      await toolFamily.surface(surfaceContext({ session: sshSession, host: "brain" }))
+    ).toBeNull()
+  })
+
+  it("runs an SSH workspace tool for the calling conversation", async () => {
+    mockRunSshWorkspaceTool.mockResolvedValue({ ok: true, entries: [] })
+    await expect(toolFamily.run("ssh_workspace_list", { path: "src" }, call)).resolves.toEqual({
+      ok: true,
+      entries: [],
+    })
+    expect(mockRunSshWorkspaceTool).toHaveBeenCalledWith(
+      "ssh_workspace_list",
+      { path: "src" },
+      call
+    )
+    expect(runTerminalDockAction).not.toHaveBeenCalled()
+  })
+})

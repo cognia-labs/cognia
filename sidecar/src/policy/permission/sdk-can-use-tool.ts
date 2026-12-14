@@ -69,13 +69,15 @@ const HARD_CHECKS: readonly HardCheck[] = [
 /**
  * The file-edit tools this rail's `acceptEdits` approves. The SDK's native
  * `acceptEdits` covers its own Write/Edit family; these are the Cognia
- * built-ins and first-party sandbox editors it does not know about.
+ * built-ins, the first-party sandbox editors and the lightweight SSH
+ * workspace's file write (the remote stand-in for a local edit) it does not
+ * know about.
  */
 const ACCEPT_EDITS_TOOLS: ReadonlySet<string> = new Set([
   ...["directory_create", "file_copy", "file_move", "file_rename"].map((name) =>
     qualifiedToolName(BUILTIN_SERVER_NAME, name)
   ),
-  ...["sandbox_write", "sandbox_edit", "sandbox_text_editor"].map((name) =>
+  ...["sandbox_write", "sandbox_edit", "sandbox_text_editor", "ssh_workspace_write"].map((name) =>
     qualifiedToolName(PLUGIN_TOOLS_SERVER_NAME, name)
   ),
 ])

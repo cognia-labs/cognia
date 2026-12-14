@@ -150,6 +150,10 @@ import { executeWorkflowTask } from "./workflow-executor"
 
 const log = loggers.scheduler
 
+/** Why a scheduled run of a lightweight SSH workspace conversation never starts. */
+export const SSH_WORKSPACE_SCHEDULE_REFUSAL =
+  "This conversation works in a folder on another machine over SSH, which only runs while this desktop is connected. Scheduled runs there need Cognia Host installed on that machine."
+
 // =============================================================================
 // Public payload aliases
 // =============================================================================
@@ -729,6 +733,13 @@ async function runChatPrompt(
   // Known as soon as the session is, so the bundle and environment reads it
   // names start here and overlap the send-options work below.
   const executionContext = payload.executionContext ?? session.executionContext
+  // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works over a
+  // connection this desktop holds only while someone is here, and nothing on
+  // that machine can run it unattended. Scheduled runs there need Cognia Host
+  // installed on it; the composer says so before a task is ever created.
+  if (executionContext?.workspaceBinding?.kind === "ssh") {
+    return { success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL }
+  }
   const canonicalExecution = executionContext?.execution
   const canonicalManaged = canonicalExecution && canonicalExecution.mode !== "local"
   const canonicalBundleRead = inFlight(

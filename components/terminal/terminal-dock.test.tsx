@@ -234,12 +234,16 @@ jest.mock("./terminal-shell-picker", () => ({
     onNew,
     sshHosts,
     onNewSshHost,
+    onOpenSshWorkspace,
+    sshWorkspaceUnavailable,
   }: {
     extensionProfiles?: Array<{ pluginId: string; id: string; title: string }>
     onNewExtensionProfile?: (pluginId: string, id: string) => void | Promise<void>
     onNew: (shell?: string) => void | Promise<void>
     sshHosts?: Array<{ id: string }>
     onNewSshHost?: (hostId: string) => void | Promise<void>
+    onOpenSshWorkspace?: (hostId: string) => void
+    sshWorkspaceUnavailable?: string | null
   }) => (
     <div>
       {(extensionProfiles ?? []).map((profile) => (
@@ -257,6 +261,15 @@ jest.mock("./terminal-shell-picker", () => ({
           type="button"
           data-testid={`dock-ssh-${host.id}`}
           onClick={() => void onNewSshHost?.(host.id)}
+        />
+      ))}
+      {(sshHosts ?? []).map((host) => (
+        <button
+          key={`workspace-${host.id}`}
+          type="button"
+          data-testid={`dock-ssh-workspace-${host.id}`}
+          data-unavailable={sshWorkspaceUnavailable ?? ""}
+          onClick={() => onOpenSshWorkspace?.(host.id)}
         />
       ))}
       <button
@@ -869,6 +882,22 @@ describe("TerminalDock", () => {
         },
       } as never)
     }
+
+    it("asks the SSH workspace open flow for a host's folder (ADR-0082 D1.2)", () => {
+      seedSshHost()
+      seedProjectAndSession()
+      const requests: unknown[] = []
+      const listener = (event: Event) => requests.push((event as CustomEvent).detail)
+      window.addEventListener("cognia:ssh-workspace:open", listener)
+      try {
+        render(<TerminalDock />)
+        fireEvent.click(screen.getByTestId("dock-ssh-workspace-ssh-1"))
+      } finally {
+        window.removeEventListener("cognia:ssh-workspace:open", listener)
+      }
+      expect(requests).toEqual([{ profileId: "ssh-1" }])
+      expect(mockConnectSsh).not.toHaveBeenCalled()
+    })
 
     it("connects the chosen host and reports the host-key verdict", async () => {
       seedSshHost()

@@ -238,3 +238,8 @@ UI 复用现有组件：
 - **修复保持已安装版本（§3）**：`Repair` 重新安装 `<data dir>/install/current` 指向的版本，先在客户端通道中查找，再查其他通道，任何目录都不再列出时拒绝（`version_unpublished`）。只有机器上已无法确定版本时才取通道最新版本，且同意文案会说明。把 Host 切到其他版本属于 Host 自身的更新，带有试运行和回滚。
 - **检查会读取已安装的服务（§3）**：用 `cognia_host_service::parse_definition` 读回用户服务定义（`~/.config/systemd/user/cognia-server.service`、`~/Library/LaunchAgents/com.cognia.server.plist`）。检查以其中的 `COGNIA_DATA_DIR` 作为数据目录，修复时把原端口、public URL、mDNS 选项和账户传给 `service install`。即使二进制已缺失，存在服务定义或 `current` 链接也算已安装，此时只提供 `Repair`，不会提供 `Fresh`。定义无法读取，或其数据目录是根目录、home 或相对路径时，检查直接失败。
 - **就绪判断只认该数据目录自己的服务（§3）**：`serve` 开始监听后写入 `<data dir>/run/serve.json`（boot id、pid、端口、版本），`/readyz` 返回同一 boot id。`service status` 探测记录的端口，仅当 boot id 一致时才计入；安装器等待的是该服务以已安装版本就绪。`pair` 与各管理命令也默认使用记录的端口。
+
+## 2026-12-14 修订 — 轻量 SSH 工作区指向本安装器
+
+ADR-0082 的 `D1.2` 已接入：桌面端可以通过已保存的 SSH 配置在某台机器的文件夹中工作，而无需在那台机器上安装任何东西。这类对话做不到的事情需要那台机器上有 Host：离线运行、沙箱隔离、定时任务与外部 CLI。这些门控都会在拒绝的位置显示“安装 Cognia Host”引导，引导通过 `SshHostInstallEntry`（`components/devices/host-install/host-install-sheet.tsx`）为同一个 SSH 配置打开本安装器。`/devices` 的 SSH 主机卡片把两者并排提供：轻量路线是“作为工作区打开…”，其余一切走 Host 安装。
+

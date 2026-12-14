@@ -17,5 +17,6 @@
     "label": "模式",
     "enhanced": "增强",
     "pure": "纯净"
-  }
+  },
+  "sshWorkspaceBuiltinOnly": "SSH 工作区中的会话只能使用内置代理，它通过 SSH 工作区工具在那台机器上工作。"
 }

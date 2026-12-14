@@ -41,6 +41,7 @@ export function useEffectiveCwd(session: SessionCwdFields | null | undefined): s
   )
   return (
     resolveEffectiveCwd({
+      workspaceBinding: session?.executionContext?.workspaceBinding,
       sessionWorkingDir: session?.workingDir,
       executionWorkspaceRoot: executionRootOf(session),
       activeProject,

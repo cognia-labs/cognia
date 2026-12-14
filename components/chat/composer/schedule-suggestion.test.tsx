@@ -9,6 +9,16 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
+let mockExecutionContext: Record<string, unknown> | null = null
+jest.mock("@/hooks/workspace/use-session-execution-context", () => ({
+  useSessionExecutionContext: (sessionId?: string) => (sessionId ? mockExecutionContext : null),
+}))
+jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-host-guidance", () => ({
+  SshWorkspaceHostGuidance: ({ capability }: { capability: string }) => (
+    <div data-testid="ssh-host-guidance" data-capability={capability} />
+  ),
+}))
+
 import { ScheduleSuggestion } from "./schedule-suggestion"
 import {
   __clearScheduledTaskDraftForTesting,
@@ -23,8 +33,30 @@ function renderSuggestion(value: string, props: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  mockExecutionContext = null
   pushMock.mockClear()
   __clearScheduledTaskDraftForTesting()
+})
+
+describe("ScheduleSuggestion in a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  it("offers the Host installer instead of the scheduler", async () => {
+    mockExecutionContext = {
+      location: "local",
+      projectId: "",
+      projectRoot: "",
+      workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+    }
+    renderSuggestion(RECURRING, { sessionId: "s1" })
+    expect(await screen.findByTestId("ssh-host-guidance")).toHaveAttribute(
+      "data-capability",
+      "scheduledTasks"
+    )
+    expect(screen.queryByTestId("composer-schedule-suggestion-accept")).toBeNull()
+    expect(consumeScheduledTaskDraft()).toBeNull()
+    await userEvent.click(screen.getByTestId("composer-schedule-suggestion-dismiss"))
+    expect(screen.queryByTestId("composer-schedule-suggestion")).toBeNull()
+    expect(pushMock).not.toHaveBeenCalled()
+  })
 })
 
 describe("ScheduleSuggestion", () => {

@@ -7,9 +7,9 @@
  * palette listed no saved host at all, and every test that stubbed the store
  * stubbed the wrong shape alongside the code, so nothing went red.
  *
- * So the path is written once, here, in the two shapes callers actually need: a
- * selector for components subscribing to the store, and a snapshot reader for
- * the call sites outside React.
+ * So the path is written once, here, in the shapes callers actually need: a
+ * selector for components subscribing to the store, a hook for the ones that
+ * only want the list, and a snapshot reader for the call sites outside React.
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -46,4 +46,13 @@ export function selectSavedSshHosts(state: {
  */
 export function readSavedSshHosts(): readonly SshHostProfile[] {
   return selectSavedSshHosts(useSettingsStore.getState()) ?? NO_SSH_HOSTS
+}
+
+/**
+ * The saved hosts as a subscribed list, for a component that wants nothing
+ * else from the settings store. Re-renders only when the hosts change; empty
+ * before settings load.
+ */
+export function useSavedSshHosts(): readonly SshHostProfile[] {
+  return useSettingsStore(selectSavedSshHosts) ?? NO_SSH_HOSTS
 }

@@ -9,10 +9,47 @@ jest.mock("@/hooks/ui/use-pointer", () => ({
   useCoarsePointer: () => false,
 }))
 
+// The SSH workspace's trust as the chip reads it: no binding, no answer.
+type MockTrustView = {
+  profile: { id: string; name: string } | null
+  profileProblem: null
+  trust: { state: string; key: string | null; fingerprints: string[] } | null
+  pending: boolean
+  error: string | null
+  refresh: () => void
+  trustFolder: () => Promise<boolean>
+  revokeFolder: () => Promise<boolean>
+}
+const mockTrustFolder = jest.fn(async () => true)
+let mockTrustView: MockTrustView
+const trustBindings: unknown[] = []
+jest.mock("@/hooks/terminal/use-ssh-workspace-trust", () => ({
+  useSshWorkspaceTrust: (binding: unknown) => {
+    trustBindings.push(binding)
+    return mockTrustView
+  },
+}))
+
 import { SessionEnvironmentChip } from "./session-environment-chip"
+
+function noTrust(): MockTrustView {
+  return {
+    profile: null,
+    profileProblem: null,
+    trust: null,
+    pending: false,
+    error: null,
+    refresh: jest.fn(),
+    trustFolder: mockTrustFolder,
+    revokeFolder: jest.fn(async () => true),
+  }
+}
 
 beforeEach(() => {
   hasHoverMock.mockReturnValue(true)
+  mockTrustView = noTrust()
+  trustBindings.length = 0
+  mockTrustFolder.mockClear()
 })
 
 describe("SessionEnvironmentChip", () => {
@@ -171,19 +208,20 @@ describe("SessionEnvironmentChip", () => {
     expect(screen.getByTestId("session-environment-chip").tagName).toBe("BUTTON")
   })
 
-  it("surfaces placement, isolation tier, and /devices link (D3.4)", async () => {
+  it("derives lightweight SSH placement from the conversation's binding, with its trust (D1.2, D3.4)", async () => {
+    mockTrustView = {
+      ...noTrust(),
+      profile: { id: "ssh-1", name: "prod-bastion" },
+      trust: { state: "restricted", key: "k", fingerprints: ["SHA256:a"] },
+    }
     render(
       <SessionEnvironmentChip
         executionContext={{
           location: "local",
-          projectId: "p",
-          projectRoot: "/repo",
+          projectId: "",
+          projectRoot: "",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
           taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
-        }}
-        placement={{
-          kind: "lightweight-ssh",
-          hostLabel: "prod-bastion",
-          isolationTier: "no-sandbox-ssh",
         }}
         onManage={jest.fn()}
       />
@@ -192,6 +230,10 @@ describe("SessionEnvironmentChip", () => {
     const trigger = screen.getByTestId("session-environment-chip")
     expect(trigger).toHaveAttribute("data-placement", "lightweight-ssh")
     expect(trigger).toHaveAttribute("data-isolation-tier", "no-sandbox-ssh")
+    expect(trigger).toHaveAttribute("data-trust-state", "restricted")
+    expect(trigger).toHaveTextContent("SSH workspace · app")
+    expect(screen.getByTestId("session-environment-restricted")).toHaveTextContent("Restricted")
+    expect(trustBindings.at(-1)).toMatchObject({ profileId: "ssh-1", remoteRoot: "/srv/app" })
 
     fireEvent.focus(trigger)
     expect(await screen.findByTestId("session-environment-placement")).toHaveTextContent(
@@ -200,9 +242,57 @@ describe("SessionEnvironmentChip", () => {
     expect(screen.getByTestId("session-environment-isolation-badge")).toHaveTextContent(
       "No Sandbox · Shell-Equivalent"
     )
+    expect(screen.getByText("/srv/app")).toBeInTheDocument()
+    // Worktree management is this device's; the remote folder's trust is changed here instead.
+    expect(screen.queryByRole("button", { name: "Manage environment" })).toBeNull()
+    fireEvent.click(screen.getByTestId("ssh-workspace-trust-folder"))
+    expect(mockTrustFolder).toHaveBeenCalled()
     expect(screen.getByTestId("session-environment-devices-link")).toHaveAttribute(
       "href",
       "/devices"
     )
+  })
+
+  it("drops the restricted mark once the folder is trusted", () => {
+    mockTrustView = {
+      ...noTrust(),
+      profile: { id: "ssh-1", name: "prod-bastion" },
+      trust: { state: "trusted", key: "k", fingerprints: ["SHA256:a"] },
+    }
+    render(
+      <SessionEnvironmentChip
+        executionContext={{
+          location: "local",
+          projectId: "",
+          projectRoot: "",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
+        }}
+        onManage={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("session-environment-chip")).toHaveAttribute(
+      "data-trust-state",
+      "trusted"
+    )
+    expect(screen.queryByTestId("session-environment-restricted")).toBeNull()
+  })
+
+  it("reads no SSH trust for a local conversation", () => {
+    render(
+      <SessionEnvironmentChip
+        executionContext={{
+          location: "local",
+          projectId: "p",
+          projectRoot: "/repo",
+          taskWorkspace: { taskId: "task-1", workspaceKey: "workspace-1" },
+        }}
+        onManage={jest.fn()}
+      />
+    )
+    const trigger = screen.getByTestId("session-environment-chip")
+    expect(trigger).toHaveAttribute("data-placement", "local")
+    expect(trigger).not.toHaveAttribute("data-trust-state")
+    expect(trustBindings.every((binding) => binding === null)).toBe(true)
   })
 })

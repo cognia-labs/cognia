@@ -185,7 +185,15 @@
     "edit": "Edit in Settings",
     "lightweightWorkspace": {
       "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
-      "title": "Lightweight SSH workspace"
+      "title": "Lightweight SSH workspace",
+      "open": "Open as workspace…",
+      "description": "Open a folder on this machine as a workspace: its files over SFTP, a terminal in the folder, and a conversation whose built-in agent works there through its SSH workspace tools. Nothing is installed on the machine, and a folder you have not trusted stays read-only.",
+      "blocked": {
+        "not-desktop": "Opening a workspace needs the Cognia desktop app, which has SSH and SFTP of its own.",
+        "remote-host": "This desktop is driving another Cognia Host. Switch back to this desktop to open a workspace here.",
+        "chainBroken": "A jump host this machine goes through is missing, so a workspace cannot reach it.",
+        "incomplete": "This host is dialed from another Host, or its name, address or user is missing, so it cannot back a workspace."
+      }
     },
     "shellOnly": "Zero-deployment mode supports terminal, SFTP files, port forwards, and Workspace-Trust-gated built-in agent commands. Install Cognia Host for offline runs, sandboxes, bots/schedules, and external CLIs.",
     "credentialRequiredTitle": "Password not saved",

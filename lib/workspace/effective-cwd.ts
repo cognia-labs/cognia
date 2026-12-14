@@ -18,8 +18,17 @@ import { primaryRootOf } from "@/lib/workspace/roots"
  * sandbox placement, the UI cwd chip) at a different checkout than the one the
  * turn writes into. It stays below the hand-typed per-session override, which
  * remains the user's explicit last word.
+ *
+ * A conversation bound to a lightweight SSH workspace (`workspaceBinding.kind
+ * === "ssh"`, ADR-0082 D1.2) has no directory here at all: it works in a folder
+ * on another machine through the terminal module's workspace facade. The chain
+ * answers none for it — not the character or app default, and not a hand-typed
+ * override — so nothing local (instruction discovery, the `!` shell, a lease,
+ * a sandbox placement) is mistaken for the folder it works in.
  */
 export interface EffectiveCwdInput {
+  /** `ChatSession.executionContext.workspaceBinding`, when the session has one. */
+  workspaceBinding?: { kind: string } | null
   sessionWorkingDir?: string | null
   /**
    * The root resolved from `ChatSession.executionContext` — see
@@ -41,6 +50,7 @@ function nonEmpty(value: string | null | undefined): string | undefined {
 }
 
 export function resolveEffectiveCwd(input: EffectiveCwdInput): string | undefined {
+  if (input.workspaceBinding?.kind === "ssh") return undefined
   return (
     nonEmpty(input.sessionWorkingDir) ??
     nonEmpty(input.executionWorkspaceRoot) ??

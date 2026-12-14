@@ -432,6 +432,23 @@ jest.mock("@/components/source-control/diff-pane", () => ({
   ),
 }))
 
+jest.mock("@/components/terminal/ssh-workspace/remote-workspace-pane", () => ({
+  RemoteWorkspacePane: ({
+    binding,
+    layout,
+  }: {
+    binding: { profileId: string; remoteRoot: string }
+    layout?: string
+  }) => (
+    <div
+      data-testid="mock-remote-workspace"
+      data-profile={binding.profileId}
+      data-root={binding.remoteRoot}
+      data-layout={layout}
+    />
+  ),
+}))
+
 import { DockWorkspace } from "./dock-workspace"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
@@ -611,6 +628,27 @@ describe("DockWorkspace", () => {
       sessionId: "session-1",
     })
     expect(clearReveal).not.toHaveBeenCalled()
+  })
+
+  it("shows a lightweight SSH workspace's remote folder, whatever the local backend", () => {
+    backendAvailable = false
+    session = {
+      id: "session-1",
+      projectId: "project-1",
+      executionContext: {
+        location: "local",
+        projectId: "",
+        projectRoot: "",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+      },
+    }
+    render(<DockWorkspace activeSessionId="session-1" layout="mobile" />)
+    const pane = screen.getByTestId("mock-remote-workspace")
+    expect(pane).toHaveAttribute("data-profile", "ssh-1")
+    expect(pane).toHaveAttribute("data-root", "/srv/app")
+    expect(pane).toHaveAttribute("data-layout", "mobile")
+    expect(screen.queryByTestId("workspace-unavailable")).toBeNull()
+    expect(screen.queryByTestId("workspace-project-missing")).toBeNull()
   })
 
   it("shows an explicit unavailable empty state without a filesystem backend", () => {

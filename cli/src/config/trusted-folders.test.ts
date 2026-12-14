@@ -157,7 +157,7 @@ describe("the trust file", () => {
   it("is enforced and trusts nothing when absent", () => {
     const root = tempRoot()
     const home = path.join(root, "home")
-    expect(readTrustFile(home)).toEqual({ enforce: true, folders: [], grants: {} })
+    expect(readTrustFile(home)).toEqual({ enforce: true, folders: [], remotes: [], grants: {} })
     expect(isTrusted(home, root)).toBe(false)
     expect(isTrusted(home, " ")).toBe(false)
   })
@@ -192,7 +192,12 @@ describe("the trust file", () => {
     expect(isTrusted(root, folder)).toBe(false)
     setTrustEnforced(root, false)
     expect(isTrusted(root, folder)).toBe(true)
-    expect(readTrustFile(root)).toEqual({ enforce: false, folders: [], grants: {} })
+    expect(readTrustFile(root)).toEqual({
+      enforce: false,
+      folders: [],
+      remotes: [],
+      grants: {},
+    })
     setTrustEnforced(root, true)
     expect(isTrusted(root, folder)).toBe(false)
   })
@@ -233,6 +238,31 @@ describe("the trust file", () => {
     expect(trustStatus({ home: root, osHome: null }, root).grant).toBe(minted)
     const stored = JSON.parse(nodeFs.readFileSync(trustedFoldersPath(root), "utf8"))
     expect(stored.grants).toEqual({ [root]: minted })
+  })
+
+  it("keeps the desktop's remote-folder entries and their grant ids across its own writes", () => {
+    const root = tempRoot()
+    const folder = path.join(root, "work")
+    nodeFs.mkdirSync(folder)
+    const remote = "ssh-remote://ssh-1/SHA256:abc/srv/app"
+    nodeFs.writeFileSync(
+      trustedFoldersPath(root),
+      JSON.stringify({ folders: [], remotes: [remote], grants: { [remote]: "f".repeat(32) } })
+    )
+    trustFolder(root, folder, null)
+    revokeFolder(root, folder, null)
+    setTrustEnforced(root, true)
+    const stored = JSON.parse(nodeFs.readFileSync(trustedFoldersPath(root), "utf8"))
+    expect(stored.remotes).toEqual([remote])
+    expect(stored.grants).toEqual({ [remote]: "f".repeat(32) })
+    // A remote key is never a local folder to this CLI.
+    expect(isTrusted(root, remote)).toBe(false)
+  })
+
+  it("refuses a file whose remotes are not a list of keys", () => {
+    const root = tempRoot()
+    nodeFs.writeFileSync(trustedFoldersPath(root), JSON.stringify({ remotes: "ssh-remote://x" }))
+    expect(() => readTrustFile(root)).toThrow(/remotes is not a list of keys/)
   })
 
   ;(unix ? it : it.skip)("is written private, leaving no temporary files", () => {

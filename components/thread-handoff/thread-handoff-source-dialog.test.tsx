@@ -46,6 +46,11 @@ jest.mock("@/lib/remote-host/code-supply/snapshot-handoff", () => ({
   continueSessionOnAlwaysOnHost: (...args: unknown[]) => mockWithCode(...args),
   continueOnHostFailure: () => "too-large",
 }))
+jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-host-guidance", () => ({
+  SshWorkspaceHostGuidance: ({ capability }: { capability: string }) => (
+    <div data-testid="ssh-host-guidance" data-capability={capability} />
+  ),
+}))
 import {
   ThreadHandoffSourceDialog,
   threadHandoffTargetUnavailableReason,
@@ -274,4 +279,31 @@ it("hydrates encrypted session configuration before handing a projected row to a
   fireEvent.click(screen.getByRole("button", { name: /My Cloud/ }))
   fireEvent.click(screen.getByRole("button", { name: "continue" }))
   await waitFor(() => expect(mockRemote).toHaveBeenCalledWith(full, expect.any(Object)))
+})
+
+it("offers no other device for a lightweight SSH workspace, and the Host installer instead (ADR-0082 D1.2)", () => {
+  mockSnapshot = {
+    devices: [
+      {
+        deviceId: "phone",
+        label: "Phone",
+        platform: "ios",
+        capabilities: ["thread-handoff-v1"],
+      },
+    ],
+  } as never
+  show({
+    ...session,
+    executionContext: {
+      location: "local",
+      projectId: "",
+      projectRoot: "",
+      workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+    },
+  } as ChatSession)
+  expect(screen.getByTestId("thread-handoff-ssh-workspace")).toHaveTextContent("sshWorkspace")
+  expect(screen.getByTestId("ssh-host-guidance")).toHaveAttribute("data-capability", "offlineRuns")
+  expect(screen.queryByText("Phone")).toBeNull()
+  expect(screen.queryByRole("button", { name: "continue" })).toBeNull()
+  expect(mockRemote).not.toHaveBeenCalled()
 })

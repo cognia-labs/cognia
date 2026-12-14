@@ -21,6 +21,11 @@ import type { Project } from "@/types"
  * no workspace — falling back to whatever the UI is focused on would let a
  * bound turn inherit a project the binding never authorized.
  *
+ * A session bound to a lightweight SSH workspace (`workspaceBinding.kind ===
+ * "ssh"`) has no run workspace: it is listed under the workspace it was started
+ * in, but it works in a folder on another machine, and that workspace's roots,
+ * instructions and hooks are not where its turns run.
+ *
  * A session that names a workspace which is not in `projects` (deleted, or not
  * loaded yet) resolves to `null` rather than falling back to the active one.
  * Falling back would silently re-introduce the very mis-attribution this helper
@@ -30,11 +35,17 @@ import type { Project } from "@/types"
  */
 export function resolveSessionWorkspace<T extends Pick<Project, "id">>(
   session:
-    { projectId?: string; executionContext?: { projectId?: string } | null } | null | undefined,
+    | {
+        projectId?: string
+        executionContext?: { projectId?: string; workspaceBinding?: { kind: string } } | null
+      }
+    | null
+    | undefined,
   projects: readonly T[],
   activeProjectId?: string | null
 ): T | null {
   const bound = session?.executionContext
+  if (bound?.workspaceBinding?.kind === "ssh") return null
   const sessionProjectId = session?.projectId || bound?.projectId
   if (sessionProjectId) {
     return projects.find((candidate) => candidate.id === sessionProjectId) ?? null

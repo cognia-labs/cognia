@@ -27,6 +27,7 @@ import { useTranslations } from "next-intl"
 import Link from "next/link"
 import {
   ArrowRightIcon,
+  FolderOpenIcon,
   KeyRoundIcon,
   PlugZapIcon,
   RadioIcon,
@@ -41,6 +42,12 @@ import { useSshProbe, type SshProbeState } from "@/hooks/devices/use-ssh-probe"
 import { useSshConnect } from "@/hooks/terminal/use-ssh-connect"
 import type { DeviceRow } from "@/lib/devices/types"
 import { connectSshFromDock, resolveSshHostLaunch } from "@/lib/terminal/ssh-connect"
+import {
+  canOpenWorkspaceOn,
+  lightweightSshWorkspaceUnavailable,
+  type LightweightSshWorkspaceUnavailable,
+} from "@/lib/terminal/lightweight-ssh-workspace"
+import { requestSshWorkspaceOpen } from "@/lib/terminal/ssh-workspace-open"
 import {
   formatDynamicForward,
   formatLocalForward,
@@ -67,12 +74,18 @@ export interface SshHostControlsProps {
   connect?: typeof connectSshFromDock
   /** Test seam for the installer entry's gate. */
   installerUnavailable?: HostInstallerUnavailable | null
+  /** Test seam: why a lightweight SSH workspace cannot be opened from this shell. */
+  workspaceUnavailable?: LightweightSshWorkspaceUnavailable | null
+  /** Test seam: the open request (ADR-0082 D1.2). */
+  openWorkspace?: typeof requestSshWorkspaceOpen
 }
 
 export function SshHostControls({
   row,
   connect: connectImpl,
   installerUnavailable,
+  workspaceUnavailable = lightweightSshWorkspaceUnavailable(),
+  openWorkspace = requestSshWorkspaceOpen,
 }: SshHostControlsProps) {
   const t = useTranslations("devices.ssh")
   const savedHosts = useSettingsStore(selectSavedSshHosts)
@@ -133,6 +146,21 @@ export function SshHostControls({
   const chainBroken = launch.kind === "chainBroken"
 
   const { state: probeState, probe } = useSshProbe(profile, hosts)
+
+  /**
+   * Why "Open as workspace…" is off, or `null` when it is on. The workspace
+   * dials SFTP and SSH from this desktop with its keyring and pinned keys, so
+   * it needs the desktop, this desktop's own profile, and a complete one.
+   */
+  const workspaceBlocked: string | null = workspaceUnavailable
+    ? workspaceUnavailable
+    : !profile
+      ? "noProfile"
+      : chainBroken
+        ? "chainBroken"
+        : !canOpenWorkspaceOn(profile)
+          ? "incomplete"
+          : null
 
   const forwards = useMemo(() => {
     if (!profile) return []
@@ -283,6 +311,22 @@ export function SshHostControls({
           {busy ? t("connecting") : t("connect")}
         </Button>
         {/*
+          A lightweight SSH workspace on this machine (ADR-0082 D1.2): a folder
+          picked over SFTP, the trust prompt, and a new conversation bound to
+          it. The amber card below is its explanation.
+        */}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => profile && openWorkspace({ profileId: profile.id })}
+          disabled={workspaceBlocked !== null}
+          aria-describedby="ssh-lightweight-workspace-explanation"
+          data-testid="ssh-open-workspace"
+        >
+          <FolderOpenIcon className="size-3.5" />
+          {t("lightweightWorkspace.open")}
+        </Button>
+        {/*
           A real connection, so it is never automatic and it is never implied
           by opening the page. What it costs is stated below rather than
           discovered in an auth log.
@@ -364,10 +408,24 @@ export function SshHostControls({
             {t("lightweightWorkspace.title")}
           </span>
         </div>
-        <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
-          <TerminalIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
-          <span>{t("shellOnly")}</span>
-        </p>
+        <div id="ssh-lightweight-workspace-explanation" className="space-y-1">
+          <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+            <FolderOpenIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+            <span>{t("lightweightWorkspace.description")}</span>
+          </p>
+          <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+            <TerminalIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+            <span>{t("shellOnly")}</span>
+          </p>
+          {workspaceBlocked && workspaceBlocked !== "noProfile" ? (
+            <p
+              className="text-[11px] font-medium text-amber-700 dark:text-amber-400"
+              data-testid="ssh-open-workspace-blocked"
+            >
+              {t(`lightweightWorkspace.blocked.${workspaceBlocked}`)}
+            </p>
+          ) : null}
+        </div>
       </div>
     </div>
   )

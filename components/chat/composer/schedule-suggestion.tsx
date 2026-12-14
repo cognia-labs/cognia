@@ -24,6 +24,10 @@
  *   - Only ever a draft: `detectConversationalSchedulerDraft` defaults to a
  *     daily 09:00 cron, which is a starting point, not a guess at the user's
  *     real cadence. The form is where it gets finished.
+ *   - **Honest about a lightweight SSH workspace** (ADR-0082 D1.2): a schedule
+ *     runs without anyone at this desktop, which that workspace cannot do
+ *     (it works from this desktop over SSH). The row says so and offers the
+ *     Host installer for that machine instead of the scheduler.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -37,6 +41,9 @@ import { cn } from "@/lib/utils"
 import type { ConversationalTaskDraft } from "@/lib/scheduler/conversational-task-authoring"
 import { detectConversationalSchedulerDraft } from "@/lib/scheduler/conversational-task-intent"
 import { stageScheduledTaskDraft } from "@/lib/scheduler/task-draft-handoff"
+import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
+import { useSessionExecutionContext } from "@/hooks/workspace/use-session-execution-context"
+import { sshWorkspaceBindingOfContext } from "@/lib/terminal/ssh-workspace-binding"
 
 /** Shortest line worth classifying — "每天" alone is not an intent. */
 export const MIN_SUGGESTION_LENGTH = 8
@@ -79,6 +86,7 @@ export function ScheduleSuggestion({
 }: ScheduleSuggestionProps) {
   const t = useTranslations("chat.composer.scheduleSuggestion")
   const router = useRouter()
+  const sshBinding = sshWorkspaceBindingOfContext(useSessionExecutionContext(sessionId))
   const trimmed = value.trim()
   const [settledValue, setSettledValue] = useState("")
   // Dismissals are keyed by the text that produced them, so backspacing one
@@ -124,6 +132,39 @@ export function ScheduleSuggestion({
 
   if (!draft) return null
 
+  const dismissButton = (
+    <Button
+      type="button"
+      size="icon-xs"
+      variant="ghost"
+      className="size-6 shrink-0"
+      aria-label={t("dismiss")}
+      data-testid="composer-schedule-suggestion-dismiss"
+      onClick={() => dismiss(settledValue)}
+    >
+      <X className="size-3" aria-hidden="true" />
+    </Button>
+  )
+
+  if (sshBinding) {
+    return (
+      <Surface
+        layer="raised"
+        radius="control"
+        className={cn("mt-1 space-y-1.5 border border-dashed px-2.5 py-1.5 text-xs", className)}
+        data-testid="composer-schedule-suggestion"
+        role="status"
+      >
+        <div className="flex items-center gap-2">
+          <CalendarClock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{t("prompt")}</span>
+          {dismissButton}
+        </div>
+        <SshWorkspaceHostGuidance binding={sshBinding} capability="scheduledTasks" />
+      </Surface>
+    )
+  }
+
   return (
     <Surface
       layer="raised"
@@ -153,17 +194,7 @@ export function ScheduleSuggestion({
       >
         {t("accept")}
       </Button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        className="size-6 shrink-0"
-        aria-label={t("dismiss")}
-        data-testid="composer-schedule-suggestion-dismiss"
-        onClick={() => dismiss(settledValue)}
-      >
-        <X className="size-3" aria-hidden="true" />
-      </Button>
+      {dismissButton}
     </Surface>
   )
 }

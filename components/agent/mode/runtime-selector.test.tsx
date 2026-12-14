@@ -283,6 +283,17 @@ jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
   ensureExternalAgentReady: (id: string) => mockEnsureReady(id),
 }))
 
+// The conversation's binding: a lightweight SSH workspace runs built-in only.
+let mockExecutionContext: Record<string, unknown> | null = null
+jest.mock("@/hooks/workspace/use-session-execution-context", () => ({
+  useSessionExecutionContext: (sessionId?: string) => (sessionId ? mockExecutionContext : null),
+}))
+jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-host-guidance", () => ({
+  SshWorkspaceHostGuidance: ({ capability }: { capability: string }) => (
+    <div data-testid="ssh-host-guidance" data-capability={capability} />
+  ),
+}))
+
 const mockToastError = jest.fn()
 jest.mock("@/components/ui/sonner", () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
@@ -293,6 +304,7 @@ function agent(id: string, name: string, enabled = true) {
 }
 
 beforeEach(() => {
+  mockExecutionContext = null
   runtimeState.runtimeRef = { kind: "builtin", engine: "claude-agent-sdk" }
   runtimeState.defaultRef = { kind: "builtin", engine: "claude-agent-sdk" }
   resetNewChatDraft()
@@ -315,6 +327,48 @@ beforeEach(() => {
 function fellBackToBuiltin(): boolean {
   return mockSetRuntimeRef.mock.calls.some(([ref]) => (ref as AgentRuntimeRef).kind === "builtin")
 }
+
+describe("AgentRuntimeSelector — a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  const SSH_CONTEXT = {
+    location: "local",
+    projectId: "",
+    projectRoot: "",
+    workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+  }
+
+  it("blocks external agents with the reason and offers the Host installer", () => {
+    mockExecutionContext = SSH_CONTEXT
+    externalAgentState.agents = { a1: agent("a1", "Codex") }
+    render(<AgentRuntimeSelector sessionId="s1" />)
+    expect(screen.getByTestId("runtime-external-a1")).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText("sshWorkspaceBuiltinOnly")).toBeInTheDocument()
+    expect(screen.getByTestId("ssh-host-guidance")).toHaveAttribute(
+      "data-capability",
+      "externalClis"
+    )
+    fireEvent.click(screen.getByTestId("runtime-external-a1"))
+    expect(mockSelectExternalAgent).not.toHaveBeenCalled()
+  })
+
+  it("moves a conversation already on an external agent back to the built-in runtime", () => {
+    mockExecutionContext = SSH_CONTEXT
+    runtimeState.runtimeRef = { kind: "external", agentId: "a1" }
+    externalAgentState.agents = { a1: agent("a1", "Codex") }
+    render(<AgentRuntimeSelector sessionId="s1" />)
+    expect(mockSetSessionRuntimeRef).toHaveBeenCalledWith(
+      "s1",
+      { kind: "builtin", engine: "claude-agent-sdk" },
+      { local: true }
+    )
+  })
+
+  it("leaves a local conversation's agents selectable", () => {
+    externalAgentState.agents = { a1: agent("a1", "Codex") }
+    render(<AgentRuntimeSelector sessionId="s1" />)
+    expect(screen.getByTestId("runtime-external-a1")).not.toHaveAttribute("aria-disabled", "true")
+    expect(screen.queryByTestId("ssh-host-guidance")).toBeNull()
+  })
+})
 
 describe("AgentRuntimeSelector — chip label", () => {
   // The glyph is what a crowded row can afford, not what the built-in lane

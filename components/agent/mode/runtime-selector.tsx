@@ -30,7 +30,7 @@
  * plus the tick, which is the same split `PickerRow` writes down.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import {
@@ -84,6 +84,9 @@ import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
 import { selectExternalAgent } from "@/lib/agent/external-agent-selection"
 import { ensureExternalAgentReady } from "@/lib/agent/ensure-external-agent-ready"
 import { findRuntimeByKey, runtimeRefKey } from "@/lib/ai/agent/runtime-catalog/types"
+import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
+import { useSessionExecutionContext } from "@/hooks/workspace/use-session-execution-context"
+import { sshWorkspaceBindingOfContext } from "@/lib/terminal/ssh-workspace-binding"
 import type { AgentRuntimeDescriptor, AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 
 interface Props {
@@ -176,10 +179,32 @@ export function AgentRuntimeSelector({
   )
 
   const {
-    runtimes,
-    selected: sessionSelected,
+    runtimes: catalogRuntimes,
+    selected: catalogSelected,
     configuredExternalCount,
   } = useAgentRuntimeCatalog(sessionId)
+  // A conversation bound to a lightweight SSH workspace (ADR-0082 D1.2) runs
+  // on the built-in engine only: its remote tools and the grant that removes
+  // the local ones are that runtime's, and an external CLI or a Host
+  // configuration would work somewhere else entirely. Their rows stay listed,
+  // blocked with the reason, and a lane already on one is repaired below
+  // like any settled block.
+  const sshBinding = sshWorkspaceBindingOfContext(useSessionExecutionContext(sessionId))
+  const sshBlockedReason = sshBinding ? t("sshWorkspaceBuiltinOnly") : null
+  const runtimes = useMemo(
+    () =>
+      sshBlockedReason
+        ? catalogRuntimes.map((row) =>
+            row.group === "builtin"
+              ? row
+              : { ...row, blockedReason: sshBlockedReason, blockTransient: false }
+          )
+        : catalogRuntimes,
+    [catalogRuntimes, sshBlockedReason]
+  )
+  const sessionSelected = catalogSelected
+    ? (findRuntimeByKey(runtimes, catalogSelected.key) ?? catalogSelected)
+    : undefined
   const selected = controlled
     ? controlled.selectedKey
       ? findRuntimeByKey(runtimes, controlled.selectedKey)
@@ -416,6 +441,12 @@ export function AgentRuntimeSelector({
                   />
                 ))}
             </CommandGroup>
+
+            {sshBinding ? (
+              <div className="px-2 py-1.5" data-testid="runtime-ssh-workspace-guidance">
+                <SshWorkspaceHostGuidance binding={sshBinding} capability="externalClis" />
+              </div>
+            ) : null}
 
             {externalRows.length > 0 ? (
               <>

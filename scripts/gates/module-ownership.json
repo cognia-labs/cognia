@@ -327,6 +327,7 @@
     "device": {
       "class": "module",
       "api": [
+        "components/devices/host-install/host-install-sheet.tsx",
         "hooks/devices/use-device-options.ts",
         "hooks/devices/use-execution-host-switch.tsx",
         "lib/device/device-identity.ts",
@@ -378,6 +379,7 @@
         "components/editor/project/editor-engine-toggle.tsx",
         "components/editor/project/file-chat-context.ts",
         "components/editor/project/light-editor-goto.ts",
+        "components/editor/project/project-file-tree.tsx",
         "components/editor/project/project-editor-workbench.tsx",
         "components/editor/project/project-root-switcher.tsx",
         "stores/editor/project-editor-session-store.ts"
@@ -877,7 +879,8 @@
       "note": "The settings store (stores/settings and the non-UI settings code); the settings UI is the `settings` shell. `api` is the draft hook settings sections edit with."
     },
     "sftp": {
-      "class": "module"
+      "class": "module",
+      "api": ["components/sftp/remote-file-browser.tsx", "lib/sftp/client.ts"]
     },
     "share": {
       "class": "module",

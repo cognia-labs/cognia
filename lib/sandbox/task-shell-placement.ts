@@ -56,6 +56,14 @@ export async function resolveTaskShellPlacement(
   sources: TaskShellPlacementSources
 ): Promise<SandboxPlacement> {
   const session = await sources.session(input.sessionId)
+  // A lightweight SSH workspace (ADR-0082 D1.2) works in a folder on another
+  // machine: the workspace it is listed under is not where it runs, so it lends
+  // that workspace's container no shell.
+  if (session?.executionContext?.workspaceBinding?.kind === "ssh") {
+    throw refused(
+      "This conversation works in a folder on another machine over SSH, so it has no container shell here."
+    )
+  }
   const scratch = isHeadlessHost() && isSessionScratchWorkspace({ ...session, id: input.sessionId })
   const projectId = session?.executionContext?.projectId || session?.projectId
   if (!projectId) {

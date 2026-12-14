@@ -679,3 +679,22 @@ test("canUseTool asks the Host about trust before the ladder and again after an 
   assert.equal(before.behavior, "deny")
   assert.equal(pending.size, 0)
 })
+
+test("acceptEdits accepts the SSH workspace's write without asking, and asks for its command", async () => {
+  const write = "mcp__cognia-plugin-tools__ssh_workspace_write"
+  const exec = "mcp__cognia-plugin-tools__ssh_workspace_exec"
+  const frames: Record<string, unknown>[] = []
+  const pendingApprovals = new Map<string, PendingApproval>()
+  const canUseTool = mkGate(
+    { permissionMode: "acceptEdits" },
+    { emit: (frame) => frames.push(frame), pendingApprovals }
+  )
+  const accepted = await canUseTool(write, { path: "a.txt", content: "x" }, {})
+  assert.equal(accepted.behavior, "allow")
+  assert.equal(frames.length, 0)
+  const pending = canUseTool(exec, { command: "ls" }, {})
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(frames.length, 1, "a remote command round-trips to a person like a local one")
+  ;[...pendingApprovals.values()][0]!.resolve({ behavior: "deny" })
+  assert.equal((await pending).behavior, "deny")
+})

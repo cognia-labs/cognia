@@ -36,6 +36,20 @@ jest.mock("@/components/ui/popover", () => ({
   PopoverContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 
+jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-host-guidance", () => ({
+  SshWorkspaceHostGuidance: ({
+    binding,
+    capability,
+  }: {
+    binding: { profileId: string }
+    capability: string
+  }) => (
+    <div data-testid="ssh-host-guidance" data-capability={capability}>
+      {binding.profileId}
+    </div>
+  ),
+}))
+
 const updateSessionMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/db/sessions", () => ({
   updateSession: (...args: unknown[]) => updateSessionMock(...args),
@@ -214,6 +228,42 @@ describe("resolveShieldState", () => {
         characterSandboxTier: "cua-desktop",
       })
     ).toBe("off")
+  })
+})
+
+describe("a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  const sshSession = {
+    ...session,
+    sandboxEnabled: true,
+    sandboxTier: "os",
+    executionContext: {
+      location: "local",
+      projectId: "",
+      projectRoot: "",
+      workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+    },
+  } as ChatSession
+
+  it("resolves to ssh whatever the sandbox chain says", () => {
+    expect(
+      resolveShieldState({ session: sshSession, defaultEnabled: true, externalRuntime: true })
+    ).toBe("ssh")
+  })
+
+  it("says there is no sandbox there and offers the Host installer for that machine", () => {
+    mockUseSettings.mockReturnValue({ sandboxDefaultEnabled: true })
+    mockUseLiveQuery.mockReturnValue(undefined)
+    withIntl(<SandboxShield session={sshSession} />)
+    const shield = screen.getByTestId("sandbox-shield")
+    expect(shield).toHaveAttribute("data-state", "ssh")
+    expect(shield).toHaveAttribute("data-pinned", "false")
+    expect(shield).toHaveAttribute("aria-label", "No sandbox: SSH workspace")
+    expect(screen.getByTestId("ssh-host-guidance")).toHaveAttribute(
+      "data-capability",
+      "sandboxIsolation"
+    )
+    expect(screen.queryByTestId("sandbox-shield-unpin")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("session-target-picker")).not.toBeInTheDocument()
   })
 })
 

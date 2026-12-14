@@ -19,11 +19,17 @@
  * browsing starts, not where it stops. The remote machine resolves its own
  * symlinks and the client can name an absolute path, so an interface promising
  * confinement here would be describing something the wire does not enforce.
+ *
+ * In pick mode (`pick`) the same browser chooses a folder for a lightweight SSH
+ * workspace: nothing is uploaded, downloaded or changed, a folder is stepped
+ * into on double-click, and "Use this folder" hands back the folder shown. The
+ * confinement that mode leads to is the workspace's own, enforced by the
+ * lightweight workspace facade, not by this browser.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { FolderUpIcon, HomeIcon, RefreshCwIcon, UploadIcon } from "lucide-react"
+import { FolderCheckIcon, FolderUpIcon, HomeIcon, RefreshCwIcon, UploadIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -45,6 +51,16 @@ export interface RemoteFileBrowserProps {
   /** Where to start. Resolved against the machine when omitted. */
   initialPath?: string
   className?: string
+  /**
+   * Choose a folder instead of transferring files: the tree is read-only,
+   * file clicks do nothing, uploads are hidden, and `onPick` receives the
+   * folder currently shown (an absolute path on the remote machine).
+   */
+  pick?: {
+    onPick: (remotePath: string) => void
+    /** Disables the choose button while the host acts on a pick. */
+    busy?: boolean
+  }
 }
 
 const HOME_HINT = "."
@@ -54,6 +70,7 @@ export function RemoteFileBrowser({
   profileLabel,
   initialPath,
   className,
+  pick,
 }: RemoteFileBrowserProps) {
   const t = useTranslations("sftp.browser")
   const [basePath, setBasePath] = useState(initialPath ?? "")
@@ -124,6 +141,8 @@ export function RemoteFileBrowser({
    */
   const onOpenFile = useCallback(
     (relPath: string) => {
+      // A picker chooses folders; a file is there to orient by, not to fetch.
+      if (pick) return
       const remotePath = joinRemotePath(basePath, relPath)
       void statSftpEntry(profileId, remotePath)
         .then((entry) =>
@@ -134,7 +153,12 @@ export function RemoteFileBrowser({
           setNotice(error instanceof Error ? error.message : String(error))
         )
     },
-    [basePath, profileId, profileLabel, t]
+    [basePath, pick, profileId, profileLabel, t]
+  )
+
+  const onOpenDirectory = useCallback(
+    (relPath: string) => goTo(joinRemotePath(basePath, relPath)),
+    [basePath, goTo]
   )
 
   const onPickUpload = useCallback(
@@ -196,27 +220,41 @@ export function RemoteFileBrowser({
         >
           <RefreshCwIcon className="size-4" aria-hidden />
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => uploadInput.current?.click()}
-          data-testid="sftp-upload"
-        >
-          <UploadIcon className="size-3.5" aria-hidden />
-          {t("upload")}
-        </Button>
-        <input
-          ref={uploadInput}
-          type="file"
-          multiple
-          className="hidden"
-          aria-hidden
-          tabIndex={-1}
-          onChange={(event) => {
-            void onPickUpload(event.target.files)
-            event.target.value = ""
-          }}
-        />
+        {pick ? (
+          <Button
+            size="sm"
+            onClick={() => pick.onPick(basePath)}
+            disabled={!basePath || pick.busy}
+            data-testid="sftp-pick-folder"
+          >
+            <FolderCheckIcon className="size-3.5" aria-hidden />
+            {t("pick.useFolder")}
+          </Button>
+        ) : (
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => uploadInput.current?.click()}
+              data-testid="sftp-upload"
+            >
+              <UploadIcon className="size-3.5" aria-hidden />
+              {t("upload")}
+            </Button>
+            <input
+              ref={uploadInput}
+              type="file"
+              multiple
+              className="hidden"
+              aria-hidden
+              tabIndex={-1}
+              onChange={(event) => {
+                void onPickUpload(event.target.files)
+                event.target.value = ""
+              }}
+            />
+          </>
+        )}
       </div>
 
       {/*
@@ -224,7 +262,7 @@ export function RemoteFileBrowser({
         the surface where a reader would otherwise assume one: a path bar above
         a tree looks exactly like a rooted file browser.
       */}
-      <p className="text-[11px] text-muted-foreground">{t("noBoundary")}</p>
+      <p className="text-[11px] text-muted-foreground">{pick ? t("pick.hint") : t("noBoundary")}</p>
 
       {notice ? (
         <p className="text-[11px] text-muted-foreground" data-testid="sftp-notice">
@@ -253,6 +291,8 @@ export function RemoteFileBrowser({
           deps={deps}
           density="touch"
           onFailure={onFailure}
+          readOnly={pick !== undefined}
+          onOpenDirectory={pick ? onOpenDirectory : undefined}
         />
       ) : null}
     </div>

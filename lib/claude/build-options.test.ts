@@ -3212,6 +3212,31 @@ describe("resolveSendOptions — character + skills", () => {
     expect(mListSkills).toHaveBeenCalledWith(["sk1"], { projectId: "on-screen-workspace" })
   })
 
+  it("lends a conversation in a lightweight SSH workspace no workspace's capabilities", async () => {
+    // Listed under a local workspace, working in a folder on another machine:
+    // neither the listing workspace nor the shown one is where it runs.
+    const ch = makeChar({ id: "c1", skillIds: ["sk1"] })
+    mListSkills.mockResolvedValueOnce([])
+    await resolveSendOptions({
+      character: ch,
+      session: makeSession({
+        id: "s1",
+        projectId: "listing-workspace",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      }),
+      activeProject: { id: "on-screen-workspace" } as unknown as Parameters<
+        typeof resolveSendOptions
+      >[0]["activeProject"],
+    })
+    expect(mListSkills).toHaveBeenCalledWith(["sk1"], { projectId: null })
+  })
+
   it("loads skills attached to the character and respects session-disable list", async () => {
     const ch = makeChar({ id: "c1", skillIds: ["sk1", "sk2"] })
     const skills: Skill[] = [
@@ -4269,6 +4294,27 @@ describe("resolveSendOptions — cwd / permissionMode", () => {
       appSettings: { defaultWorkingDir: "/app-dir" } as AppSettings,
     })
     expect(opts3.cwd).toBe("/app-dir")
+  })
+
+  it("gives a conversation in a lightweight SSH workspace no local directory", async () => {
+    // Every link of the chain is set; none of them is the remote folder.
+    const opts = await resolveSendOptions({
+      session: makeSession({
+        id: "s1",
+        workingDir: "/sess-dir",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      }),
+      activeProject: makeProject([{ path: "/ws-dir", isPrimary: true }]),
+      character: makeChar({ workingDir: "/char-dir" }),
+      appSettings: { defaultWorkingDir: "/app-dir" } as AppSettings,
+    })
+    expect(opts.cwd).toBeUndefined()
   })
 
   it("permissionMode: session > character > appSettings", async () => {

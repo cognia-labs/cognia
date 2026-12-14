@@ -45,13 +45,21 @@ jest.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuItem: ({
     children,
     onSelect,
+    disabled,
     "data-testid": testId,
   }: {
     children: ReactNode
     onSelect?: () => void
+    disabled?: boolean
     "data-testid"?: string
   }) => (
-    <div data-testid={testId ?? "shell-menu-item"} role="button" tabIndex={0} onClick={onSelect}>
+    <div
+      data-testid={testId ?? "shell-menu-item"}
+      role="button"
+      tabIndex={0}
+      aria-disabled={disabled ? "true" : undefined}
+      onClick={disabled ? undefined : onSelect}
+    >
       {children}
     </div>
   ),
@@ -262,6 +270,85 @@ describe("TerminalShellPicker", () => {
     expect(screen.queryByText("Draft")).toBeNull()
     fireEvent.click(screen.getByTestId("terminal-shell-picker-ssh-ssh-1"))
     expect(onNewSshHost).toHaveBeenCalledWith("ssh-1")
+  })
+
+  describe("SSH hosts as lightweight workspaces (ADR-0082 D1.2)", () => {
+    const hosts = [
+      {
+        id: "ssh-1",
+        name: "Production",
+        host: "prod.example.com",
+        port: 22,
+        username: "deploy",
+        authMethod: "password" as const,
+      },
+      {
+        id: "ssh-r",
+        name: "Behind the Host",
+        host: "inner.example.com",
+        port: 22,
+        username: "ops",
+        authMethod: "agent" as const,
+        hostScope: "host-2",
+      },
+    ]
+
+    it("offers terminal only and open as workspace per host; the row still connects", async () => {
+      const onNewSshHost = jest.fn()
+      const onOpenSshWorkspace = jest.fn()
+      await renderPicker(
+        <TerminalShellPicker
+          onNew={jest.fn()}
+          platform="macos"
+          detectShells={noDetect}
+          onNewSshHost={onNewSshHost}
+          onOpenSshWorkspace={onOpenSshWorkspace}
+          sshHosts={hosts}
+        />
+      )
+      fireEvent.click(screen.getByTestId("terminal-shell-picker-ssh-ssh-1"))
+      expect(onNewSshHost).toHaveBeenLastCalledWith("ssh-1")
+      fireEvent.click(screen.getByTestId("terminal-shell-picker-ssh-ssh-1-terminal"))
+      expect(onNewSshHost).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByTestId("terminal-shell-picker-ssh-ssh-1-workspace"))
+      expect(onOpenSshWorkspace).toHaveBeenCalledWith("ssh-1")
+    })
+
+    it("draws a host dialed from another Host disabled, with the reason", async () => {
+      const onOpenSshWorkspace = jest.fn()
+      await renderPicker(
+        <TerminalShellPicker
+          onNew={jest.fn()}
+          platform="macos"
+          detectShells={noDetect}
+          onNewSshHost={jest.fn()}
+          onOpenSshWorkspace={onOpenSshWorkspace}
+          sshHosts={hosts}
+        />
+      )
+      const entry = screen.getByTestId("terminal-shell-picker-ssh-ssh-r-workspace")
+      expect(entry).toHaveAttribute("aria-disabled", "true")
+      expect(entry).toHaveTextContent("terminal.shellPicker.sshWorkspaceBlocked.remote-scope")
+      fireEvent.click(entry)
+      expect(onOpenSshWorkspace).not.toHaveBeenCalled()
+    })
+
+    it("draws every workspace entry disabled off the desktop, with the reason", async () => {
+      await renderPicker(
+        <TerminalShellPicker
+          onNew={jest.fn()}
+          platform="macos"
+          detectShells={noDetect}
+          onNewSshHost={jest.fn()}
+          onOpenSshWorkspace={jest.fn()}
+          sshWorkspaceUnavailable="not-desktop"
+          sshHosts={hosts}
+        />
+      )
+      const entry = screen.getByTestId("terminal-shell-picker-ssh-ssh-1-workspace")
+      expect(entry).toHaveAttribute("aria-disabled", "true")
+      expect(entry).toHaveTextContent("terminal.shellPicker.sshWorkspaceBlocked.not-desktop")
+    })
   })
 
   it("lists serial ports and opens the clicked one at the default baud", async () => {

@@ -5,6 +5,11 @@ import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
  * dock PTY (open a tab, type into one, read its recent commands, wait for
  * the running one to end). One shell, one cwd, one history for both.
  *
+ * A conversation bound to a lightweight SSH workspace is offered the four
+ * `ssh_workspace_*` tools instead (`./ssh-workspace-tools.ts`), on the desktop
+ * only, where SSH and SFTP run. It is never offered the dock tools: those
+ * drive this machine's shell, and that conversation works on another one.
+ *
  * Offered only when the person opted in (`settings.terminal.exposeDockToAgents`,
  * off by default), to an agent that keeps plugin tools, and never to a
  * headless host's scratch-workspace session, whose host tools are cut off
@@ -27,6 +32,12 @@ import {
   TERMINAL_DOCK_WRITE_SCHEMA,
   type TerminalDockAction,
 } from "./dock-tool-schemas"
+import { isSshWorkspaceSession } from "./ssh-workspace-binding"
+import {
+  buildSshWorkspaceToolEntries,
+  isSshWorkspaceToolName,
+  runSshWorkspaceTool,
+} from "./ssh-workspace-tools"
 
 /** The four tool names, in the order the model is offered them. */
 export const TERMINAL_DOCK_TOOL_NAMES: readonly string[] = TERMINAL_DOCK_ACTIONS.map(
@@ -84,9 +95,13 @@ function dockAction(name: string): TerminalDockAction | null {
 
 export const toolFamily: ModuleToolFamily = {
   async surface(ctx) {
+    if (isSshWorkspaceSession(ctx.session)) {
+      return ctx.host === "desktop" ? { tools: buildSshWorkspaceToolEntries() } : null
+    }
     return (await terminalDockToolsOffered(ctx)) ? { tools: buildTerminalDockToolEntries() } : null
   },
   async run(name, args, call) {
+    if (isSshWorkspaceToolName(name)) return runSshWorkspaceTool(name, args, call)
     const action = dockAction(name)
     if (!action) return { ok: false, reason: `unknown terminal dock tool: ${name}` }
     const { runTerminalDockAction } = await import("./dock-tool-handler")

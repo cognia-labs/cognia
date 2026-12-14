@@ -70,11 +70,15 @@ const ACCEPT_EDITS_TOOL_NAMES: ReadonlySet<string> = new Set([
   "file_rename",
 ])
 
-/** The first-party sandboxed-tools plugin's file editors. */
+/**
+ * The first-party sandboxed-tools plugin's file editors, and the lightweight
+ * SSH workspace's file write: the remote stand-ins for a local edit.
+ */
 const ACCEPT_EDITS_PLUGIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "sandbox_write",
   "sandbox_edit",
   "sandbox_text_editor",
+  "ssh_workspace_write",
 ])
 
 export const AI_SDK_RAIL: RailProfile = {

@@ -15,6 +15,8 @@ import {
   type HostTrustListing,
 } from "@/lib/workspace/host-trust"
 import { revokeWorkspaceRoot } from "@/lib/workspace/trust-actions"
+import { isTauri } from "@/lib/platform/detect"
+import { RemoteTrustedFolders } from "./remote-trusted-folders"
 
 type Listing =
   | { kind: "loading" }
@@ -32,7 +34,9 @@ function message(error: unknown): string {
  * Workspace Trust settings (ADR-0040, 2026-11-24 amendment, D23): the Host's
  * trust file — its enforcement switch and its trusted folders, which the
  * desktop, the CLI and every agent run read — plus this app's own choice of
- * when to ask. Mirrors VS Code's "Security › Workspace Trust" pane.
+ * when to ask. Mirrors VS Code's "Security › Workspace Trust" pane. On the
+ * desktop it also lists the folders on SSH machines this desktop trusts for
+ * lightweight SSH workspaces (ADR-0082 D1.2), which only a desktop holds.
  */
 export function WorkspaceTrustSection() {
   const t = useTranslations("settings.workspaceTrust")
@@ -41,6 +45,7 @@ export function WorkspaceTrustSection() {
   const promptOnSwitch = settings?.workspaceTrust?.promptOnSwitch === true
 
   const [state, setState] = useState<Listing>({ kind: "loading" })
+  const [desktop] = useState(() => isTauri())
   const [changeError, setChangeError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
@@ -156,6 +161,8 @@ export function WorkspaceTrustSection() {
             </p>
           ) : null}
         </section>
+
+        {desktop ? <RemoteTrustedFolders /> : null}
       </div>
     </SettingsCard>
   )

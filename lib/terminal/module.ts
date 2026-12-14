@@ -16,8 +16,10 @@ export default defineHostModule({
     "chat",
     "companion",
     "device",
+    "editor",
     "file-viewer",
     "plugin",
+    "sftp",
     "twin",
     "vscode-compat",
     "workflow",
@@ -26,9 +28,16 @@ export default defineHostModule({
   // What other modules may import: sessions and their registries, the dock
   // runners, SSH profiles and connections, shell detection and completion,
   // the personal-egress lease a terminal opened for a run holds, and the
-  // hooks a pane mounts a transport or an SSH connection with.
+  // hooks a pane mounts a transport or an SSH connection with. And the
+  // lightweight SSH workspace (ADR-0082 D1.2): its binding, its open request,
+  // its facade, its trust, and the parts the chat chip, the composer gates,
+  // the dock's Workspace pane, the devices card and the hand-off dialog draw.
   api: [
+    "components/terminal/ssh-workspace/remote-workspace-pane.tsx",
+    "components/terminal/ssh-workspace/ssh-workspace-host-guidance.tsx",
+    "components/terminal/ssh-workspace/ssh-workspace-trust-control.tsx",
     "hooks/terminal/use-ssh-connect.tsx",
+    "hooks/terminal/use-ssh-workspace-trust.ts",
     "hooks/terminal/use-terminal-transport.ts",
     "lib/terminal/agent-session.ts",
     "lib/terminal/base-session.ts",
@@ -42,6 +51,7 @@ export default defineHostModule({
     "lib/terminal/headless-session-registry.ts",
     "lib/terminal/host-capabilities.ts",
     "lib/terminal/host-settings.ts",
+    "lib/terminal/lightweight-ssh-workspace.ts",
     "lib/terminal/personal-egress.ts",
     "lib/terminal/pick-transport.ts",
     "lib/terminal/project-actions.ts",
@@ -59,6 +69,9 @@ export default defineHostModule({
     "lib/terminal/ssh-host-key.ts",
     "lib/terminal/ssh-probe.ts",
     "lib/terminal/ssh-profiles.ts",
+    "lib/terminal/ssh-workspace-binding.ts",
+    "lib/terminal/ssh-workspace-open.ts",
+    "lib/terminal/ssh-workspace-trust.ts",
     "lib/terminal/tab-appearance.ts",
     "lib/terminal/terminal-links.ts",
     "lib/terminal/terminal-settings-link.ts",
@@ -66,8 +79,16 @@ export default defineHostModule({
     "stores/terminal/terminal-store.ts",
   ],
   prompts: () => import("./prompts"),
-  // The active workspace's declared project actions, run from ⌘K (ADR-0268 P2).
-  searchProviders: () => import("./project-actions-search"),
+  // ⌘K: the active workspace's declared project actions (ADR-0268 P2), and the
+  // lightweight SSH workspaces: recently opened ones and "Open SSH workspace…"
+  // per saved host (ADR-0082 D1.2).
+  searchProviders: () => import("./search-providers"),
+  // A conversation bound to a lightweight SSH workspace runs without the local
+  // file and shell tools, which would act on this desktop (ADR-0198 grant).
+  capabilityContributions: { load: () => import("./ssh-workspace-grant") },
+  // And is told where it works, which tools reach it and whether the folder
+  // is trusted this turn.
+  context: { load: () => import("./ssh-workspace-context") },
   // The agent's dock tools (`./agent-tools.ts`), offered only when the person
   // lets agents use the dock. They never had a tier, so the run's own
   // approval decides (`"default"`). Opening a tab and typing into one change
@@ -80,6 +101,14 @@ export default defineHostModule({
       terminal_dock_write: { consent: "default", effect: "write", cancellable: false },
       terminal_dock_read_recent: { consent: "default", effect: "read", cancellable: false },
       terminal_dock_wait_for_exit: { consent: "default", effect: "read", cancellable: false },
+      // A conversation bound to a lightweight SSH workspace (`./ssh-workspace-tools.ts`):
+      // the session's mode decides, as for the local reads, edits and shell
+      // they stand in for; an untrusted folder refuses the write and the
+      // command whatever the mode. None takes a cancel signal.
+      ssh_workspace_list: { consent: "default", effect: "read", cancellable: false },
+      ssh_workspace_read: { consent: "default", effect: "read", cancellable: false },
+      ssh_workspace_write: { consent: "default", effect: "write", cancellable: false },
+      ssh_workspace_exec: { consent: "default", effect: "write", cancellable: false },
     },
     load: () => import("./agent-tools"),
   },

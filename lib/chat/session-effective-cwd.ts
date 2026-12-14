@@ -62,6 +62,7 @@ export async function resolveEffectiveCwdForSession(
     : undefined
   return (
     resolveEffectiveCwd({
+      workspaceBinding: session?.executionContext?.workspaceBinding,
       sessionWorkingDir: session?.workingDir,
       executionWorkspaceRoot: executionRootOf(session),
       activeProject,

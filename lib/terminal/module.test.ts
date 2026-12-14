@@ -1,4 +1,5 @@
 import { TERMINAL_DOCK_TOOL_NAMES } from "./agent-tools"
+import { SSH_WORKSPACE_TOOL_NAMES } from "./ssh-workspace-tools"
 import terminal from "./module"
 
 describe("the terminal manifest", () => {
@@ -7,16 +8,60 @@ describe("the terminal manifest", () => {
     expect(terminal.acceptance).toEqual({ realSmoke: "pending" })
   })
 
+  it("keeps the lightweight SSH workspace in its own directories and declares the SFTP client it uses", () => {
+    // ADR-0082 D1.2: the workspace lives in lib/terminal/, not a second owner.
+    expect("owns" in terminal).toBe(false)
+    expect(terminal.dependsOn).toEqual(expect.arrayContaining(["sftp", "editor"]))
+  })
+
   it("declares the dock tools without a tier: two writes and two reads, none cancellable", async () => {
-    expect(terminal.tools!.declare).toEqual({
+    const declare = terminal.tools!.declare
+    expect({
+      terminal_dock_spawn: declare.terminal_dock_spawn,
+      terminal_dock_write: declare.terminal_dock_write,
+      terminal_dock_read_recent: declare.terminal_dock_read_recent,
+      terminal_dock_wait_for_exit: declare.terminal_dock_wait_for_exit,
+    }).toEqual({
       terminal_dock_spawn: { consent: "default", effect: "write", cancellable: false },
       terminal_dock_write: { consent: "default", effect: "write", cancellable: false },
       terminal_dock_read_recent: { consent: "default", effect: "read", cancellable: false },
       terminal_dock_wait_for_exit: { consent: "default", effect: "read", cancellable: false },
     })
-    expect(Object.keys(terminal.tools!.declare)).toEqual([...TERMINAL_DOCK_TOOL_NAMES])
     const { toolFamily } = await terminal.tools!.load()
     expect(typeof toolFamily.run).toBe("function")
+  })
+
+  it("declares the SSH workspace tools under the global permission system: no tier, honest effects", () => {
+    const declare = terminal.tools!.declare
+    expect({
+      ssh_workspace_list: declare.ssh_workspace_list,
+      ssh_workspace_read: declare.ssh_workspace_read,
+      ssh_workspace_write: declare.ssh_workspace_write,
+      ssh_workspace_exec: declare.ssh_workspace_exec,
+    }).toEqual({
+      ssh_workspace_list: { consent: "default", effect: "read", cancellable: false },
+      ssh_workspace_read: { consent: "default", effect: "read", cancellable: false },
+      ssh_workspace_write: { consent: "default", effect: "write", cancellable: false },
+      ssh_workspace_exec: { consent: "default", effect: "write", cancellable: false },
+    })
+    // Every declared name is one the family runs, and nothing else is declared.
+    expect(Object.keys(declare).sort()).toEqual(
+      [...TERMINAL_DOCK_TOOL_NAMES, ...SSH_WORKSPACE_TOOL_NAMES].sort()
+    )
+  })
+
+  it("contributes the SSH workspace grant and context lazily", async () => {
+    const grant = await terminal.capabilityContributions!.load()
+    expect(grant.contributions.map((entry) => entry.id)).toEqual(["ssh-workspace-local-tools"])
+    const context = await terminal.context!.load()
+    expect(context.contributions.map((entry) => entry.id)).toEqual(["ssh-workspace"])
+  })
+
+  it("contributes the palette's project actions and SSH workspace rows", async () => {
+    const { searchProviders } = await terminal.searchProviders!()
+    expect(searchProviders.map((provider) => provider.id)).toEqual(
+      expect.arrayContaining(["builtin.ssh-workspaces.recent", "builtin.ssh-workspaces.open"])
+    )
   })
 
   it("contributes its prompts lazily", async () => {

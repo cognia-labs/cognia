@@ -17,5 +17,6 @@
     "label": "Mode",
     "enhanced": "Enhanced",
     "pure": "Pure"
-  }
+  },
+  "sshWorkspaceBuiltinOnly": "A conversation in an SSH workspace runs on the built-in agent, which works on that machine through its SSH workspace tools."
 }

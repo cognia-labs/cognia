@@ -48,7 +48,8 @@
       "integrity": "The upload arrived damaged. Try again.",
       "no-working-directory": "This conversation has no working folder to hand over.",
       "other": "The code could not be handed over. Nothing moved."
-    }
+    },
+    "sshWorkspace": "This conversation works on another machine over SSH from this desktop, with this desktop’s saved host and keys, and stops when this desktop disconnects. Another device cannot continue it."
   },
   "inbound": {
     "accept": "Continue on this device",

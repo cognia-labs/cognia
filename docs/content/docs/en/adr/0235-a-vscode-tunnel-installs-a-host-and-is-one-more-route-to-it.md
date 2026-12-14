@@ -275,3 +275,16 @@ The feature is behind a local flag, off by default, until Phase 5 passes its smo
   recorded port and counts an answer only when its boot id matches; the
   installer waits for that server at the installed version. `pair` and the
   admin commands also default to the recorded port.
+
+## 2026-12-14 amendment — the lightweight SSH workspace points to this installer
+
+ADR-0082 `D1.2` is now wired: a desktop can work in a folder over a saved SSH
+profile without installing anything on that machine. What such a conversation
+cannot do needs a Host on the machine: offline runs, sandbox isolation,
+scheduled tasks and external CLIs. Each of those gates shows "install Cognia
+Host" guidance at the point where it refuses, and the guidance opens this
+installer through `SshHostInstallEntry`
+(`components/devices/host-install/host-install-sheet.tsx`) for the same SSH
+profile. The `/devices` SSH host card offers both side by side: "Open as
+workspace…" for the lightweight route and the Host install for everything else.
+

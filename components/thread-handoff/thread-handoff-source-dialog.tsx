@@ -36,6 +36,8 @@ import {
   startRemoteThreadHandoff,
 } from "@/lib/thread-handoff/orchestrator"
 import type { PairedDeviceRow } from "@/types/mobile/paired-device"
+import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
+import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
 export type ThreadHandoffTargetUnavailableReason =
@@ -92,6 +94,11 @@ export function ThreadHandoffSourceDialog({
     ? undefined
     : (eligible.find((device) => device.deviceId === selectedId) ?? eligible[0])
   const locked = Boolean(session.handoffLock)
+  // A lightweight SSH workspace (ADR-0082 D1.2) is reached from this desktop:
+  // its SSH profile, keyring and pinned host keys are here, and its work stops
+  // when this desktop disconnects. No other device can carry it on, and a run
+  // that outlives this desktop needs a Cognia Host on that machine.
+  const sshBinding = sshWorkspaceBindingOf(session)
   const codeRefusal = selectedRemote?.alwaysOn
     ? continueOnHostRefusal({ session, host: selectedRemote, isDesktop: isTauri() })
     : null
@@ -227,6 +234,11 @@ export function ThreadHandoffSourceDialog({
               </p>
             ) : null}
           </div>
+        ) : sshBinding ? (
+          <div className="space-y-2" data-testid="thread-handoff-ssh-workspace">
+            <p className="text-sm text-muted-foreground">{t("sshWorkspace")}</p>
+            <SshWorkspaceHostGuidance binding={sshBinding} capability="offlineRuns" />
+          </div>
         ) : (
           <div className="space-y-2">
             {devices.length === 0 && remoteHosts.length === 0 ? (
@@ -322,7 +334,7 @@ export function ThreadHandoffSourceDialog({
             <Button disabled={busy} onClick={() => void retry()}>
               {t("retry")}
             </Button>
-          ) : !locked ? (
+          ) : !locked && !sshBinding ? (
             <Button disabled={busy || (!selected && !selectedRemote)} onClick={() => void start()}>
               {busy ? t("starting") : t("continue")}
             </Button>

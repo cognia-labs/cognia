@@ -9,6 +9,19 @@
   "noTrusted": "尚未信任任何文件夹。",
   "promptOnSwitchHint": "一旦切换到未受信任的工作区就提示信任，而非等到首次发消息。",
   "promptOnSwitchLabel": "切换工作区时提示",
+  "remote": {
+    "changeFailed": "无法更改信任状态：{error}",
+    "hint": "此桌面为轻量 SSH 工作区信任的文件夹。每一项都绑定已保存的 SSH 主机和服务器的主机密钥；如果该密钥发生变化，需要重新信任该文件夹。",
+    "hostRemoved": "已保存的主机已删除",
+    "keys": "主机密钥 {keys}",
+    "label": "SSH 机器上的文件夹",
+    "none": "没有信任任何 SSH 机器上的文件夹。",
+    "revoke": "撤销",
+    "revokeAria": "取消信任 {folder}",
+    "unavailable": "无法读取此桌面的信任文件：{error}",
+    "unknownHost": "未知主机",
+    "unreadable": "无法读取此条目。"
+  },
   "revoke": "撤销",
   "title": "工作区信任",
   "trustedFoldersLabel": "已信任的文件夹"

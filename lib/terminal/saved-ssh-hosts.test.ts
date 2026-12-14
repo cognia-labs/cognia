@@ -1,9 +1,12 @@
 let settingsState: { settings: unknown } = { settings: null }
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => settingsState },
+  useSettingsStore: Object.assign(
+    (selector: (state: { settings: unknown }) => unknown) => selector(settingsState),
+    { getState: () => settingsState }
+  ),
 }))
 
-import { readSavedSshHosts, selectSavedSshHosts } from "./saved-ssh-hosts"
+import { readSavedSshHosts, selectSavedSshHosts, useSavedSshHosts } from "./saved-ssh-hosts"
 
 const PROFILE = {
   id: "s1",
@@ -53,5 +56,16 @@ describe("readSavedSshHosts", () => {
     settingsState = { settings: null }
     expect(readSavedSshHosts()).toEqual([])
     expect(readSavedSshHosts()).toBe(readSavedSshHosts())
+  })
+})
+
+describe("useSavedSshHosts", () => {
+  it("is the saved list, and one stable empty list before settings load", () => {
+    settingsState = { settings: null }
+    const empty = useSavedSshHosts()
+    expect(empty).toEqual([])
+    expect(useSavedSshHosts()).toBe(empty)
+    settingsState = { settings: { terminal: { sshHosts: [PROFILE] } } }
+    expect(useSavedSshHosts()).toEqual([PROFILE])
   })
 })

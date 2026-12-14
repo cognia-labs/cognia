@@ -34,9 +34,16 @@ jest.mock("@/stores/settings", () => ({
     selector({ settings: mockSettings, save: saveMock }),
 }))
 
+let mockDesktop = false
+jest.mock("@/lib/platform/detect", () => ({ isTauri: () => mockDesktop }))
+jest.mock("./remote-trusted-folders", () => ({
+  RemoteTrustedFolders: () => <div data-testid="mock-remote-trusted-folders" />,
+}))
+
 import { WorkspaceTrustSection } from "./workspace-trust-section"
 
 beforeEach(() => {
+  mockDesktop = false
   jest.clearAllMocks()
   listing = { file: "/home/u/.cognia/trusted-folders.json", enforce: true, folders: ["/trusted/a"] }
   mockSettings = { workspaceTrust: { promptOnSwitch: false } }
@@ -104,4 +111,16 @@ it("reports a change the Host refused", async () => {
     fireEvent.click(screen.getByLabelText("enabledLabel"))
   })
   expect(screen.getByRole("alert")).toHaveTextContent("could not be written")
+})
+
+it("lists the trusted folders on SSH machines on the desktop only (ADR-0082 D1.2)", async () => {
+  const { unmount } = render(<WorkspaceTrustSection />)
+  await waitFor(() => expect(screen.getByText("/trusted/a")).toBeInTheDocument())
+  expect(screen.queryByTestId("mock-remote-trusted-folders")).toBeNull()
+  unmount()
+
+  mockDesktop = true
+  render(<WorkspaceTrustSection />)
+  await waitFor(() => expect(screen.getByText("/trusted/a")).toBeInTheDocument())
+  expect(screen.getByTestId("mock-remote-trusted-folders")).toBeInTheDocument()
 })

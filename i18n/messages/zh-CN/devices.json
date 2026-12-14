@@ -185,7 +185,15 @@
     "edit": "在设置中编辑",
     "lightweightWorkspace": {
       "badge": "无沙箱 · 等价于远程 Shell · 断线即停",
-      "title": "轻量 SSH 工作区"
+      "title": "轻量 SSH 工作区",
+      "open": "作为工作区打开…",
+      "description": "将这台机器上的一个文件夹作为工作区打开：通过 SFTP 访问其中的文件、在该文件夹中打开终端，并开始一个会话，由内置代理通过 SSH 工作区工具在那里工作。不会在该机器上安装任何东西；未被信任的文件夹保持只读。",
+      "blocked": {
+        "not-desktop": "打开工作区需要 Cognia 桌面应用，桌面应用自带 SSH 和 SFTP。",
+        "remote-host": "此桌面正在驱动另一台 Cognia Host。请切回此桌面后再在这里打开工作区。",
+        "chainBroken": "此机器需要经过的跳板主机缺失，工作区无法到达它。",
+        "incomplete": "此主机由另一台 Host 拨号，或缺少名称、地址或用户名，因此不能用作工作区。"
+      }
     },
     "shellOnly": "零部署模式支持终端、SFTP 文件浏览、端口转发与受工作区信任约束的内置 Agent 命令。如需离线续跑、沙箱隔离、定时/机器人或外部 CLI，请一键安装 Cognia Host。",
     "credentialRequiredTitle": "未保存密码",

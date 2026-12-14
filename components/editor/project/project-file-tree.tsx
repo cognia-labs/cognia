@@ -159,6 +159,19 @@ interface Props {
    * place, because a toast that scrolls away leaves a directory looking empty.
    */
   onFailure?: (failure: FileTreeFailure, operation: FileTreeOperation, relPath: string) => void
+  /**
+   * Browse only: no create, rename, delete, move, cut or paste anywhere (the
+   * toolbar, both context menus, the keyboard and drag-and-drop). For a tree
+   * whose writes would be refused anyway, such as a remote workspace that is
+   * not trusted, so the person is never offered an action that cannot run.
+   */
+  readOnly?: boolean
+  /**
+   * A directory was opened (double-click, or "Open" in its menu) rather than
+   * expanded. Without it a directory only expands; a host that navigates by
+   * folder, such as a remote folder picker, supplies it to step into one.
+   */
+  onOpenDirectory?: (relPath: string) => void
 }
 
 const parentOf = (rel: string) => rel.split("/").slice(0, -1).join("/")
@@ -266,6 +279,8 @@ export function ProjectFileTree({
   onFindInFolder,
   revealRequest,
   onFailure,
+  readOnly = false,
+  onOpenDirectory,
 }: Props) {
   const t = useTranslations("projectEditor")
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]))
@@ -925,17 +940,17 @@ export function ProjectFileTree({
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
         const key = event.key.toLowerCase()
         const focused = effectiveFocusIndex >= 0 ? visibleEntries[effectiveFocusIndex] : null
-        if (key === "c" && focused && canCopy) {
+        if (key === "c" && focused && canCopy && !readOnly) {
           event.preventDefault()
           copyEntry(focused, false)
           return
         }
-        if (key === "x" && focused) {
+        if (key === "x" && focused && !readOnly) {
           event.preventDefault()
           copyEntry(focused, true)
           return
         }
-        if (key === "v" && clipboard) {
+        if (key === "v" && clipboard && !readOnly) {
           event.preventDefault()
           void pasteInto(focused ? pasteTargetOf(focused) : "")
           return
@@ -1019,7 +1034,7 @@ export function ProjectFileTree({
         }
         case "F2": {
           event.preventDefault()
-          if (!focusedEntry) return
+          if (!focusedEntry || readOnly) return
           setRenameValue(focusedEntry.relPath.split("/").pop() ?? "")
           setRenameTarget(focusedEntry.relPath)
           return
@@ -1027,7 +1042,7 @@ export function ProjectFileTree({
         case "Delete":
         case "Backspace": {
           event.preventDefault()
-          if (focusedEntry) setDeleteTarget(focusedEntry)
+          if (focusedEntry && !readOnly) setDeleteTarget(focusedEntry)
           return
         }
         default:
@@ -1066,6 +1081,7 @@ export function ProjectFileTree({
       onOpenFile,
       pasteInto,
       pasteTargetOf,
+      readOnly,
       scrollRowIntoView,
       toggle,
       visibleEntries,
@@ -1205,11 +1221,19 @@ export function ProjectFileTree({
             onPaste={clipboard ? () => void pasteInto(pasteTargetOf(entry)) : undefined}
             isCut={clipboard?.cut === true && clipboard.relPath === entry.relPath}
             onDelete={() => setDeleteTarget(entry)}
-            dragProps={dragHandlers(entry)}
+            readOnly={readOnly}
+            onOpenDirectory={
+              entry.isDir && onOpenDirectory ? () => onOpenDirectory(entry.relPath) : undefined
+            }
+            dragProps={readOnly ? undefined : dragHandlers(entry)}
             // A file row is a drop target for its *parent* directory — without
             // handlers of its own the drop bubbles to the scroll container and
             // lands at the workspace root instead of next to the sibling.
-            dropProps={dropHandlers(entry.isDir ? entry.relPath : parentOf(entry.relPath))}
+            dropProps={
+              readOnly
+                ? undefined
+                : dropHandlers(entry.isDir ? entry.relPath : parentOf(entry.relPath))
+            }
             density={density}
           >
             {entry.isDir && expanded.has(entry.relPath) ? (
@@ -1273,26 +1297,30 @@ export function ProjectFileTree({
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
           {t("treeAria")}
         </span>
-        <Button
-          variant="ghost"
-          size="icon"
-          className={cn("size-6", density === "touch" && "size-11")}
-          aria-label={t("newFile")}
-          title={t("newFile")}
-          onClick={() => startCreate("", "file")}
-        >
-          <FilePlusIcon className="size-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className={cn("size-6", density === "touch" && "size-11")}
-          aria-label={t("newFolder")}
-          title={t("newFolder")}
-          onClick={() => startCreate("", "folder")}
-        >
-          <FolderPlusIcon className="size-3.5" />
-        </Button>
+        {readOnly ? null : (
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn("size-6", density === "touch" && "size-11")}
+              aria-label={t("newFile")}
+              title={t("newFile")}
+              onClick={() => startCreate("", "file")}
+            >
+              <FilePlusIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn("size-6", density === "touch" && "size-11")}
+              aria-label={t("newFolder")}
+              title={t("newFolder")}
+              onClick={() => startCreate("", "folder")}
+            >
+              <FolderPlusIcon className="size-3.5" />
+            </Button>
+          </>
+        )}
         <Button
           variant="ghost"
           size="icon"
@@ -1339,7 +1367,7 @@ export function ProjectFileTree({
             onDragOver={(e) => {
               // The container is the root drop target: a row dropped on empty
               // space lands at the top of the workspace.
-              if (!e.dataTransfer.types.includes(TREE_DRAG_MIME)) return
+              if (readOnly || !e.dataTransfer.types.includes(TREE_DRAG_MIME)) return
               e.preventDefault()
               e.dataTransfer.dropEffect = "move"
               setDropDir("")
@@ -1348,7 +1376,7 @@ export function ProjectFileTree({
             onDrop={(e) => {
               const from = e.dataTransfer.getData(TREE_DRAG_MIME)
               setDropDir(null)
-              if (!from) return
+              if (!from || readOnly) return
               e.preventDefault()
               void moveInto(from, "")
             }}
@@ -1391,15 +1419,17 @@ export function ProjectFileTree({
               {rootIsEmpty && !pendingCreate ? (
                 <div className="flex flex-col items-start gap-1.5 px-3 py-2">
                   <p className="text-xs text-muted-foreground">{t("treeEmpty")}</p>
-                  <button
-                    type="button"
-                    className="flex items-center gap-1.5 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    onClick={() => startCreate("", "file")}
-                    data-testid="tree-empty-new-file"
-                  >
-                    <FilePlusIcon className="size-3.5" />
-                    {t("newFile")}
-                  </button>
+                  {readOnly ? null : (
+                    <button
+                      type="button"
+                      className="flex items-center gap-1.5 rounded px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      onClick={() => startCreate("", "file")}
+                      data-testid="tree-empty-new-file"
+                    >
+                      <FilePlusIcon className="size-3.5" />
+                      {t("newFile")}
+                    </button>
+                  )}
                 </div>
               ) : null}
               {!failureByDir[""] && childrenByDir[""] === undefined ? (
@@ -1416,36 +1446,44 @@ export function ProjectFileTree({
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent onCloseAutoFocus={rootMenuClose.onCloseAutoFocus}>
-          <ContextMenuItem onSelect={() => rootMenuClose.defer(() => startCreate("", "file"))}>
-            <FilePlusIcon className="size-3.5" />
-            {t("newFile")}
-          </ContextMenuItem>
-          <ContextMenuSub>
-            <ContextMenuSubTrigger>{t("newFromTemplate")}</ContextMenuSubTrigger>
-            <ContextMenuSubContent>
-              {FILE_TEMPLATES.map((template) => (
-                <ContextMenuItem
-                  key={template.id}
-                  onSelect={() => rootMenuClose.defer(() => startCreate("", "file", template.id))}
-                >
-                  {t(`templates.${template.id}`)}
-                </ContextMenuItem>
-              ))}
-            </ContextMenuSubContent>
-          </ContextMenuSub>
-          <ContextMenuItem onSelect={() => rootMenuClose.defer(() => startCreate("", "folder"))}>
-            <FolderPlusIcon className="size-3.5" />
-            {t("newFolder")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={!clipboard}
-            onSelect={() => void pasteInto("")}
-            data-testid="tree-root-paste"
-          >
-            <ClipboardPasteIcon className="size-3.5" />
-            {t("action.paste")}
-          </ContextMenuItem>
+          {readOnly ? null : (
+            <>
+              <ContextMenuItem onSelect={() => rootMenuClose.defer(() => startCreate("", "file"))}>
+                <FilePlusIcon className="size-3.5" />
+                {t("newFile")}
+              </ContextMenuItem>
+              <ContextMenuSub>
+                <ContextMenuSubTrigger>{t("newFromTemplate")}</ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {FILE_TEMPLATES.map((template) => (
+                    <ContextMenuItem
+                      key={template.id}
+                      onSelect={() =>
+                        rootMenuClose.defer(() => startCreate("", "file", template.id))
+                      }
+                    >
+                      {t(`templates.${template.id}`)}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+              <ContextMenuItem
+                onSelect={() => rootMenuClose.defer(() => startCreate("", "folder"))}
+              >
+                <FolderPlusIcon className="size-3.5" />
+                {t("newFolder")}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={!clipboard}
+                onSelect={() => void pasteInto("")}
+                data-testid="tree-root-paste"
+              >
+                <ClipboardPasteIcon className="size-3.5" />
+                {t("action.paste")}
+              </ContextMenuItem>
+            </>
+          )}
           <ContextMenuItem onSelect={refreshExpanded}>
             <RefreshCwIcon className="size-3.5" />
             {t("refresh")}
@@ -1660,6 +1698,10 @@ interface TreeRowProps {
   /** This row is the cut source — VS Code dims it until the paste lands. */
   isCut?: boolean
   onDelete: () => void
+  /** Hide every action that would change the tree. */
+  readOnly?: boolean
+  /** Step into this directory instead of only expanding it. */
+  onOpenDirectory?: () => void
   dragProps?: {
     draggable: boolean
     onDragStart: (e: React.DragEvent) => void
@@ -1706,6 +1748,8 @@ function TreeRow({
   onPaste,
   isCut,
   onDelete,
+  readOnly = false,
+  onOpenDirectory,
   dragProps,
   dropProps,
   density,
@@ -1739,6 +1783,7 @@ function TreeRow({
             onClick={() => (entry.isDir ? onToggle() : onOpen("preview"))}
             onDoubleClick={() => {
               if (!entry.isDir) onOpen("pinned")
+              else onOpenDirectory?.()
             }}
           >
             <IndentGuides depth={depth} />
@@ -1793,26 +1838,38 @@ function TreeRow({
         >
           {entry.isDir ? (
             <>
-              <ContextMenuItem onSelect={() => menuClose.defer(onNewFile)}>
-                {labels.newFile}
-              </ContextMenuItem>
-              <ContextMenuSub>
-                <ContextMenuSubTrigger>{labels.newFromTemplate}</ContextMenuSubTrigger>
-                <ContextMenuSubContent>
-                  {FILE_TEMPLATES.map((template) => (
-                    <ContextMenuItem
-                      key={template.id}
-                      onSelect={() => menuClose.defer(() => onNewFromTemplate(template))}
-                    >
-                      {labels.templateLabel(template.id)}
-                    </ContextMenuItem>
-                  ))}
-                </ContextMenuSubContent>
-              </ContextMenuSub>
-              <ContextMenuItem onSelect={() => menuClose.defer(onNewFolder)}>
-                {labels.newFolder}
-              </ContextMenuItem>
-              {onFindInFolder || onRevealInSystem || onAddToChat ? <ContextMenuSeparator /> : null}
+              {onOpenDirectory ? (
+                <ContextMenuItem onSelect={onOpenDirectory}>
+                  <FolderOpenIcon className="size-3.5" />
+                  {labels.open}
+                </ContextMenuItem>
+              ) : null}
+              {readOnly ? null : (
+                <>
+                  <ContextMenuItem onSelect={() => menuClose.defer(onNewFile)}>
+                    {labels.newFile}
+                  </ContextMenuItem>
+                  <ContextMenuSub>
+                    <ContextMenuSubTrigger>{labels.newFromTemplate}</ContextMenuSubTrigger>
+                    <ContextMenuSubContent>
+                      {FILE_TEMPLATES.map((template) => (
+                        <ContextMenuItem
+                          key={template.id}
+                          onSelect={() => menuClose.defer(() => onNewFromTemplate(template))}
+                        >
+                          {labels.templateLabel(template.id)}
+                        </ContextMenuItem>
+                      ))}
+                    </ContextMenuSubContent>
+                  </ContextMenuSub>
+                  <ContextMenuItem onSelect={() => menuClose.defer(onNewFolder)}>
+                    {labels.newFolder}
+                  </ContextMenuItem>
+                  {onFindInFolder || onRevealInSystem || onAddToChat ? (
+                    <ContextMenuSeparator />
+                  ) : null}
+                </>
+              )}
               {onFindInFolder ? (
                 <ContextMenuItem onSelect={onFindInFolder}>
                   <FolderSearchIcon className="size-3.5" />
@@ -1847,21 +1904,25 @@ function TreeRow({
               {labels.addToChat}
             </ContextMenuItem>
           ) : null}
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={onCut}>
-            <ScissorsIcon className="size-3.5" />
-            {labels.cut}
-          </ContextMenuItem>
-          <ContextMenuItem disabled={!onCopy} onSelect={onCopy}>
-            <CopyIcon className="size-3.5" />
-            {labels.copy}
-          </ContextMenuItem>
-          {entry.isDir ? (
-            <ContextMenuItem disabled={!onPaste} onSelect={onPaste}>
-              <ClipboardPasteIcon className="size-3.5" />
-              {labels.paste}
-            </ContextMenuItem>
-          ) : null}
+          {readOnly ? null : (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={onCut}>
+                <ScissorsIcon className="size-3.5" />
+                {labels.cut}
+              </ContextMenuItem>
+              <ContextMenuItem disabled={!onCopy} onSelect={onCopy}>
+                <CopyIcon className="size-3.5" />
+                {labels.copy}
+              </ContextMenuItem>
+              {entry.isDir ? (
+                <ContextMenuItem disabled={!onPaste} onSelect={onPaste}>
+                  <ClipboardPasteIcon className="size-3.5" />
+                  {labels.paste}
+                </ContextMenuItem>
+              ) : null}
+            </>
+          )}
           {onCopyPath ? (
             <>
               <ContextMenuSeparator />
@@ -1881,13 +1942,17 @@ function TreeRow({
               {labels.copyLink}
             </ContextMenuItem>
           ) : null}
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => menuClose.defer(onRename)}>
-            {labels.rename}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={onDelete} className="text-destructive">
-            {labels.delete}
-          </ContextMenuItem>
+          {readOnly ? null : (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => menuClose.defer(onRename)}>
+                {labels.rename}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={onDelete} className="text-destructive">
+                {labels.delete}
+              </ContextMenuItem>
+            </>
+          )}
         </ContextMenuContent>
       </ContextMenu>
       {children}

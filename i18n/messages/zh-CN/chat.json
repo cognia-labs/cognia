@@ -981,7 +981,8 @@
         "external": "Agent 沙箱 — 外部引擎",
         "microvm": "沙盒已开启 — microVM 层",
         "off": "沙盒未开启",
-        "os": "沙盒已开启 — OS 层"
+        "os": "沙盒已开启 — OS 层",
+        "ssh": "无沙箱：SSH 工作区"
       },
       "pinnedDetail": "本对话已固定自己的沙盒层级，之后在别处改动默认值不会再改变它。",
       "tooltip": {
@@ -990,7 +991,8 @@
         "external": "此对话运行在外部 Agent 上。它的进程始终运行在 Cognia 强制启用的 Agent 沙箱中，可写入工作区并访问网络。",
         "microvm": "Bash / Edit / Write 通过 cognia-e2b-sandbox 在临时 Firecracker microVM 中执行。",
         "off": "沙盒已关闭 —— 当前对话直接使用 SDK 内建的 Bash / Edit / Write。",
-        "os": "Bash / Edit / Write 在按平台的 OS 沙盒里执行。"
+        "os": "Bash / Edit / Write 在按平台的 OS 沙盒里执行。",
+        "ssh": "此工作区中的命令以你的 SSH 用户身份在该机器上运行，等同 Shell。内置沙箱开关在那里不适用。"
       },
       "unavailableDetail": {
         "container": "该层级只在常驻主机上、于项目的运行环境中执行。本设备无法运行它，沙箱工具会直接拒绝，而不会改在本机执行。",
@@ -1659,21 +1661,21 @@
       "modes": {
         "local": "本地",
         "managed": "工作树",
-        "permanent": "永久环境"
+        "permanent": "永久环境",
+        "ssh": "SSH 工作区"
       },
       "placement": {
         "local": "本机",
-        "localDocker": "本机 Docker",
         "remoteHost": "远程主机 · {label}",
         "lightweightSsh": "轻量 SSH · {label}"
       },
       "tiers": {
         "osSandbox": "系统沙箱",
-        "container": "容器沙箱",
         "fullHost": "完整主机权限",
         "noSandboxSsh": "无沙箱 · 等价 Shell"
       },
-      "state": "状态"
+      "state": "状态",
+      "restricted": "受限"
     },
     "bareMode": "极简模式",
     "bareModeHint": "跳过磁盘上的自动发现（CLAUDE.md、hooks、插件、MCP）。冷启动更快；但 agent 看不到你的项目设置。",
@@ -1875,6 +1877,7 @@
     "untitledSession": "（未命名）",
     "workingDirLabel": "工作目录",
     "workingDirPlaceholder": "/path/to/project",
+    "workingDirSsh": "在 SSH 机器上的 {path} 中工作。此对话在这台电脑上没有工作目录。",
     "modeToggle": {
       "inheritOn": "继承（开启）",
       "inheritOff": "继承（关闭）",
@@ -2109,7 +2112,8 @@
     "title": "发送失败",
     "unflushedEditorBuffers": "本回合开始前有 {count} 个打开的文件未能保存，agent 可能读到过期内容：{files}",
     "workspaceBusy": "另一个回合仍在占用该对话的工作副本。请等它结束，或在正在运行它的设备上发送。",
-    "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。"
+    "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。",
+    "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。"
   },
   "jump": {
     "back": "返回原处",

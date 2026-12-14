@@ -50,6 +50,23 @@ describe("resolveEffectiveCwd", () => {
     expect(resolveEffectiveCwd({ defaultWorkingDir: "/default" })).toBe("/default")
   })
 
+  it("answers no directory for a conversation bound to a lightweight SSH workspace", () => {
+    expect(
+      resolveEffectiveCwd({
+        workspaceBinding: { kind: "ssh" },
+        sessionWorkingDir: "/session/dir",
+        executionWorkspaceRoot: "/bound",
+        activeProject: { roots },
+        characterWorkingDir: "/char",
+        defaultWorkingDir: "/default",
+      })
+    ).toBeUndefined()
+    // Any other binding keeps the chain.
+    expect(
+      resolveEffectiveCwd({ workspaceBinding: { kind: "project" }, defaultWorkingDir: "/default" })
+    ).toBe("/default")
+  })
+
   it("returns undefined when nothing is configured", () => {
     expect(resolveEffectiveCwd({})).toBeUndefined()
     expect(resolveEffectiveCwd({ activeProject: null })).toBeUndefined()

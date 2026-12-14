@@ -29,6 +29,11 @@
 // Writers — this store in any Host process, and the CLI — take the lock file
 // `trusted-folders.json.lock` around read, change and publish, so a decision one
 // of them confirmed cannot be overwritten by another's stale copy (see `lock`).
+//
+// A folder on a machine reached over SSH (the lightweight SSH workspace) is a
+// remote key in `remotes`, never a path in `folders`: see `remote`. Every
+// command takes one where it takes a folder path, and `enforce` and the grant
+// ids apply to it the same way.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -38,6 +43,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 pub const TRUST_FILE_NAME: &str = "trusted-folders.json";
+
+pub mod remote;
 
 fn default_enforce() -> bool {
     true
@@ -51,6 +58,9 @@ pub struct TrustFile {
     pub enforce: bool,
     #[serde(default)]
     pub folders: Vec<String>,
+    /// Trusted remote folders, as remote keys (`remote::RemoteKey`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<String>,
     /// Each entry's grant id, keyed by the entry as stored.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, String>,
@@ -61,6 +71,7 @@ impl Default for TrustFile {
         TrustFile {
             enforce: true,
             folders: Vec::new(),
+            remotes: Vec::new(),
             grants: BTreeMap::new(),
         }
     }
@@ -70,9 +81,10 @@ impl TrustFile {
     /// Keep exactly one grant id per entry: drop ids whose entry is gone and
     /// mint one for every entry that has none.
     fn settle_grants(&mut self) {
-        let folders = &self.folders;
-        self.grants.retain(|entry, _| folders.contains(entry));
-        for entry in &self.folders {
+        let (folders, remotes) = (&self.folders, &self.remotes);
+        self.grants
+            .retain(|entry, _| folders.contains(entry) || remotes.contains(entry));
+        for entry in self.folders.iter().chain(&self.remotes) {
             if !self.grants.contains_key(entry) {
                 self.grants.insert(entry.clone(), new_grant_id());
             }
@@ -93,6 +105,8 @@ pub enum TrustError {
     Invalid(String),
     /// The write failed; nothing changed.
     Write(String),
+    /// A remote workspace key that cannot be read; nothing changed.
+    InvalidKey(String),
 }
 
 impl std::fmt::Display for TrustError {
@@ -105,6 +119,7 @@ impl std::fmt::Display for TrustError {
             TrustError::Write(detail) => {
                 write!(f, "{TRUST_FILE_NAME} could not be written: {detail}")
             }
+            TrustError::InvalidKey(detail) => write!(f, "not a remote workspace: {detail}"),
         }
     }
 }
@@ -143,6 +158,9 @@ pub struct TrustListing {
     pub file: String,
     pub enforce: bool,
     pub folders: Vec<String>,
+    /// Trusted remote folders, as remote keys.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<String>,
     /// Each entry's grant id; a revocation and a new grant change it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, String>,
@@ -256,6 +274,7 @@ impl TrustStore {
                 file,
                 enforce: stored.enforce,
                 folders: stored.folders,
+                remotes: stored.remotes,
                 grants: stored.grants,
                 error: None,
             },
@@ -263,6 +282,7 @@ impl TrustStore {
                 file,
                 enforce: true,
                 folders: Vec::new(),
+                remotes: Vec::new(),
                 grants: BTreeMap::new(),
                 error: Some(error.to_string()),
             },
@@ -271,6 +291,9 @@ impl TrustStore {
 
     /// The store's verdict for `path`.
     pub fn status(&self, path: &str) -> TrustStatus {
+        if let Some(parsed) = remote::RemoteKey::parse(path) {
+            return self.remote_status(path, parsed);
+        }
         let canonical = canonical_path(Path::new(path));
         let root = grant_key(&canonical);
         let base = |matched: Option<String>,
@@ -335,6 +358,15 @@ impl TrustStore {
 
     /// Trust `path`: record its grant key unless an entry already covers it.
     pub fn grant(&self, path: &str) -> Result<TrustStatus, TrustError> {
+        if let Some(parsed) = remote::RemoteKey::parse(path) {
+            let key = parsed.map_err(TrustError::InvalidKey)?;
+            self.update(|file| {
+                if remote::covering(&file.remotes, &key).is_empty() {
+                    file.remotes.push(key.spelling());
+                }
+            })?;
+            return Ok(self.status(path));
+        }
         let canonical = canonical_path(Path::new(path));
         let key = grant_key(&canonical);
         self.update(|file| {
@@ -357,6 +389,16 @@ impl TrustStore {
     /// Withdraw trust from `path`: remove every entry that covers it. Returns
     /// the removed entries.
     pub fn revoke(&self, path: &str) -> Result<Vec<String>, TrustError> {
+        if let Some(parsed) = remote::RemoteKey::parse(path) {
+            let key = parsed.map_err(TrustError::InvalidKey)?;
+            let mut removed = Vec::new();
+            self.update(|file| {
+                let covering = remote::covering(&file.remotes, &key);
+                file.remotes.retain(|entry| !covering.contains(entry));
+                removed = covering;
+            })?;
+            return Ok(removed);
+        }
         let canonical = canonical_path(Path::new(path));
         let key = grant_key(&canonical);
         let mut removed = Vec::new();
@@ -379,6 +421,45 @@ impl TrustStore {
     /// Turn enforcement on or off (D23).
     pub fn set_enforce(&self, enforce: bool) -> Result<(), TrustError> {
         self.update(|file| file.enforce = enforce)
+    }
+
+    /// The verdict for a remote folder: covered by a remote entry of the same
+    /// profile and host keys, or not. A key that cannot be read restricts.
+    fn remote_status(&self, path: &str, parsed: Result<remote::RemoteKey, String>) -> TrustStatus {
+        let refused = |error: String| TrustStatus {
+            path: path.to_string(),
+            canonical: path.to_string(),
+            root: path.to_string(),
+            matched: None,
+            grant: None,
+            enforce: true,
+            restricted: true,
+            error: Some(error),
+        };
+        let key = match parsed {
+            Ok(key) => key,
+            Err(error) => return refused(error),
+        };
+        let spelled = key.spelling();
+        match self.read() {
+            Ok(file) => {
+                let matched = remote::covering(&file.remotes, &key).into_iter().next();
+                let grant = matched
+                    .as_ref()
+                    .and_then(|entry| file.grants.get(entry).cloned());
+                TrustStatus {
+                    path: path.to_string(),
+                    canonical: spelled.clone(),
+                    root: spelled,
+                    restricted: file.enforce && matched.is_none(),
+                    matched,
+                    grant,
+                    enforce: file.enforce,
+                    error: None,
+                }
+            }
+            Err(error) => refused(error.to_string()),
+        }
     }
 
     /// Read, change and write back under the writers' lock file, retrying when
@@ -1339,5 +1420,124 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    const REMOTE: &str = "ssh-remote://ssh-1/SHA256:old/srv/app";
+
+    #[test]
+    fn a_remote_folder_is_granted_inherited_by_subfolders_and_revoked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        let below = "ssh-remote://ssh-1/SHA256:old/srv/app/src";
+        let sibling = "ssh-remote://ssh-1/SHA256:old/srv/application";
+        assert!(store.status(REMOTE).restricted);
+
+        let granted = store.grant(REMOTE).unwrap();
+        assert!(!granted.restricted);
+        assert_eq!(granted.matched.as_deref(), Some(REMOTE));
+        assert!(granted.grant.is_some());
+        assert!(store.allows(below));
+        assert!(!store.allows(sibling));
+        // A grant below an existing one adds no second entry.
+        store.grant(below).unwrap();
+        let stored = store.read().unwrap();
+        assert_eq!(stored.remotes, vec![REMOTE.to_string()]);
+        assert!(stored.folders.is_empty());
+        assert_eq!(store.listing().remotes, vec![REMOTE.to_string()]);
+
+        let revocation = store.revoke_with_status(below).unwrap();
+        assert_eq!(revocation.removed, vec![REMOTE.to_string()]);
+        assert!(revocation.status.restricted);
+        assert!(store.read().unwrap().grants.is_empty());
+    }
+
+    #[test]
+    fn a_changed_host_key_is_not_covered_by_the_old_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        store.grant(REMOTE).unwrap();
+        assert!(store.allows(REMOTE));
+        // The server now presents another key, or one more key.
+        assert!(
+            store
+                .status("ssh-remote://ssh-1/SHA256:new/srv/app")
+                .restricted
+        );
+        assert!(
+            store
+                .status("ssh-remote://ssh-1/SHA256:new,SHA256:old/srv/app")
+                .restricted
+        );
+        // Another profile pointing at the same server is a different grant.
+        assert!(
+            store
+                .status("ssh-remote://ssh-2/SHA256:old/srv/app")
+                .restricted
+        );
+    }
+
+    #[test]
+    fn remote_and_local_entries_never_cover_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let local = root.join("srv").join("app");
+        std::fs::create_dir_all(&local).unwrap();
+        store.grant(&local.to_string_lossy()).unwrap();
+        assert!(store.status(REMOTE).restricted);
+        store.grant(REMOTE).unwrap();
+        let stored = store.read().unwrap();
+        assert_eq!(stored.folders.len(), 1);
+        assert_eq!(stored.remotes, vec![REMOTE.to_string()]);
+        assert_eq!(stored.grants.len(), 2);
+        store.revoke(REMOTE).unwrap();
+        assert!(store.allows(&local.to_string_lossy()));
+    }
+
+    #[test]
+    fn a_malformed_remote_key_restricts_and_refuses_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        let status = store.status("ssh-remote://ssh-1/fp/srv/../etc");
+        assert!(status.restricted);
+        assert!(status.error.is_some());
+        assert!(matches!(
+            store.grant("ssh-remote://ssh-1/fp/srv/../etc"),
+            Err(TrustError::InvalidKey(_))
+        ));
+        assert!(matches!(
+            store.revoke("ssh-remote://broken"),
+            Err(TrustError::InvalidKey(_))
+        ));
+        assert!(!store.file().exists());
+    }
+
+    #[test]
+    fn enforcement_off_lets_a_remote_folder_run_without_an_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(tmp.path().join("trusted-folders.json"));
+        store.set_enforce(false).unwrap();
+        let status = store.status(REMOTE);
+        assert!(!status.restricted);
+        assert!(status.matched.is_none());
+    }
+
+    #[test]
+    fn a_hand_written_remote_entry_gets_a_grant_id_and_survives_a_local_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("trusted-folders.json");
+        std::fs::write(
+            &file,
+            serde_json::json!({ "remotes": [REMOTE] }).to_string(),
+        )
+        .unwrap();
+        let store = TrustStore::at(&file);
+        assert!(store.allows(REMOTE));
+        store.set_enforce(true).unwrap();
+        let stored = store.read().unwrap();
+        assert_eq!(stored.remotes, vec![REMOTE.to_string()]);
+        assert!(stored.grants.contains_key(REMOTE));
+        let wire: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(wire["remotes"][0], REMOTE);
     }
 }

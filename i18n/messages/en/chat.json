@@ -981,7 +981,8 @@
         "external": "Agent sandbox — external engine",
         "microvm": "Sandbox active — microVM tier",
         "off": "Sandbox off",
-        "os": "Sandbox active — OS tier"
+        "os": "Sandbox active — OS tier",
+        "ssh": "No sandbox: SSH workspace"
       },
       "pinnedDetail": "This conversation keeps its own sandbox tier, so changing the default elsewhere will not re-tier it.",
       "tooltip": {
@@ -990,7 +991,8 @@
         "external": "This conversation runs on an external agent. Its process always runs inside Cognia's mandatory agent sandbox, which can write to the workspace and reach the network.",
         "microvm": "Bash / Edit / Write run inside an ephemeral Firecracker microVM via cognia-e2b-sandbox.",
         "off": "Sandbox disabled — SDK builtin Bash / Edit / Write are unrestricted for this conversation.",
-        "os": "Bash / Edit / Write run inside the per-platform OS sandbox."
+        "os": "Bash / Edit / Write run inside the per-platform OS sandbox.",
+        "ssh": "Commands in this workspace run as your SSH user on that machine, shell-equivalent. The built-in sandbox switch does not apply there."
       },
       "unavailableDetail": {
         "container": "This tier runs only on an always-on host, in the project's runtime environment. This device cannot run it, and sandboxed tools refuse instead of running here.",
@@ -1659,21 +1661,21 @@
       "modes": {
         "local": "Local",
         "managed": "Worktree",
-        "permanent": "Permanent"
+        "permanent": "Permanent",
+        "ssh": "SSH workspace"
       },
       "placement": {
         "local": "This machine",
-        "localDocker": "Local Docker",
         "remoteHost": "Remote Host · {label}",
         "lightweightSsh": "Lightweight SSH · {label}"
       },
       "tiers": {
         "osSandbox": "OS Sandbox",
-        "container": "Container Sandbox",
         "fullHost": "Full Host",
         "noSandboxSsh": "No Sandbox · Shell-Equivalent"
       },
-      "state": "State"
+      "state": "State",
+      "restricted": "Restricted"
     },
     "bareMode": "Bare mode",
     "bareModeHint": "Skip on-disk auto-discovery (CLAUDE.md, hooks, plugins, MCP). Faster cold starts; the agent won't see your project's settings.",
@@ -1875,6 +1877,7 @@
     "untitledSession": "(untitled)",
     "workingDirLabel": "Working directory",
     "workingDirPlaceholder": "/path/to/project",
+    "workingDirSsh": "Works in {path} on the SSH machine. This conversation has no working directory on this computer.",
     "modeToggle": {
       "inheritOn": "Inherit (on)",
       "inheritOff": "Inherit (off)",
@@ -2109,7 +2112,8 @@
     "title": "Failed to send",
     "unflushedEditorBuffers": "{count, plural, one {# open file could not be saved} other {# open files could not be saved}} before this turn, so the agent may read an out-of-date copy: {files}",
     "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
-    "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry."
+    "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry.",
+    "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines."
   },
   "jump": {
     "back": "Back to where you were",

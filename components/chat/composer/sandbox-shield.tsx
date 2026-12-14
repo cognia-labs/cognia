@@ -38,8 +38,11 @@ import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runti
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
 import { SessionComputerUseTargetPicker } from "./computer-use-target-picker"
+import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
+import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 
-export type ShieldState = "os" | "container" | "microvm" | "cua-desktop" | "off" | "external"
+export type ShieldState =
+  "os" | "container" | "microvm" | "cua-desktop" | "off" | "external" | "ssh"
 
 export interface SandboxShieldProps {
   session: ChatSession | null
@@ -68,6 +71,10 @@ export function resolveShieldState(args: {
    */
   externalRuntime?: boolean
 }): ShieldState {
+  // A lightweight SSH workspace (ADR-0082 D1.2) works on another machine
+  // through `ssh_workspace_*`, with the local and sandbox shells taken away
+  // for the run: no switch here isolates anything there.
+  if (sshWorkspaceBindingOf(args.session)) return "ssh"
   if (args.externalRuntime) return "external"
   const enabled =
     args.session?.sandboxEnabled ?? args.characterSandboxEnabled ?? args.defaultEnabled ?? false
@@ -117,7 +124,7 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
         ? availability.microvm.available
         : state === "container"
           ? availability.container.available
-          : state === "off" || state === "external"
+          : state === "off" || state === "external" || state === "ssh"
             ? true
             : false
   const ariaLabel = runtimeAvailable ? t(`label.${state}`) : t(`unavailableLabel.${state}`)
@@ -130,7 +137,11 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
       : t(`unavailableDetail.${state}`)
 
   const icon =
-    state === "external" ? (
+    state === "ssh" ? (
+      // Off, in amber: nothing isolates the remote shell, and that is the
+      // workspace's own badge (No Sandbox · Shell-Equivalent).
+      <ShieldOff className={cn("size-3.5 text-amber-600", className)} aria-hidden="true" />
+    ) : state === "external" ? (
       // Its own glyph: this is protection the ADR-0028 switch neither grants
       // nor removes, so it must read neither as "off" nor as an OS/microVM tier.
       <ShieldCheck className={cn("size-3.5 text-muted-foreground", className)} aria-hidden="true" />
@@ -179,7 +190,9 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
   // sandboxed send so a default changed elsewhere cannot re-tier a conversation
   // mid-flight. A pin with no way out would be worse than the drift it fixes,
   // so releasing it lives right here, on the badge that reports it.
-  const pinned = state !== "off" && state !== "external" && !!session?.sandboxTier
+  const pinned =
+    state !== "off" && state !== "external" && state !== "ssh" && !!session?.sandboxTier
+  const sshBinding = sshWorkspaceBindingOf(session)
   const sessionId = session?.id
 
   return (
@@ -203,13 +216,18 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
         <TooltipContent side="top">{tooltip}</TooltipContent>
       </Tooltip>
       <PopoverContent align="start" sideOffset={4} className="w-72 space-y-2 p-3">
-        {session && !externalRuntime && <SessionComputerUseTargetPicker session={session} />}
+        {session && !externalRuntime && !sshBinding && (
+          <SessionComputerUseTargetPicker session={session} />
+        )}
         <p className="text-sm font-medium">{ariaLabel}</p>
         <p className="text-xs text-muted-foreground">{tooltip}</p>
         {state === "external" && (
           <p className="border-t pt-2 text-xs text-muted-foreground">{t("externalDetail")}</p>
         )}
-        {state !== "off" && state !== "external" && (
+        {sshBinding ? (
+          <SshWorkspaceHostGuidance binding={sshBinding} capability="sandboxIsolation" />
+        ) : null}
+        {state !== "off" && state !== "external" && state !== "ssh" && (
           <div className="space-y-2 border-t pt-2">
             <p className="text-xs text-muted-foreground">
               {pinned ? t("pinnedDetail") : t("inheritedDetail")}

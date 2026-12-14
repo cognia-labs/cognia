@@ -18,6 +18,11 @@
  * Refused while the conversation is running: the turn in flight holds a bundle
  * turn lease against the old workspace, and re-pointing underneath it would
  * settle its patches into a directory nobody is watching.
+ *
+ * A conversation bound to a lightweight SSH workspace (ADR-0082 D1.2) works in
+ * a folder on another machine whichever workspace lists it: the move re-files
+ * it and keeps its binding. Rebuilding the context would silently turn it into
+ * a local conversation in the destination's checkout.
  */
 
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
@@ -70,6 +75,16 @@ export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
   // workspace, pin and folder so a restore puts it back where it was.
   if (session.archivedAt != null) return { ok: false, reason: "session-archived" }
   if (running) return { ok: false, reason: "session-running" }
+
+  if (session.executionContext?.workspaceBinding?.kind === "ssh") {
+    return {
+      ok: true,
+      projectId: target.id,
+      ...(session.projectId ? { previousProjectId: session.projectId } : {}),
+      executionContext: session.executionContext,
+      clearFolder: Boolean(input.folder?.projectId && input.folder.projectId !== target.id),
+    }
+  }
 
   const root = primaryRootOf(target)
   const executionContext = createSessionExecutionContext({

@@ -29,8 +29,26 @@ export interface SessionExecutionBinding {
   roots: SessionExecutionRootLease[]
 }
 
+/**
+ * A folder on a machine reached over a saved SSH profile, worked in without
+ * installing anything there: the lightweight SSH workspace (ADR-0082 D1.2,
+ * amended by ADR-0235). `remoteRoot` is the absolute POSIX path that machine
+ * resolved for the folder (`sftp_realpath`). The conversation has no local
+ * directory: its `projectRoot` mirror is empty, every local-root resolver
+ * answers none, and its files and commands go through the terminal module's
+ * workspace facade (`lib/terminal/lightweight-ssh-workspace.ts`).
+ */
+export interface SessionSshWorkspaceBinding {
+  kind: "ssh"
+  /** A saved SSH profile on this desktop (`terminal.sshHosts`). */
+  profileId: string
+  remoteRoot: string
+}
+
 export type SessionWorkspaceBinding =
-  { kind: "project"; projectId: string } | { kind: "managed"; workspaceId: string }
+  | { kind: "project"; projectId: string }
+  | { kind: "managed"; workspaceId: string }
+  | SessionSshWorkspaceBinding
 
 export type ManagedWorkspaceAvailability = "available" | "missing-on-device" | "deleted"
 

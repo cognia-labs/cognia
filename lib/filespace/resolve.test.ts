@@ -205,6 +205,26 @@ describe("resolveConversationFileSpace", () => {
     expect(remote.mounts[0]).toMatchObject({ status: "offline", statusReason: "host-offline" })
   })
 
+  it("mounts no local root for a conversation in a lightweight SSH workspace", () => {
+    // Listed under p1, working in a folder on another machine.
+    const space = resolveConversationFileSpace(
+      input({
+        session: {
+          projectId: "p1",
+          executionContext: context({
+            location: "local",
+            workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+            projectId: "",
+            projectRoot: "",
+          }),
+        },
+        hasUploads: true,
+      })
+    )
+    expect(space.mounts.map((mount) => mount.id)).toEqual(["uploads"])
+    expect(space.mounts.some((mount) => mount.backing === "disk")).toBe(false)
+  })
+
   it("adds read-only Dexie mounts that stay available without a filesystem", () => {
     const space = resolveConversationFileSpace(
       input({

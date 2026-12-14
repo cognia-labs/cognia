@@ -1225,3 +1225,24 @@ test("PreToolUse context waits for the result of the call it was given for", asy
   assert.equal(takePreToolContext(resolved), undefined)
   assert.equal(takePreToolContext({ pattern: "x" }), undefined)
 })
+
+test("the SSH workspace's tools follow the session's mode like their local equivalents", async () => {
+  // acceptEdits accepts the remote file write as it accepts a local edit…
+  const acceptEdits = createToolPermissionGate({ sendOptions: { permissionMode: "acceptEdits" } })
+  await acceptEdits("mcp__cognia-plugin-tools__ssh_workspace_write", { path: "a.txt" })
+  // …but never a command, which needs a person (and here nobody can answer).
+  await assert.rejects(
+    acceptEdits("mcp__cognia-plugin-tools__ssh_workspace_exec", { command: "ls" }),
+    /approval|denied/i
+  )
+  // Full access is full access.
+  const bypass = createToolPermissionGate({ sendOptions: { permissionMode: "bypassPermissions" } })
+  await bypass("mcp__cognia-plugin-tools__ssh_workspace_exec", { command: "ls" })
+  // Plan mode lets the reads through and denies the write.
+  const plan = createToolPermissionGate({ sendOptions: { permissionMode: "plan" } })
+  await plan("mcp__cognia-plugin-tools__ssh_workspace_read", { path: "a.txt" })
+  await assert.rejects(
+    plan("mcp__cognia-plugin-tools__ssh_workspace_write", { path: "a.txt" }),
+    /denied|plan/i
+  )
+})

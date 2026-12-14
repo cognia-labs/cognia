@@ -30,6 +30,11 @@
  * `trusted-folders.json.lock` around read, change and publish (`withTrustLock`),
  * so a decision one of them confirmed is never overwritten by another's stale
  * copy.
+ *
+ * `remotes` holds the folders the desktop trusts on machines it reaches over
+ * SSH (the lightweight SSH workspace), as `ssh-remote://…` keys the desktop
+ * reads (`crates/cognia-hooks/src/trust/remote.rs`). This CLI decides nothing
+ * about them, and keeps them, with their grant ids, across every write.
  */
 import { randomBytes } from "node:crypto"
 import nodeFs from "node:fs"
@@ -44,6 +49,8 @@ export const TRUST_FILE_NAME = "trusted-folders.json"
 export interface TrustFile {
   enforce: boolean
   folders: string[]
+  /** The desktop's remote-folder keys, kept as they are. */
+  remotes: string[]
   /** Each entry's grant id, keyed by the entry as stored. */
   grants: Record<string, string>
 }
@@ -94,7 +101,7 @@ export function trustedFoldersPath(home: string): string {
 }
 
 function defaultFile(): TrustFile {
-  return { enforce: true, folders: [], grants: {} }
+  return { enforce: true, folders: [], remotes: [], grants: {} }
 }
 
 /** The stored file; an absent file is the default (enforced, nothing trusted). */
@@ -141,6 +148,12 @@ function readWithStamp(file: string): Stamped {
     throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: folders is not a list of paths`)
   }
   if (
+    record.remotes !== undefined &&
+    !(Array.isArray(record.remotes) && record.remotes.every((f) => typeof f === "string"))
+  ) {
+    throw new TrustFileError(`${TRUST_FILE_NAME} cannot be used: remotes is not a list of keys`)
+  }
+  if (
     record.grants !== undefined &&
     !(
       typeof record.grants === "object" &&
@@ -155,6 +168,7 @@ function readWithStamp(file: string): Stamped {
     file: {
       enforce: record.enforce ?? true,
       folders: (record.folders as string[] | undefined) ?? [],
+      remotes: (record.remotes as string[] | undefined) ?? [],
       grants: { ...((record.grants as Record<string, string> | undefined) ?? {}) },
     },
     stamp,
@@ -169,13 +183,16 @@ function newGrantId(): string {
 /** One grant id per entry: drop ids whose entry is gone, mint the missing. */
 function settleGrants(file: TrustFile): void {
   const grants: Record<string, string> = {}
-  for (const entry of file.folders) grants[entry] = file.grants[entry] ?? newGrantId()
+  for (const entry of [...file.folders, ...file.remotes]) {
+    grants[entry] = file.grants[entry] ?? newGrantId()
+  }
   file.grants = grants
 }
 
 /** The file's bytes: `grants` only when there is one, as the desktop writes it. */
 function serialize(file: TrustFile): string {
   const body: Record<string, unknown> = { enforce: file.enforce, folders: file.folders }
+  if (file.remotes.length > 0) body.remotes = file.remotes
   if (Object.keys(file.grants).length > 0) {
     body.grants = Object.fromEntries(
       Object.entries(file.grants).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

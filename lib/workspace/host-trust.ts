@@ -47,6 +47,11 @@ export interface HostTrustListing {
   file: string
   enforce: boolean
   folders: string[]
+  /**
+   * Trusted folders on machines this Host reaches over SSH, as remote keys
+   * (`./remote-trust.ts`). Absent when there are none.
+   */
+  remotes?: string[]
   /** Each entry's grant id; a revocation and a new grant change it. */
   grants?: Record<string, string>
   /** Why the file cannot be used; every folder is restricted until fixed. */

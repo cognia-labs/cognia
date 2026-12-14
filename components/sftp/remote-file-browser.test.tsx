@@ -137,4 +137,65 @@ describe("RemoteFileBrowser", () => {
       expect(screen.getByTestId("sftp-failure")).toHaveTextContent("/home/deploy/secrets")
     )
   })
+
+  describe("pick mode", () => {
+    const picker = (onPick = jest.fn()) => (
+      <RemoteFileBrowser profileId="production" profileLabel="Production" pick={{ onPick }} />
+    )
+
+    it("hands back the folder shown and offers no upload", async () => {
+      const onPick = jest.fn()
+      render(picker(onPick))
+      await waitFor(() =>
+        expect(screen.getByTestId("tree")).toHaveAttribute("data-root", "/home/deploy")
+      )
+      expect(screen.queryByTestId("sftp-upload")).toBeNull()
+      await userEvent.click(screen.getByTestId("sftp-pick-folder"))
+      expect(onPick).toHaveBeenCalledWith("/home/deploy")
+    })
+
+    it("keeps the tree read-only and steps into a folder it opens", async () => {
+      render(picker())
+      await screen.findByTestId("tree")
+      expect(treeProps.readOnly).toBe(true)
+      act(() => (treeProps.onOpenDirectory as (rel: string) => void)("srv"))
+      expect(screen.getByTestId("tree")).toHaveAttribute("data-root", "/home/deploy/srv")
+      expect(screen.getByTestId("sftp-path")).toHaveValue("/home/deploy/srv")
+    })
+
+    it("fetches nothing when a file is clicked", async () => {
+      render(picker())
+      await screen.findByTestId("tree")
+      act(() => (treeProps.onOpenFile as (rel: string) => void)("app.log"))
+      await Promise.resolve()
+      expect(statSftpEntry).not.toHaveBeenCalled()
+      expect(enqueueSftpDownload).not.toHaveBeenCalled()
+    })
+
+    it("says the workspace stays in the chosen folder instead of claiming no limit", async () => {
+      render(picker())
+      await screen.findByTestId("tree")
+      expect(screen.getByText(/stays inside the folder you choose/i)).toBeInTheDocument()
+      expect(screen.queryByText(/no folder limit to enforce/i)).toBeNull()
+    })
+
+    it("disables the choice while the host is busy", async () => {
+      render(
+        <RemoteFileBrowser
+          profileId="production"
+          profileLabel="Production"
+          pick={{ onPick: jest.fn(), busy: true }}
+        />
+      )
+      await screen.findByTestId("tree")
+      expect(screen.getByTestId("sftp-pick-folder")).toBeDisabled()
+    })
+  })
+
+  it("leaves the transfer browser writable and without a folder step", async () => {
+    render(browser())
+    await screen.findByTestId("tree")
+    expect(treeProps.readOnly).toBe(false)
+    expect(treeProps.onOpenDirectory).toBeUndefined()
+  })
 })

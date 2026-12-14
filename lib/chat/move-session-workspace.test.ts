@@ -37,6 +37,28 @@ describe("planSessionMove", () => {
     expect(plan.executionContext.location).toBe("local")
   })
 
+  it("re-files a lightweight SSH workspace conversation and keeps its binding", () => {
+    const executionContext = {
+      location: "local" as const,
+      workspaceBinding: { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" },
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "t1", workspaceKey: "ssh:1" },
+    }
+    const plan = planSessionMove({
+      ...base,
+      session: { ...session, executionContext } as unknown as ChatSession,
+      folder: { projectId: "project-a" },
+    })
+    expect(plan).toEqual({
+      ok: true,
+      projectId: "project-b",
+      previousProjectId: "project-a",
+      executionContext,
+      clearFolder: true,
+    })
+  })
+
   it("runs in the destination's checkout when it states no default", () => {
     const { defaultExecutionLocation: _none, ...silent } = target
     const plan = planSessionMove({ ...base, target: silent as Project })

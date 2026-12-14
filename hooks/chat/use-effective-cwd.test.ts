@@ -88,4 +88,24 @@ describe("useEffectiveCwd", () => {
     const { result } = renderHook(() => useEffectiveCwd(null))
     expect(result.current).toBeNull()
   })
+
+  it("answers no directory for a conversation in a lightweight SSH workspace", () => {
+    seedStores({ project: makeProject("/ws"), active: true, defaultWorkingDir: "/def" })
+    useCharacterMock.mockReturnValue({ id: "char-1", workingDir: "/char" })
+    const { result } = renderHook(() =>
+      useEffectiveCwd({
+        projectId: "proj-1",
+        characterId: "char-1",
+        workingDir: "/session",
+        executionContext: {
+          location: "local",
+          workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "task-workspace:1", workspaceKey: "ssh:1" },
+        },
+      })
+    )
+    expect(result.current).toBeNull()
+  })
 })

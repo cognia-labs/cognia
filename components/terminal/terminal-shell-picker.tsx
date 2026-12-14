@@ -46,6 +46,10 @@ import {
 import type { TerminalProfile } from "@/lib/terminal/profiles"
 import type { SshHostProfile } from "@/lib/terminal/ssh-profiles"
 import {
+  canOpenWorkspaceOn,
+  type LightweightSshWorkspaceUnavailable,
+} from "@/lib/terminal/lightweight-ssh-workspace"
+import {
   detectPlatform,
   filterDetectedShellOptions,
   hostShellOptions,
@@ -89,6 +93,14 @@ export interface TerminalShellPickerProps {
   sshHosts?: readonly SshHostProfile[]
   /** Connect a tab to a saved SSH host. */
   onNewSshHost?: (hostId: string) => void | Promise<void>
+  /**
+   * Open a saved host's folder as a lightweight SSH workspace (ADR-0082
+   * D1.2). When given, each host row opens a submenu: "Terminal only" (also
+   * what clicking the row does) and "Open as workspace…".
+   */
+  onOpenSshWorkspace?: (hostId: string) => void
+  /** Why no workspace can be opened from this shell; draws the entry disabled with it. */
+  sshWorkspaceUnavailable?: LightweightSshWorkspaceUnavailable | null
   /**
    * Open the SSH hosts editor. When given, the SSH group is always drawn, with
    * an "Add SSH host…" row when nothing is saved yet. Without it a user with
@@ -217,6 +229,8 @@ export function TerminalShellPicker({
   onNewProfile,
   sshHosts,
   onNewSshHost,
+  onOpenSshWorkspace,
+  sshWorkspaceUnavailable = null,
   onManageSshHosts,
   sshDialsFromThisDesktop = false,
   onNewSerialPort,
@@ -412,23 +426,76 @@ export function TerminalShellPicker({
                   ? t("terminal.shellPicker.sshLabelThisDesktop")
                   : t("terminal.shellPicker.sshLabel")}
               </DropdownMenuLabel>
-              {namedSshHosts.map((host) => (
-                <DropdownMenuItem
-                  key={host.id}
-                  onSelect={() => {
-                    void onNewSshHost(host.id)
-                  }}
-                  className="flex-col items-start gap-0 text-xs"
-                  data-testid={`terminal-shell-picker-ssh-${host.id}`}
-                >
-                  <span className="max-w-56 truncate">{host.name}</span>
-                  {/* Two saved profiles often differ only by host or user, and
-                      the name alone cannot tell them apart. */}
-                  <span className="max-w-56 truncate font-mono text-[10px] text-muted-foreground">
-                    {`${host.username}@${host.host}${host.port === 22 ? "" : `:${host.port}`}`}
-                  </span>
-                </DropdownMenuItem>
-              ))}
+              {namedSshHosts.map((host) => {
+                const label = (
+                  <>
+                    <span className="max-w-56 truncate">{host.name}</span>
+                    {/* Two saved profiles often differ only by host or user, and
+                        the name alone cannot tell them apart. */}
+                    <span className="max-w-56 truncate font-mono text-[10px] text-muted-foreground">
+                      {`${host.username}@${host.host}${host.port === 22 ? "" : `:${host.port}`}`}
+                    </span>
+                  </>
+                )
+                if (!onOpenSshWorkspace) {
+                  return (
+                    <DropdownMenuItem
+                      key={host.id}
+                      onSelect={() => {
+                        void onNewSshHost(host.id)
+                      }}
+                      className="flex-col items-start gap-0 text-xs"
+                      data-testid={`terminal-shell-picker-ssh-${host.id}`}
+                    >
+                      {label}
+                    </DropdownMenuItem>
+                  )
+                }
+                // A workspace dials from this desktop with its own profile,
+                // so a host another Host dials cannot back one.
+                const workspaceBlocked =
+                  sshWorkspaceUnavailable ?? (canOpenWorkspaceOn(host) ? null : "remote-scope")
+                return (
+                  /* Like a serial port: the row itself still connects a
+                     terminal, the common case in one click; the submenu adds
+                     the workspace beside it. */
+                  <DropdownMenuSub key={host.id}>
+                    <DropdownMenuSubTrigger
+                      className="flex-col items-start gap-0 text-xs"
+                      data-testid={`terminal-shell-picker-ssh-${host.id}`}
+                      onClick={() => {
+                        void onNewSshHost(host.id)
+                      }}
+                    >
+                      {label}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      <DropdownMenuItem
+                        className="text-xs"
+                        onSelect={() => {
+                          void onNewSshHost(host.id)
+                        }}
+                        data-testid={`terminal-shell-picker-ssh-${host.id}-terminal`}
+                      >
+                        {t("terminal.shellPicker.sshTerminalOnly")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="flex-col items-start gap-0 text-xs"
+                        disabled={workspaceBlocked !== null}
+                        onSelect={() => onOpenSshWorkspace(host.id)}
+                        data-testid={`terminal-shell-picker-ssh-${host.id}-workspace`}
+                      >
+                        <span>{t("terminal.shellPicker.sshOpenWorkspace")}</span>
+                        {workspaceBlocked ? (
+                          <span className="max-w-56 text-[10px] text-muted-foreground">
+                            {t(`terminal.shellPicker.sshWorkspaceBlocked.${workspaceBlocked}`)}
+                          </span>
+                        ) : null}
+                      </DropdownMenuItem>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )
+              })}
               {onManageSshHosts ? (
                 <DropdownMenuItem
                   onSelect={() => onManageSshHosts()}
