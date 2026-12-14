@@ -289,6 +289,20 @@ export async function hostRunTools(
 }
 
 /**
+ * Whether a run's conversation works in a lightweight SSH workspace (ADR-0082
+ * D1.2), whose files are on another machine. A conversation that cannot be
+ * read counts as one: its engine roles must not read this desktop instead.
+ */
+async function conversationWorksRemotely(sessionId: string): Promise<boolean> {
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  return readConversationRemoteWorkspace(sessionId).then(
+    (binding) => binding !== null,
+    () => true
+  )
+}
+
+/**
  * A delegate run's four device ports (ADR-0188 B4, WP-D3), built from what the
  * run itself pinned: its project, its checkout, and the acceptance profile it
  * was routed with.
@@ -540,6 +554,9 @@ export async function executeFusionRun(
         engine: createEngineRoleExecutor({
           appSettings: appSettings as AppSettings,
           workspaceRoot: run.workspaceRoot ?? null,
+          ...(run.sessionId && (await conversationWorksRemotely(run.sessionId))
+            ? { remoteWorkspace: true }
+            : {}),
         }),
       })
     const liveRefusal =

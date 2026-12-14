@@ -293,6 +293,16 @@ export interface RunSquadLifecycleDeps {
   run?: typeof runTeamLifecycle
 }
 
+/** Whether the conversation works in a remote folder, or cannot be read to tell. */
+async function conversationWorksRemotely(sessionId: string): Promise<boolean> {
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  return readConversationRemoteWorkspace(sessionId).then(
+    (binding) => binding !== null,
+    () => true
+  )
+}
+
 /** Re-entry must use the original authority, never today's permissive defaults. */
 export async function restoreSquadRunInput(
   teamId: string,
@@ -350,6 +360,14 @@ export async function runSquadLifecycle(
       triggerChainDepth: frozen.triggerChainDepth,
       colocateTeammates: frozen.colocateTeammates,
     }
+  }
+  // A Squad never works in a lightweight SSH workspace (`startSquadRun`
+  // refuses one): a run re-entered for a conversation that works in one now,
+  // or was started before that refusal, is parked rather than run locally. So
+  // is one whose conversation cannot be read to tell.
+  if (input.sessionId && (await conversationWorksRemotely(input.sessionId))) {
+    await parkSquadRecovery(input.runId, input.teamId, "remote_workspace")
+    return { runId: input.runId, status: "failed", reason: "remote_workspace" }
   }
   const { teamId, runId } = input
   let runtimeDeps = deps.runtimeDeps

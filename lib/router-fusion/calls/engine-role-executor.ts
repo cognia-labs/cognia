@@ -105,6 +105,13 @@ export interface EngineRoleExecutorDeps {
   appSettings: AppSettings
   /** The run's working directory, where every role reads: the thread's checkout. */
   workspaceRoot: string | null
+  /**
+   * The run's conversation works in a lightweight SSH workspace (ADR-0082
+   * D1.2), or could not be read to tell. Its files are on another machine,
+   * and an engine role reads with this desktop's file tools, so every engine
+   * call is refused instead of reading the wrong computer.
+   */
+  remoteWorkspace?: boolean
   /** Test seams; production runs the engines through the app's own paths. */
   runClaudeCode?: (turn: ClaudeCodeRoleTurn) => Promise<RunAndCaptureResult>
   runCodex?: (turn: CodexRoleTurn) => Promise<ExternalAgentResult | null>
@@ -291,6 +298,15 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
         }
       }
       if (signal.aborted) return { outcome: "error", errorClass: "cancelled", message: "aborted" }
+      if (deps.remoteWorkspace) {
+        const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
+        const t = await getRuntimeTranslator("terminal.sshWorkspace.children")
+        return {
+          outcome: "error",
+          errorClass: "invalid_request",
+          message: t("fusionEngineRoleRefused"),
+        }
+      }
       const turn = engineTurnPrompt(request.messages)
       const systemPrompt = [
         turn.systemPrompt,

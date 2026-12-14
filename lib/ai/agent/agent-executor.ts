@@ -45,6 +45,7 @@ import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { DispatchContext } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import { buildJsonInstruction, parseStructured } from "@/lib/workflow/nodes/ai/structured"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EXECUTOR_FALLBACK_PROMPT } from "@/lib/agent/prompts/executor"
@@ -173,6 +174,16 @@ export interface ExecuteAgentConfig {
   characterId?: string
   /** Absolute working directory the tool-enabled run is scoped to. */
   cwd?: string
+  /**
+   * The lightweight SSH workspace this run works in, inherited from the
+   * conversation that launched it (ADR-0082 D1.2): a dispatched subagent, a
+   * plan step. The run's session is created bound to it, so it gets what its
+   * parent gets: no local file or shell tools, the `ssh_workspace_*` tools,
+   * the folder's trust and the model context. It replaces `cwd` and
+   * `additionalDirectories`, which are local. A run on an existing session
+   * (`sessionId`) is refused unless that session is bound to the same folder.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding
   /**
    * More absolute roots the run works in beside `cwd`: the task copies of the
    * workspace's other repositories when the run's bundle mounts them (ADR-0147,
@@ -628,14 +639,25 @@ async function runToolEnabledStandalone(
     character = synthesizeCharacter(config, fallback)
   }
 
+  const { remoteWorkspaceExecutionContext, assertSessionRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  const remoteWorkspace = config.remoteWorkspace
   const session =
     existingRow ??
     (await sessionsDb.createSession({
       title: "Plugin Agent",
       programmaticCreator: "plugin-agent-executor",
       characterId: character.id,
-      ...(config.cwd ? { workingDir: config.cwd } : {}),
+      // A child of a conversation in a remote folder works in that folder: its
+      // session carries the binding and no local directory.
+      ...(remoteWorkspace
+        ? { executionContext: remoteWorkspaceExecutionContext(remoteWorkspace) }
+        : config.cwd
+          ? { workingDir: config.cwd }
+          : {}),
     }))
+  // Fail closed: a reused session that lost the binding would run locally.
+  if (remoteWorkspace) assertSessionRemoteWorkspace(session, remoteWorkspace)
   // Register this run's nesting context by its session id BEFORE the send, so
   // a `dispatch_agent` call the subagent makes mid-run resolves its depth/chain.
   if (config.dispatchContext) {
@@ -682,7 +704,7 @@ async function runToolEnabledStandalone(
       ...(executeAgentConfigGrant(config, Boolean(characterId))
         ? { ownOptionGrants: [executeAgentConfigGrant(config, Boolean(characterId))!] }
         : {}),
-      ...(config.additionalDirectories?.length
+      ...(config.additionalDirectories?.length && !remoteWorkspace
         ? { bundleRoots: config.additionalDirectories }
         : {}),
       routingSurface: "agent",

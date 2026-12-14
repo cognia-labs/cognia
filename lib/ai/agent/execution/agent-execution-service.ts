@@ -229,6 +229,12 @@ export async function executeAgentTurn(
   environment: AgentExecutionEnvironment,
   options?: AgentExecutionTurnOptions
 ): Promise<AgentExecutionServiceResult> {
+  // A run in a remote folder (ADR-0082 D1.2) has no local directory: a local
+  // `cwd` or extra root would place, lease and track one on this desktop.
+  if (config.remoteWorkspace && (config.cwd || config.additionalDirectories)) {
+    const { cwd: _cwd, additionalDirectories: _roots, ...remote } = config
+    config = remote
+  }
   const { startToolExecutionRun, finishToolExecutionRun } =
     await import("@/lib/execution/acting-authority")
   const { personalEgressOptionsSource, bindPersonalEgressOptions } =

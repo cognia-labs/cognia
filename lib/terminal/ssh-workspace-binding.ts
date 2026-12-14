@@ -11,6 +11,10 @@
 
 import type { SessionExecutionContext, SessionSshWorkspaceBinding } from "@/types/execution-context"
 
+import {
+  remoteWorkspaceExecutionContext,
+  remoteWorkspaceKey,
+} from "@/lib/workspace/remote-workspace-inheritance"
 import { normalizeRemoteRoot } from "@/lib/workspace/remote-trust"
 
 import type { SshHostProfile } from "./ssh-profiles"
@@ -49,7 +53,7 @@ export function isSshWorkspaceSession(
 export function sshWorkspaceKey(
   binding: Pick<SessionSshWorkspaceBinding, "profileId" | "remoteRoot">
 ): string {
-  return `ssh:${binding.profileId}:${binding.remoteRoot}`
+  return remoteWorkspaceKey(binding)
 }
 
 /** `name:/srv/app`, the label a chip or a recent row shows. */
@@ -83,24 +87,15 @@ export function sshWorkspaceBinding(
 }
 
 /**
- * The execution context of a new conversation bound to `binding`.
- *
- * `location: "local"` because the turn runs on this desktop; there is no
- * `execution` lease, because there is no local root to lease. `projectId` and
- * `projectRoot` are the type's required compatibility mirrors and stay empty:
- * a remote folder belongs to no local workspace and has no local path.
- * `taskId` is minted before the row exists (the context is part of the row it
- * creates), so it is unique per conversation rather than derived from its id.
+ * The execution context of a new conversation bound to `binding`: the one
+ * shape every session working in a remote folder carries, a child run's
+ * included (`lib/workspace/remote-workspace-inheritance.ts`). `taskId` is
+ * minted before the row exists (the context is part of the row it creates),
+ * so it is unique per conversation rather than derived from its id.
  */
 export function createSshWorkspaceExecutionContext(
   binding: SessionSshWorkspaceBinding,
-  taskId: string = `task-workspace:${globalThis.crypto.randomUUID()}`
+  taskId?: string
 ): SessionExecutionContext {
-  return {
-    location: "local",
-    workspaceBinding: { ...binding },
-    projectId: "",
-    projectRoot: "",
-    taskWorkspace: { taskId, workspaceKey: sshWorkspaceKey(binding) },
-  }
+  return remoteWorkspaceExecutionContext(binding, taskId)
 }

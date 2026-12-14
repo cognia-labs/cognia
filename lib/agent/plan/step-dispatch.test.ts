@@ -2,6 +2,10 @@ jest.mock("@/lib/execution/agent-state-bridge", () => ({
   syncPlanExecutionRun: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(async () => undefined) }))
+// The refusal texts come from the runtime translator; its key is asserted.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string) => key,
+}))
 jest.mock("@/lib/execution/personal-visibility", () => ({
   preparePersonalDerivedHistory: jest.fn(async (_sessionId: unknown, messages: unknown[]) => ({
     messages,
@@ -11,6 +15,7 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
   })),
 }))
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
+import { getSession } from "@/lib/db/sessions"
 
 import type { AgentPlan, PlanStep, PlanStepStatus } from "@/types/agent/plan"
 import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
@@ -1044,4 +1049,61 @@ it("admits and settles independent child runs for consecutive plan steps", async
   )
   expect(finishToolExecutionRun).toHaveBeenCalledWith(ids[0], false)
   expect(finishToolExecutionRun).toHaveBeenCalledWith(ids[1], false)
+})
+
+describe("dispatchPlanStepNode — a plan of a conversation in an SSH workspace", () => {
+  const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  const remoteRow = {
+    id: "ses",
+    executionContext: {
+      location: "local",
+      workspaceBinding: BINDING,
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+    },
+  }
+  afterEach(() => jest.mocked(getSession).mockReset().mockResolvedValue(undefined))
+
+  it("runs an agent turn in the remote folder, never in a local root", async () => {
+    jest.mocked(getSession).mockResolvedValue(remoteRow as never)
+    executeAgentMock.mockResolvedValue({ text: "remote", channel: "sidecar" })
+    const { ctx } = makeCtx(
+      step({ kind: "agent_turn", params: { kind: "agent_turn", prompt: "go" } }),
+      {
+        executionRoot: "/local/repo",
+      }
+    )
+    await dispatchPlanStepNode(ctx, "s1", signal)
+    expect(getSession).toHaveBeenCalledWith("ses")
+    const config = executeAgentMock.mock.calls[0][1]
+    expect(config).toMatchObject({ remoteWorkspace: BINDING, toolsEnabled: true })
+    expect(config).not.toHaveProperty("cwd")
+  })
+
+  it("fails the step, running nothing, when the conversation cannot be read", async () => {
+    // The run-sync read succeeds; the step's own read of the conversation fails.
+    jest
+      .mocked(getSession)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("database closed"))
+    const { ctx, calls } = makeCtx(step({ attempts: 1 }), { executionRoot: "/local/repo" })
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toThrow(/database closed/)
+    expect(executeAgentMock).not.toHaveBeenCalled()
+    expect(calls[1]).toMatchObject({ status: "failed" })
+  })
+
+  it("refuses a teammate dispatch, whose member would work locally", async () => {
+    jest.mocked(getSession).mockResolvedValue(remoteRow as never)
+    storeStateMock = {
+      teams: { team1: { id: "team1", name: "T", teammateIds: ["tm1"], config: {} } },
+      teammates: { tm1: { id: "tm1", name: "Worker", role: "teammate", config: {} } },
+    }
+    const { ctx, calls } = makeCtx(
+      step({ kind: "teammate_dispatch", params: { kind: "teammate_dispatch", teamId: "team1" } })
+    )
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toThrow(/planTeammateRefused/)
+    expect(dispatchTeammateMock).not.toHaveBeenCalled()
+    expect(calls[1]).toMatchObject({ status: "failed" })
+  })
 })

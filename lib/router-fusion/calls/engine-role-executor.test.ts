@@ -7,6 +7,11 @@ import {
 } from "@/lib/ai/agent/execution/capture-types"
 import type { ExternalAgentResult } from "@/types/agent/external-agent"
 
+// The refusal texts come from the runtime translator; its key is asserted.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string) => key,
+}))
+
 import {
   ANTHROPIC_NATIVE_SEMANTICS,
   classifyClaudeCodeFailure,
@@ -283,5 +288,30 @@ describe("createDispatchingRoleCallExecutor", () => {
         new AbortController().signal
       )
     ).resolves.toMatchObject({ outcome: "error", errorClass: "invalid_request" })
+  })
+})
+
+describe("a run whose conversation works in an SSH workspace", () => {
+  it("refuses every engine role instead of reading this desktop's files", async () => {
+    const runClaudeCode = jest.fn()
+    const runCodex = jest.fn()
+    const executor = createEngineRoleExecutor({
+      appSettings: SETTINGS,
+      workspaceRoot: null,
+      remoteWorkspace: true,
+      runClaudeCode,
+      runCodex,
+    })
+    for (const deploymentId of ["claude-code::sonnet", "cognia:external-agent:codex-1::gpt-5"]) {
+      await expect(
+        executor.call(request({ deploymentId }), new AbortController().signal)
+      ).resolves.toEqual({
+        outcome: "error",
+        errorClass: "invalid_request",
+        message: "fusionEngineRoleRefused",
+      })
+    }
+    expect(runClaudeCode).not.toHaveBeenCalled()
+    expect(runCodex).not.toHaveBeenCalled()
   })
 })

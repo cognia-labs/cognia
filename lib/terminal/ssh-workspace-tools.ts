@@ -164,8 +164,15 @@ export interface SshWorkspaceToolDeps {
 
 export const DEFAULT_SSH_WORKSPACE_TOOL_DEPS: SshWorkspaceToolDeps = {
   loadExecutionContext: async (sessionId) => {
-    const { getDb } = await import("@/lib/db/schema")
-    return (await getDb().sessions.get(sessionId))?.executionContext ?? null
+    const [{ getDb }, { decodeSubSession }] = await Promise.all([
+      import("@/lib/db/schema"),
+      import("@/lib/ai/agent/team/session-id"),
+    ])
+    // A room member's turn runs under a sub-session of its room
+    // (`<room>::char::<member>::<turn>`, an IM group's members too), which has
+    // no row of its own: it works where the room works.
+    const rowId = decodeSubSession(sessionId)?.teamSessionId ?? sessionId
+    return (await getDb().sessions.get(rowId))?.executionContext ?? null
   },
   open: (binding) => openLightweightSshWorkspace(binding),
 }

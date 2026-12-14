@@ -2123,7 +2123,8 @@
     "unflushedEditorBuffers": "本回合开始前有 {count} 个打开的文件未能保存，agent 可能读到过期内容：{files}",
     "workspaceBusy": "另一个回合仍在占用该对话的工作副本。请等它结束，或在正在运行它的设备上发送。",
     "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。",
-    "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。"
+    "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。",
+    "sshWorkspaceSquad": "此对话通过 SSH 在另一台机器上的文件夹中工作，小队无法在那里工作：小队成员会在这台电脑上的本地工作树中工作。请在这里使用内置智能体，或在那台机器上安装 Cognia Host 后在那里运行小队。"
   },
   "jump": {
     "back": "返回原处",

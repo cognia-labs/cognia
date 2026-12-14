@@ -5,6 +5,7 @@ import {
 } from "./lightweight-ssh-workspace"
 import { createSshWorkspaceExecutionContext } from "./ssh-workspace-binding"
 import {
+  DEFAULT_SSH_WORKSPACE_TOOL_DEPS,
   SSH_WORKSPACE_EXEC_DEFAULT_TIMEOUT_SECS,
   SSH_WORKSPACE_EXEC_MAX_OUTPUT_BYTES,
   SSH_WORKSPACE_EXEC_MAX_TIMEOUT_SECS,
@@ -16,6 +17,11 @@ import {
   runSshWorkspaceTool,
   type SshWorkspaceToolDeps,
 } from "./ssh-workspace-tools"
+
+const mockSessionRows = new Map<string, unknown>()
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ sessions: { get: async (id: string) => mockSessionRows.get(id) } }),
+}))
 
 const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
 const CALL = { sessionId: "chat-1" }
@@ -206,5 +212,23 @@ describe("SSH workspace tools", () => {
       path: ".",
       entries: [{ path: "a" }],
     })
+  })
+
+  it("reads a room member's binding from its room, whose sub-session has no row", async () => {
+    const context = createSshWorkspaceExecutionContext(BINDING, "t-room")
+    mockSessionRows.set("room-1", { id: "room-1", executionContext: context })
+    try {
+      await expect(
+        DEFAULT_SSH_WORKSPACE_TOOL_DEPS.loadExecutionContext("room-1::char::coder::turn-9")
+      ).resolves.toEqual(context)
+      await expect(DEFAULT_SSH_WORKSPACE_TOOL_DEPS.loadExecutionContext("room-1")).resolves.toEqual(
+        context
+      )
+      await expect(
+        DEFAULT_SSH_WORKSPACE_TOOL_DEPS.loadExecutionContext("missing::char::coder::turn-9")
+      ).resolves.toBeNull()
+    } finally {
+      mockSessionRows.clear()
+    }
   })
 })

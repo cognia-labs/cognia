@@ -10446,6 +10446,7 @@
       "retry": "重试",
       "sidecarExited": "AI 进程意外停止，本轮已中断。点击重试可继续。",
       "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。",
+      "sshWorkspaceSquad": "此对话通过 SSH 在另一台机器上的文件夹中工作，小队无法在那里工作：小队成员会在这台电脑上的本地工作树中工作。请在这里使用内置智能体，或在那台机器上安装 Cognia Host 后在那里运行小队。",
       "teamFileInputs": {
         "aFile": "某个团队文件",
         "digestMismatch": "{path} 已不是你选的那个版本，请重新选择。",
@@ -68933,6 +68934,11 @@
     },
     "sshWorkspace": {
       "badge": "无沙箱 · 等同 Shell · 断开即停止",
+      "children": {
+        "externalSubagentRefused": "未启动子智能体“{subagent}”。此对话通过 SSH 在另一台机器上的文件夹中工作，而该子智能体运行在外部智能体上，会改为在这台电脑上工作。请使用内置子智能体，它会在同一个远程文件夹中工作。",
+        "fusionEngineRoleRefused": "未运行此 Router + Fusion 角色。此对话通过 SSH 在另一台机器上的文件夹中工作，而引擎角色会用这台电脑的工具读取文件。请为此对话的角色使用服务商部署。",
+        "planTeammateRefused": "未运行此计划步骤。此对话通过 SSH 在另一台机器上的文件夹中工作，而小队成员会在这台电脑上的本地工作树中工作。请改用智能体步骤，它会在同一个远程文件夹中工作。"
+      },
       "hostOnly": {
         "capability": {
           "bots": "机器人和 IM 渠道需要在该机器上安装 Cognia Host。",

@@ -471,6 +471,50 @@ export function remoteWorkspaceLaneRefusal(input: {
 }
 
 /**
+ * The diagnostic a Squad turn gets when `startSquadRun` refuses it. A
+ * conversation in a lightweight SSH workspace is told why in words: its Squad's
+ * members would work in local worktrees, not in its folder (ADR-0082 D1.2).
+ */
+export function squadStartRefusal(
+  result: Pick<
+    import("@/lib/squads/squad/start-squad-run").StartSquadRunResult,
+    "reason" | "blockers" | "runId"
+  >,
+  input: { sessionId: string; squadId: string; tInlineErr: AgentChatSendContext["tInlineErr"] }
+): CogniaDiagnostic {
+  const { sessionId, squadId } = input
+  if (result.reason === "remote_workspace") {
+    return createDiagnostic("capabilityUnsatisfied", {
+      source: "chat",
+      message: input.tInlineErr("sshWorkspaceSquad"),
+      meta: { sessionId, extra: { squadId } },
+    })
+  }
+  return createDiagnostic(
+    result.reason === "squad_not_found"
+      ? "squadNotFound"
+      : result.reason === "not_ready"
+        ? "squadNotReady"
+        : result.reason === "already_running"
+          ? "squadAlreadyRunning"
+          : "squadDispatchFailed",
+    {
+      source: "chat",
+      meta: {
+        sessionId,
+        extra: {
+          squadId,
+          ...(result.blockers
+            ? { blockers: result.blockers.map((blocker) => blocker.code).join(",") }
+            : {}),
+          ...(result.reason === "already_running" && result.runId ? { runId: result.runId } : {}),
+        },
+      },
+    }
+  )
+}
+
+/**
  * The send pipeline of a chat turn (`useAgentChat`'s `sendUnexcluded`): resolves
  * the session and its lane, builds and appends the user turn, admits its run,
  * and dispatches it to the Host, a Squad, Router + Fusion, an external agent
@@ -2692,33 +2736,8 @@ export async function runChatSend(
       )
       if (!result.started || !result.runId) {
         store.getState().setSessionStatus(sessionId, "idle")
-        store.getState().setSessionDiagnostic(
-          sessionId,
-          createDiagnostic(
-            result.reason === "squad_not_found"
-              ? "squadNotFound"
-              : result.reason === "not_ready"
-                ? "squadNotReady"
-                : result.reason === "already_running"
-                  ? "squadAlreadyRunning"
-                  : "squadDispatchFailed",
-            {
-              source: "chat",
-              meta: {
-                sessionId,
-                extra: {
-                  squadId,
-                  ...(result.blockers
-                    ? { blockers: result.blockers.map((blocker) => blocker.code).join(",") }
-                    : {}),
-                  ...(result.reason === "already_running" && result.runId
-                    ? { runId: result.runId }
-                    : {}),
-                },
-              },
-            }
-          )
-        )
+        const refusal = squadStartRefusal(result, { sessionId, squadId, tInlineErr })
+        store.getState().setSessionDiagnostic(sessionId, refusal)
         chatTurnPerformance.finish(sessionId, "failed", {
           failure: { from: "cognia", code: "chat_turn_failed" },
         })

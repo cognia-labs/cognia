@@ -19,6 +19,7 @@ import type { RunStatus, StepExecutionResult, WorkflowRunRow } from "@/types/wor
 import type { PlanStep } from "@/types/agent/plan"
 import type { AgentTeammate } from "@/types/agent/agent-team"
 import type { PlanRunContext } from "./plan-run-context"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import { planStepPrompt } from "./steps"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { usePendingGatesStore } from "@/stores/agent/pending-gates-store"
@@ -29,6 +30,21 @@ export const PLAN_APPROVAL_SCOPE = "agent-plan"
 /** Build the approval-bus key for a plan step's approval gate. */
 export function planApprovalKey(planId: string, stepId: string): { scope: string; id: string } {
   return { scope: PLAN_APPROVAL_SCOPE, id: `${planId}:${stepId}` }
+}
+
+/**
+ * The lightweight SSH workspace the plan's conversation works in (ADR-0082
+ * D1.2), or `null`. Throws when the conversation's row cannot be read: a step
+ * must not run on this desktop for a plan whose folder may be remote.
+ */
+async function planRemoteWorkspace(
+  runCtx: PlanRunContext
+): Promise<SessionSshWorkspaceBinding | null> {
+  const sessionId = runCtx.plan.sessionId
+  if (!sessionId) return null
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  return readConversationRemoteWorkspace(sessionId)
 }
 
 function nonRetryable(message: string): Error {
@@ -188,7 +204,10 @@ async function runStepWork(
   switch (step.kind) {
     case "agent_turn": {
       const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
-      const cwd = runCtx.executionRoot
+      // A plan of a conversation in a remote folder runs its steps there: the
+      // step's session is bound to the folder and has no local directory.
+      const remoteWorkspace = await planRemoteWorkspace(runCtx)
+      const cwd = remoteWorkspace ? undefined : runCtx.executionRoot
       const turn = async (turnSignal: AbortSignal) => {
         const { startToolExecutionRun, finishToolExecutionRun } =
           await import("@/lib/execution/acting-authority")
@@ -208,7 +227,7 @@ async function runStepWork(
             executionIdentity: { runId: executionRunId },
             toolsEnabled: true,
             ...(runCtx.characterId ? { characterId: runCtx.characterId } : {}),
-            ...(cwd ? { cwd } : {}),
+            ...(remoteWorkspace ? { remoteWorkspace } : cwd ? { cwd } : {}),
             abortSignal: turnSignal,
           })
           failed = false
@@ -496,6 +515,14 @@ async function runStepWork(
       }
       if (teammates.length === 0) {
         throw nonRetryable(`teammate_dispatch: team '${teamId}' has no resolvable teammates`)
+      }
+      // A Squad member works in a local worktree, never in a remote folder
+      // (`startSquadRun` refuses a Squad for such a conversation the same way):
+      // a plan of a conversation in one does not dispatch a teammate here.
+      if (await planRemoteWorkspace(runCtx)) {
+        const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
+        const t = await getRuntimeTranslator("terminal.sshWorkspace.children")
+        throw nonRetryable(t("planTeammateRefused"))
       }
       const [{ createPlanTeammateRunContext }, { dispatchTeammate }] = await Promise.all([
         import("./plan-teammate-context"),

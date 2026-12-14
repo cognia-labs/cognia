@@ -35,6 +35,7 @@ import {
 import { captureBackgroundDispatchRecovery } from "@/lib/background-tasks/redispatch"
 import { admitBackgroundDispatch } from "@/lib/db/background-tasks"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchResult,
@@ -97,6 +98,14 @@ export interface ResolvedCaller {
    * names a directory.
    */
   cwd?: string
+  /**
+   * The lightweight SSH workspace the caller works in (ADR-0082 D1.2), so
+   * every child works in the same remote folder instead of a local directory:
+   * its session is bound to the folder, with no local file or shell tools and
+   * the `ssh_workspace_*` tools instead. Absent for a caller that works here.
+   * Frozen with a background dispatch, so a recovery keeps it.
+   */
+  remoteWorkspace?: SessionSshWorkspaceBinding
   parentDepth: number
   maxDepth: number
   parentChain: string[]
@@ -201,7 +210,11 @@ export async function resolveCaller(sessionId: string): Promise<ResolvedCaller> 
     sessionId,
     ctx?.selfRunId ? `execution:job:${ctx.selfRunId}` : undefined
   )
-  const [settings, cwd] = await Promise.all([loadNesting(), resolveCallerCwd(sessionId)])
+  const [settings, cwd, remoteWorkspace] = await Promise.all([
+    loadNesting(),
+    resolveCallerCwd(sessionId),
+    resolveCallerRemoteWorkspace(sessionId),
+  ])
   const withObservation = (caller: ResolvedCaller): ResolvedCaller => {
     callerAuthoritySnapshots.set(caller, authoritySnapshot)
     void authoritySnapshot
@@ -221,6 +234,7 @@ export async function resolveCaller(sessionId: string): Promise<ResolvedCaller> 
       deadlineMs: ctx.deadlineMs,
       maxConcurrent: settings.maxConcurrent,
       ...(cwd ? { cwd } : {}),
+      ...(remoteWorkspace ? { remoteWorkspace } : {}),
       ...(parentCeiling ? { parentCeiling } : {}),
       knowledgeAccess,
     })
@@ -233,6 +247,7 @@ export async function resolveCaller(sessionId: string): Promise<ResolvedCaller> 
     parentChain: [],
     maxConcurrent: settings.maxConcurrent,
     ...(cwd ? { cwd } : {}),
+    ...(remoteWorkspace ? { remoteWorkspace } : {}),
     ...(parentCeiling ? { parentCeiling } : {}),
     knowledgeAccess,
   })
@@ -250,6 +265,20 @@ async function resolveCallerCwd(sessionId: string): Promise<string | undefined> 
   } catch {
     return undefined
   }
+}
+
+/**
+ * The remote folder the caller works in, read from its row (a room member's
+ * sub-session reads its room's). Unlike the cwd this is not best-effort: a
+ * read that fails throws, and the dispatch is refused, because a child whose
+ * parent may work on another machine must not start with the local tools.
+ */
+async function resolveCallerRemoteWorkspace(
+  sessionId: string
+): Promise<SessionSshWorkspaceBinding | null> {
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  return readConversationRemoteWorkspace(sessionId)
 }
 
 function newRunId(): string {
@@ -458,8 +487,12 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
         ? { _permissionCeiling: effectiveCaller.parentCeiling }
         : {}),
       // The child works where its parent works (P0 before this: an app-dispatched
-      // child started with no cwd, so it never saw the project's CLAUDE.md).
+      // child started with no cwd, so it never saw the project's CLAUDE.md),
+      // in its remote folder when the parent works in one.
       ...(effectiveCaller.cwd ? { cwd: effectiveCaller.cwd } : {}),
+      ...(effectiveCaller.remoteWorkspace
+        ? { _remoteWorkspace: effectiveCaller.remoteWorkspace }
+        : {}),
     })
       .then((result) => normalizeDispatchBudgetResult({ ...result, runId: childRunId }))
       .catch((err): PluginSubagentDispatchResult => {

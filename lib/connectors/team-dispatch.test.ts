@@ -42,6 +42,13 @@ jest.mock("@/lib/execution/agent-state-bridge", () => ({
   ensureConnectorRunBinding: (...args: unknown[]) => ensureConnectorRunBindingMock(...args),
 }))
 
+// The conversation row `startSquadRun` reads for its workspace (ADR-0082 D1.2).
+const mockSessionRows = new Map<string, unknown>()
+jest.mock("@/lib/db/sessions", () => ({
+  __esModule: true,
+  getSession: async (id: string) => mockSessionRows.get(id),
+}))
+
 const getTeamMock = jest.fn((id: string) =>
   id === "team_real" ? { id, name: "Real", config: {} } : undefined
 )
@@ -328,6 +335,34 @@ describe("execution run binding", () => {
     })
     expect(result.started).toBe(true)
     expect(ensureConnectorRunBindingMock).not.toHaveBeenCalled()
+  })
+
+  it("passes a conversation in an SSH workspace's refusal through, starting nothing", async () => {
+    mockSessionRows.set("s-remote", {
+      id: "s-remote",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    })
+    runSquadLifecycleMock.mockClear()
+    try {
+      const result = await startTeamRunFromIM({
+        teamId: "team_real",
+        goal: "Ship the thing",
+        adapterId: "a1",
+        conversationKey: "telegram:a1:c1",
+        session: { id: "s-remote" } as never,
+      })
+      expect(result).toEqual({ started: false, reason: "remote_workspace" })
+      expect(createSquadRunRecordsMock).not.toHaveBeenCalled()
+      expect(runSquadLifecycleMock).not.toHaveBeenCalled()
+    } finally {
+      mockSessionRows.clear()
+    }
   })
 
   it("never lets a binding failure reject the dispatch", async () => {

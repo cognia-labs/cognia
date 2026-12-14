@@ -731,6 +731,29 @@ describe("forkSessionFromParent", () => {
     expect((await getSession(fork.id))?.hostBinding).toEqual(hostBinding)
     expect(fork.engineSession?.forkFrom).toBe("a-sdk")
   })
+
+  it("works in the remote folder of a conversation in an SSH workspace", async () => {
+    const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+    const parent = await createSession({
+      title: "Remote parent",
+      engineSession: { engine: "claude-agent-sdk", nativeId: "remote-sdk" },
+      executionContext: {
+        location: "local",
+        workspaceBinding: binding,
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "task-workspace:parent", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    })
+    const fork = await forkSessionFromParent(parent.id)
+    const stored = await getSession(fork.id)
+    expect(stored?.executionContext).toMatchObject({
+      workspaceBinding: binding,
+      projectRoot: "",
+      taskWorkspace: { workspaceKey: "ssh:ssh-1:/srv/app" },
+    })
+    expect(stored?.executionContext?.taskWorkspace.taskId).not.toBe("task-workspace:parent")
+  })
   it("refuses personal authority after a plain branch then SDK fork loses its programmatic creator", async () => {
     const root = await createSession({
       title: "Automation",

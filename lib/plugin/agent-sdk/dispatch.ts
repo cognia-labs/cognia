@@ -44,6 +44,7 @@ import {
   normalizeDispatchBudgetResult,
 } from "@/lib/ai/agent/execution/delegation/dispatch-error"
 import type { SpanSurface } from "@/types/agent-trace/span"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 
 /** Generate a run id (app code — Date.now/randomUUID are allowed here). */
 function newRunId(): string {
@@ -122,13 +123,27 @@ export async function resolveSubagentExternalTarget(
 }
 
 /**
+ * The options the host dispatches with: a plugin's, plus what only the host may
+ * name. Kept off the plugin contract, because no plugin argument may set it.
+ */
+export interface HostDispatchSubagentOptions extends PluginDispatchSubagentOptions {
+  /**
+   * The lightweight SSH workspace the dispatching conversation works in
+   * (ADR-0082 D1.2). The child works in the same folder, with no local file or
+   * shell tools; a child that would run on an external agent is refused. The
+   * host derives it from the conversation the run belongs to.
+   */
+  _remoteWorkspace?: SessionSshWorkspaceBinding
+}
+
+/**
  * Dispatch a built-in/plugin subagent on a prompt. `idOrDef` resolves a
  * registered subagent by id, or accepts an inline definition.
  */
 export async function dispatchSubagent(
   idOrDef: string | PluginSubagentDef,
   prompt: string,
-  options: PluginDispatchSubagentOptions = {}
+  options: HostDispatchSubagentOptions = {}
 ): Promise<PluginSubagentDispatchResult> {
   if (typeof prompt !== "string" || !prompt) {
     throw new Error("dispatchSubagent requires a non-empty prompt")
@@ -242,6 +257,17 @@ export async function dispatchSubagent(
   const externalTarget = externalTargetOf(def, options)
   const externalPresetId = externalTarget?.presetId
   const externalAgentConfigId = externalTarget?.configId
+  // A child of a conversation in a remote folder (ADR-0082 D1.2) works in that
+  // folder. An external agent cannot: it is a process on this desktop with
+  // its own file and shell tools, so the dispatch is refused, never run here.
+  if (externalPresetId && options._remoteWorkspace) {
+    const { getRuntimeTranslator } = await import("@/lib/i18n/runtime-translator")
+    const t = await getRuntimeTranslator("terminal.sshWorkspace.children")
+    return rejectionResult(runId, {
+      reason: "policy",
+      message: t("externalSubagentRefused", { subagent: def.name ?? thisId }),
+    })
+  }
   const cogniaModel = normalizeCogniaModelBinding(
     options.cogniaModel === undefined ? def.cogniaModel : options.cogniaModel
   )
@@ -320,7 +346,7 @@ export async function dispatchSubagent(
       // runner) so the child knows its cwd, the date, and that only its final
       // message reaches the dispatcher.
       systemPrompt: composeSubagentSystemPrompt(def.prompt, {
-        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.cwd && !options._remoteWorkspace ? { cwd: options.cwd } : {}),
         now: Date.now(),
         canDelegate:
           def.allowNesting === true &&
@@ -347,7 +373,13 @@ export async function dispatchSubagent(
       ...(options._permissionCeiling ? { permissionCeiling: options._permissionCeiling } : {}),
       ...(options._knowledgeAccess ? { knowledgeAccess: options._knowledgeAccess } : {}),
       ...(typeof def.maxTurns === "number" ? { maxSteps: def.maxTurns } : {}),
-      ...(options.cwd ? { cwd: options.cwd } : {}),
+      // The child works where its parent works: a remote folder replaces the
+      // local directory, and its session carries the folder's binding.
+      ...(options._remoteWorkspace
+        ? { remoteWorkspace: options._remoteWorkspace }
+        : options.cwd
+          ? { cwd: options.cwd }
+          : {}),
       ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
       ...(typeof timeoutMs === "number" ? { timeoutMs } : {}),
       // Live progress: stream the child's tool-call/result events into the
@@ -730,6 +762,19 @@ export async function dispatchSubagentAsChildRun(
 ): Promise<PluginSubagentDispatchResult> {
   const runId = options._runId ?? newRunId()
   const subagentId = typeof idOrDef === "string" ? idOrDef : idOrDef.id
+  // The remote folder is the host's to name, from the conversation the run
+  // belongs to, never the caller's: a plugin naming one would reach a machine
+  // its conversation never worked on. A conversation whose row cannot be read
+  // refuses the dispatch rather than starting a child with the local tools.
+  const { _remoteWorkspace: _claimed, ...callerOptions }: HostDispatchSubagentOptions = options
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  const remoteWorkspace = placement.sessionId
+    ? await readConversationRemoteWorkspace(placement.sessionId)
+    : null
+  const childOptions: HostDispatchSubagentOptions = remoteWorkspace
+    ? { ...callerOptions, _remoteWorkspace: remoteWorkspace }
+    : callerOptions
   const { launchChildRun } = await import("@/lib/execution/launch-child-run")
   let result: PluginSubagentDispatchResult | undefined
   let thrown: { error: unknown } | undefined
@@ -747,7 +792,7 @@ export async function dispatchSubagentAsChildRun(
         run: async (signal) => {
           try {
             result = await dispatchSubagent(idOrDef, prompt, {
-              ...options,
+              ...childOptions,
               _runId: runId,
               abortSignal: signal,
             })

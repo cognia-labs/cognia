@@ -102,3 +102,49 @@ it("only fills undefined aside fields, preserving false values and empty choices
   expect(missingInheritedSessionConfig(existing, parent)).toEqual({ accountId: "account" })
   expect(missingInheritedSessionConfig(existing, { ...parent, accountId: undefined })).toEqual({})
 })
+
+describe("a conversation in an SSH workspace", () => {
+  const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  const remoteParent: ChatSession = {
+    ...parent,
+    executionContext: {
+      location: "local",
+      workspaceBinding: binding,
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "task-workspace:main", workspaceKey: "ssh:ssh-1:/srv/app" },
+    },
+  }
+
+  it("binds every branch and side question to the same folder, with a task of its own", () => {
+    for (const purpose of ["branch", "aside"] as const) {
+      const context = inheritableSessionConfig(remoteParent, purpose).executionContext
+      expect(context).toMatchObject({
+        location: "local",
+        workspaceBinding: binding,
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { workspaceKey: "ssh:ssh-1:/srv/app" },
+      })
+      expect(context?.taskWorkspace.taskId).not.toBe("task-workspace:main")
+    }
+  })
+
+  it("binds a legacy side question that predates the binding, and keeps a bound one", () => {
+    const legacy = { id: "aside", title: "Aside", createdAt: 1, updatedAt: 1 } as ChatSession
+    expect(missingInheritedSessionConfig(legacy, remoteParent).executionContext).toMatchObject({
+      workspaceBinding: binding,
+    })
+    expect(
+      missingInheritedSessionConfig(
+        { ...legacy, executionContext: remoteParent.executionContext },
+        remoteParent
+      )
+    ).not.toHaveProperty("executionContext")
+  })
+
+  it("hands a local conversation's children no execution context", () => {
+    expect(inheritableSessionConfig(parent, "branch")).not.toHaveProperty("executionContext")
+    expect(inheritableSessionConfig(parent, "aside")).not.toHaveProperty("executionContext")
+  })
+})

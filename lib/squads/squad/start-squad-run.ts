@@ -30,6 +30,7 @@ import type { ExecutionRunInitiator } from "@/types/execution/run"
 import type { WorkflowTriggeredFrom } from "@/types/workflow/visual"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { AgentPermissionCeiling } from "@/types/agent/permission-ceiling"
+import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
 import type { AgentTeamExecutionConstraints } from "@/types/agent/agent-team-runtime"
 import {
@@ -158,6 +159,13 @@ export type StartSquadRunRefusal =
    * several repositories, or to none. See `deliveryRefusal`.
    */
   | "delivery_unsupported"
+  /**
+   * The conversation works in a lightweight SSH workspace (ADR-0082 D1.2), or
+   * its row could not be read to tell. A Squad runs every member in a durable
+   * environment prepared from a local repository (ADR-0169), so its members
+   * cannot work in that remote folder; none is started on this desktop.
+   */
+  | "remote_workspace"
 
 export interface StartSquadRunResult {
   started: boolean
@@ -253,6 +261,8 @@ export interface StartSquadRunDeps {
   ) => Promise<{ id: string; name: string; systemPrompt: string } | undefined>
   /** Returns `resolveEffectiveCwdForSession` (ADR-0144). */
   resolveSessionCwd?: (session: ChatSession) => Promise<string | null>
+  /** The remote folder the conversation works in, read from its row; throws when unreadable. */
+  resolveRemoteWorkspace?: (sessionId: string) => Promise<SessionSshWorkspaceBinding | null>
   now?: () => number
 }
 
@@ -333,6 +343,14 @@ async function defaultRunLifecycle(
 async function defaultResolveSessionCwd(session: ChatSession): Promise<string | null> {
   const { resolveEffectiveCwdForSession } = await import("@/lib/chat/session-effective-cwd")
   return resolveEffectiveCwdForSession(session)
+}
+
+async function defaultResolveRemoteWorkspace(
+  sessionId: string
+): Promise<SessionSshWorkspaceBinding | null> {
+  const { readConversationRemoteWorkspace } =
+    await import("@/lib/workspace/remote-workspace-inheritance")
+  return readConversationRemoteWorkspace(sessionId)
 }
 
 async function defaultLoadCharacter(characterId: string) {
@@ -446,6 +464,19 @@ export async function startSquadRun(
       executionRunId: `execution:team:${live.id}`,
       ...named,
     }
+  }
+
+  // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works in a
+  // folder on another machine, and a Squad cannot follow it there: every run
+  // executes in a durable environment prepared from a local repository, each
+  // member in a leased worktree of it (ADR-0169). Refuse rather than run its
+  // members on this desktop. Read from the row, because a retry or a child
+  // launch carries only the id, and a row that cannot be read refuses too.
+  if (input.session) {
+    const remote = await (deps.resolveRemoteWorkspace ?? defaultResolveRemoteWorkspace)(
+      input.session.id
+    ).catch(() => "unreadable" as const)
+    if (remote) return { started: false, reason: "remote_workspace", ...named }
   }
 
   // Where the conversation says work happens. The Squad's own `workingDir`

@@ -155,7 +155,8 @@ export function __setSkillToolDepsForTesting(
   skillToolDepsOverride = fn
 }
 
-async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
+/** @internal Exported for its unit tests; production reaches it through the Skill tool. */
+export async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
   if (skillToolDepsOverride) return skillToolDepsOverride()
   return {
     forkSkill: async ({ skill, renderedContent, input, sessionId, forkDepth, forkChain }) => {
@@ -172,8 +173,11 @@ async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
           import("@/lib/ai/agent/execution/delegation/dispatch-context-registry"),
         ])
         const baseAgent = skill.agent ? getDispatchableSubagentDef(skill.agent) : undefined
-        const caller = await resolveCaller(sessionId).catch(() => undefined)
-        const ceiling = caller?.parentCeiling ?? getResolvedPermissionCeiling(sessionId)
+        // Not best-effort: a caller whose workspace cannot be read refuses the
+        // fork, which could otherwise run locally for a conversation that works
+        // in a remote folder (ADR-0082 D1.2).
+        const caller = await resolveCaller(sessionId)
+        const ceiling = caller.parentCeiling ?? getResolvedPermissionCeiling(sessionId)
         const effectiveTools = skill.allowedTools?.length
           ? [...skill.allowedTools]
           : baseAgent?.tools
@@ -205,9 +209,10 @@ async function resolveSkillToolDeps(): Promise<SkillToolRunDeps> {
           taskPrompt,
           {
             toolsEnabled: true,
-            ...(caller?.cwd ? { cwd: caller.cwd } : {}),
+            ...(caller.cwd ? { cwd: caller.cwd } : {}),
+            ...(caller.remoteWorkspace ? { _remoteWorkspace: caller.remoteWorkspace } : {}),
             ...(ceiling ? { _permissionCeiling: ceiling } : {}),
-            ...(caller?.knowledgeAccess ? { _knowledgeAccess: caller.knowledgeAccess } : {}),
+            ...(caller.knowledgeAccess ? { _knowledgeAccess: caller.knowledgeAccess } : {}),
             _depth: forkDepth,
             _parentChain: forkChain,
           }

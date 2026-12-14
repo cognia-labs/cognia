@@ -80,6 +80,11 @@ export interface StartTeamRunFromIMResult {
     | "not_ready"
     /** A run is already open. `runId` is that run. */
     | "already_running"
+    /**
+     * The conversation works in a lightweight SSH workspace (ADR-0082 D1.2),
+     * where a Squad cannot follow it (`startSquadRun`'s `remote_workspace`).
+     */
+    | "remote_workspace"
   blockers?: import("@/lib/squads/squad-readiness").SquadReadinessBlocker[]
 }
 
@@ -182,7 +187,7 @@ export async function startTeamRunFromIM(
   if (result.started) return { started: true, ...(result.runId ? { runId: result.runId } : {}) }
   // The IM lane's vocabulary predates the shared primitive and is what its
   // audit records say. Translate rather than churn the audit trail, but let
-  // the two refusals a person can act on through with their detail.
+  // the refusals a person can act on through with their detail.
   if (result.reason === "not_ready") {
     return { started: false, reason: "not_ready", blockers: result.blockers ?? [] }
   }
@@ -193,6 +198,7 @@ export async function startTeamRunFromIM(
       ...(result.runId ? { runId: result.runId } : {}),
     }
   }
+  if (result.reason === "remote_workspace") return { started: false, reason: "remote_workspace" }
   return {
     started: false,
     reason: result.reason === "squad_not_found" ? "team_not_found" : "dispatch_error",

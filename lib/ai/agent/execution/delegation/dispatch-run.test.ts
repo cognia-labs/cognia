@@ -1167,3 +1167,67 @@ it("observes the caller's earlier revision and dispatches while observation is p
     expect.objectContaining({ _actingAuthority: seen })
   )
 })
+
+describe("resolveCaller / remote workspace inheritance (ADR-0082 D1.2)", () => {
+  const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  const remoteRow = {
+    id: "chat-ssh",
+    executionContext: {
+      location: "local",
+      workspaceBinding: BINDING,
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+    },
+  }
+
+  it("carries the caller's remote folder, a room member's from its room", async () => {
+    mockGetSession.mockImplementation(async (id: string) =>
+      id === "chat-ssh" || id === "room-1" ? ({ ...remoteRow, id } as never) : undefined
+    )
+    await expect(resolveCaller("chat-ssh")).resolves.toMatchObject({ remoteWorkspace: BINDING })
+    await expect(resolveCaller("room-1::char::coder::turn-1")).resolves.toMatchObject({
+      remoteWorkspace: BINDING,
+    })
+    expect(await resolveCaller("local-chat")).not.toHaveProperty("remoteWorkspace")
+  })
+
+  it("refuses to resolve a caller whose row cannot be read, so no child starts locally", async () => {
+    mockGetSession.mockRejectedValue(new Error("database closed"))
+    await expect(resolveCaller("chat-ssh")).rejects.toMatchObject({
+      code: "remote_workspace_inheritance_failed",
+    })
+  })
+
+  it("hands the folder to the dispatched child, foreground and background", async () => {
+    await startDispatchRun({
+      subagentId: "coder",
+      prompt: "build",
+      toolsEnabled: true,
+      background: false,
+      parentSessionId: "chat-ssh",
+      caller: caller({ remoteWorkspace: BINDING }),
+    })
+    expect(mockDispatch.mock.calls[0][2]).toMatchObject({ _remoteWorkspace: BINDING })
+    expect(mockDispatch.mock.calls[0][2]).not.toHaveProperty("cwd")
+
+    mockDispatch.mockClear()
+    const background = await startDispatchRun({
+      subagentId: "coder",
+      prompt: "build",
+      toolsEnabled: false,
+      background: true,
+      parentSessionId: "chat-ssh",
+      caller: caller({ remoteWorkspace: BINDING }),
+    })
+    await mockStartBackground.mock.calls[0][2]
+    // The frozen recovery input keeps the folder, so a recovery keeps it too.
+    expect((mockAdmission.mock.calls[0] as unknown[])[0]).toMatchObject({
+      recovery: { caller: { remoteWorkspace: BINDING } },
+    })
+    expect(mockDispatch.mock.calls[0][2]).toMatchObject({
+      _remoteWorkspace: BINDING,
+      _sessionId: `background:${background.runId}`,
+    })
+  })
+})

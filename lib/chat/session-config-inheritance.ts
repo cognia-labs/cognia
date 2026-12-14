@@ -1,5 +1,10 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import {
+  remoteWorkspaceExecutionContext,
+  remoteWorkspaceOf,
+} from "@/lib/workspace/remote-workspace-inheritance"
+
 /** Configuration only: provider history and conversation identity stay local. */
 export function inheritableSessionConfig(
   parent: ChatSession,
@@ -51,6 +56,8 @@ export function inheritableSessionConfig(
     maxThinkingTokens: parent.maxThinkingTokens,
     toolFilter: parent.toolFilter,
   }
+  const executionContext = inheritableExecutionContext(parent)
+  if (executionContext) config.executionContext = executionContext
   // A side question uses one executor, never the parent's whole team or squad.
   // Ordinary branches still inherit both executor identities unchanged.
   if (purpose === "aside") {
@@ -58,6 +65,24 @@ export function inheritableSessionConfig(
     delete config.squadId
   }
   return config
+}
+
+/**
+ * The execution context a branch, fork or side question of `parent` starts
+ * with, or `undefined` to leave the child's own placement alone.
+ *
+ * A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works in a
+ * folder on another machine, and so does every child of it: the child is bound
+ * to the same folder, with a task workspace of its own, so it gets no local
+ * file or shell tools and the `ssh_workspace_*` tools instead. Without the
+ * binding it would run here, in the workspace the parent is merely listed
+ * under.
+ */
+export function inheritableExecutionContext(
+  parent: Pick<ChatSession, "executionContext">
+): ChatSession["executionContext"] {
+  const remote = remoteWorkspaceOf(parent)
+  return remote ? remoteWorkspaceExecutionContext(remote) : undefined
 }
 
 /**

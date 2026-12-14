@@ -412,6 +412,31 @@ effect mounted in the main window):
   shell tools for these conversations, and the terminal manifest's `context`
   tells the model which host and folder it works in, and that folder's trust
   state.
+- **Children work in the folder.** Every run a bound conversation starts
+  works where the conversation works, never on this desktop. A delegated
+  subagent (foreground or background, its recovery and resume, a forked skill,
+  a nested dispatch), a subagent a plugin, the IDE bridge or the external
+  bridge dispatches for the conversation, an orchestrated plan's agent step, an
+  aside, a spawned task, a branch, an attached child and a fork each get a
+  session bound to the same `{ profileId, remoteRoot }`
+  (`lib/workspace/remote-workspace-inheritance.ts`), so the grant, the
+  `ssh_workspace_*` tools, the trust state and the model context above apply to
+  it exactly as to the conversation. Room members and a collaborative shared
+  run already resolve with the room's or the conversation's own row; the tools
+  read a room member's binding from its room. The host derives the binding
+  from the conversation the run belongs to, never from a caller's arguments.
+  A child fails closed: a conversation whose row cannot be read starts no
+  child, a reused or resumed child session must name the same folder, and a
+  durable background dispatch frozen for another folder, or for none, is
+  refused at admission.
+- **Refused where a child cannot follow.** A Squad: every member works in a
+  durable environment prepared from a local repository (ADR-0169), so
+  `startSquadRun` refuses with `remote_workspace` and a re-entered run is
+  parked; a plan's `teammate_dispatch` step is refused for the same reason. A
+  subagent that would run on an external agent, which is a process on this
+  desktop. Router + Fusion engine roles (Claude Code, Codex), which read this
+  desktop's files. Each refusal says why in the conversation, the step or the
+  role's error, rather than running the work locally.
 - **Host-only capabilities.** Offline runs (the thread-handoff dialog), sandbox
   isolation (the composer shield), scheduled tasks (the composer suggestion,
   and the scheduler refuses such a run) and external CLIs (the runtime

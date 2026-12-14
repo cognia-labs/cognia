@@ -7,6 +7,11 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   snapshotActingAuthority: jest.fn(async () => undefined),
   observeActingAuthority: jest.fn(async () => ({ ok: true })),
 }))
+// The refusal texts come from the runtime translator; its key is asserted.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key} ${Object.values(values).join(" ")}` : key,
+}))
 // The launcher is replaced by a fake that runs a caller engine at once (its
 // row writes are `launch-child-run.test.ts`'s), so these tests assert what
 // each entry asks it for.
@@ -25,6 +30,7 @@ import type { LaunchChildRunInput } from "@/lib/execution/launch-child-run"
 import { runCompletionRail } from "@/lib/ai/agent/agent-executor"
 import { getSubagent } from "@/lib/plugin/registries/subagent-registry"
 import type { PluginSubagentDef } from "@/types/plugin/plugin-subagent"
+import type { PluginDispatchSubagentOptions } from "@/types/plugin/plugin-agent-sdk"
 import { PluginPiiError } from "@/lib/plugin/api/plugin-pii-gate"
 
 // ADR-0090: the dispatch path routes through the unified authority, which
@@ -1343,4 +1349,79 @@ it("does not wait for observation before running a child", async () => {
   await expect(
     dispatchSubagent(subagent, "review", { _actingAuthority: { runId: "parent", revision: 1 } })
   ).resolves.toMatchObject({ text: "reviewed" })
+})
+
+describe("a dispatch for a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
+  const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+
+  it("runs a built-in child in the remote folder, never in a local directory", async () => {
+    await dispatchSubagent(subagent, "review", { cwd: "/local/repo", _remoteWorkspace: BINDING })
+    const config = mockRendererTurn.mock.calls[0][1] as Record<string, unknown>
+    expect(config).toMatchObject({ remoteWorkspace: BINDING, isDispatchedSubagent: true })
+    expect(config).not.toHaveProperty("cwd")
+    expect(String(config.systemPrompt)).not.toContain("/local/repo")
+  })
+
+  it("refuses a child that would run on an external agent on this desktop", async () => {
+    const result = await dispatchSubagent(
+      { ...subagent, externalPresetId: "claude-code" },
+      "review",
+      { _remoteWorkspace: BINDING }
+    )
+    expect(result).toMatchObject({
+      finishReason: "rejected",
+      rejection: {
+        reason: "policy",
+        message: expect.stringMatching(/^externalSubagentRefused .*reviewer/i),
+      },
+    })
+    expect(externalEnsureReady).not.toHaveBeenCalled()
+    expect(externalExecute).not.toHaveBeenCalled()
+    expect(mockRendererTurn).not.toHaveBeenCalled()
+  })
+
+  describe("as a child run", () => {
+    const fixture = jest
+      .requireActual<typeof import("@/lib/db/test-fixture")>("@/lib/db/test-fixture")
+      .createDbTestFixture({ seeded: false })
+    beforeAll(async () => fixture.initialize())
+    afterAll(async () => fixture.dispose())
+    beforeEach(() => {
+      mockLaunchChildRun.mockReset()
+      // Only the turn's arguments matter here; the turn itself is not run.
+      mockRendererTurn.mockResolvedValue({ text: "ok", channel: "text", toolsAvailable: false })
+    })
+
+    it("takes the folder from the conversation, never from the caller's arguments", async () => {
+      // A plugin's argument is plain JavaScript: it can carry any key.
+      const forged = {
+        _remoteWorkspace: { kind: "ssh", profileId: "forged", remoteRoot: "/" },
+      } as PluginDispatchSubagentOptions
+      const { getDb } = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+      await getDb().sessions.put({
+        id: "remote-chat",
+        title: "Remote",
+        createdAt: 1,
+        updatedAt: 1,
+        executionContext: {
+          location: "local",
+          workspaceBinding: BINDING,
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+        },
+      } as never)
+      runCallerEngine()
+      await dispatchSubagentAsChildRun(subagent, "p", forged, {
+        surface: "plugin",
+        sessionId: "remote-chat",
+      })
+      expect(mockRendererTurn.mock.calls[0][1]).toMatchObject({ remoteWorkspace: BINDING })
+
+      mockRendererTurn.mockClear()
+      runCallerEngine()
+      await dispatchSubagentAsChildRun(subagent, "p", forged, { surface: "plugin" })
+      expect(mockRendererTurn.mock.calls[0][1]).not.toHaveProperty("remoteWorkspace")
+    })
+  })
 })

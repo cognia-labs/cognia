@@ -49,7 +49,10 @@ import {
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { surfaceBindingKey } from "@/lib/context-workbench/resource-session"
-import { inheritableComposition } from "@/lib/chat/session-config-inheritance"
+import {
+  inheritableComposition,
+  inheritableExecutionContext,
+} from "@/lib/chat/session-config-inheritance"
 import { readVerifiedSessionListRows } from "./session-list"
 import { isTauri } from "@/lib/platform/detect"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
@@ -1098,6 +1101,7 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
   if (!engineSession) {
     throw new Error("Cannot fork: the session hasn't started a SDK conversation yet")
   }
+  const executionContext = inheritableExecutionContext(parent)
   return createSession({
     title: `${parent.title} (fork)`,
     programmaticCreator:
@@ -1131,6 +1135,8 @@ export async function forkSessionFromParent(parentId: string): Promise<ChatSessi
     activePresetId: parent.activePresetId,
     workingDir: parent.workingDir,
     hostBinding: parent.hostBinding,
+    // A fork of a conversation in a remote folder works in that folder too.
+    ...(executionContext ? { executionContext } : {}),
     permissionMode: parent.permissionMode,
     messageDisplayOverride: parent.messageDisplayOverride,
     bareMode: parent.bareMode,

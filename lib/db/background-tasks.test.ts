@@ -436,6 +436,93 @@ describe("durable background admission", () => {
     await getDb().sessions.delete("ses_1")
     await expect(handle.markDispatched()).rejects.toThrow("no longer executable")
   })
+
+  describe("a parent in a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+    const BINDING = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+    const remoteContext = {
+      location: "local" as const,
+      workspaceBinding: BINDING,
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "task-workspace:ses_1", workspaceKey: "ssh:ssh-1:/srv/app" },
+    }
+    const remoteAdmission = (overrides: Partial<BackgroundTaskJournalRow> = {}) => {
+      const base = admissionRow(overrides)
+      return {
+        ...base,
+        recovery: {
+          ...base.recovery!,
+          caller: { ...base.recovery!.caller, remoteWorkspace: BINDING },
+        },
+      }
+    }
+    beforeEach(async () => {
+      await getDb().sessions.update("ses_1", { executionContext: remoteContext })
+    })
+
+    it("binds the child to the parent's remote folder, with a task workspace of its own", async () => {
+      await admitBackgroundDispatch(remoteAdmission())
+      const child = await getDb().sessions.get("child-bg-1")
+      expect(child?.executionContext).toEqual({
+        ...remoteContext,
+        taskWorkspace: {
+          taskId: "task-workspace:child-bg-1",
+          workspaceKey: "ssh:ssh-1:/srv/app",
+        },
+      })
+      expect(child?.workingDir).toBeUndefined()
+    })
+
+    it("refuses a dispatch frozen for this desktop once the parent works remotely", async () => {
+      await expect(admitBackgroundDispatch(admissionRow())).rejects.toThrow(
+        "parent changed its workspace"
+      )
+      expect(await getDb().sessions.get("child-bg-1")).toBeUndefined()
+      expect(await getBackgroundTaskRecord("bg_1")).toBeUndefined()
+    })
+
+    it("refuses a dispatch frozen for another remote folder", async () => {
+      const row = remoteAdmission()
+      row.recovery.caller = {
+        ...row.recovery.caller,
+        remoteWorkspace: { ...BINDING, remoteRoot: "/srv/other" },
+      }
+      await expect(admitBackgroundDispatch(row)).rejects.toThrow("parent changed its workspace")
+      expect(await getDb().sessions.get("child-bg-1")).toBeUndefined()
+    })
+
+    it("refuses a remote dispatch once the parent has left the remote folder", async () => {
+      await getDb().sessions.update("ses_1", { executionContext: undefined })
+      await expect(admitBackgroundDispatch(remoteAdmission())).rejects.toThrow(
+        "parent changed its workspace"
+      )
+    })
+
+    it("refuses to resume a child whose own row no longer names the frozen folder", async () => {
+      await admitBackgroundDispatch(remoteAdmission())
+      await getDb().backgroundTasks.update("bg_1", {
+        interruptedAt: 3000,
+        settledAt: 3000,
+        ownerLease: expiredLease,
+      })
+      await getDb().sessions.update("child-bg-1", { executionContext: undefined })
+      await expect(
+        admitBackgroundDispatch(remoteAdmission({ runId: "retry-1" }), "bg_1", "accepted")
+      ).rejects.toThrow("child session changed its workspace")
+      expect(await getBackgroundTaskRecord("retry-1")).toBeUndefined()
+    })
+
+    it("resumes a child that still works in the frozen folder", async () => {
+      await admitBackgroundDispatch(remoteAdmission())
+      await getDb().backgroundTasks.update("bg_1", {
+        interruptedAt: 3000,
+        settledAt: 3000,
+        ownerLease: expiredLease,
+      })
+      await admitBackgroundDispatch(remoteAdmission({ runId: "retry-1" }), "bg_1", "accepted")
+      expect((await getBackgroundTaskRecord("bg_1"))?.resumedByRunId).toBe("retry-1")
+    })
+  })
 })
 
 it("rejects stale accepted recovery proof if dispatch began before boot interruption", async () => {

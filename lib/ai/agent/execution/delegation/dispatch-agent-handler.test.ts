@@ -324,7 +324,9 @@ describe("runDispatchAgentTool — call modes", () => {
     expect(mockDispatch.mock.calls[0][2]).toMatchObject({
       _permissionCeiling: { permissionMode: "acceptEdits" },
     })
-    expect(mockGetSession).not.toHaveBeenCalled()
+    // The row is read once, for the folder the caller works in (ADR-0082
+    // D1.2), never for the mode.
+    expect(mockGetSession).toHaveBeenCalledTimes(1)
   })
 
   it("does not synthesize a ceiling from an `auto` session mode (no ACP equivalent)", async () => {

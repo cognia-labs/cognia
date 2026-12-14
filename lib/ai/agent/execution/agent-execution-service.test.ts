@@ -474,6 +474,36 @@ it("runs managed filesystem work through one Registry Bundle Turn", async () => 
   expect(result.trackingUnavailable).toBeUndefined()
 })
 
+it("places no local checkout for a run in a remote folder, whatever local roots it was handed", async () => {
+  // ADR-0082 D1.2: the folder is on the SSH host; a local root would lease
+  // and track a directory on this desktop instead.
+  const remoteWorkspace = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+  await executeAgentTurn(
+    "p",
+    {
+      sessionId: "session-1",
+      cwd: "/repo",
+      additionalDirectories: ["/other"],
+      remoteWorkspace,
+      toolsEnabled: true,
+    },
+    { isTauri: true, isHeadlessHost: false },
+    {
+      surface: "workflow-agent-turn",
+      identity: { runId: "execution-1", attemptId: "attempt-1", turnId: "turn-1" },
+      taskWorkspace: { enabled: true, agentId: "workflow-agent", agentKind: "workflow" },
+    }
+  )
+
+  expect(bundleRootsForPath).not.toHaveBeenCalled()
+  expect(acquireWorkspaceBundle).not.toHaveBeenCalled()
+  expect(openWorkspaceBundleTurnLease).not.toHaveBeenCalled()
+  const config = agentRail.mock.calls[0][1]
+  expect(config).toMatchObject({ remoteWorkspace, sessionId: "session-1" })
+  expect(config).not.toHaveProperty("cwd")
+  expect(config).not.toHaveProperty("additionalDirectories")
+})
+
 it("mounts the workspace's other repositories and hands their task copies to the run", async () => {
   bundleRootsForPath.mockResolvedValueOnce({
     provisioningSource: "/repo",

@@ -1,5 +1,13 @@
 import { contractChild } from "@cognia/agent-orchestration/store-contract"
 import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
+const mockSessionRows = new Map<string, unknown>()
+let mockSessionReadFails = false
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: async (id: string) => {
+    if (mockSessionReadFails) throw new Error("database closed")
+    return mockSessionRows.get(id)
+  },
+}))
 const recoveryChildren = jest.fn(async () => [] as AgentTeamChildRun[])
 const getAgentTeamRun = jest.fn(async (_runId: string) => undefined as unknown)
 const updateAgentTeamRun = jest.fn(async (_runId: string, _patch: unknown) => true)
@@ -908,5 +916,56 @@ describe("prepareSquadResume", () => {
     expect(remaining).toBe(3)
     expect(resumeTaskFilter(makeTask("x", { status: "review" }))).toBe(false)
     expect(resumeTaskFilter(makeTask("x", { status: "pending" }))).toBe(true)
+  })
+})
+
+describe("runSquadLifecycle: a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
+  afterEach(() => {
+    mockSessionRows.clear()
+    mockSessionReadFails = false
+  })
+
+  it("parks a run re-entered for a conversation that works in a remote folder", async () => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
+    mockSessionRows.set("s-remote", {
+      id: "s-remote",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    })
+    // The conversation is the one the run was frozen with at admission.
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-remote",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: { version: 1, teamConfig: {}, sessionId: "s-remote" },
+    })
+    const run = jest.fn()
+    const result = await runSquadLifecycle(
+      { teamId: "t1", runId: "run-remote", sessionId: "s-remote" },
+      { run }
+    )
+    expect(result).toEqual({ runId: "run-remote", status: "failed", reason: "remote_workspace" })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it("parks it too when the conversation cannot be read to tell", async () => {
+    useAgentTeamStore.getState().upsertTeam(makeTeam())
+    mockSessionReadFails = true
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-unread",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: { version: 1, teamConfig: {}, sessionId: "s1" },
+    })
+    const run = jest.fn()
+    await expect(
+      runSquadLifecycle({ teamId: "t1", runId: "run-unread", sessionId: "s1" }, { run })
+    ).resolves.toMatchObject({ status: "failed", reason: "remote_workspace" })
+    expect(run).not.toHaveBeenCalled()
   })
 })

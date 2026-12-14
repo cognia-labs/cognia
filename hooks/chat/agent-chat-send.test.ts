@@ -4,6 +4,7 @@ import {
   isRemoteWorkspaceTurn,
   pinnedLocalTurnCwd,
   remoteWorkspaceLaneRefusal,
+  squadStartRefusal,
   type AgentChatSendContext,
 } from "./agent-chat-send"
 
@@ -111,5 +112,36 @@ describe("a turn in a lightweight SSH workspace", () => {
         tInlineErr,
       })
     ).toBeNull()
+  })
+
+  it("tells a conversation whose Squad cannot follow it to the SSH host why", () => {
+    const tInlineErr = ((key: string) =>
+      `inline:${key}`) as unknown as AgentChatSendContext["tInlineErr"]
+    expect(
+      squadStartRefusal(
+        { reason: "remote_workspace" },
+        { sessionId: "s1", squadId: "sq1", tInlineErr }
+      )
+    ).toMatchObject({
+      code: "capabilityUnsatisfied",
+      message: "inline:sshWorkspaceSquad",
+      meta: { sessionId: "s1", extra: { squadId: "sq1" } },
+    })
+    // Every other refusal keeps its own code and detail.
+    expect(
+      squadStartRefusal(
+        { reason: "already_running", runId: "run-1" },
+        { sessionId: "s1", squadId: "sq1", tInlineErr }
+      )
+    ).toMatchObject({
+      code: "squadAlreadyRunning",
+      meta: { extra: { squadId: "sq1", runId: "run-1" } },
+    })
+    expect(
+      squadStartRefusal(
+        { reason: "delivery_unsupported" },
+        { sessionId: "s1", squadId: "sq1", tInlineErr }
+      )
+    ).toMatchObject({ code: "squadDispatchFailed" })
   })
 })

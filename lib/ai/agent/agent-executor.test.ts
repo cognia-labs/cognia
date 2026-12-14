@@ -1496,6 +1496,52 @@ describe("executeAgent", () => {
       expect(ctx.character?.allowedTools).toBeUndefined()
     })
 
+    it("creates the run's session bound to an inherited remote folder, with no local directory", async () => {
+      const binding = { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" }
+      const created = {
+        id: "s1",
+        executionContext: {
+          location: "local",
+          workspaceBinding: binding,
+          projectId: "",
+          projectRoot: "",
+          taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+        },
+      }
+      mockCreateSession.mockResolvedValueOnce(created as never)
+      mockGetSession.mockResolvedValueOnce(created as never)
+      await executeAgent("x", {
+        toolsEnabled: true,
+        remoteWorkspace: binding,
+        cwd: "/local/repo",
+        additionalDirectories: ["/local/other"],
+      })
+      const seed = mockCreateSession.mock.calls[0][0]
+      expect(seed?.executionContext).toMatchObject({
+        workspaceBinding: binding,
+        projectRoot: "",
+        taskWorkspace: { workspaceKey: "ssh:ssh-1:/srv/app" },
+      })
+      expect(seed).not.toHaveProperty("workingDir")
+      const ctx = mockResolveSendOptions.mock.calls[0][0]
+      // The grant, the ssh_workspace_* tools and the context all key off this.
+      expect(ctx.session?.executionContext?.workspaceBinding).toEqual(binding)
+      expect(ctx).not.toHaveProperty("bundleRoots")
+    })
+
+    it("refuses to run an inherited remote folder on a session that is not bound to it", async () => {
+      mockGetSession.mockResolvedValueOnce({ id: "plain" } as never)
+      await expect(
+        executeAgent("x", {
+          toolsEnabled: true,
+          sessionId: "plain",
+          remoteWorkspace: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        })
+      ).rejects.toMatchObject({ code: "remote_workspace_inheritance_failed" })
+      expect(mockResolveSendOptions).not.toHaveBeenCalled()
+      expect(mockRunAndCapture).not.toHaveBeenCalled()
+    })
+
     it("falls back to a default system prompt when none is supplied", async () => {
       await executeAgent("x", { toolsEnabled: true })
       const ctx = mockResolveSendOptions.mock.calls[0][0]

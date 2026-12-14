@@ -14,6 +14,7 @@ import {
 } from "@/lib/background-tasks/squad-handoff-outbox"
 // The contract package, not the kernel's `types/execution` (foundation).
 import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { ChatSession } from "@cognia/agent-config-types"
 import { getDb } from "./schema"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 
@@ -535,6 +536,16 @@ export async function pruneBackgroundTaskRecords(opts: {
   return removed
 }
 
+/** Whether a session's remote context names the folder a dispatch was frozen with. */
+function sameFrozenRemoteWorkspace(
+  context: ChatSession["executionContext"] | undefined,
+  frozen: BackgroundDispatchRecovery["caller"]["remoteWorkspace"]
+): boolean {
+  const binding = context?.workspaceBinding?.kind === "ssh" ? context.workspaceBinding : undefined
+  if (!binding || !frozen) return !binding && !frozen
+  return binding.profileId === frozen.profileId && binding.remoteRoot === frozen.remoteRoot
+}
+
 /** Admission and child ownership commit together, before any provider work. */
 export async function admitBackgroundDispatch(
   row: BackgroundTaskJournalRow,
@@ -562,6 +573,16 @@ export async function admitBackgroundDispatch(
     const parent = await db.sessions.get(row.sessionId)
     if (!parent) throw new Error("Background dispatch parent no longer exists")
     assertSessionWritable(parent, "continue-run")
+    // A parent in a lightweight SSH workspace (ADR-0082 D1.2) hands its child
+    // the same remote folder. The frozen caller and the parent must agree on
+    // it: a child launched for another folder, or for none, would run on the
+    // wrong machine or with this desktop's local tools.
+    const remoteParent =
+      parent.executionContext?.workspaceBinding?.kind === "ssh"
+        ? parent.executionContext
+        : undefined
+    if (!sameFrozenRemoteWorkspace(remoteParent, recovery.caller.remoteWorkspace))
+      throw new Error("Background dispatch parent changed its workspace")
     if (await db.backgroundTasks.get(row.runId)) throw new Error("Background run already exists")
     if (recoveryOf) {
       const prior = await db.backgroundTasks.get(recoveryOf)
@@ -586,6 +607,12 @@ export async function admitBackgroundDispatch(
       ) {
         throw new Error("Background child session no longer exists")
       }
+      const remoteChild =
+        child.executionContext?.workspaceBinding?.kind === "ssh"
+          ? child.executionContext
+          : undefined
+      if (!sameFrozenRemoteWorkspace(remoteChild, recovery.caller.remoteWorkspace))
+        throw new Error("Background child session changed its workspace")
       assertSessionWritable(child, "continue-run")
       lease = { ...lease, epoch: prior.ownerLease.epoch + 1 }
       await db.backgroundTasks.update(recoveryOf, { resumedByRunId: row.runId })
@@ -600,6 +627,19 @@ export async function admitBackgroundDispatch(
         parentSessionId: parent.id,
         projectId: parent.projectId,
         workingDir: recovery.caller.cwd,
+        // The shared-workspace model of an attached child: the parent's
+        // context, with a task workspace of the child's own.
+        ...(remoteParent
+          ? {
+              executionContext: {
+                ...remoteParent,
+                taskWorkspace: {
+                  taskId: `task-workspace:${recovery.executionSessionId}`,
+                  workspaceKey: remoteParent.taskWorkspace.workspaceKey,
+                },
+              },
+            }
+          : {}),
         createdAt: row.startedAt,
         updatedAt: row.startedAt,
         attachedChild: {

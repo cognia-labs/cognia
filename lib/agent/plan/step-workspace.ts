@@ -43,8 +43,14 @@ export interface PlanExecutionRoot {
 export interface ResolvePlanExecutionRootDeps {
   /** The workspace row, for its mounted roots. */
   loadWorkspace: (projectId: string) => Promise<{ roots?: unknown } | undefined>
-  /** The chat session, for its own working directory. */
-  loadSession: (sessionId: string) => Promise<{ workingDir?: string | null } | undefined>
+  /** The chat session, for its own working directory and its workspace binding. */
+  loadSession: (sessionId: string) => Promise<
+    | {
+        workingDir?: string | null
+        executionContext?: { workspaceBinding?: { kind: string } } | null
+      }
+    | undefined
+  >
 }
 
 function defaultDeps(): ResolvePlanExecutionRootDeps {
@@ -74,6 +80,14 @@ export async function resolvePlanExecutionRoot(
   overrides: Partial<ResolvePlanExecutionRootDeps> = {}
 ): Promise<PlanExecutionRoot | undefined> {
   const deps = { ...defaultDeps(), ...overrides }
+  const session = plan.sessionId
+    ? await deps.loadSession(plan.sessionId).catch(() => undefined)
+    : undefined
+
+  // A conversation in a lightweight SSH workspace (ADR-0082 D1.2) works in a
+  // folder on another machine. Its plan has no directory here, whatever
+  // workspace the conversation is listed under: its steps work in that folder.
+  if (session?.executionContext?.workspaceBinding?.kind === "ssh") return undefined
 
   if (plan.projectId) {
     const workspace = await deps.loadWorkspace(plan.projectId).catch(() => undefined)
@@ -81,11 +95,8 @@ export async function resolvePlanExecutionRoot(
     if (root) return { root, source: "workspace" }
   }
 
-  if (plan.sessionId) {
-    const session = await deps.loadSession(plan.sessionId).catch(() => undefined)
-    const workingDir = session?.workingDir?.trim()
-    if (workingDir) return { root: workingDir, source: "session" }
-  }
+  const workingDir = session?.workingDir?.trim()
+  if (workingDir) return { root: workingDir, source: "session" }
 
   return undefined
 }

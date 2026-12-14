@@ -529,6 +529,11 @@
   },
   "sshWorkspace": {
     "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+    "children": {
+      "externalSubagentRefused": "The subagent \"{subagent}\" was not started. This conversation works in a folder on another machine over SSH, and that subagent runs on an external agent, which would work on this computer instead. Use a built-in subagent: it works in the same remote folder.",
+      "planTeammateRefused": "This plan step was not run. The conversation works in a folder on another machine over SSH, and a Squad teammate works in a local worktree on this computer. Use an agent step instead: it works in the same remote folder.",
+      "fusionEngineRoleRefused": "This Router + Fusion role was not run. The conversation works in a folder on another machine over SSH, and an engine role reads files with this computer's tools. Use provider deployments for this conversation's roles."
+    },
     "hostOnly": {
       "capability": {
         "bots": "Bots and IM channels need a Cognia Host on that machine.",

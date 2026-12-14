@@ -37,6 +37,28 @@ import {
 import type { WebEvidence } from "../tools/web-evidence"
 import { executeFusionRun, inputMessagesFor, reserveForAction } from "./orchestrator-host"
 
+// What the host builds its engine-lane roles with (they run on this desktop),
+// and the conversation rows it reads to decide (ADR-0082 D1.2).
+const mockEngineExecutorDeps: Array<Record<string, unknown>> = []
+jest.mock("../calls/engine-role-executor", () => {
+  const actual = jest.requireActual<typeof import("../calls/engine-role-executor")>(
+    "../calls/engine-role-executor"
+  )
+  return {
+    ...actual,
+    createEngineRoleExecutor: (
+      engineDeps: Parameters<typeof actual.createEngineRoleExecutor>[0]
+    ) => {
+      mockEngineExecutorDeps.push(engineDeps as unknown as Record<string, unknown>)
+      return actual.createEngineRoleExecutor(engineDeps)
+    },
+  }
+})
+const mockSessionRows = new Map<string, unknown>()
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: async (id: string) => mockSessionRows.get(id),
+}))
+
 const USD = 1_000_000
 const config = fakeCompiledConfig()
 let dbCounter = 0
@@ -992,5 +1014,47 @@ describe("boot recovery and a run awaiting reconciliation", () => {
     const row = await store.getRun(runId)
     expect(row).toMatchObject({ status: "reconciling", terminalAt: null })
     expect(row?.error?.code).not.toBe("RUN_LOST")
+  })
+})
+
+describe("executeFusionRun: a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
+  afterEach(() => {
+    mockSessionRows.clear()
+    mockEngineExecutorDeps.length = 0
+  })
+
+  it("builds its engine roles refusing, so none reads this desktop's files", async () => {
+    mockSessionRows.set("conv-ssh", {
+      id: "conv-ssh",
+      executionContext: {
+        location: "local",
+        workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+        projectId: "",
+        projectRoot: "",
+        taskWorkspace: { taskId: "t", workspaceKey: "ssh:ssh-1:/srv/app" },
+      },
+    })
+    const { store } = harness()
+    await store.createRun(runInput("run-ssh", { sessionId: "conv-ssh" }))
+    // Every call is refused before it is sent: the run builds its executors
+    // and sends nothing.
+    const liveRefusal = jest.fn(() => "PROVIDER_DISABLED")
+    await executeFusionRun(deps(store, { executor: undefined, liveRefusal }), {
+      runId: "run-ssh",
+      messages: MESSAGES,
+    })
+    expect(mockEngineExecutorDeps).toEqual([expect.objectContaining({ remoteWorkspace: true })])
+  })
+
+  it("builds them as before for a conversation on this desktop", async () => {
+    const { store } = harness()
+    await store.createRun(runInput("run-local", { sessionId: "conv-local" }))
+    const liveRefusal = jest.fn(() => "PROVIDER_DISABLED")
+    await executeFusionRun(deps(store, { executor: undefined, liveRefusal }), {
+      runId: "run-local",
+      messages: MESSAGES,
+    })
+    expect(mockEngineExecutorDeps).toHaveLength(1)
+    expect(mockEngineExecutorDeps[0]).not.toHaveProperty("remoteWorkspace")
   })
 })

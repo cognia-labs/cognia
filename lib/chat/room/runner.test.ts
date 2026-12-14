@@ -2351,3 +2351,30 @@ describe("the room as other writers see it (ADR-0252 §4)", () => {
     expect(JSON.stringify(ownerView.messages)).not.toContain("UNPROVEN_SQUAD_RESULT")
   })
 })
+
+describe("a room in a lightweight SSH workspace (ADR-0082 D1.2)", () => {
+  it("resolves every member turn against the room's own row, which carries the folder", async () => {
+    const executionContext = {
+      location: "local" as const,
+      workspaceBinding: { kind: "ssh" as const, profileId: "ssh-1", remoteRoot: "/srv/app" },
+      projectId: "",
+      projectRoot: "",
+      taskWorkspace: { taskId: "task-workspace:room", workspaceKey: "ssh:ssh-1:/srv/app" },
+    }
+    const w = createWorld({ session: { executionContext } })
+    const seen: unknown[] = []
+    w.deps.ai.resolveSendOptions = async (ctx) => {
+      seen.push((ctx as { session?: ChatSession }).session?.executionContext)
+      return { systemPrompt: "sys", model: "m", provider: "p" }
+    }
+    w.replyWith("a", "answer")
+    await w.runner.send("question", { sessionId: ROOM })
+    // The grant, the ssh_workspace_* tools and the context all read this; the
+    // member's sub-session maps back to the room for each tool call.
+    expect(seen.length).toBeGreaterThan(0)
+    for (const context of seen) expect(context).toEqual(executionContext)
+    expect(w.calls.sendPrompt.length).toBeGreaterThan(0)
+    for (const call of w.calls.sendPrompt)
+      expect(decodeSubSession(call.sub)?.teamSessionId).toBe(ROOM)
+  })
+})

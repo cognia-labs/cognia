@@ -2123,7 +2123,8 @@
     "unflushedEditorBuffers": "{count, plural, one {# open file could not be saved} other {# open files could not be saved}} before this turn, so the agent may read an out-of-date copy: {files}",
     "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
     "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry.",
-    "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines."
+    "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines.",
+    "sshWorkspaceSquad": "This conversation works in a folder on another machine over SSH, and a Squad cannot work there: its members work in local worktrees on this computer. Ask the built-in agent here, or install Cognia Host on that machine to run a Squad there."
   },
   "jump": {
     "back": "Back to where you were",

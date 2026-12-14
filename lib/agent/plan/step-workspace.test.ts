@@ -95,4 +95,20 @@ describe("resolvePlanExecutionRoot", () => {
       })
     ).toBeUndefined()
   })
+
+  it("gives a plan of a conversation in an SSH workspace no local root", async () => {
+    // The conversation is listed under a local workspace, but works in a
+    // folder on another machine (ADR-0082 D1.2): its steps work there.
+    expect(
+      await resolvePlanExecutionRoot(plan, {
+        loadWorkspace: async () => ({ roots: [{ path: "/repo", isPrimary: true }] }),
+        loadSession: async () => ({
+          workingDir: "/session",
+          executionContext: {
+            workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
+          },
+        }),
+      })
+    ).toBeUndefined()
+  })
 })

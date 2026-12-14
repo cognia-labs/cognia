@@ -77,6 +77,7 @@ function harness(
       return { runId: input.runId, status: "completed" }
     },
     resolveSessionCwd: async () => "/work",
+    resolveRemoteWorkspace: async () => null,
     now: () => 1_000,
   }
   return { runCalls, updates, seeds, bindings, deps, store }
@@ -655,5 +656,42 @@ describe("startSquadRun: a delivery's run (ADR-0264 §5)", () => {
 describe("mintSquadRunId", () => {
   it("produces the id shape the execution bridge and run list expect", () => {
     expect(mintSquadRunId()).toMatch(/^run_team_[0-9a-f]{12}$/)
+  })
+})
+
+describe("startSquadRun: a conversation in an SSH workspace (ADR-0082 D1.2)", () => {
+  it("refuses the run, whose members would work in local worktrees, writing nothing", async () => {
+    const h = harness()
+    const read = jest.fn(async () => ({
+      kind: "ssh" as const,
+      profileId: "ssh-1",
+      remoteRoot: "/srv/app",
+    }))
+    h.deps.resolveRemoteWorkspace = read
+    // A child launch or a retry carries only the id: the row is read for it.
+    expect(await start(h, { session: { id: "s1" } as ChatSession })).toMatchObject({
+      started: false,
+      reason: "remote_workspace",
+    })
+    expect(read).toHaveBeenCalledWith("s1")
+    expect(h.seeds).toEqual([])
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("refuses when the conversation cannot be read to tell", async () => {
+    const h = harness()
+    h.deps.resolveRemoteWorkspace = async () => {
+      throw new Error("database closed")
+    }
+    expect(await start(h, { session: session() })).toMatchObject({
+      started: false,
+      reason: "remote_workspace",
+    })
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("starts a local conversation's run as before", async () => {
+    const h = harness()
+    expect(await start(h, { session: session() })).toMatchObject({ started: true })
   })
 })
