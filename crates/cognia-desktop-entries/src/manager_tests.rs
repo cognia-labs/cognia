@@ -936,9 +936,10 @@ fn bad_requests_are_refused_before_any_receipt_is_written() {
 ///
 /// `cargo test -p cognia-desktop-entries -- --ignored --nocapture macos_smoke`
 ///
-/// The stub source comes from `COGNIA_LAUNCHER_SOURCE`, else the S0 spike's
-/// `/tmp/artifact-app-spike/stub/cognia-app-launcher.c`, else a minimal
-/// CoreFoundation program (any Mach-O exercises signing the same way).
+/// The stub source comes from `COGNIA_LAUNCHER_SOURCE`, else the repository's
+/// launcher `crates/cognia-artifact-apps/native/macos/cognia-app-launcher.c`
+/// (built for release by `scripts/build/build-entry-launcher.mjs`), else a
+/// minimal CoreFoundation program (any Mach-O exercises signing the same way).
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "runs clang, codesign, plutil and LaunchServices on this Mac"]
@@ -961,7 +962,10 @@ fn macos_smoke_builds_signs_and_removes_a_real_entry() {
     let work = tempfile::tempdir().unwrap();
     let source = std::env::var_os("COGNIA_LAUNCHER_SOURCE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/artifact-app-spike/stub/cognia-app-launcher.c"));
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../cognia-artifact-apps/native/macos/cognia-app-launcher.c")
+        });
     let source = if source.is_file() {
         eprintln!("macos_smoke: launcher source {}", source.display());
         source

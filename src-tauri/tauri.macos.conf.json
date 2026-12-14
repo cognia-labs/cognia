@@ -21,5 +21,13 @@
         "dragDropEnabled": false
       }
     ]
+  },
+  "bundle": {
+    "externalBin": [
+      "binaries/cognia-server",
+      "binaries/cognia-external-agent-launcher",
+      "binaries/cognia-bootstrap",
+      "binaries/cognia-app-launcher"
+    ]
   }
 }
