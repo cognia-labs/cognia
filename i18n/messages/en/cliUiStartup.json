@@ -41,5 +41,6 @@
   "rootsAdded": "Added {path} to the configuration for the next turn. Access depends on the active agent and its permissions.",
   "folderNotDirectory": "The selected path is no longer a directory.",
   "workspaceBoundaryHint": "Choose an accessible directory within the configured COGNIA_WORKSPACES_DIR boundary, or restart the CLI in the intended workspace.",
-  "fallbackNotice": "Switched to the built-in agent — {backend} could not start."
+  "fallbackNotice": "Switched to the built-in agent — {backend} could not start.",
+  "incognitoExternalAgent": "Incognito: Cognia keeps nothing from this conversation, but {backend} saves its own session history on disk and Cognia cannot turn that off. Use the built-in agent to leave no trace."
 }

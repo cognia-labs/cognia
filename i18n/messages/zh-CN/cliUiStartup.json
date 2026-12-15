@@ -41,5 +41,6 @@
   "rootsAdded": "已将 {path} 加入下次对话的目录配置。实际访问取决于当前 Agent 及其权限。",
   "folderNotDirectory": "所选路径已不再是目录。",
   "workspaceBoundaryHint": "请选择可访问且位于 COGNIA_WORKSPACES_DIR 配置范围内的目录，或在目标工作区重新启动 CLI。",
-  "fallbackNotice": "已改用内置 Agent：{backend} 无法启动。"
+  "fallbackNotice": "已改用内置 Agent：{backend} 无法启动。",
+  "incognitoExternalAgent": "无痕模式：Cognia 不会保存本次对话的任何内容，但 {backend} 会在磁盘上保存它自己的会话记录，Cognia 无法关闭。如需不留痕迹，请使用内置 Agent。"
 }

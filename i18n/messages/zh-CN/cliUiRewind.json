@@ -34,6 +34,7 @@
     "unreadable": "无法读取",
     "outside-workspace": "不在工作区内"
   },
+  "backupsKept": "未恢复路径的备份已保留：等这些文件回到该轮结束时的状态后，可用 /rewind files {seq} 恢复。",
   "editUnavailable": "这条消息无法在此编辑：它不是本会话已保存对话中的轮次。",
   "edited": "已编辑并从此处重新运行。文件改动已保留，可用 /rewind files 加检查点编号撤销。",
   "patchNoSession": "没有可用于恢复部分补丁的活动会话。",

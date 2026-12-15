@@ -53,9 +53,15 @@
     "confirmDelete": "Press d again to delete \"{title}\" · Esc Cancel",
     "group": "←/→ Fold · Enter Toggle",
     "focus": "{key} Focus sessions",
-    "cancel": "Enter Apply · Esc Cancel"
+    "cancel": "Enter Apply · Esc Cancel",
+    "deleteInUse": "This session is open in another process, so it was not deleted.",
+    "deleteFailed": "Could not delete the session: {detail}",
+    "forkEmpty": "This session has no saved messages to fork.",
+    "forkNativeEntryMissing": "This session cannot be forked: its last reply did not record where the agent's own conversation ended.",
+    "forkFailed": "Could not fork the session: {detail}"
   },
   "workspaceCaptureAvailable": "Turn changes recorded · run {runId} · workspace {workspaceRoot}",
+  "workspaceCaptureAvailableCompact": "Turn changes recorded",
   "workspaceCaptureUnavailable": "Turn changes unavailable · {reason}",
   "workspaceCaptureReasons": {
     "not-started": "Capture did not start",
@@ -250,6 +256,7 @@
   },
   "workspaceCaptureAutonomousUnavailable": "Workspace changes from autonomous background turns cannot be tracked or undone. This runtime does not provide a before-write capture boundary.",
   "workspaceCaptureRecoveryHint": "Unconfirmed capture · run {runId} · workspace {workspaceRoot}. Stop the original executor, then run cognia-agent worker settle --run-id {runId} --executor-stopped.",
+  "workspaceCaptureRecoveryHintCompact": "Capture unconfirmed — widen the terminal for the recovery command",
   "find": {
     "prompt": "type to search",
     "none": "No matches",
@@ -272,7 +279,11 @@
     "planHint": "review & approve below · full text via /plan",
     "turnStopped": "Turn stopped by user",
     "bashBgHint": "/bashes to view · kill · foreground",
-    "bashFgHint": "Ctrl+C kill · Ctrl+B background"
+    "bashFgHint": "Ctrl+C kill · Ctrl+B background",
+    "revealEarlierOne": "⋯ 1 earlier line hidden",
+    "revealEarlierMany": "⋯ {count} earlier lines hidden",
+    "revealLaterOne": "⋯ 1 later line hidden",
+    "revealLaterMany": "⋯ {count} later lines hidden"
   },
   "listPanel": {
     "filter": "filter: ",
@@ -294,5 +305,27 @@
     "compactBridgeUnavailable": "unavailable on this agent",
     "userMcp": "User MCP",
     "restartsOn": "Restarts on"
+  },
+  "resume": {
+    "noSessions": "No past sessions found.",
+    "nothingToResume": "No past sessions to resume.",
+    "notFound": "Could not resume session. No session \"{id}\" with readable messages — /sessions to browse.",
+    "failed": "Could not resume session: {error}",
+    "promptKept": "The launch prompt was not sent because the session did not resume. It is in the composer."
+  },
+  "steer": {
+    "steered": "⚡ Steered active turn.",
+    "queued": "💬 Queued — will steer the run at the next turn boundary.",
+    "chip": "💬 queued ×{count}",
+    "hint": "↑ edit · /queue manage"
+  },
+  "bash": {
+    "backgrounded": "Command moved to background · /bashes to manage",
+    "interrupted": "Command interrupted",
+    "killed": "Killed: {command}",
+    "foreground": "Foreground: {command} · Ctrl+C kills it",
+    "interactiveOpened": "Interactive terminal opened · use the program's native exit key or Ctrl+C",
+    "failed": "Command failed (exit {code}) · /analyze to debug with AI",
+    "subshellCd": "Subshell `cd` does not change the session directory — use `/cd` with the directory to switch permanently."
   }
 }

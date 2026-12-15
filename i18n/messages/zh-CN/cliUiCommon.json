@@ -53,9 +53,15 @@
     "confirmDelete": "再按一次 d 确认删除「{title}」· Esc 取消",
     "group": "←/→ 折叠展开 · Enter 切换",
     "focus": "{key} 聚焦会话",
-    "cancel": "Enter 确认 · Esc 取消"
+    "cancel": "Enter 确认 · Esc 取消",
+    "deleteInUse": "此会话正在另一进程中使用，未删除。",
+    "deleteFailed": "无法删除会话：{detail}",
+    "forkEmpty": "此会话没有已保存的消息，无法分叉。",
+    "forkNativeEntryMissing": "无法分叉此会话：最后一条回复没有记录智能体自身对话的结束位置。",
+    "forkFailed": "无法分叉会话：{detail}"
   },
   "workspaceCaptureAvailable": "已记录回合变更 · run {runId} · 工作区 {workspaceRoot}",
+  "workspaceCaptureAvailableCompact": "已记录回合变更",
   "workspaceCaptureUnavailable": "回合变更不可用 · {reason}",
   "workspaceCaptureReasons": {
     "not-started": "捕获尚未开始",
@@ -250,6 +256,7 @@
   },
   "workspaceCaptureAutonomousUnavailable": "自主后台回合的文件变更无法跟踪或撤销；此运行时未提供写入前的捕获边界。",
   "workspaceCaptureRecoveryHint": "捕获尚未确认 · run {runId} · 工作区 {workspaceRoot}。先停止原执行器，再运行 cognia-agent worker settle --run-id {runId} --executor-stopped。",
+  "workspaceCaptureRecoveryHintCompact": "捕获尚未确认，加宽终端可查看恢复命令",
   "find": {
     "prompt": "输入以搜索",
     "none": "无匹配",
@@ -272,7 +279,11 @@
     "planHint": "在下方审阅并批准 · 使用 /plan 查看全文",
     "turnStopped": "用户已停止当前回合",
     "bashBgHint": "/bashes 查看 · 终止 · 切回前台",
-    "bashFgHint": "Ctrl+C 终止 · Ctrl+B 后台运行"
+    "bashFgHint": "Ctrl+C 终止 · Ctrl+B 后台运行",
+    "revealEarlierOne": "⋯ 前面 1 行已隐藏",
+    "revealEarlierMany": "⋯ 前面 {count} 行已隐藏",
+    "revealLaterOne": "⋯ 后面 1 行已隐藏",
+    "revealLaterMany": "⋯ 后面 {count} 行已隐藏"
   },
   "listPanel": {
     "filter": "筛选：",
@@ -294,5 +305,27 @@
     "compactBridgeUnavailable": "当前 Agent 不可用",
     "userMcp": "用户 MCP",
     "restartsOn": "重启条件"
+  },
+  "resume": {
+    "noSessions": "没有找到过往会话。",
+    "nothingToResume": "没有可恢复的过往会话。",
+    "notFound": "无法恢复会话。没有可读消息的会话「{id}」，可用 /sessions 浏览。",
+    "failed": "无法恢复会话：{error}",
+    "promptKept": "会话未恢复，启动时的提示词没有发送，已放回输入框。"
+  },
+  "steer": {
+    "steered": "⚡ 已送达当前回合。",
+    "queued": "💬 已排队，将在下一个回合边界送达。",
+    "chip": "💬 排队 ×{count}",
+    "hint": "↑ 编辑 · /queue 管理"
+  },
+  "bash": {
+    "backgrounded": "命令已转到后台 · 用 /bashes 管理",
+    "interrupted": "命令已中断",
+    "killed": "已终止：{command}",
+    "foreground": "前台：{command} · Ctrl+C 可终止",
+    "interactiveOpened": "已打开交互式终端 · 用该程序自己的退出键或 Ctrl+C 退出",
+    "failed": "命令失败（退出码 {code}）· 用 /analyze 让 AI 排查",
+    "subshellCd": "子 shell 中的 `cd` 不会改变会话目录，要永久切换请用 `/cd` 加目录。"
   }
 }

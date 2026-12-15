@@ -34,6 +34,7 @@
     "unreadable": "unreadable",
     "outside-workspace": "outside the workspace"
   },
+  "backupsKept": "The backups of the paths that did not come back were kept: /rewind files {seq} restores them once those files are back as that turn left them.",
   "editUnavailable": "This message cannot be edited here: it is not a turn of this session's saved conversation.",
   "edited": "Edited and re-ran from here. File changes were kept — /rewind files with the checkpoint number undoes them.",
   "patchNoSession": "No active session for partial patch recovery.",
