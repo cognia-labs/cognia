@@ -298,12 +298,12 @@ pub fn validate_branch_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_subdir(subdir: &str) -> Result<(), String> {
+pub(crate) fn validate_subdir(subdir: &str) -> Result<(), String> {
     if subdir.is_empty() {
         return Ok(());
     }
     let path = Path::new(subdir);
-    if subdir.contains('\\')
+    if subdir.contains(['\\', ':', '\0'])
         || path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))

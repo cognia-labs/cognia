@@ -3104,6 +3104,27 @@ impl SecurityStore {
             .map_err(Into::into)
     }
 
+    /// Tenant-scoped active check for a device stream that already holds its
+    /// authenticated `tenant_id` (H02).
+    pub fn is_device_active_in_tenant(
+        &self,
+        tenant_id: &str,
+        device_id: &str,
+    ) -> Result<bool, SecurityStoreError> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT 1 FROM devices
+                 WHERE tenant_id = ?1 AND id = ?2 AND status = 'active'
+                 LIMIT 1",
+                [tenant_id, device_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map(|row| row.unwrap_or(false))
+            .map_err(Into::into)
+    }
+
     /// The binding row for a local account namespace, if one exists.
     pub fn host_binding(
         &self,
@@ -4574,6 +4595,27 @@ fn apply_schema_migrations(
     migrate_workspace_grants(conn, now)?;
     migrate_workspace_grant_resource(conn, now)?;
     migrate_workspace_grant_expiry(conn, now)?;
+    migrate_workspace_history_grants(conn, now)?;
+    Ok(())
+}
+
+/// A grant stored while history was dormant must not become active on
+/// upgrade. Keep the record visible for explicit renewal, as for a moved root.
+fn migrate_workspace_history_grants(
+    conn: &mut Connection,
+    now: i64,
+) -> Result<(), SecurityStoreError> {
+    const KEY: &str = "workspace-session-history-v1";
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !migration_applied(&tx, KEY)? {
+        tx.execute(
+            "UPDATE workspace_grants SET resource_key = NULL
+             WHERE capability = 'sessions.read' AND revoked_at IS NULL",
+            [],
+        )?;
+        mark_migration(&tx, KEY, now)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -5522,6 +5564,37 @@ CREATE TABLE devices (
         assert!(!path
             .with_file_name("security.sqlite.pre-suspend.bak")
             .exists());
+    }
+
+    #[test]
+    fn workspace_history_migration_requires_one_explicit_renewal() {
+        let store = SecurityStore::in_memory().unwrap();
+        register_restricted(&store, "tenant", "device", 100);
+        let mut conn = store.conn.lock();
+        conn.execute_batch(
+            "DELETE FROM security_migrations WHERE key = 'workspace-session-history-v1';
+             INSERT INTO workspace_grants (id, tenant_id, device_id, workspace_id, capability, resource_key, created_at)
+             VALUES ('a', 'tenant', 'device', 'workspace', 'sessions.read', 'old', 1),
+                    ('b', 'tenant', 'device', 'workspace', 'files.read', 'file', 1);",
+        ).unwrap();
+        migrate_workspace_history_grants(&mut conn, 10).unwrap();
+        let key = |db: &Connection, id: &str| {
+            db.query_row(
+                "SELECT resource_key FROM workspace_grants WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(key(&conn, "a"), None);
+        assert_eq!(key(&conn, "b").as_deref(), Some("file"));
+        conn.execute(
+            "UPDATE workspace_grants SET resource_key='new' WHERE id='a'",
+            [],
+        )
+        .unwrap();
+        migrate_workspace_history_grants(&mut conn, 20).unwrap();
+        assert_eq!(key(&conn, "a").as_deref(), Some("new"));
     }
 
     #[test]

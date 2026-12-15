@@ -67,11 +67,22 @@ pub fn snapshot_database(source: &Path) -> Result<DatabaseSnapshot, ImportError>
 
 fn immutable_database_uri(database: &Path) -> Result<String, ImportError> {
     let mut uri = url::Url::from_file_path(database).map_err(|_| ImportError::Database)?;
-    uri.set_query(Some("mode=ro&immutable=1"));
+    // Immutable SQLite opens skip journal processing. Keep sidecars visible
+    // on a private copy with uncheckpointed transactions.
+    let has_sidecar = ["-wal", "-journal"].iter().any(|suffix| {
+        let mut path = database.as_os_str().to_os_string();
+        path.push(suffix);
+        Path::new(&path).exists()
+    });
+    uri.set_query(Some(if has_sidecar {
+        "mode=ro"
+    } else {
+        "mode=ro&immutable=1"
+    }));
     Ok(uri.to_string())
 }
 
-/// Open a snapshot read-only and immutable.
+/// Open the snapshot read-only, preserving outstanding WAL transactions.
 pub fn open_immutable(database: &Path) -> Result<Connection, ImportError> {
     Connection::open_with_flags(
         immutable_database_uri(database)?,
@@ -610,6 +621,23 @@ mod tests {
             find_cookie_database(&profile),
             Some(profile.join("Network/Cookies"))
         );
+    }
+
+    #[test]
+    fn snapshot_reads_uncheckpointed_wal() {
+        let source_dir = tempdir().unwrap();
+        let source = source_dir.path().join("Cookies");
+        let writer = Connection::open(&source).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE sample (val INTEGER); INSERT INTO sample VALUES (7);").unwrap();
+        let snap = snapshot_database(&source).unwrap();
+        let reader = open_immutable(&snap.path).unwrap();
+        assert_eq!(
+            reader
+                .query_row("SELECT val FROM sample", [], |row| row.get::<_, i32>(0))
+                .unwrap(),
+            7
+        );
+        assert!(reader.execute("DELETE FROM sample", []).is_err());
     }
 
     #[test]

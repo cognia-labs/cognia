@@ -194,7 +194,10 @@ fn truncate_log_field(value: &str) -> String {
     if trimmed.len() <= MAX_LOG_FIELD {
         trimmed.to_string()
     } else {
-        format!("{}...", &trimmed[..MAX_LOG_FIELD])
+        format!(
+            "{}...",
+            &trimmed[..trimmed.floor_char_boundary(MAX_LOG_FIELD)]
+        )
     }
 }
 
@@ -211,6 +214,15 @@ mod tests {
             languages: languages.into_iter().map(str::to_string).collect(),
             model_variant: None,
         }
+    }
+
+    #[test]
+    fn audit_truncates_log_at_character_boundary() {
+        let long = "日".repeat(180);
+        assert_eq!(
+            truncate_log_field(&long),
+            format!("{}...", "日".repeat(170))
+        );
     }
 
     #[test]

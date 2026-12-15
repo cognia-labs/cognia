@@ -22,6 +22,21 @@ struct Pins {
     schema_version: u32,
     bridges: BTreeMap<String, BridgePin>,
     dependency_files: BTreeMap<String, String>,
+    platform_files: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn platform_key() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        arch => arch,
+    };
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        platform => platform,
+    };
+    format!("{arch}-{platform}")
 }
 #[derive(Clone, Debug, Deserialize)]
 struct BridgePin {
@@ -82,17 +97,20 @@ fn valid_digest(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
-fn verify(root: &Path, embedded: &serde_json::Value) -> Result<Pins, String> {
+fn verify(root: &Path, embedded: &serde_json::Value, bridge: &str) -> Result<Pins, String> {
     let stat = std::fs::symlink_metadata(root)
         .map_err(|error| format!("native bridge assets unavailable: {error}"))?;
     if !stat.is_dir() || stat.file_type().is_symlink() {
         return Err("native bridge directory missing or redirected".into());
     }
     let pins: Pins = serde_json::from_value(embedded.clone()).map_err(|error| error.to_string())?;
-    if pins.schema_version != 1 || pins.bridges.len() != SPECS.len() {
+    if pins.schema_version != 2 || pins.bridges.len() != SPECS.len() {
         return Err("native bridge embedded pins invalid".into());
     }
     let mut expected = pins.dependency_files.clone();
+    if let Some(files) = pins.platform_files.get(&platform_key()) {
+        expected.extend(files.clone());
+    }
     for (id, file, flag) in SPECS {
         let pin = pins.bridges.get(id).ok_or("native bridge pin missing")?;
         if pin.file != file || pin.args != [flag] {
@@ -137,6 +155,11 @@ fn verify(root: &Path, embedded: &serde_json::Value) -> Result<Pins, String> {
         }
     }
     for (file, sha) in expected {
+        // Only Codebuff imports external modules. Keep the strict inventory
+        // check for every launch, including its symlink and shadow-file rules.
+        if bridge != "codebuff" && file.starts_with("node_modules/") {
+            continue;
+        }
         if digest(&root.join(&file))? != sha {
             return Err(format!("native bridge integrity mismatch: {file}"));
         }
@@ -152,7 +175,7 @@ fn prepare(
     if !SPECS.iter().any(|(known, _, _)| *known == id) {
         return Err(format!("unsupported bundled native bridge: {id}"));
     }
-    let pins = verify(root, embedded)?;
+    let pins = verify(root, embedded, id)?;
     let node = node
         .canonicalize()
         .map_err(|error| format!("host Node unavailable: {error}"))?;
@@ -205,7 +228,7 @@ pub fn permits_registered_invocation(command: &str, args: &[String]) -> Result<b
             return Ok(false);
         }
         let embedded = serde_json::from_str(EMBEDDED_PINS).map_err(|error| error.to_string())?;
-        if let Err(error) = verify(&entry.root, &embedded) {
+        if let Err(error) = verify(&entry.root, &embedded, &id) {
             registry().lock().remove(&id);
             return Err(error);
         }
@@ -366,7 +389,7 @@ fn verify_final_entry(
             return Err("Codebuff sandbox launcher or network-off boundary changed".into());
         }
     }
-    verify(&entry.root, embedded)?;
+    verify(&entry.root, embedded, id)?;
     Ok(true)
 }
 
@@ -406,11 +429,26 @@ mod tests {
         }
         std::fs::create_dir_all(dir.path().join("node_modules/sdk")).unwrap();
         std::fs::write(dir.path().join("node_modules/sdk/asset.wasm"), b"asset").unwrap();
-        let value = serde_json::json!({"schemaVersion":1,"bridges":bridges,"dependencyFiles":{"node_modules/sdk/asset.wasm":digest(&dir.path().join("node_modules/sdk/asset.wasm")).unwrap()}});
+        std::fs::write(dir.path().join("node_modules/sdk/rg"), b"rg").unwrap();
+        let value = serde_json::json!({
+            "schemaVersion": 2,
+            "bridges": bridges,
+            "dependencyFiles": {"node_modules/sdk/asset.wasm":digest(&dir.path().join("node_modules/sdk/asset.wasm")).unwrap()},
+            "platformFiles": {(platform_key()): {"node_modules/sdk/rg": digest(&dir.path().join("node_modules/sdk/rg")).unwrap()}},
+        });
         for file in ["integrity.json", "pins.json"] {
             std::fs::write(dir.path().join(file), value.to_string()).unwrap();
         }
         (dir, value)
+    }
+    #[test]
+    fn only_the_codebuff_closure_loads_the_platform_helper() {
+        let (dir, pins) = fixture();
+        let node = std::env::current_exe().unwrap();
+        std::fs::write(dir.path().join("node_modules/sdk/rg"), b"tampered").unwrap();
+        assert!(prepare(dir.path(), &node, "hermes-probe", &pins).is_ok());
+        assert!(prepare(dir.path(), &node, "crush-http", &pins).is_ok());
+        assert!(prepare(dir.path(), &node, "codebuff", &pins).is_err());
     }
     #[test]
     fn fixed_entry_and_dependency_closure_are_verified() {
@@ -431,7 +469,7 @@ mod tests {
         assert!(prepare(dir.path(), &node, "unknown", &pins).is_err());
         std::fs::write(dir.path().join("node_modules/sdk/asset.wasm"), b"tampered").unwrap();
         assert!(
-            verify(dir.path(), &pins)
+            verify(dir.path(), &pins, "codebuff")
                 .unwrap_err()
                 .contains("integrity mismatch")
         );
@@ -445,7 +483,7 @@ mod tests {
             digest(&dir.path().join("codebuff.cjs")).unwrap().into();
         std::fs::write(dir.path().join("integrity.json"), changed.to_string()).unwrap();
         assert!(
-            verify(dir.path(), &pins)
+            verify(dir.path(), &pins, "codebuff")
                 .unwrap_err()
                 .contains("embedded pins")
         );
@@ -454,14 +492,22 @@ mod tests {
     fn missing_extra_and_escaping_assets_are_refused() {
         let (dir, pins) = fixture();
         std::fs::write(dir.path().join("extra.js"), b"extra").unwrap();
-        assert!(verify(dir.path(), &pins).unwrap_err().contains("inventory"));
+        assert!(
+            verify(dir.path(), &pins, "codebuff")
+                .unwrap_err()
+                .contains("inventory")
+        );
         std::fs::remove_file(dir.path().join("extra.js")).unwrap();
         std::fs::remove_file(dir.path().join("crush-http.cjs")).unwrap();
-        assert!(verify(dir.path(), &pins).unwrap_err().contains("inventory"));
+        assert!(
+            verify(dir.path(), &pins, "codebuff")
+                .unwrap_err()
+                .contains("inventory")
+        );
         let mut changed = pins;
         changed["dependencyFiles"]["../escape.js"] = "a".repeat(64).into();
         assert!(
-            verify(dir.path(), &changed)
+            verify(dir.path(), &changed, "codebuff")
                 .unwrap_err()
                 .contains("pin path")
         );
@@ -473,10 +519,18 @@ mod tests {
         let elsewhere = tempfile::NamedTempFile::new().unwrap();
         std::fs::remove_file(dir.path().join("codebuff.cjs")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("codebuff.cjs")).unwrap();
-        assert!(verify(dir.path(), &pins).unwrap_err().contains("symlink"));
+        assert!(
+            verify(dir.path(), &pins, "codebuff")
+                .unwrap_err()
+                .contains("symlink")
+        );
         let link = dir.path().join("redirect");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        assert!(verify(&link, &pins).unwrap_err().contains("redirected"));
+        assert!(
+            verify(&link, &pins, "codebuff")
+                .unwrap_err()
+                .contains("redirected")
+        );
     }
 
     #[test]

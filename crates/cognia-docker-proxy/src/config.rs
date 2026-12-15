@@ -83,6 +83,28 @@ fn pool_policy(lookup: &impl Fn(&str) -> Option<String>) -> Result<PoolPolicy, S
         }
         policy.allowed_runtimes = runtimes;
     }
+    if let Some(network) = lookup("COGNIA_RUNNER_NETWORK").filter(|v| !v.trim().is_empty()) {
+        policy.runner_network = network.trim().to_owned();
+    }
+    if let Some(file) = lookup("COGNIA_RUNNER_SECCOMP").filter(|v| !v.trim().is_empty()) {
+        let profile = std::fs::read_to_string(file.trim())
+            .map_err(|e| format!("cannot read runner seccomp profile: {e}"))?;
+        let parsed: serde_json::Value = serde_json::from_str(&profile)
+            .map_err(|e| format!("invalid runner seccomp profile: {e}"))?;
+        if !matches!(
+            parsed["defaultAction"].as_str(),
+            Some(
+                "SCMP_ACT_ERRNO"
+                    | "SCMP_ACT_KILL"
+                    | "SCMP_ACT_KILL_PROCESS"
+                    | "SCMP_ACT_KILL_THREAD"
+                    | "SCMP_ACT_TRAP"
+            )
+        ) {
+            return Err("runner seccomp profile must deny by default".into());
+        }
+        policy.seccomp_profile = Some(profile.trim().to_owned());
+    }
     Ok(policy)
 }
 
@@ -151,6 +173,26 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn runner_options_come_from_the_proxy_operator() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("seccomp.json");
+        let env = lookup(&[
+            (DEPLOYMENT_ENV, "dep1"),
+            (WORKSPACES_VOLUME_ENV, "w"),
+            ("COGNIA_RUNNER_NETWORK", "private"),
+            ("COGNIA_RUNNER_SECCOMP", file.to_str().unwrap()),
+        ]);
+        assert!(pool_policy(&env).is_err());
+        std::fs::write(&file, r#"{"defaultAction":"SCMP_ACT_ALLOW"}"#).unwrap();
+        assert!(pool_policy(&env).is_err());
+        let profile = r#"{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}"#;
+        std::fs::write(&file, profile).unwrap();
+        let policy = pool_policy(&env).unwrap();
+        assert_eq!(policy.runner_network, "private");
+        assert_eq!(policy.seccomp_profile.as_deref(), Some(profile));
     }
 
     #[test]

@@ -589,7 +589,18 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request<Body>) -> Re
             return response;
         }
         for index in INDEX_FILES {
-            let index_path = resolved.join(index);
+            let ServedRoot::Dir(root) = &shared.root else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let Ok(index_path) = tokio::fs::canonicalize(resolved.join(index)).await else {
+                continue;
+            };
+            if !index_path
+                .strip_prefix(root)
+                .is_ok_and(|relative| !has_hidden_component(relative))
+            {
+                continue;
+            }
             if let Ok(index_meta) = tokio::fs::metadata(&index_path).await {
                 if index_meta.is_file() {
                     return serve_file(&index_path, index_meta.len(), range.as_deref(), head).await;
@@ -1110,7 +1121,12 @@ mod tests {
         std::fs::write(outside.path().join("o.txt"), b"outside").unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(outside.path().join("o.txt"), site.path().join("escape.txt"))
+            std::os::unix::fs::symlink(
+                outside.path().join("o.txt"),
+                site.path().join("index.html"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(site.path().join(".env"), site.path().join("index.htm"))
                 .unwrap();
             // A visible name that resolves to a hidden entry inside the root.
             std::os::unix::fs::symlink(site.path().join(".env"), site.path().join("env.txt"))

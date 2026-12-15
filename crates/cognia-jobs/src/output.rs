@@ -262,24 +262,73 @@ impl JobOutput {
             .ok();
     }
 
-    /// Read up to `max_bytes` starting at absolute offset `from`.
+    /// Read up to `max_bytes` starting at absolute offset `from`. A positive
+    /// budget always admits at least one whole UTF-8 character if available.
     ///
     /// Offsets below [`Self::log_start_offset`] are clamped up — those bytes
     /// have rotated away. Reads never consume: the same range can be read
     /// repeatedly, which is what lets a pattern match re-scan.
     pub fn read(&mut self, from: u64, max_bytes: usize) -> JobOutputSlice {
-        let start = from.max(self.log_start_offset()).min(self.total_bytes);
+        self.read_inner(from, max_bytes, false, false)
+    }
+
+    pub(crate) fn read_page(&self, from: u64, max_bytes: usize, live: bool) -> JobOutputSlice {
+        self.read_inner(from, max_bytes, live, true)
+    }
+
+    fn read_inner(&self, from: u64, max_bytes: usize, live: bool, paged: bool) -> JobOutputSlice {
+        let mut start = from.max(self.log_start_offset()).min(self.total_bytes);
+        let mut bytes = self.read_bytes(start, max_bytes.min((self.total_bytes - start) as usize));
+        if bytes.first().is_some_and(|b| b & 0xc0 == 0x80) {
+            let aligned = self.align_lookback(start);
+            if aligned != start {
+                start = aligned;
+                bytes = self.read_bytes(start, max_bytes.min((self.total_bytes - start) as usize));
+            }
+        }
         let available = self.total_bytes - start;
-        let want = (max_bytes as u64).min(available) as usize;
+        // Only the last scalar can be split by the page boundary. Leave
+        // malformed input to lossy decoding, even earlier in this page.
+        if let Some(index) = bytes.iter().rposition(|b| b & 0xc0 != 0x80) {
+            let suffix = &bytes[index..];
+            if std::str::from_utf8(suffix).is_err_and(|err| err.error_len().is_none()) {
+                if index > 0 {
+                    bytes.truncate(index);
+                } else {
+                    // The first character spans the budget or a disk rotation.
+                    let width = bytes[0].leading_ones() as usize;
+                    while bytes.len() < width && (bytes.len() as u64) < available {
+                        let more = self.read_bytes(start + bytes.len() as u64, width - bytes.len());
+                        if more.is_empty() {
+                            break;
+                        }
+                        bytes.extend(more);
+                    }
+                    if let Err(err) = std::str::from_utf8(&bytes) {
+                        if let Some(len) = err.error_len() {
+                            bytes.truncate(len);
+                        } else if live {
+                            // The continuation may arrive in the next write.
+                            bytes.clear();
+                        }
+                    }
+                }
+            }
+        }
 
-        let bytes = if want == 0 {
-            Vec::new()
-        } else if start >= self.ring_start_offset {
-            self.read_from_ring(start, want)
-        } else {
-            self.read_from_disk(start, want)
-        };
-
+        // A consumer can trim a valid UTF-8 page by codepoint. Replacement
+        // characters have no reversible byte width, so on the wire return
+        // the valid prefix or exactly one malformed sequence. Bulk readers
+        // (settlement tails, monitor matching) still see the whole range.
+        if paged {
+            if let Err(err) = std::str::from_utf8(&bytes) {
+                bytes.truncate(if err.valid_up_to() > 0 {
+                    err.valid_up_to()
+                } else {
+                    err.error_len().unwrap_or(bytes.len())
+                });
+            }
+        }
         let next_offset = start + bytes.len() as u64;
         JobOutputSlice {
             from_offset: start,
@@ -288,7 +337,41 @@ impl JobOutput {
             // Filled in by the supervisor, which owns lifecycle state.
             status: crate::types::JobStatus::Running,
             exit_code: None,
-            has_more: next_offset < self.total_bytes,
+            has_more: next_offset < self.total_bytes && (!bytes.is_empty() || max_bytes == 0),
+        }
+    }
+
+    /// A look-back may point inside a character. Skip only a proven valid
+    /// scalar, preserving stray continuation bytes for lossy decoding.
+    fn align_lookback(&self, start: u64) -> u64 {
+        let base = start.saturating_sub(3).max(self.log_start_offset());
+        let offset = (start - base) as usize;
+        let want = (offset + 3).min((self.total_bytes - base) as usize);
+        let mut context = self.read_bytes(base, want);
+        if context.len() < want {
+            context.extend(self.read_bytes(base + context.len() as u64, want - context.len()));
+        }
+        if let Some(prefix) = context.get(..offset) {
+            if let Some(i) = prefix.iter().rposition(|b| b & 0xc0 != 0x80) {
+                let end = i + context[i].leading_ones() as usize;
+                if end > offset
+                    && end <= context.len()
+                    && std::str::from_utf8(&context[i..end]).is_ok()
+                {
+                    return base + end as u64;
+                }
+            }
+        }
+        start
+    }
+
+    fn read_bytes(&self, start: u64, want: usize) -> Vec<u8> {
+        if want == 0 {
+            Vec::new()
+        } else if start >= self.ring_start_offset {
+            self.read_from_ring(start, want)
+        } else {
+            self.read_from_disk(start, want)
         }
     }
 
@@ -417,6 +500,72 @@ mod tests {
         assert_eq!(o.read(0, 1024).data, "abcdef");
         assert_eq!(o.read(0, 1024).data, "abcdef");
         assert_eq!(o.read(3, 1024).data, "def");
+    }
+
+    #[test]
+    fn utf8_pages_advance_by_whole_codepoints_even_at_one_byte() {
+        let dir = TempDir::new().unwrap();
+        let now = Instant::now();
+        let mut o = out(&dir, now);
+        let text = "A中🙂éZ";
+        o.append(text.as_bytes(), now);
+        for size in 1..=text.len() {
+            let mut offset = 0;
+            let mut actual = String::new();
+            loop {
+                let page = o.read(offset, size);
+                assert!(page.next_offset > offset);
+                actual.push_str(&page.data);
+                offset = page.next_offset;
+                assert_eq!(actual.len() as u64, offset);
+                if !page.has_more {
+                    break;
+                }
+            }
+            assert_eq!(actual, text);
+        }
+    }
+
+    #[test]
+    fn malformed_pages_preserve_raw_offsets_and_lookbacks_skip_partial_scalars() {
+        let dir = TempDir::new().unwrap();
+        let mut o = out(&dir, Instant::now());
+        o.append(b"A\xffB", Instant::now());
+        o.append("中🙂Z".as_bytes(), Instant::now());
+        for (start, end, expected) in [(0, 1, "A"), (1, 2, "�"), (2, 3, "B")] {
+            let page = o.read_page(start, 3 - start as usize, false);
+            assert_eq!(page.data, expected);
+            assert_eq!(page.next_offset, end);
+        }
+        for from in 4..=5 {
+            let page = o.read_page(from, 1, false);
+            assert_eq!(page.from_offset, 6);
+            assert_eq!(page.data, "🙂");
+            assert_eq!(page.next_offset, 10);
+        }
+        for from in 7..=9 {
+            assert_eq!(o.read_page(from, 1, false).data, "Z");
+        }
+    }
+
+    #[test]
+    fn split_utf8_survives_live_writes_and_segment_rotation() {
+        let dir = TempDir::new().unwrap();
+        let now = Instant::now();
+        let mut o = out(&dir, now);
+        o.append(&[b'x'; 126], now);
+        let emoji = "🙂".as_bytes();
+        o.append(&emoji[..2], now);
+        let pending = o.read_page(126, 1, true);
+        assert_eq!(pending.data, "");
+        assert_eq!(pending.next_offset, 126);
+        assert!(!pending.has_more);
+        o.append(&emoji[2..], now);
+        o.append(&[b'y'; 80], now); // evict the emoji from the ring
+        let page = o.read(126, 1);
+        assert_eq!(page.data, "🙂");
+        assert_eq!(page.next_offset, 130);
+        assert!(page.has_more);
     }
 
     #[test]

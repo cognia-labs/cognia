@@ -132,6 +132,13 @@ pub async fn read_frame(reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> Res
         .read_exact(&mut header)
         .await
         .map_err(|_| RemoteDesktopError::new("remote_desktop_connection_lost"))?;
+    // Receipts share the ordered native byte stream. They have no payload.
+    if &header[..4] == b"CGIR" {
+        if header[4..8] == [0; 4] || header[8] > 3 || header[9..].iter().any(|b| *b != 0) {
+            return Err(invalid());
+        }
+        return Ok(header.to_vec());
+    }
     let decoded = FrameHeader::decode(&header)?;
     let mut bytes = vec![0; HEADER_BYTES + decoded.payload_bytes as usize];
     bytes[..HEADER_BYTES].copy_from_slice(&header);
@@ -334,10 +341,35 @@ impl NativeInputError {
         }
     }
 }
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum InputEnvelope {
+    Sequenced {
+        sequence: std::num::NonZeroU32,
+        input: NativeInput,
+    },
+    Plain(NativeInput),
+}
+
+/// The provider's acknowledgment confirms delivery, not application-level success.
+/// No input content or backend error details are reflected to the viewer.
+pub(crate) fn input_receipt(sequence: u32, result: &NativeInputResult<()>) -> [u8; HEADER_BYTES] {
+    let mut bytes = [0; HEADER_BYTES];
+    bytes[..4].copy_from_slice(b"CGIR");
+    bytes[4..8].copy_from_slice(&sequence.to_be_bytes());
+    bytes[8] = match result {
+        Ok(()) => 0,
+        Err(error) if error.fatal => 3,
+        Err(error) if error.error.code == "remote_desktop_input_stale_frame" => 2,
+        Err(_) => 1,
+    };
+    bytes
+}
+
 /// Length-delimited UTF-8 JSON survives relay chunks and WebSocket boundaries.
 pub async fn read_input(
     reader: &mut (impl tokio::io::AsyncRead + Unpin),
-) -> NativeInputResult<Option<NativeInput>> {
+) -> NativeInputResult<Option<(Option<u32>, NativeInput)>> {
     use tokio::io::AsyncReadExt;
     let size = match reader.read_u32().await {
         Ok(size) => size as usize,
@@ -355,11 +387,15 @@ pub async fn read_input(
         .read_exact(&mut bytes)
         .await
         .map_err(|_| NativeInputError::fatal(invalid()))?;
-    let input: NativeInput = serde_json::from_slice(&bytes)
-        .map_err(|_| NativeInputError::refused("remote_desktop_input_invalid"))?;
+    let (sequence, input) = match serde_json::from_slice(&bytes)
+        .map_err(|_| NativeInputError::refused("remote_desktop_input_invalid"))?
+    {
+        InputEnvelope::Plain(input) => (None, input),
+        InputEnvelope::Sequenced { sequence, input } => (Some(sequence.get()), input),
+    };
     uuid::Uuid::parse_str(&input.frame_id)
         .map_err(|_| NativeInputError::refused("remote_desktop_input_invalid"))?;
-    Ok(Some(input))
+    Ok(Some((sequence, input)))
 }
 /// One already-acquired owner lease. Implementations re-admit each operation
 /// and call the same control entry points used by the local viewer.
@@ -509,6 +545,8 @@ struct Poller {
     target: String,
     viewers: Mutex<BTreeMap<u64, Viewer>>,
     task: Mutex<Option<JoinHandle<()>>>,
+    wake: Arc<tokio::sync::Notify>,
+    wake_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Drop for Poller {
     fn drop(&mut self) {
@@ -595,6 +633,8 @@ impl FrameHub {
                 target: target.into(),
                 viewers: Mutex::new(BTreeMap::new()),
                 task: Mutex::new(None),
+                wake: Arc::new(tokio::sync::Notify::new()),
+                wake_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             })
         });
         // A revoked last viewer can leave an old subscription draining its error.
@@ -612,6 +652,8 @@ impl FrameHub {
                 target: target.into(),
                 viewers: Mutex::new(BTreeMap::new()),
                 task: Mutex::new(None),
+                wake: Arc::new(tokio::sync::Notify::new()),
+                wake_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             });
             viewers = poller.viewers.lock();
         }
@@ -635,6 +677,16 @@ impl FrameHub {
             .lock()
             .get(target)
             .map_or(0, |p| p.viewers.lock().len())
+    }
+    /// Wake an idle frame poller immediately (e.g. after an input action completes)
+    /// so queued follow-up inputs do not wait up to `IDLE_INTERVAL` for a new proof (P02).
+    pub fn wake(&self, target: &str) {
+        if let Some(poller) = self.pollers.lock().get(target) {
+            poller
+                .wake_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            poller.wake.notify_waiters();
+        }
     }
 }
 fn sources(weak: &Weak<Poller>) -> Vec<(u64, Arc<dyn FrameSource>)> {
@@ -705,14 +757,25 @@ async fn supervise(weak: Weak<Poller>) {
         &RemoteDesktopError::new("remote_desktop_native_unavailable"),
     );
 }
+/// Bound consecutive `remote_desktop_native_busy` retries (~5 s at HUMAN_INTERVAL)
+/// so a permanently wedged slot still escalates into transient failure recovery (P02).
+const MAX_CONSECUTIVE_BUSY: u32 = 35;
+const BUSY_REAUTH_EVERY: u32 = 7;
+
 async fn poll(weak: Weak<Poller>) {
+    let (wake, wake_epoch) = match weak.upgrade() {
+        Some(poller) => (poller.wake.clone(), poller.wake_epoch.clone()),
+        None => return,
+    };
     let mut previous = None;
     let mut jpeg: Option<Arc<Vec<u8>>> = None;
     let mut revision = 0u64;
     let mut identical = 0u32;
     let mut failures = 0u32;
+    let mut busy_streak = 0u32;
     loop {
         let tick_started = tokio::time::Instant::now();
+        let epoch_before = wake_epoch.load(std::sync::atomic::Ordering::Acquire);
         let Some((id, source)) = capturing(&weak).await else {
             // A viewer may have attached during an awaited authorization. It
             // was not in that snapshot, so authorize it on the next iteration.
@@ -727,8 +790,41 @@ async fn poll(weak: Weak<Poller>) {
             .await
             .unwrap_or_else(|_| Err(RemoteDesktopError::new("remote_desktop_native_timeout")));
         let frame = match captured {
-            Ok(frame) => frame,
+            Ok(frame) => {
+                busy_streak = 0;
+                frame
+            }
+            Err(error) if error.code == "remote_desktop_native_busy" => {
+                busy_streak = busy_streak.saturating_add(1);
+                if busy_streak >= MAX_CONSECUTIVE_BUSY {
+                    busy_streak = 0;
+                    transient(&weak, &mut failures, error, tick_started).await;
+                    continue;
+                }
+                if busy_streak % BUSY_REAUTH_EVERY == 0 {
+                    for (viewer_id, viewer_source) in sources(&weak) {
+                        if let Err(denied) = viewer_source.authorize().await {
+                            refuse_viewer(&weak, viewer_id, denied);
+                        }
+                    }
+                }
+                // Register waiter BEFORE checking epoch to prevent stale permits
+                // and sleep from `now()` so long pre-lock admission never 0ms-spins (P02).
+                let notified = wake.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if wake_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before {
+                    tokio::select! {
+                        _ = tokio::time::sleep(HUMAN_INTERVAL) => {}
+                        _ = &mut notified => {}
+                    }
+                } else {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                continue;
+            }
             Err(error) => {
+                busy_streak = 0;
                 // Lost authority refuses only that viewer, with its own code.
                 if let Err(denied) = source.authorize().await {
                     refuse_viewer(&weak, id, denied);
@@ -807,13 +903,30 @@ async fn poll(weak: Weak<Poller>) {
                 Err(error) => refuse_viewer(&weak, id, error),
             }
         }
-        tokio::time::sleep_until(tick_started + delay).await;
+        let notified = wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if wake_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before {
+            tokio::select! {
+                _ = tokio::time::sleep_until(tick_started + delay) => {}
+                _ = &mut notified => {}
+            }
+        }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[tokio::test]
+    async fn input_receipt_is_fixed_length_and_refuses_unknown_status() {
+        let stale = Err(NativeInputError::refused("remote_desktop_input_stale_frame"));
+        let mut bytes = input_receipt(77, &stale);
+        assert_eq!(bytes[8], 2);
+        assert_eq!(read_frame(&mut &bytes[..]).await.unwrap(), bytes);
+        bytes[8] = 99;
+        assert!(read_frame(&mut &bytes[..]).await.is_err());
+    }
     #[tokio::test]
     async fn input_eof_on_length_prefix_is_clean_but_truncated_payload_is_fatal() {
         for bytes in [&b""[..], &b"\0"[..], &b"\0\0\0"[..]] {
@@ -1702,5 +1815,47 @@ pub(crate) mod tests {
         tokio::time::advance(OBSERVER_INTERVAL / 2).await;
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_captures_do_not_kill_stream_and_wake_interrupts_idle_sleep() {
+        struct BusyThenReady(Arc<AtomicUsize>);
+        impl FrameSource for BusyThenReady {
+            fn authorize(&self) -> FrameFuture<()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn capture(&self) -> FrameFuture<CapturedFrame> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    // Emit more than TRANSIENT_FAILURES consecutive busy ticks.
+                    if n < TRANSIENT_FAILURES as usize + 2 {
+                        return Err(RemoteDesktopError::new("remote_desktop_native_busy"));
+                    }
+                    let mut result = frame(
+                        Arc::new(Image {
+                            sizes: Mutex::new(vec![]),
+                            large: false,
+                        }),
+                        0,
+                    );
+                    result.frame_id = uuid::Uuid::from_u128(n as u128 + 1).to_string();
+                    Ok(result)
+                })
+            }
+        }
+        let hub = Arc::new(FrameHub::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut viewer = hub.subscribe("managed-desktop:p02", Arc::new(BusyThenReady(calls.clone())));
+        for _ in 0..(TRANSIENT_FAILURES + 2) {
+            tokio::task::yield_now().await;
+            tokio::time::advance(HUMAN_INTERVAL).await;
+        }
+        // Stream survived > TRANSIENT_FAILURES busy ticks and delivered pixels.
+        viewer.next().await.unwrap();
+        let count_before_wake = calls.load(Ordering::SeqCst);
+        hub.wake("managed-desktop:p02");
+        tokio::task::yield_now().await;
+        viewer.next().await.unwrap();
+        assert!(calls.load(Ordering::SeqCst) > count_before_wake);
     }
 }

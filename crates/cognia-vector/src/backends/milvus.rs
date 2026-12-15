@@ -59,10 +59,10 @@ impl MilvusBackend {
         })
     }
 
-    fn translate_filter(filters: &[Filter], mode: FilterMode) -> String {
+    fn translate_filter(filters: &[Filter], mode: FilterMode) -> Result<String> {
         let parts: Vec<String> = filters
             .iter()
-            .filter_map(|f| {
+            .map(|f| {
                 let op = match f.operation {
                     FilterOp::Equals => "==",
                     FilterOp::NotEquals => "!=",
@@ -70,15 +70,23 @@ impl MilvusBackend {
                     FilterOp::GreaterThanOrEquals => ">=",
                     FilterOp::LessThan => "<",
                     FilterOp::LessThanOrEquals => "<=",
-                    _ => return None,
+                    _ => {
+                        return Err(VectorError::Configuration(
+                            "Unsupported filter operation".into(),
+                        ))
+                    }
                 };
-                Some(format!("payload[\"{}\"] {op} {}", f.key, f.value))
+                Ok(format!(
+                    "payload[{}] {op} {}",
+                    serde_json::Value::String(f.key.clone()),
+                    f.value
+                ))
             })
-            .collect();
-        parts.join(match mode {
+            .collect::<Result<Vec<_>>>()?;
+        Ok(parts.join(match mode {
             FilterMode::And => " && ",
             FilterMode::Or => " || ",
-        })
+        }))
     }
 
     async fn post<T: Serialize>(&self, path: &str, body: &T) -> Result<serde_json::Value> {
@@ -273,6 +281,7 @@ impl VectorBackend for MilvusBackend {
             .filter
             .as_ref()
             .map(|f| Self::translate_filter(f, opts.filter_mode))
+            .transpose()?
             .unwrap_or_default();
         let body = serde_json::json!({
             "dbName": self.db_name,
@@ -370,6 +379,21 @@ impl VectorBackend for MilvusBackend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filter_strings_are_escaped_and_unsupported_operations_fail() {
+        let mut filter = Filter {
+            key: "a\"b".into(),
+            value: serde_json::json!("c\"d"),
+            operation: FilterOp::Equals,
+        };
+        let clause =
+            MilvusBackend::translate_filter(std::slice::from_ref(&filter), FilterMode::And)
+                .unwrap();
+        assert!(clause.contains(r#"a\"b"#) && clause.contains(r#"c\"d"#));
+        filter.operation = FilterOp::NotContains;
+        assert!(MilvusBackend::translate_filter(&[filter], FilterMode::And).is_err());
+    }
+
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -438,7 +462,7 @@ mod tests {
             value: serde_json::json!("rust"),
             operation: FilterOp::Equals,
         }];
-        let s = MilvusBackend::translate_filter(&filters, FilterMode::And);
+        let s = MilvusBackend::translate_filter(&filters, FilterMode::And).unwrap();
         assert!(s.contains("payload[\"category\"] == \"rust\""));
     }
 }

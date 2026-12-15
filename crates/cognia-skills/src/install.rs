@@ -32,7 +32,7 @@ const ALLOWED_DIR_CHARS: &[char] = &['-', '_'];
 static ATOMIC_INSTALL_LOCK: LazyLock<parking_lot::Mutex<()>> =
     LazyLock::new(|| parking_lot::Mutex::new(()));
 
-fn validate_dir_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_dir_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("dir_name is empty".into());
     }
@@ -73,7 +73,8 @@ const MAX_SKILL_RESOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn skills_install_native(request: InstallSkillRequest) -> Result<InstallSkillResponse, String> {
-    validate_dir_name(&request.dir_name)?;
+    validate_skill_inputs(&request.dir_name, &request.resources)?;
+    let _transaction_guard = ATOMIC_INSTALL_LOCK.lock();
     let Some(home) = dirs::home_dir() else {
         return Err("could not resolve home directory".into());
     };
@@ -161,14 +162,18 @@ struct StagedTarget {
 }
 
 fn validate_atomic_request(request: &InstallSkillMirroredRequest) -> Result<(), String> {
-    validate_dir_name(&request.dir_name)?;
-    if request.resources.len() > MAX_SKILL_RESOURCES {
+    validate_skill_inputs(&request.dir_name, &request.resources)
+}
+
+fn validate_skill_inputs(name: &str, resources: &[NativeSkillResource]) -> Result<(), String> {
+    validate_dir_name(name)?;
+    if resources.len() > MAX_SKILL_RESOURCES {
         return Err(format!(
             "too many skill resources: max {MAX_SKILL_RESOURCES}"
         ));
     }
     let mut normalized_paths = HashSet::new();
-    for resource in &request.resources {
+    for resource in resources {
         validate_resource_path(&resource.path)?;
         let resolved = resolve_resource_path(Path::new(""), resource);
         let normalized = resolved
@@ -448,7 +453,8 @@ pub fn skills_install_mirrored(
     app: tauri::AppHandle,
     request: InstallSkillMirroredRequest,
 ) -> Result<InstallSkillMirroredResponse, String> {
-    validate_dir_name(&request.dir_name)?;
+    validate_atomic_request(&request)?;
+    let _transaction_guard = ATOMIC_INSTALL_LOCK.lock();
     let targets = if request.targets.is_empty() {
         vec![
             SkillsTarget::Cognia,
@@ -1045,6 +1051,9 @@ mod tests {
             trash_before_clean: false,
         };
 
+        assert!(validate_skill_inputs(&request.dir_name, &request.resources)
+            .unwrap_err()
+            .contains("duplicate"));
         assert!(skills_install_atomic_at_roots(&roots, request)
             .unwrap_err()
             .contains("duplicate"));

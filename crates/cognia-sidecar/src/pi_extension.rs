@@ -109,6 +109,36 @@ pub fn verify_in_sidecar_dir(sidecar_dir: &Path) -> PiExtensionVerdict {
             actual,
         },
         Some(_) => {
+            if let Some(subagent_expected) = parsed
+                .as_ref()
+                .and_then(|value| value.get("subagentModelsSha256"))
+                .and_then(|value| value.as_str())
+            {
+                let subagent_path = sidecar_dir
+                    .join("..")
+                    .join("packages")
+                    .join("agent-pi")
+                    .join("src")
+                    .join("subagent-models.ts");
+                let subagent_display = subagent_path.display().to_string();
+                let subagent_actual = match std::fs::read(&subagent_path) {
+                    Ok(bytes) => digest_bytes(&bytes),
+                    Err(error) => {
+                        return PiExtensionVerdict::Unreadable {
+                            path: subagent_display,
+                            detail: error.to_string(),
+                        }
+                    }
+                };
+                let expected_lower = subagent_expected.to_ascii_lowercase();
+                if subagent_actual != expected_lower {
+                    return PiExtensionVerdict::Tampered {
+                        path: subagent_display,
+                        expected: expected_lower,
+                        actual: subagent_actual,
+                    };
+                }
+            }
             let guard_pin = parsed
                 .as_ref()
                 .and_then(|value| value.get("shellGuardSha256"))
@@ -364,5 +394,39 @@ mod tests {
         std::env::remove_var("COGNIA_SIDECAR_SCRIPT");
 
         assert_eq!(resolved.as_deref(), Some(tmp.path()));
+    }
+
+    #[test]
+    fn refuses_tampered_subagent_models_when_pinned() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sidecar = tmp.path().join("sidecar");
+        let subagent = tmp
+            .path()
+            .join("packages")
+            .join("agent-pi")
+            .join("src")
+            .join("subagent-models.ts");
+        std::fs::create_dir_all(subagent.parent().unwrap()).expect("mkdir");
+        std::fs::write(&subagent, "export const x = 1\n").expect("write");
+        write(&sidecar, "cognia-pi-extension.ts", "export default {}\n");
+        write(
+            &sidecar,
+            "integrity.json",
+            &format!(
+                "{{\"sha256\":\"{}\",\"subagentModelsSha256\":\"{}\"}}",
+                digest_bytes(b"export default {}\n"),
+                digest_bytes(b"export const x = 1\n")
+            ),
+        );
+        assert!(matches!(
+            verify_in_sidecar_dir(&sidecar),
+            PiExtensionVerdict::Ok { .. }
+        ));
+
+        std::fs::write(&subagent, "export const x = 2 // tampered\n").expect("tamper");
+        assert!(matches!(
+            verify_in_sidecar_dir(&sidecar),
+            PiExtensionVerdict::Tampered { .. }
+        ));
     }
 }

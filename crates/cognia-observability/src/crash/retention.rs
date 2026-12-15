@@ -89,10 +89,7 @@ pub fn last_prune() -> Option<PruneOutcome> {
 fn stem_timestamp(stem: &str) -> Option<DateTime<Utc>> {
     let rest = stem.strip_prefix("crash-")?;
     // The timestamp is the fixed-width leading 19 chars: `2026-05-25_00-00-00`.
-    if rest.len() < 19 {
-        return None;
-    }
-    let ts = &rest[..19];
+    let ts = rest.get(..19)?;
     NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S")
         .ok()
         .map(|naive| DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc))
@@ -234,6 +231,7 @@ mod tests {
 
     #[test]
     fn stem_timestamp_parses_and_rejects() {
+        assert!(stem_timestamp("crash-2026-05-25_00-00-0年").is_none());
         assert!(stem_timestamp("crash-2026-05-25_00-00-00-panic").is_some());
         assert!(stem_timestamp("crash-2026-05-25_12-30-45-native").is_some());
         assert!(stem_timestamp("not-a-crash").is_none());

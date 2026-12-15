@@ -232,6 +232,29 @@ impl VectorStore {
         embedding_provider: Option<&str>,
         metadata: Option<&serde_json::Value>,
     ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        Self::insert_collection(
+            &tx,
+            name,
+            dimension,
+            description,
+            embedding_model,
+            embedding_provider,
+            metadata,
+        )?;
+        tx.commit().map_err(map_sql_err)
+    }
+
+    fn insert_collection(
+        tx: &Connection,
+        name: &str,
+        dimension: usize,
+        description: Option<&str>,
+        embedding_model: Option<&str>,
+        embedding_provider: Option<&str>,
+        metadata: Option<&serde_json::Value>,
+    ) -> Result<i64> {
         if name.trim().is_empty() {
             return Err(VectorError::InvalidArgument(
                 "collection name cannot be empty".into(),
@@ -240,9 +263,6 @@ impl VectorStore {
         if dimension == 0 {
             return Err(VectorError::InvalidArgument("dimension must be > 0".into()));
         }
-
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(map_sql_err)?;
 
         // Reject duplicate names with a structured error rather than a
         // raw UNIQUE-constraint message.
@@ -291,9 +311,7 @@ impl VectorStore {
             table, dimension
         );
         tx.execute_batch(&create_vec).map_err(map_sql_err)?;
-        tx.commit().map_err(map_sql_err)?;
-
-        Ok(())
+        Ok(id)
     }
 
     pub fn delete_collection(&self, name: &str) -> Result<()> {
@@ -443,6 +461,12 @@ impl VectorStore {
             }
         }
 
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
+        Self::write_points(&tx, collection_id, points)?;
+        tx.commit().map_err(map_sql_err)
+    }
+
+    fn write_points(conn: &Connection, collection_id: i64, points: &[Point]) -> Result<()> {
         let table = vec_table_name(collection_id);
         // `vec0` virtual tables don't support UPSERT, so for points that
         // already exist we delete-then-insert. We still want a single
@@ -457,41 +481,26 @@ impl VectorStore {
         let delete_vec_sql = format!("DELETE FROM {table} WHERE rowid = ?1");
         let insert_vec_sql = format!("INSERT INTO {table} (rowid, embedding) VALUES (?1, ?2)");
 
-        conn.execute_batch("BEGIN;").map_err(map_sql_err)?;
-        let result = (|| -> Result<()> {
-            let mut upsert_point = conn.prepare(upsert_point_sql).map_err(map_sql_err)?;
-            let mut delete_vec = conn.prepare(&delete_vec_sql).map_err(map_sql_err)?;
-            let mut insert_vec = conn.prepare(&insert_vec_sql).map_err(map_sql_err)?;
-            for p in points {
-                let (content, payload_json) = split_payload(&p.payload);
-                let rowid: i64 = upsert_point
-                    .query_row(params![p.id, collection_id, content, payload_json], |r| {
-                        r.get(0)
-                    })
-                    .map_err(map_sql_err)?;
+        let mut upsert_point = conn.prepare(upsert_point_sql).map_err(map_sql_err)?;
+        let mut delete_vec = conn.prepare(&delete_vec_sql).map_err(map_sql_err)?;
+        let mut insert_vec = conn.prepare(&insert_vec_sql).map_err(map_sql_err)?;
+        for p in points {
+            let (content, payload_json) = split_payload(&p.payload);
+            let rowid: i64 = upsert_point
+                .query_row(params![p.id, collection_id, content, payload_json], |r| {
+                    r.get(0)
+                })
+                .map_err(map_sql_err)?;
 
-                let blob = vector_to_blob(&p.vector);
-                // Idempotent: delete any prior row for this rowid (no-op
-                // on first insert), then insert the fresh embedding.
-                delete_vec.execute(params![rowid]).map_err(map_sql_err)?;
-                insert_vec
-                    .execute(params![rowid, blob])
-                    .map_err(map_sql_err)?;
-            }
-            Self::refresh_point_count(&conn, collection_id)?;
-            Ok(())
-        })();
-
-        match result {
-            Ok(()) => {
-                conn.execute_batch("COMMIT;").map_err(map_sql_err)?;
-                Ok(())
-            }
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
+            let blob = vector_to_blob(&p.vector);
+            // Idempotent: delete any prior row for this rowid (no-op
+            // on first insert), then insert the fresh embedding.
+            delete_vec.execute(params![rowid]).map_err(map_sql_err)?;
+            insert_vec
+                .execute(params![rowid, blob])
+                .map_err(map_sql_err)?;
         }
+        Self::refresh_point_count(conn, collection_id)
     }
 
     pub fn delete_points(&self, collection: &str, ids: &[String]) -> Result<()> {
@@ -542,34 +551,26 @@ impl VectorStore {
     pub fn delete_all_points(&self, collection: &str) -> Result<usize> {
         let conn = self.conn.lock();
         let collection_id = Self::lookup_collection_id(&conn, collection)?;
+        let tx = conn.unchecked_transaction().map_err(map_sql_err)?;
+        let count = Self::clear_points(&tx, collection_id)?;
+        Self::refresh_point_count(&tx, collection_id)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(count)
+    }
+
+    fn clear_points(conn: &Connection, collection_id: i64) -> Result<usize> {
         let table = vec_table_name(collection_id);
-
-        conn.execute_batch("BEGIN;").map_err(map_sql_err)?;
-        let result = (|| -> Result<usize> {
-            let count = conn
-                .execute(
-                    "DELETE FROM points WHERE collection_id = ?1",
-                    params![collection_id],
-                )
-                .map_err(map_sql_err)?;
-            // `DELETE FROM vec_<id>` clears the virtual table; no WHERE
-            // needed because we own all rows in this per-collection table.
-            let clear = format!("DELETE FROM {table}");
-            conn.execute_batch(&clear).map_err(map_sql_err)?;
-            Self::refresh_point_count(&conn, collection_id)?;
-            Ok(count)
-        })();
-
-        match result {
-            Ok(count) => {
-                conn.execute_batch("COMMIT;").map_err(map_sql_err)?;
-                Ok(count)
-            }
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                Err(e)
-            }
-        }
+        let count = conn
+            .execute(
+                "DELETE FROM points WHERE collection_id = ?1",
+                params![collection_id],
+            )
+            .map_err(map_sql_err)?;
+        // `DELETE FROM vec_<id>` clears the virtual table; no WHERE
+        // needed because we own all rows in this per-collection table.
+        let clear = format!("DELETE FROM {table}");
+        conn.execute_batch(&clear).map_err(map_sql_err)?;
+        Ok(count)
     }
 
     pub fn truncate_collection(&self, name: &str) -> Result<()> {
@@ -846,9 +847,7 @@ impl VectorStore {
         Ok(buf)
     }
 
-    /// Replay a `export_collection_to_jsonl` snapshot. When the named
-    /// collection already exists, `overwrite` decides whether to clear
-    /// it first (true) or fail (false).
+    /// Validate the entire snapshot before atomically merging or replacing its points.
     pub fn import_collection_from_jsonl(
         &self,
         collection: &str,
@@ -877,63 +876,12 @@ impl VectorStore {
             ));
         }
 
-        // Ensure the target collection exists with the matching dim.
-        let exists = {
-            let conn = self.conn.lock();
-            let row: Option<(i64, i64)> = conn
-                .query_row(
-                    "SELECT id, dim FROM collections WHERE name = ?1",
-                    params![collection],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sql_err)?;
-            row
-        };
-        match exists {
-            Some((_, existing_dim)) if existing_dim as usize != dim => {
-                return Err(VectorError::DimensionMismatch {
-                    collection: collection.to_string(),
-                    expected: existing_dim as usize,
-                    actual: dim,
-                });
-            }
-            Some(_) => {
-                if overwrite {
-                    self.delete_all_points(collection)?;
-                }
-            }
-            None => {
-                let description = header
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let embedding_model = header
-                    .get("embedding_model")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let embedding_provider = header
-                    .get("embedding_provider")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let metadata = header.get("metadata").cloned();
-                self.create_collection(
-                    collection,
-                    dim,
-                    description.as_deref(),
-                    embedding_model.as_deref(),
-                    embedding_provider.as_deref(),
-                    metadata.as_ref(),
-                )?;
-            }
-        }
-
         let mut points: Vec<Point> = Vec::new();
         for line in lines {
             let row: serde_json::Value = serde_json::from_str(line)
                 .map_err(|e| VectorError::InvalidArgument(format!("malformed row: {e}")))?;
             if row.get("kind").and_then(|k| k.as_str()) != Some("point") {
-                continue;
+                return Err(VectorError::InvalidArgument("expected a point row".into()));
             }
             let id = row
                 .get("id")
@@ -948,8 +896,17 @@ impl VectorStore {
                 })?;
             let vector: Vec<f32> = vector_arr
                 .iter()
-                .filter_map(|n| n.as_f64().map(|f| f as f32))
-                .collect();
+                .map(|n| {
+                    n.as_f64()
+                        .map(|f| f as f32)
+                        .filter(|f| f.is_finite())
+                        .ok_or_else(|| {
+                            VectorError::InvalidArgument(format!(
+                                "point {id} has an invalid coordinate"
+                            ))
+                        })
+                })
+                .collect::<Result<_>>()?;
             if vector.len() != dim {
                 return Err(VectorError::DimensionMismatch {
                     collection: collection.to_string(),
@@ -964,10 +921,51 @@ impl VectorStore {
                 payload,
             });
         }
-        let count = points.len();
-        if !points.is_empty() {
-            self.upsert_points(collection, &points)?;
+        let mut ids = std::collections::HashSet::with_capacity(points.len());
+        if points.iter().any(|point| !ids.insert(&point.id)) {
+            return Err(VectorError::InvalidArgument("duplicate point id".into()));
         }
+        let count = points.len();
+        if let Some(declared) = header.get("point_count") {
+            if declared.as_u64() != Some(count as u64) {
+                return Err(VectorError::InvalidArgument(
+                    "collection point count mismatch".into(),
+                ));
+            }
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        let collection_id = match Self::lookup_collection_id_and_dim(&tx, collection) {
+            Ok((id, expected)) => {
+                if expected != dim {
+                    return Err(VectorError::DimensionMismatch {
+                        collection: collection.to_string(),
+                        expected,
+                        actual: dim,
+                    });
+                }
+                if overwrite {
+                    Self::clear_points(&tx, id)?;
+                }
+                id
+            }
+            Err(VectorError::CollectionNotFound(_)) => Self::insert_collection(
+                &tx,
+                collection,
+                dim,
+                header.get("description").and_then(|value| value.as_str()),
+                header
+                    .get("embedding_model")
+                    .and_then(|value| value.as_str()),
+                header
+                    .get("embedding_provider")
+                    .and_then(|value| value.as_str()),
+                header.get("metadata").filter(|value| !value.is_null()),
+            )?,
+            Err(error) => return Err(error),
+        };
+        Self::write_points(&tx, collection_id, &points)?;
+        tx.commit().map_err(map_sql_err)?;
         Ok(ImportStats { imported: count })
     }
 
@@ -1074,97 +1072,106 @@ impl VectorStore {
 
         let max_distance = score_threshold.map(Self::score_to_max_distance);
 
-        let mut sql = format!(
-            "SELECT p.id, p.content, p.payload_json, vec_distance_l2(v.embedding, ?) AS distance \
-             FROM points p JOIN {table} v ON v.rowid = p.rowid \
-             WHERE p.collection_id = ?"
-        );
-        if !where_fragment.is_empty() {
-            sql.push_str(" AND ");
-            sql.push_str(&where_fragment);
-        }
-        if max_distance.is_some() {
-            sql.push_str(" AND distance <= ?");
-        }
-        sql.push_str(" ORDER BY distance ASC");
-
         let effective_limit = limit.unwrap_or(top_k).min(top_k);
         let effective_offset = offset.unwrap_or(0);
-        sql.push_str(" LIMIT ? OFFSET ?");
-
-        // Bind order: [query vector blob, collection_id, ...filter params,
-        // (optional max_distance), limit, offset].
-        let mut params_vec: Vec<Value> = Vec::new();
-        params_vec.push(Value::Blob(vector_to_blob(vector)));
-        params_vec.push(Value::Integer(collection_id));
-        for p in where_params {
-            params_vec.push(p);
-        }
-        if let Some(d) = max_distance {
-            params_vec.push(Value::Real(d as f64));
-        }
-        params_vec.push(Value::Integer(effective_limit as i64));
-        params_vec.push(Value::Integer(effective_offset as i64));
-
-        let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-        let rows = stmt
-            .query_map(params_from_iter(params_vec), |row| {
-                let id: String = row.get(0)?;
-                let content: Option<String> = row.get(1)?;
-                let payload_json: Option<String> = row.get(2)?;
-                let distance: f64 = row.get(3)?;
-                let payload = payload_json
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
-                let mut payload = payload;
-                if let Some(c) = content.as_deref() {
-                    if let Some(serde_json::Value::Object(ref mut map)) = payload {
-                        map.entry("content".to_string())
-                            .or_insert(serde_json::Value::String(c.to_string()));
-                    } else if payload.is_none() {
-                        let mut m = serde_json::Map::new();
-                        m.insert(
-                            "content".to_string(),
-                            serde_json::Value::String(c.to_string()),
-                        );
-                        payload = Some(serde_json::Value::Object(m));
-                    }
-                }
-                Ok(SearchHit {
-                    id,
-                    score: Self::distance_to_score(distance as f32),
-                    payload,
-                    content,
-                })
-            })
-            .map_err(map_sql_err)?;
-
-        let mut hits = Vec::new();
-        for r in rows {
-            hits.push(r.map_err(map_sql_err)?);
-        }
-
-        // For pagination context, fetch the unfiltered-by-distance count.
-        // Cheap because it's a single COUNT(*) over the same JOIN.
-        let mut count_sql = format!(
-            "SELECT COUNT(*) FROM points p JOIN {table} v ON v.rowid = p.rowid \
-             WHERE p.collection_id = ?"
-        );
-        let mut count_params: Vec<Value> = vec![Value::Integer(collection_id)];
-        if !where_fragment.is_empty() {
-            count_sql.push_str(" AND ");
-            count_sql.push_str(&where_fragment);
-            // Re-build filter params; build_where is deterministic for the
-            // same input so this is safe.
-            let mode_again = filter_mode.unwrap_or_default();
-            let (_, ps) = match filters {
-                Some(fs) => build_where(fs, mode_again),
-                None => (String::new(), Vec::new()),
+        let window = effective_limit.saturating_add(effective_offset);
+        // vec0 caps k at 4096. Filtering must precede ranking, so filtered
+        // queries and deep pages retain the exact scalar scan.
+        let use_knn = where_fragment.is_empty() && effective_limit > 0 && window < 4096;
+        let read_hits = |knn: bool| -> Result<Vec<SearchHit>> {
+            let mut sql = if knn {
+                format!(
+                    "WITH nearest AS MATERIALIZED (SELECT rowid, distance FROM {table} \
+                 WHERE embedding MATCH ? AND k = ? ORDER BY distance) \
+                 SELECT p.id, p.content, p.payload_json, n.distance \
+                 FROM nearest n JOIN points p ON p.rowid = n.rowid WHERE p.collection_id = ?"
+                )
+            } else {
+                format!(
+                "SELECT p.id, p.content, p.payload_json, vec_distance_l2(v.embedding, ?) AS distance \
+                 FROM points p JOIN {table} v ON v.rowid = p.rowid \
+                 WHERE p.collection_id = ?"
+            )
             };
-            for p in ps {
-                count_params.push(p);
+            if !where_fragment.is_empty() {
+                sql.push_str(" AND ");
+                sql.push_str(&where_fragment);
+            }
+            if max_distance.is_some() {
+                sql.push_str(" AND distance <= ?");
+            }
+            sql.push_str(" ORDER BY distance ASC, p.rowid ASC LIMIT ? OFFSET ?");
+            let mut params_vec = vec![Value::Blob(vector_to_blob(vector))];
+            if knn {
+                params_vec.push(Value::Integer((window + 1) as i64));
+            }
+            params_vec.push(Value::Integer(collection_id));
+            params_vec.extend(where_params.iter().cloned());
+            if let Some(d) = max_distance {
+                params_vec.push(Value::Real(d as f64));
+            }
+            params_vec.push(Value::Integer(effective_limit as i64 + i64::from(knn)));
+            params_vec.push(Value::Integer(effective_offset as i64));
+
+            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(params_vec), |row| {
+                    let id: String = row.get(0)?;
+                    let content: Option<String> = row.get(1)?;
+                    let payload_json: Option<String> = row.get(2)?;
+                    let distance: f64 = row.get(3)?;
+                    let payload = payload_json
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                    let mut payload = payload;
+                    if let Some(c) = content.as_deref() {
+                        if let Some(serde_json::Value::Object(ref mut map)) = payload {
+                            map.entry("content".to_string())
+                                .or_insert(serde_json::Value::String(c.to_string()));
+                        } else if payload.is_none() {
+                            let mut m = serde_json::Map::new();
+                            m.insert(
+                                "content".to_string(),
+                                serde_json::Value::String(c.to_string()),
+                            );
+                            payload = Some(serde_json::Value::Object(m));
+                        }
+                    }
+                    Ok(SearchHit {
+                        id,
+                        score: Self::distance_to_score(distance as f32),
+                        payload,
+                        content,
+                    })
+                })
+                .map_err(map_sql_err)?;
+
+            let mut hits = Vec::new();
+            for r in rows {
+                hits.push(r.map_err(map_sql_err)?);
+            }
+
+            Ok(hits)
+        };
+        let mut hits = read_hits(use_knn)?;
+        // vec0 can discard a lower rowid on equal distance. If the sentinel
+        // ties the page boundary, resolve that tie over the complete set.
+        if use_knn && hits.len() > effective_limit {
+            let sentinel = hits.pop().unwrap();
+            if hits[effective_limit - 1].score == sentinel.score {
+                hits = read_hits(false)?;
             }
         }
+
+        // Total excludes the distance threshold. Writes update the collection
+        // count in the same transaction as both representations of each point.
+        let mut count_params = vec![Value::Integer(collection_id)];
+        let count_sql = if where_fragment.is_empty() {
+            "SELECT point_count FROM collections WHERE id = ?".to_owned()
+        } else {
+            count_params.extend(where_params);
+            format!("SELECT COUNT(*) FROM points p WHERE p.collection_id = ? AND {where_fragment}")
+        };
         let total: i64 = conn
             .query_row(&count_sql, params_from_iter(count_params), |r| r.get(0))
             .map_err(map_sql_err)?;
@@ -1475,6 +1482,63 @@ mod tests {
     }
 
     #[test]
+    fn import_overwrite_preserves_existing_points_on_truncation_or_write_failure() {
+        let (_dir, store) = open_store("v.sqlite");
+        store
+            .create_collection("c", 2, None, None, None, None)
+            .unwrap();
+        store
+            .upsert_points("c", &[pt("original", vec![0.1, 0.2], json!({}))])
+            .unwrap();
+        let header = r#"{"kind":"collection","dim":2,"point_count":1}"#;
+        store
+            .conn
+            .lock()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_import BEFORE INSERT ON points
+             WHEN NEW.id = 'fail' BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+            )
+            .unwrap();
+        for row in [
+            r#"{"kind":"point","id":"bad","vector":[1]}"#,
+            "",
+            r#"{"kind":"point","id":"fail","vector":[0,1]}"#,
+        ] {
+            let input = format!("{header}\n{row}");
+            assert!(store
+                .import_collection_from_jsonl("c", &input, true)
+                .is_err());
+            assert_eq!(store.count_points("c").unwrap(), 1);
+            assert_eq!(
+                store.get_points("c", &["original".into()]).unwrap().len(),
+                1
+            );
+            assert!(store
+                .import_collection_from_jsonl("new", &input, true)
+                .is_err());
+            assert!(store.get_collection("new").is_err());
+        }
+        let repeated = r#"{"kind":"collection","dim":2,"point_count":2}
+{"kind":"point","id":"a","vector":[0,1]}
+{"kind":"point","id":"a","vector":[1,0]}"#;
+        assert!(store
+            .import_collection_from_jsonl("c", repeated, true)
+            .is_err());
+        assert_eq!(
+            store.get_points("c", &["original".into()]).unwrap().len(),
+            1
+        );
+        let exported = store.export_collection_to_jsonl("c").unwrap();
+        assert_eq!(
+            store
+                .import_collection_from_jsonl("new", &exported, true)
+                .unwrap()
+                .imported,
+            1
+        );
+    }
+
+    #[test]
     fn upsert_rolls_back_on_mid_transaction_failure() {
         let (_dir, store) = open_store("v.sqlite");
         store
@@ -1685,6 +1749,38 @@ mod tests {
             .search_points("c", &[1.0, 0.0, 0.0], 3, Some(0.95), None, None, None, None)
             .expect("search threshold");
         assert!(resp.results.iter().all(|h| h.score >= 0.95));
+    }
+
+    #[test]
+    fn tied_knn_pages_match_exact_order() {
+        let (_dir, store) = open_store("v.sqlite");
+        store
+            .create_collection("c", 2, None, None, None, None)
+            .unwrap();
+        let points = ["a", "b", "c", "d"].map(|id| pt(id, vec![0.0, 1.0], json!({})));
+        store.upsert_points("c", &points).unwrap();
+        let page = |offset, limit| {
+            store
+                .search_points(
+                    "c",
+                    &[0.0, 1.0],
+                    4097,
+                    None,
+                    Some(offset),
+                    Some(limit),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .results
+                .into_iter()
+                .map(|h| h.id)
+                .collect::<Vec<_>>()
+        };
+        let exact = page(0, 4097);
+        assert_eq!(exact, ["a", "b", "c", "d"]);
+        assert_eq!((0..4).flat_map(|i| page(i, 1)).collect::<Vec<_>>(), exact);
+        assert!(page(0, 0).is_empty());
     }
 
     #[test]

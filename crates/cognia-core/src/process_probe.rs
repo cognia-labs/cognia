@@ -97,21 +97,25 @@ fn terminate_process_tree(child: &mut std::process::Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     #[cfg(windows)]
+    terminate_windows_process_tree(child.id());
+    let _ = child.kill();
+}
+
+/// Bounded tree termination for process owners, including asynchronous jobs.
+#[cfg(windows)]
+pub fn terminate_windows_process_tree(pid: u32) {
+    if let Ok(mut taskkill) = background_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
     {
-        if let Ok(mut taskkill) = background_command("taskkill")
-            .args(["/PID", &child.id().to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if !matches!(taskkill.wait_timeout(Duration::from_secs(1)), Ok(Some(_))) {
-                let _ = taskkill.kill();
-                let _ = taskkill.wait();
-            }
+        if !matches!(taskkill.wait_timeout(Duration::from_secs(1)), Ok(Some(_))) {
+            let _ = taskkill.kill();
+            let _ = taskkill.wait();
         }
     }
-    let _ = child.kill();
 }
 
 #[cfg(all(test, unix))]

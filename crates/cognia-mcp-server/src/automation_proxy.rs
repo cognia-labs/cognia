@@ -175,29 +175,6 @@ async fn serve_connection(
             }
         };
 
-        // Constant-time token check before doing any work. A bad token
-        // increments the per-peer attempt counter; crossing the
-        // threshold installs a 5-minute lockout and drops the
-        // connection so a brute-forcer can't keep sending guesses on
-        // the same socket.
-        if !token_matches(&req.token, expected_token.as_str()) {
-            let just_locked = rate_limiter.record_bad_token(peer_ip, Instant::now());
-            let resp = ProxyResponse {
-                id: req.id.clone(),
-                ok: false,
-                error: Some("unauthorized".into()),
-                result: None,
-            };
-            write_response(&writer, &resp).await?;
-            if just_locked {
-                eprintln!(
-                    "[automation_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
-                );
-                return Ok(());
-            }
-            continue;
-        }
-
         // ADR-0020 W3 — per-peer token-bucket rate limit. Allowed
         // requests dispatch normally; throttled requests return a
         // uniform error so callers see consistent backpressure
@@ -227,6 +204,29 @@ async fn serve_connection(
                 write_response(&writer, &resp).await?;
                 return Ok(());
             }
+        }
+
+        // Constant-time token check before dispatch. A bad token
+        // increments the per-peer attempt counter; crossing the
+        // threshold installs a 5-minute lockout and drops the
+        // connection so a brute-forcer can't keep sending guesses on
+        // the same socket.
+        if !token_matches(&req.token, expected_token.as_str()) {
+            let just_locked = rate_limiter.record_bad_token(peer_ip, Instant::now());
+            let resp = ProxyResponse {
+                id: req.id.clone(),
+                ok: false,
+                error: Some("unauthorized".into()),
+                result: None,
+            };
+            write_response(&writer, &resp).await?;
+            if just_locked {
+                eprintln!(
+                    "[automation_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
+                );
+                return Ok(());
+            }
+            continue;
         }
 
         // Dispatch in a separate task so a slow request can't block the

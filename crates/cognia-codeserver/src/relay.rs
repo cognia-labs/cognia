@@ -16,7 +16,10 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
-use base64::{engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD}, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
 use futures_util::{SinkExt, StreamExt};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -104,12 +107,10 @@ impl DesktopRelayState {
             .local_addr()
             .map_err(|error| format!("read desktop relay port: {error}"))?
             .port();
-        let mut router = Router::new()
+        let router = Router::new()
             .fallback(any(desktop_relay_handler))
-            .with_state(Arc::clone(&target));
-        if target.is_port() {
-            router = router.layer(from_fn_with_state(port, loopback_guard));
-        }
+            .with_state(Arc::clone(&target))
+            .layer(from_fn_with_state(port, loopback_guard));
         let task = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
                 log::warn!("desktop managed IDE relay stopped: {error}");
@@ -312,7 +313,11 @@ impl RelayTarget {
         )
     }
 
-    fn upstream_url(&self, request_uri: &axum::http::Uri, websocket: bool) -> String {
+    fn upstream_url(
+        &self,
+        request_uri: &axum::http::Uri,
+        websocket: bool,
+    ) -> Result<url::Url, StatusCode> {
         let mut url = self.base_url.clone();
         if websocket {
             let _ = url.set_scheme("wss");
@@ -320,7 +325,12 @@ impl RelayTarget {
         let tail = request_uri.path().trim_start_matches('/');
         url.set_path(&format!("{}{tail}", self.relay_path));
         url.set_query(request_uri.query());
-        url.to_string()
+        // URL parsing normalizes dot segments. Check the final mount before
+        // either transport can obtain a device proof for the resulting path.
+        if !url.path().starts_with(&self.relay_path) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(url)
     }
 }
 
@@ -436,10 +446,16 @@ fn normalize_relay_path(value: &str) -> Result<String, String> {
                 && !parts[1].is_empty()
                 && parts[2].parse::<u16>().is_ok_and(|port| port != 0)
         });
-    if !(path.starts_with("/ide/relay/") || port_path || preview_relay_path(path))
+    let ide = path.strip_prefix("/ide/relay/").is_some_and(|suffix| {
+        let id = suffix.strip_suffix('/').unwrap_or(suffix);
+        !id.is_empty() && !id.contains('/')
+    });
+    if !(ide || port_path || preview_relay_path(path))
+        || path.split('/').any(|segment| segment == ".")
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
         || path.contains("..")
-        || path.contains('?')
-        || path.contains('#')
     {
         return Err("remote managed IDE relay path is invalid".to_string());
     }
@@ -525,6 +541,8 @@ pub struct PinnedFetchRequest {
     pub server_fingerprint: String,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_response_bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -535,6 +553,11 @@ pub struct PinnedFetchResponse {
     pub body_base64: String,
 }
 
+fn pinned_fetch_timeout(timeout_ms: Option<u64>) -> Duration {
+    // Companion long-running operations can request up to 65 minutes.
+    Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(1_000, 3_900_000))
+}
+
 /// Execute one SPKI-pinned HTTPS request from the desktop Tauri shell (G5).
 ///
 /// The desktop WebView's built-in `fetch()` uses the OS trust store and cannot
@@ -542,7 +565,9 @@ pub struct PinnedFetchResponse {
 /// exact SHA-256 SPKI pin via `PinnedSpkiVerifier` before any request headers
 /// or device credentials are transmitted, disables redirects so an upstream
 /// cannot bounce to an unpinned origin, and bounds the response payload.
-pub async fn pinned_https_fetch(request: PinnedFetchRequest) -> Result<PinnedFetchResponse, String> {
+pub async fn pinned_https_fetch(
+    request: PinnedFetchRequest,
+) -> Result<PinnedFetchResponse, String> {
     let parsed = url::Url::parse(&request.url)
         .map_err(|error| format!("invalid pinned fetch URL: {error}"))?;
     if parsed.scheme() != "https"
@@ -565,7 +590,7 @@ pub async fn pinned_https_fetch(request: PinnedFetchRequest) -> Result<PinnedFet
     };
     let fingerprint = normalize_fingerprint(&request.server_fingerprint)?;
     let tls = pinned_tls_config(&fingerprint)?;
-    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000));
+    let timeout = pinned_fetch_timeout(request.timeout_ms);
     let client = reqwest::Client::builder()
         .use_preconfigured_tls((*tls).clone())
         .redirect(reqwest::redirect::Policy::none())
@@ -604,12 +629,16 @@ pub async fn pinned_https_fetch(request: PinnedFetchRequest) -> Result<PinnedFet
                 .map(|val| (name.as_str().to_string(), val.to_string()))
         })
         .collect();
+    let limit = request
+        .max_response_bytes
+        .unwrap_or(MAX_RELAY_MESSAGE_BYTES)
+        .min(MAX_RELAY_MESSAGE_BYTES);
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| format!("read pinned HTTPS response: {error}"))?;
-        if body.len().saturating_add(chunk.len()) > MAX_RELAY_MESSAGE_BYTES {
-            return Err("pinned HTTPS response exceeds 64 MiB limit".to_string());
+        if body.len().saturating_add(chunk.len()) > limit {
+            return Err(format!("pinned HTTPS response exceeds {limit} byte limit"));
         }
         body.extend_from_slice(&chunk);
     }
@@ -664,16 +693,15 @@ async fn desktop_relay_handler(
 }
 
 async fn relay_pinned_http(target: Arc<RelayTarget>, request: Request) -> Response {
-    let url = target.upstream_url(request.uri(), false);
+    let url = match target.upstream_url(request.uri(), false) {
+        Ok(url) => url,
+        Err(status) => return status.into_response(),
+    };
     let method = request.method().clone();
     let mut headers = filtered_headers(request.headers());
     headers.extend(port_application_headers(&target, request.headers()));
     let stream = request.into_body().into_data_stream();
-    let path = match url::Url::parse(&url) {
-        Ok(url) => url.path().to_string(),
-        Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
-    };
-    let (bearer, proof) = match target.request_auth(method.as_str(), &path).await {
+    let (bearer, proof) = match target.request_auth(method.as_str(), url.path()).await {
         Ok(auth) => auth,
         Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
     };
@@ -716,7 +744,8 @@ async fn connect_pinned_websocket(
     browser_headers: HeaderMap,
 ) -> Result<(PinnedWebSocket, HeaderMap), StatusCode> {
     let mut request = target
-        .upstream_url(&uri, true)
+        .upstream_url(&uri, true)?
+        .as_str()
         .into_client_request()
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let (bearer, proof) = target
@@ -949,6 +978,8 @@ mod tests {
             "/ide/relay/opaque/"
         );
         assert!(normalize_relay_path("/api/_rpc/x").is_err());
+        assert!(normalize_relay_path("/ide/relay/").is_err());
+        assert!(normalize_relay_path("/ide/relay/%2e").is_err());
         assert!(normalize_relay_path("/ide/relay/../secret").is_err());
         // The mount the companion actually serves is `/ide/relay/...`
         // (protocol/companion-api-routes.json). A `/ide/v1/relay/...` path was
@@ -981,6 +1012,39 @@ mod tests {
         ] {
             assert!(normalize_relay_path(&invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn relay_stays_under_its_mounted_prefix() {
+        let (token, key, _) = device_credentials("access-jti");
+        let target = RelayTarget::new(
+            "https://localhost:9443".into(),
+            token,
+            "ab".repeat(32),
+            "/ide/relay/opaque/".into(),
+            key,
+        )
+        .unwrap();
+        for ws in [false, true] {
+            for uri in ["/../", "/%2e%2E/other"] {
+                assert_eq!(
+                    target.upstream_url(&uri.parse().unwrap(), ws),
+                    Err(StatusCode::BAD_REQUEST)
+                );
+            }
+            let ok = target
+                .upstream_url(&"/folder/a%2Fb?q=1".parse().unwrap(), ws)
+                .unwrap();
+            assert_eq!(ok.path(), "/ide/relay/opaque/folder/a%2Fb");
+            assert_eq!(ok.query(), Some("q=1"));
+        }
+    }
+
+    #[test]
+    fn pinned_fetch_respects_long_companion_deadlines() {
+        assert_eq!(pinned_fetch_timeout(None).as_secs(), 30);
+        assert_eq!(pinned_fetch_timeout(Some(300_000)).as_secs(), 300);
+        assert_eq!(pinned_fetch_timeout(Some(u64::MAX)).as_secs(), 3900);
     }
 
     #[test]
@@ -1381,6 +1445,7 @@ mod tests {
             body_base64: None,
             server_fingerprint: "aa".repeat(32),
             timeout_ms: None,
+            max_response_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1393,6 +1458,7 @@ mod tests {
             body_base64: None,
             server_fingerprint: "aa".repeat(32),
             timeout_ms: None,
+            max_response_bytes: None,
         })
         .await
         .unwrap_err();
@@ -1405,6 +1471,7 @@ mod tests {
             body_base64: None,
             server_fingerprint: "not-hex".into(),
             timeout_ms: None,
+            max_response_bytes: None,
         })
         .await
         .unwrap_err();

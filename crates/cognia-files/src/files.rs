@@ -386,7 +386,7 @@ pub struct WorkspaceRootsReport {
 
 /// One workspace a restricted paired device may browse (ADR-0245 §2–§3), and
 /// what it may do there. `capabilities` lists the grants in effect
-/// (`files.read`, `files.write`); a dormant grant is never reported.
+/// (`files.read`, `files.write`, `sessions.read`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantedWorkspace {

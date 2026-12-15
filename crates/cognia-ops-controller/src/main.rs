@@ -86,12 +86,26 @@ async fn main() -> anyhow::Result<()> {
     }
     let listener = TcpListener::bind(args.listen).await?;
     info!(address = %listener.local_addr()?, "cognia ops controller listening");
-    let state = AppState::new(store, auth)
+    let state = AppState::new(store.clone(), auth)
         .with_certificate_issuer(certificate_issuer)
         .with_operation_signer(operation_signer)
         .with_agent_proxy_token(agent_proxy_token.to_vec());
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            // One sweep per controller, independent of the number of agent connections.
+            let recover = async {
+                loop {
+                    if let Err(error) = store.requeue_expired_leases().await {
+                        tracing::warn!(%error, "failed to requeue expired operations");
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            };
+            tokio::select! {
+                () = shutdown_signal() => {},
+                () = recover => {},
+            }
+        })
         .await?;
     Ok(())
 }

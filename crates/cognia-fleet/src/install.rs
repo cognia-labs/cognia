@@ -16,7 +16,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use cognia_core::fs_atomic::{atomic_write_with_mtime_check, AtomicWritePlan};
+use cognia_core::fs_atomic::atomic_write_private_without_backup;
 
 /// Marker header stamped on every generated artifact so status checks can
 /// distinguish "ours" from user-modified files. Bump the version when the
@@ -89,19 +89,7 @@ fn write_monitor_config_at(
     });
     let contents = serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?;
 
-    atomic_write_with_mtime_check(
-        &AtomicWritePlan {
-            path: path.clone(),
-            // Rewritten wholesale on every monitor start — last writer wins.
-            expected_mtime: None,
-            tmp_suffix: "tmp".into(),
-            backup_suffix: "bak".into(),
-        },
-        &contents,
-    )
-    .map_err(|e| e.to_string())?;
-
-    restrict_permissions(&path)?;
+    atomic_write_private_without_backup(&path, &contents, "tmp").map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -118,22 +106,6 @@ fn remove_monitor_config_at(base: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
     }
-}
-
-/// Token + config live at 0600: the token authenticates loopback POSTs, so
-/// other local users must not read it. No-op off unix.
-fn restrict_permissions(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
 }
 
 /// The Claude Code hook forwarder. POSIX sh + curl: ~10 ms overhead per hook
@@ -373,6 +345,10 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&without).unwrap()).unwrap();
         assert!(parsed["caPath"].is_null());
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
 
         #[cfg(unix)]
         {

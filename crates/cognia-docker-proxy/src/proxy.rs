@@ -96,11 +96,100 @@ fn forbidden(parts: &Parts, reason: impl Into<String>) -> Response<ProxyBody> {
     refusal(StatusCode::FORBIDDEN, reason)
 }
 
-fn parse_body(bytes: &Bytes, empty_is: Value) -> Result<Value, String> {
+// Docker decodes struct fields case-insensitively. Only canonical spellings of
+// the fields inspected by either role are admissible. Map keys (labels, network
+// names, sysctls, etc.) are user data rather than struct fields.
+fn check_docker_keys(value: &Value) -> Result<(), String> {
+    const FIELDS: &[&str] = &[
+        "HostConfig",
+        "Labels",
+        "Image",
+        "Driver",
+        "DriverOpts",
+        "Name",
+        "Container",
+        "NetworkingConfig",
+        "EndpointsConfig",
+        "Privileged",
+        "PublishAllPorts",
+        "Binds",
+        "Mounts",
+        "Devices",
+        "DeviceRequests",
+        "DeviceCgroupRules",
+        "VolumesFrom",
+        "Links",
+        "GroupAdd",
+        "Sysctls",
+        "PortBindings",
+        "CgroupParent",
+        "MaskedPaths",
+        "ReadonlyPaths",
+        "ReadonlyRootfs",
+        "PidMode",
+        "IpcMode",
+        "UTSMode",
+        "UsernsMode",
+        "CgroupnsMode",
+        "NetworkMode",
+        "Runtime",
+        "CapAdd",
+        "CapDrop",
+        "SecurityOpt",
+        "Memory",
+        "NanoCpus",
+        "PidsLimit",
+        "HostIp",
+        "HostPort",
+        "Type",
+        "Source",
+        "Target",
+        "ReadOnly",
+        "BindOptions",
+        "Propagation",
+        "VolumeOptions",
+        "Subpath",
+        "DriverConfig",
+    ];
+    match value {
+        Value::Array(items) => items.iter().try_for_each(check_docker_keys),
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                if !key.is_ascii()
+                    || FIELDS
+                        .iter()
+                        .any(|&field| key != field && key.eq_ignore_ascii_case(field))
+                {
+                    return Err(format!("noncanonical Docker field name: {key}"));
+                }
+                match key.as_str() {
+                    "Labels" | "Sysctls" | "Tmpfs" | "Volumes" | "ExposedPorts" | "StorageOpt"
+                    | "Annotations" | "EndpointsConfig" => {}
+                    "PortBindings" => {
+                        if let Some(ports) = child.as_object() {
+                            ports.values().try_for_each(check_docker_keys)?;
+                        }
+                    }
+                    _ => check_docker_keys(child)?,
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn parse_body(bytes: &mut Bytes, empty_is: Value) -> Result<Value, String> {
     if bytes.is_empty() {
         return Ok(empty_is);
     }
-    serde_json::from_slice(bytes).map_err(|e| format!("the request body is not JSON: {e}"))
+    let body: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("the request body is not JSON: {e}"))?;
+    check_docker_keys(&body)?;
+    // Forward exactly the object inspected by policy. In particular, duplicate
+    // JSON keys must not be merged a second time by the daemon's Go decoder.
+    *bytes = Bytes::from(serde_json::to_vec(&body).map_err(|e| e.to_string())?);
+    Ok(body)
 }
 
 fn snapshot_image_authorized(policy: &PoolPolicy, id: &str, info: &Value) -> bool {
@@ -300,7 +389,7 @@ impl Proxy {
         policy: &PoolPolicy,
         route: &Route,
         parts: &Parts,
-        bytes: &Bytes,
+        bytes: &mut Bytes,
     ) -> Admission {
         let checked =
             match route {
@@ -314,14 +403,7 @@ impl Proxy {
                 Route::SnapshotImage { id, remove: true } => {
                     check_snapshot_remove(parts.uri.query(), id)
                 }
-                Route::ImagePull
-                    if parts.uri.query().is_some_and(|query| {
-                        url::form_urlencoded::parse(query.as_bytes())
-                            .any(|(_, value)| value.starts_with("cognia-snapshot-"))
-                    }) =>
-                {
-                    Err("snapshot namespace cannot be pulled or imported".into())
-                }
+                Route::ImagePull => crate::policy::check_pool_pull(parts.uri.query()),
                 Route::VolumeCreate => parse_body(bytes, Value::Null)
                     .and_then(|body| check_volume_create(policy, &body)),
                 _ => Ok(()),
@@ -397,7 +479,7 @@ impl Proxy {
         policy: &ComposeServicePolicy,
         route: &ComposeRoute,
         parts: &Parts,
-        bytes: &Bytes,
+        bytes: &mut Bytes,
     ) -> Admission {
         let body = match route {
             ComposeRoute::ContainerCreate => parse_body(bytes, Value::Null),
@@ -531,7 +613,7 @@ impl Proxy {
         let wants_upgrade = request.headers().contains_key(header::UPGRADE);
         let client_upgrade = wants_upgrade.then(|| hyper::upgrade::on(&mut request));
         let (parts, body) = request.into_parts();
-        let bytes = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
+        let mut bytes = match Limited::new(body, MAX_REQUEST_BODY).collect().await {
             Ok(collected) => collected.to_bytes(),
             Err(error) => {
                 return refusal(
@@ -543,10 +625,10 @@ impl Proxy {
 
         let admission = match (self.role.as_ref(), &routed) {
             (Role::Pool(policy), Routed::Pool(route)) => {
-                self.admit_pool(policy, route, &parts, &bytes).await
+                self.admit_pool(policy, route, &parts, &mut bytes).await
             }
             (Role::ComposeService(policy), Routed::Compose(route)) => {
-                self.admit_compose(policy, route, &parts, &bytes).await
+                self.admit_compose(policy, route, &parts, &mut bytes).await
             }
             _ => unreachable!("a request is classified by the proxy's own role"),
         };
@@ -879,6 +961,44 @@ mod tests {
             .unwrap()
             .iter()
             .any(|(m, p, _)| m == method && p.starts_with(path_prefix))
+    }
+
+    #[test]
+    fn require_canonical_docker_field_names() {
+        for body in [
+            r#"{"hostConfig":{}}"#,
+            r#"{"HostConfig":{"mounts":[]}}"#,
+            r#"{"driverOpts":null}"#,
+        ] {
+            assert!(parse_body(&mut Bytes::from_static(body.as_bytes()), Value::Null).is_err());
+        }
+    }
+
+    #[test]
+    fn forwards_only_the_inspected_representation() {
+        let mut bytes = Bytes::from_static(br#"{"HostConfig":{"Memory":123},"HostConfig":{}}"#);
+        let inspected = parse_body(&mut bytes, Value::Null).unwrap();
+        assert_eq!(bytes.as_ref(), inspected.to_string().as_bytes());
+        assert_eq!(bytes.as_ref(), br#"{"HostConfig":{}}"#);
+    }
+
+    #[tokio::test]
+    async fn pool_allows_only_non_snapshot_image_pulls() {
+        let h = harness().await;
+        for query in [
+            "fromSrc=-",
+            "repo=other",
+            "fromImage=docker.io/library/cognia-snapshot-example",
+        ] {
+            let path = format!("/images/create?{query}");
+            assert_eq!(call(&h, "POST", &path, None).await.0, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(
+            call(&h, "POST", "/images/create?fromImage=example&tag=v1", None)
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
 
     fn create_body(labels: Value, mounts: Value) -> Value {

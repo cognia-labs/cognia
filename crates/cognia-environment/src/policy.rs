@@ -121,6 +121,7 @@ pub fn admit(
             }
         }
         EnvironmentSource::RepoDeclaration {
+            remote,
             path,
             declaration_digest,
             approval_ref,
@@ -152,6 +153,7 @@ pub fn admit(
                     (None, None) => false,
                 };
                 if approval.project_id != spec.project_id
+                    || approval.normalized_remote != *remote
                     || approval.path != *path
                     || approval.declaration_digest != *declaration_digest
                     || approval.runtime_fields_digest != runtime_digest
@@ -646,6 +648,12 @@ mod tests {
         assert_eq!(
             admit_with(&spec, &base, &catalog, None, None, &ALL_TIERS).unwrap_err(),
             "approval_missing"
+        );
+        let mut other = approval.clone();
+        other.normalized_remote = "https://github.com/acme/other".into();
+        assert_eq!(
+            admit_with(&spec, &base, &catalog, Some(&other), None, &ALL_TIERS).unwrap_err(),
+            "approval_mismatch"
         );
         let mut revoked = approval.clone();
         revoked.revoked_at = Some(9);

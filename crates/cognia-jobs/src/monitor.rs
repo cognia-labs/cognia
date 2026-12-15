@@ -84,6 +84,21 @@ impl Drop for InlineWait<'_> {
     }
 }
 
+struct PredicateGroup(Option<u32>);
+impl Drop for PredicateGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            #[cfg(unix)]
+            // SAFETY: predicates are spawned in a dedicated process group.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+            #[cfg(windows)]
+            cognia_core::process_probe::terminate_windows_process_tree(pid);
+        }
+    }
+}
+
 impl MonitorRegistry {
     pub fn new(store: Arc<JobStore>, supervisor: Arc<JobSupervisor>) -> Self {
         Self {
@@ -209,7 +224,14 @@ impl MonitorRegistry {
             }
             let notify = match self.live.lock().get(monitor_id) {
                 Some(m) => Arc::clone(&m.notify),
-                None => continue,
+                // A failed settlement can leave a waiting row without a live evaluator.
+                // Return the latest persisted record instead of spinning until the deadline.
+                None => {
+                    return self
+                        .store
+                        .get_monitor(monitor_id)?
+                        .ok_or_else(|| JobError::NotFound(monitor_id.to_string()))
+                }
             };
             let _ = tokio::time::timeout(remaining, notify.notified()).await;
         }
@@ -530,7 +552,14 @@ impl MonitorRegistry {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
-            let status = match tokio::time::timeout(PREDICATE_TIMEOUT, cmd.status()).await {
+            #[cfg(unix)]
+            cmd.process_group(0);
+            let run = async {
+                let mut child = cmd.spawn()?;
+                let _cleanup = PredicateGroup(child.id());
+                child.wait().await
+            };
+            let status = match tokio::time::timeout(PREDICATE_TIMEOUT, run).await {
                 Ok(Ok(s)) => Some(s),
                 // A predicate that cannot even spawn will never succeed —
                 // failing fast beats retrying a typo every 2s forever.
@@ -903,6 +932,11 @@ mod tests {
 
         let record = reg.wait(&mon.id, Duration::from_millis(120)).await.unwrap();
         assert_eq!(record.status, MonitorStatus::Waiting);
+        reg.live.lock().remove(&mon.id);
+        let start = Instant::now();
+        let missing = reg.wait(&mon.id, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(missing.status, MonitorStatus::Waiting);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]

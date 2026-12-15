@@ -102,6 +102,38 @@ impl LinuxScheduler {
             .collect()
     }
 
+    fn directive(value: &str) -> Result<String> {
+        if value.chars().any(char::is_control) || value.ends_with('\\') {
+            return Err(SchedulerError::InvalidConfig(
+                "unsafe unit directive".into(),
+            ));
+        }
+        Ok(value.replace('%', "%%"))
+    }
+
+    fn exec_word(value: &str) -> Result<String> {
+        let escaped = Self::directive(value)?.replace('$', "$$");
+        Ok(
+            if !escaped.is_empty()
+                && escaped
+                    .chars()
+                    .all(|c| !c.is_whitespace() && !matches!(c, '\'' | '"' | '\\' | ';'))
+            {
+                escaped
+            } else {
+                format!("\"{}\"", escaped.replace('\\', "\\\\").replace('"', "\\\""))
+            },
+        )
+    }
+
+    fn exec_args(args: &[String]) -> Result<String> {
+        Ok(args
+            .iter()
+            .map(|arg| Self::exec_word(arg))
+            .collect::<Result<Vec<_>>>()?
+            .join(" "))
+    }
+
     /// Generate service unit content
     fn generate_service(task: &SystemTask) -> Result<String> {
         let (exec_start, working_dir, env) = Self::build_exec_start(&task.action)?;
@@ -115,15 +147,27 @@ After=network.target
 Type=oneshot
 ExecStart={}
 "#,
-            task.name, exec_start
+            Self::directive(&task.name)?,
+            exec_start
         );
 
         if let Some(dir) = working_dir {
-            unit.push_str(&format!("WorkingDirectory={}\n", dir));
+            unit.push_str(&format!("WorkingDirectory={}\n", Self::directive(&dir)?));
         }
 
         for (k, v) in env {
-            unit.push_str(&format!("Environment=\"{}={}\"\n", k, v));
+            if k.is_empty()
+                || k.starts_with(|ch: char| ch.is_ascii_digit())
+                || !k.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+            {
+                return Err(SchedulerError::InvalidConfig(
+                    "invalid environment name".into(),
+                ));
+            }
+            let value = Self::directive(&v)?
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            unit.push_str(&format!("Environment=\"{k}={value}\"\n"));
         }
 
         // Logging
@@ -149,7 +193,7 @@ Description=Timer for Cognia Task: {}
 
 [Timer]
 "#,
-            task.name
+            Self::directive(&task.name)?
         );
 
         let is_calendar_timer = match &task.trigger {
@@ -277,31 +321,26 @@ Description=Timer for Cognia Task: {}
             // Convert */5 to 0/5 for systemd
             format!("0/{step}")
         } else {
-            field.to_string()
+            field.replace('-', "..")
         }
     }
 
     /// Convert cron day-of-week to systemd format
     fn convert_dow_systemd(dow: &str) -> String {
-        if dow.contains('-') {
-            // Range like 1-5
-            let parts: Vec<&str> = dow.split('-').collect();
-            if parts.len() == 2 {
-                let start = Self::num_to_day_systemd(parts[0]);
-                let end = Self::num_to_day_systemd(parts[1]);
-                return format!("{}..{}", start, end);
-            }
-        }
-
-        if dow.contains(',') {
-            return dow
-                .split(',')
-                .map(Self::num_to_day_systemd)
-                .collect::<Vec<_>>()
-                .join(",");
-        }
-
-        Self::num_to_day_systemd(dow)
+        dow.split(',')
+            .map(|part| {
+                if let Some((start, end)) = part.split_once('-') {
+                    format!(
+                        "{}..{}",
+                        Self::num_to_day_systemd(start),
+                        Self::num_to_day_systemd(end)
+                    )
+                } else {
+                    Self::num_to_day_systemd(part)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     /// Convert numeric day to systemd day name
@@ -344,13 +383,13 @@ Description=Timer for Cognia Task: {}
 
                 let exec_start = format!(
                     "{} execute-script --language {} {} --timeout {} --memory {} --code-b64 '{}' {}",
-                    cognia_path,
-                    language,
+                    Self::exec_word(&cognia_path)?,
+                    Self::exec_word(language)?,
                     sandbox_flag,
                     timeout_secs,
                     memory_mb,
                     code_b64,
-                    args.join(" ")
+                    Self::exec_args(args)?
                 );
 
                 Ok((exec_start, working_dir.clone(), env.clone()))
@@ -361,19 +400,21 @@ Description=Timer for Cognia Task: {}
                 working_dir,
                 env,
             } => {
+                let exec_start = Self::exec_word(command)?;
                 let exec_start = if args.is_empty() {
-                    command.clone()
+                    exec_start
                 } else {
-                    format!("{} {}", command, args.join(" "))
+                    format!("{exec_start} {}", Self::exec_args(args)?)
                 };
 
                 Ok((exec_start, working_dir.clone(), env.clone()))
             }
             SystemTaskAction::LaunchApp { path, args } => {
+                let exec_start = Self::exec_word(path)?;
                 let exec_start = if args.is_empty() {
-                    path.clone()
+                    exec_start
                 } else {
-                    format!("{} {}", path, args.join(" "))
+                    format!("{exec_start} {}", Self::exec_args(args)?)
                 };
 
                 Ok((exec_start, None, HashMap::new()))
@@ -1081,6 +1122,20 @@ impl SystemScheduler for LinuxScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_value_boundaries_and_calendar_ranges() {
+        assert!(LinuxScheduler::directive("first\nsecond").is_err());
+        assert_eq!(
+            LinuxScheduler::exec_word("two words").unwrap(),
+            "\"two words\""
+        );
+        assert_eq!(LinuxScheduler::exec_word("$HOME%n").unwrap(), "$$HOME%%n");
+        assert_eq!(
+            LinuxScheduler::cron_to_calendar("10-12 8-10 * * 1-3,5").unwrap(),
+            "Mon..Wed,Fri *-*-* 8..10:10..12:00"
+        );
+    }
 
     #[test]
     fn open_url_translates_to_xdg_open_and_rejects_bad_schemes() {

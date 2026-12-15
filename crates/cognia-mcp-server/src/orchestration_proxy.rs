@@ -203,23 +203,6 @@ async fn serve_connection(
             }
         };
 
-        // Constant-time token check before any work.
-        if !token_matches(&req.token, expected_token.as_str()) {
-            let just_locked = rate_limiter.record_bad_token(peer_ip, Instant::now());
-            write_response(
-                &writer,
-                &ProxyResponse::error(&req.id, "unauthorized".into()),
-            )
-            .await?;
-            if just_locked {
-                eprintln!(
-                    "[orchestration_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
-                );
-                return Ok(());
-            }
-            continue;
-        }
-
         // Per-peer token-bucket rate limit.
         match rate_limiter.check(peer_ip, Instant::now()) {
             RateLimitOutcome::Allow => {}
@@ -245,6 +228,23 @@ async fn serve_connection(
                 .await?;
                 return Ok(());
             }
+        }
+
+        // Constant-time token check before dispatch.
+        if !token_matches(&req.token, expected_token.as_str()) {
+            let just_locked = rate_limiter.record_bad_token(peer_ip, Instant::now());
+            write_response(
+                &writer,
+                &ProxyResponse::error(&req.id, "unauthorized".into()),
+            )
+            .await?;
+            if just_locked {
+                eprintln!(
+                    "[orchestration_proxy] peer {peer_ip} hit bad-token threshold; closing connection",
+                );
+                return Ok(());
+            }
+            continue;
         }
 
         // Dispatch the renderer round-trip in its own task so a long-running

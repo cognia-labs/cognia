@@ -224,22 +224,32 @@ impl VulnerabilityScan {
             self.findings.medium,
             self.findings.low,
         ];
-        Some(counts[..=rank].iter().sum())
+        counts[..=rank]
+            .iter()
+            .try_fold(0_u32, |sum, count| sum.checked_add(*count))
     }
 
     /// The signer's rule, repeated where the release is installed: a known
     /// threshold, a parseable scan time, and every blocking finding waived
     /// with a reason and an expiry.
-    pub fn admits(&self) -> bool {
+    pub fn admits(&self, now: DateTime<Utc>) -> bool {
         let Some(blocking) = self.blocking() else {
             return false;
         };
+        let mut ids = std::collections::BTreeSet::new();
         chrono::DateTime::parse_from_rfc3339(&self.scanned_at).is_ok()
             && !self.scanner.trim().is_empty()
             && self.waivers.iter().all(|waiver| {
                 !waiver.id.trim().is_empty()
                     && !waiver.reason.trim().is_empty()
-                    && !waiver.expires.trim().is_empty()
+                    && ids.insert(waiver.id.trim().to_ascii_lowercase())
+                    && DateTime::parse_from_rfc3339(&waiver.expires)
+                        .map(|date| date.with_timezone(&Utc))
+                        .or_else(|_| {
+                            chrono::NaiveDate::parse_from_str(&waiver.expires, "%Y-%m-%d")
+                                .map(|date| date.and_time(chrono::NaiveTime::MIN).and_utc())
+                        })
+                        .is_ok_and(|expires| expires > now)
             })
             && blocking as usize <= self.waivers.len()
     }
@@ -474,6 +484,8 @@ pub fn verify_signed_catalog(
     let root: RootPayload = serde_json::from_value(root_doc["signed"].clone())
         .map_err(|error| malformed(CatalogRole::Root, error.to_string()))?;
 
+    // A replacement must also meet the threshold declared by the incoming root.
+    verify_role(CatalogRole::Root, root_doc, &root, now, None)?;
     verify_role(
         CatalogRole::Timestamp,
         timestamp,
@@ -649,6 +661,45 @@ pub(crate) mod tests {
         assert_eq!(
             (error.reason, error.role),
             (RejectionReason::RevokedKey, CatalogRole::Targets)
+        );
+    }
+
+    #[test]
+    fn audit_waiver_expiry_and_duplicate_ids_are_enforced() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        let mut scan: VulnerabilityScan = serde_json::from_value(json!({
+            "scannedAt":"2026-12-13T00:00:00Z", "scanner":"test",
+            "failOn":"high", "findings":{"high":1},
+            "waivers":[{"id":"CVE-1", "reason":"reviewed", "expires":"2026-12-15"}]
+        }))
+        .unwrap();
+        assert!(scan.admits(now));
+        for invalid in ["2026-12-14", "2026-12-14T01:00:00+01:00", "invalid"] {
+            scan.waivers[0].expires = invalid.into();
+            assert!(!scan.admits(now));
+        }
+        scan.waivers[0].expires = "2026-12-15".into();
+        scan.waivers.push(scan.waivers[0].clone());
+        scan.findings.high = 2;
+        assert!(!scan.admits(now));
+    }
+
+    #[test]
+    fn audit_rotated_root_must_satisfy_its_own_threshold() {
+        let (mut bundle, trust, now) = fixture();
+        bundle["root"]["signed"]["version"] = json!(2);
+        bundle["root"]["signed"]["roles"]["root"]["threshold"] = json!(2);
+        resign(
+            &mut bundle,
+            CatalogRole::Root,
+            &fixture_key(CatalogRole::Root),
+        );
+        let error = verify_signed_catalog(&bundle, &trust, now).unwrap_err();
+        assert_eq!(
+            (error.reason, error.role),
+            (RejectionReason::Threshold, CatalogRole::Root)
         );
     }
 

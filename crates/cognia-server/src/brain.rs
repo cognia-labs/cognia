@@ -669,7 +669,19 @@ impl BrainSupervisor {
 
     pub fn is_stopping(&self) -> bool { *self.shutdown_rx.borrow() }
 
+    fn runtime_health(&self) -> Option<ws_bridge::BrainRuntimeHealth> {
+        if self.person {
+            ws_bridge::connected_person_runtime_health(&self.config.account_id)
+        } else {
+            ws_bridge::connected_brain_runtime_health()
+        }
+    }
+
     fn ready(&self) -> bool {
+        self.runtime_health().is_some_and(|health| health.required_ready())
+    }
+
+    fn connected(&self) -> bool {
         if self.person { ws_bridge::account_connected(&self.config.account_id) } else { ws_bridge::bridge_connected() }
     }
 
@@ -968,7 +980,8 @@ impl BrainSupervisor {
             cognia_exec_sandbox::proc_group::apply_process_group(&mut cmd);
             cmd.arg(&self.config.entry)
                 .arg("serve")
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
+                .env("COGNIA_BRAIN_PARENT_PIPE", "1")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
@@ -1031,6 +1044,9 @@ impl BrainSupervisor {
     ) -> ChildOutcome {
         self.running.store(true, Ordering::SeqCst);
         let child_pid = child.id();
+        // Child::wait closes its stdin before polling. Retain the pipe here
+        // so only the supervisor's shutdown (or Host exit) sends EOF.
+        let shutdown_pipe = child.stdin.take();
         let mut refusals = ws_bridge::subscribe_refusals();
         refusals.mark_unchanged();
         let mut refused = false;
@@ -1067,7 +1083,7 @@ impl BrainSupervisor {
         }
 
         let mut ready_rx = ws_bridge::subscribe_bridge_ready();
-        let mut was_ready = self.ready();
+        let mut was_ready = self.connected();
         let mut person_ready_tick = tokio::time::interval(Duration::from_millis(50));
         let ready_deadline = tokio::time::sleep(self.config.ready_timeout);
         tokio::pin!(ready_deadline);
@@ -1143,7 +1159,7 @@ impl BrainSupervisor {
                 }
 
                 _ = person_ready_tick.tick(), if self.person && !was_ready => {
-                    if self.ready() { was_ready = true; self.backoff.lock().await.reset(); }
+                    if self.connected() { was_ready = true; self.backoff.lock().await.reset(); }
                 }
 
                 _ = &mut ready_deadline, if ready_watchdog.is_armed(was_ready) => {
@@ -1174,11 +1190,11 @@ impl BrainSupervisor {
 
                 // ADR-0260 §5: required runtimes must start within the
                 // deadline after the hello.
-                _ = runtime_tick.tick(), if !self.person && was_ready && !runtimes_ready => {
-                    let health = ws_bridge::brain_runtime_health();
-                    if health.required_ready() {
+                _ = runtime_tick.tick(), if was_ready && !runtimes_ready => {
+                    let health = self.runtime_health();
+                    if let Some(report) = health.as_ref().filter(|report| report.required_ready()) {
                         runtimes_ready = true;
-                        self.finish_startup_boot(&health);
+                        self.finish_startup_boot(report);
                         continue;
                     }
                     let since = *hello_at.get_or_insert_with(Instant::now);
@@ -1187,8 +1203,8 @@ impl BrainSupervisor {
                         log::error!(
                             "brain supervisor: required runtimes were not running {} s after the hello (failed: {:?}, restarting: {:?}); killing the brain",
                             self.config.runtime_ready_timeout.as_secs(),
-                            health.failed_required,
-                            health.restarting_required,
+                            health.as_ref().map(|report| &report.failed_required),
+                            health.as_ref().map(|report| &report.restarting_required),
                         );
                         cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
                         let _ = child.start_kill();
@@ -1196,7 +1212,8 @@ impl BrainSupervisor {
                 }
 
                 // An admin asked for a fresh brain.
-                _ = self.restart_signal.notified(), if self.restart_requested.load(Ordering::SeqCst) => {
+                _ = self.restart_signal.notified() => {
+                    if !self.restart_requested.load(Ordering::SeqCst) { continue; }
                     log::info!("brain supervisor: an admin restarted the brain; killing it");
                     cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
                     let _ = child.start_kill();
@@ -1218,10 +1235,17 @@ impl BrainSupervisor {
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         drop(generation.take());
-                        log::info!("brain supervisor: shutdown — killing brain");
-                        cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
-                        let _ = child.start_kill();
-                        let _ = child.wait().await;
+                        let managed = shutdown_pipe.is_some();
+                        drop(shutdown_pipe);
+                        if !managed || !matches!(
+                            tokio::time::timeout(Duration::from_secs(2), child.wait()).await,
+                            Ok(Ok(_))
+                        ) {
+                            log::warn!("brain supervisor: shutdown deadline reached, killing child");
+                            cognia_exec_sandbox::proc_group::kill_process_group(child_pid);
+                            let _ = child.start_kill();
+                            let _ = child.wait().await;
+                        }
                         outcome = ChildOutcome::Shutdown;
                         break;
                     }
@@ -2169,6 +2193,15 @@ pub(crate) mod tests {
         let (outcome, ()) = tokio::join!(
             sup.supervise_child(sleeper(), None, &mut shutdown, StartupEvidence::capture()),
             async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                ws_bridge::test_support::clear_socket_for_testing();
+                tokio::time::sleep(RUNTIME_READY_POLL * 2).await;
+                let next = runtime.status(None, &LaunchOverrides::default()).decision;
+                assert_eq!(next.plugins.len(), 1, "disconnect spent the one-shot");
+                let _replacement = ws_bridge::test_support::install_socket_with_capabilities_for_testing(
+                    &sup.state,
+                    &["runtime-health"],
+                );
                 ws_bridge::test_support::report_runtime_health_for_testing(
                     ws_bridge::BrainRuntimeHealth {
                         bootstrapped: Some(true),
@@ -2185,6 +2218,29 @@ pub(crate) mod tests {
         ws_bridge::test_support::clear_socket_for_testing();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_signals_eof_and_waits_for_disposal() {
+        let _slot = ws_bridge::test_support::lock_slot().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("disposed");
+        let child = Command::new("/bin/sh")
+            .args(["-c", r#"read line || echo disposed > "$1""#, "brain"])
+            .arg(&marker).stdin(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let sup = BrainSupervisor::new(test_config(PathBuf::from("unused"), Duration::from_secs(5)), test_state());
+        let mut shutdown = sup.shutdown_rx.clone();
+        let (outcome, ()) = tokio::join!(
+            sup.supervise_child(child, None, &mut shutdown, StartupEvidence::capture()),
+            async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!marker.exists(), "early EOF");
+                sup.shutdown();
+            }
+        );
+        assert_eq!(outcome, ChildOutcome::Shutdown);
+        assert_eq!(std::fs::read_to_string(marker).unwrap().trim(), "disposed");
+    }
+
     /// An admin's restart respawns the brain at once and spends no budget.
     #[tokio::test]
     async fn an_admin_restart_respawns_without_spending_the_budget() {
@@ -2199,7 +2255,18 @@ pub(crate) mod tests {
         let sup = budgeted(entry, &tmp.path().join("recovery"));
         let handle = sup.start();
         wait_for(&sup, "child running", |s| s.running).await;
-        assert_eq!(sup.restart_now().await.unwrap(), 2);
+        let _bridge = ws_bridge::test_support::install_socket_for_testing(&sup.state);
+        // Settle past the first runtime health tick. No watchdog or other
+        // branch should have to wake the supervisor for the restart to land.
+        tokio::time::sleep(RUNTIME_READY_POLL * 2).await;
+        let restart = tokio::time::timeout(Duration::from_secs(2), sup.restart_now()).await;
+        ws_bridge::test_support::clear_socket_for_testing();
+        if restart.is_err() {
+            sup.shutdown();
+            handle.await.unwrap();
+            panic!("a steady-state restart did not wake the supervisor");
+        }
+        assert_eq!(restart.unwrap().unwrap(), 2);
         wait_for(&sup, "second child running", |s| {
             s.running && s.restart_count == 2
         })

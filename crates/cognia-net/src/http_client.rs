@@ -12,15 +12,10 @@
 //!
 //! `connectors_http_request` is a general-purpose HTTP proxy, but only the
 //! FIRST-PARTY renderer (connector adapters in `lib/connectors/`) can invoke
-//! connector commands — plugins cannot invoke them. (The plugin runtime's
-//! `network:fetch` bridge does reuse [`http_request`] directly, but only
-//! behind its own fail-closed per-plugin `allowedDomains` allowlist — see
-//! `cognia-plugin-runtime::api_bridge::guard_network_host`.) So no untrusted
-//! code gets to pick an arbitrary URL. Requests to localhost / private ranges
-//! are deliberately allowed (OneBot forward-WS and local dev gateways are
-//! legitimate targets). The single carve-out is the link-local cloud metadata
-//! endpoint `169.254.169.254`, which is never a valid chat-platform API host
-//! and is denied outright.
+//! connector commands. First-party connectors can reach explicitly configured
+//! local services. Plugin requests go through [`http_request_checked`] with a
+//! per-plugin policy and a bounded collector. Neither can use the link-local
+//! metadata endpoint.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -35,6 +30,8 @@ use crate::proxy_config;
 
 pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_HTTP_TIMEOUT_MS: u64 = 120_000;
+/// Maximum decoded text returned by plugin fetch and upload operations.
+pub const MAX_PLUGIN_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A platform HTTP request, as the renderer sends it through
 /// `connectors_http_request` or a plugin through `network:fetch`.
@@ -249,6 +246,7 @@ pub async fn http_request_with_limit(
 /// as plugin `network:fetch`; [`http_request`] keeps reqwest's own redirects.
 pub async fn http_request_checked<A>(
     req: HttpRequest,
+    explicit_local: impl Fn(&url::Url) -> bool,
     authorize_hop: A,
 ) -> Result<HttpResponse, String>
 where
@@ -281,13 +279,14 @@ where
                 .timeout(timeout)
                 .danger_accept_invalid_certs(accept_invalid))
         },
+        explicit_local,
         |next| {
             admit_host(next.url())?;
             authorize_hop(next.url(), next.method().as_str())
         },
     )
     .await?;
-    read_response(resp, None).await
+    read_response(resp, Some(MAX_PLUGIN_RESPONSE_BYTES)).await
 }
 
 /// Cheap SSRF deny-list and per-host rate limit, applied to every host this
@@ -378,12 +377,16 @@ mod tests {
             allow_invalid_certificates: None,
         };
         let hops = std::sync::Mutex::new(Vec::new());
-        let response = http_request_checked(request("/moved"), |url, method| {
-            hops.lock()
-                .unwrap()
-                .push((url.path().to_string(), method.to_string()));
-            Ok(())
-        })
+        let response = http_request_checked(
+            request("/moved"),
+            |url| crate::guarded_http::host_is_private(url.as_str()),
+            |url, method| {
+                hops.lock()
+                    .unwrap()
+                    .push((url.path().to_string(), method.to_string()));
+                Ok(())
+            },
+        )
         .await
         .unwrap();
         assert_eq!((response.status, response.body.as_str()), (200, "ok"));
@@ -392,9 +395,11 @@ mod tests {
             vec![("/done".to_string(), "GET".to_string())]
         );
 
-        let error = http_request_checked(request("/metadata"), |_, _| {
-            panic!("the metadata hop must be refused before authorization")
-        })
+        let error = http_request_checked(
+            request("/metadata"),
+            |url| crate::guarded_http::host_is_private(url.as_str()),
+            |_, _| panic!("the metadata hop must be refused before authorization"),
+        )
         .await
         .unwrap_err();
         assert!(error.contains("169.254.169.254"));

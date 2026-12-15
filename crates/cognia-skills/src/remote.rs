@@ -1,7 +1,7 @@
 // Fetch SKILL.md (and other small text files) from remote URLs. Browser
 // fetch is blocked by Tauri's CSP for arbitrary hosts, so the Rust side
 // proxies the request. Limits:
-//   - HTTP/HTTPS only.
+//   - Public HTTPS only, with pinned DNS and bounded redirects.
 //   - Response capped at 1 MiB to keep skills small (skills with huge
 //     scripts must be installed via Native sync, not raw fetch).
 //   - 15s timeout.
@@ -15,10 +15,28 @@ const TIMEOUT_SECS: u64 = 15;
 
 fn validate_scheme(url: &str) -> Result<(), String> {
     let lower = url.to_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err("unsupported scheme: must be http(s)".into());
+    if !lower.starts_with("https://") {
+        return Err("unsupported scheme: must be https".into());
     }
     Ok(())
+}
+
+async fn fetch_public(
+    request: reqwest::RequestBuilder,
+    redirects: cognia_net::guarded_http::PublicRedirects,
+) -> Result<reqwest::Response, String> {
+    let timeout = Duration::from_secs(TIMEOUT_SECS);
+    cognia_net::guarded_http::send_pinned_public(
+        request,
+        redirects,
+        |_| {
+            Ok(reqwest::Client::builder()
+                .timeout(timeout)
+                .user_agent("cognia-next-skills/0.1"))
+        },
+        timeout,
+    )
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -29,11 +47,11 @@ pub async fn skills_fetch_remote_md(url: String) -> Result<String, String> {
         .user_agent("cognia-next-skills/0.1");
     let client = cognia_net::proxy_config::managed_client(builder, &url)
         .map_err(|error| format!("http client: {}", error))?;
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("request: {}", e))?;
+    let resp = fetch_public(
+        client.get(&url),
+        cognia_net::guarded_http::PublicRedirects::Delegated,
+    )
+    .await?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!(
@@ -42,11 +60,8 @@ pub async fn skills_fetch_remote_md(url: String) -> Result<String, String> {
             status.canonical_reason().unwrap_or("")
         ));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("body: {}", e))?;
-    if bytes.len() > MAX_BYTES {
-        return Err(format!("response too large: {} bytes", bytes.len()));
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|e| format!("utf-8: {}", e))
+    let bytes = cognia_net::http_download::read_bounded_response(resp, MAX_BYTES).await?;
+    String::from_utf8(bytes).map_err(|e| format!("utf-8: {}", e))
 }
 
 /// JSON GET proxy for marketplace APIs (skills.sh + audit service). Unlike
@@ -87,21 +102,19 @@ pub async fn skills_fetch_remote_json(req: RemoteGetRequest) -> Result<RemoteGet
     if let Some(token) = req.bearer_token.as_deref().filter(|t| !t.is_empty()) {
         builder = builder.bearer_auth(token);
     }
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| format!("request: {}", e))?;
+    let resp = fetch_public(
+        builder,
+        cognia_net::guarded_http::PublicRedirects::SameOrigin,
+    )
+    .await?;
     let status = resp.status().as_u16();
     let retry_after = resp
         .headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.to_string());
-    let bytes = resp.bytes().await.map_err(|e| format!("body: {}", e))?;
-    if bytes.len() > MAX_JSON_BYTES {
-        return Err(format!("response too large: {} bytes", bytes.len()));
-    }
-    let body = String::from_utf8(bytes.to_vec()).map_err(|e| format!("utf-8: {}", e))?;
+    let bytes = cognia_net::http_download::read_bounded_response(resp, MAX_JSON_BYTES).await?;
+    let body = String::from_utf8(bytes).map_err(|e| format!("utf-8: {}", e))?;
     Ok(RemoteGetResponse {
         status,
         body,
@@ -122,8 +135,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_http_and_https() {
-        assert!(validate_scheme("http://example.com").is_ok());
+    fn requires_https() {
+        assert!(validate_scheme("http://example.com").is_err());
         assert!(validate_scheme("https://example.com/skill.md").is_ok());
         assert!(validate_scheme("HTTPS://EXAMPLE.COM").is_ok());
     }
@@ -153,6 +166,26 @@ mod tests {
         .await;
         assert!(err.is_err());
         assert!(err.unwrap_err().contains("scheme"));
+    }
+
+    #[tokio::test]
+    async fn commands_reject_non_public_destinations() {
+        cognia_net::proxy_config::apply_current(Default::default()).unwrap();
+        let url = "https://127.0.0.1/".to_owned();
+        assert_eq!(
+            skills_fetch_remote_md(url.clone()).await.unwrap_err(),
+            "public_request_failed"
+        );
+        assert_eq!(
+            skills_fetch_remote_json(RemoteGetRequest {
+                url,
+                accept: None,
+                bearer_token: None
+            })
+            .await
+            .unwrap_err(),
+            "public_request_failed"
+        );
     }
 
     #[test]

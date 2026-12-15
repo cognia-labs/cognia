@@ -44,6 +44,8 @@ keyring = { version = "4", default-features = false }
 notify.workspace = true
 # Independent SIWC envelope ownership and OIDC verification.
 fs2 = "0.4"
+hex.workspace = true
+hmac.workspace = true
 sha2.workspace = true
 jsonwebtoken = { workspace = true, features = ["rust_crypto"] }
 tempfile.workspace = true

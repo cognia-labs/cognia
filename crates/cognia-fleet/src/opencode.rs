@@ -25,8 +25,7 @@ use std::path::{Path, PathBuf};
 
 use super::install::MANAGED_MARKER;
 
-/// Bumped whenever the plugin's wire contract changes, independently of
-/// `MANAGED_MARKER`.
+/// Bump for wire changes and fixes existing installations must pick up.
 ///
 /// The marker alone is what `classify` used to read, so a plugin written by an
 /// older build stayed `Installed` forever and kept calling a URL that no longer
@@ -34,7 +33,7 @@ use super::install::MANAGED_MARKER;
 /// Claude hook script and the Codex config, and bumping it would mark those
 /// stale for a change that has nothing to do with them.
 const OPENCODE_PLUGIN_CONTRACT: &str =
-    "cognia-opencode-contract v3 (OpenCode 2 plugin API, leased message ids, explicit CA)";
+    "cognia-opencode-contract v4 (OpenCode 2 plugin API, leased message ids, explicit CA, bounded waits)";
 
 /// The plugin, with `{{MARKER}}`, `{{CONTRACT}}` and the `ENV_KEYS` array
 /// left for [`opencode_plugin_source`] to fill in.
@@ -154,9 +153,7 @@ fn classify(root: &Path, legacy: &[PathBuf]) -> OpencodeStatus {
         return OpencodeStatus::Unavailable;
     }
     match std::fs::read_to_string(opencode_plugin_path_at(root)) {
-        // Both, not just the marker. A plugin carrying the marker but an older
-        // contract is calling a URL this build no longer serves, so it reads as
-        // Stale and the settings row offers a one-click reinstall.
+        // An older managed plugin reads as Stale so Settings offers a reinstall.
         Ok(contents)
             if contents.contains(MANAGED_MARKER) && contents.contains(OPENCODE_PLUGIN_CONTRACT) =>
         {
@@ -283,7 +280,8 @@ mod tests {
         assert!(src.contains(&env_keys_js()));
         // OpenCode 2's plugin module shape (`PluginModule` decodes a default
         // export with an id and a setup function).
-        assert!(src.contains("export default {"));
+        assert!(src.contains("const fleetPlugin = {"));
+        assert!(src.contains("export default fleetPlugin"));
         assert!(src.contains("id: \"cognia.fleet\""));
         assert!(src.contains("setup: async (ctx) =>"));
         assert!(!src.contains("@opencode-ai/sdk"), "no V1 SDK import");
@@ -379,6 +377,14 @@ mod tests {
         let path = write_plugin(&root, &legacy).unwrap();
         assert_eq!(path, root.join("plugins").join("cognia-fleet.js"));
         assert_eq!(classify(&root, &legacy), OpencodeStatus::Installed);
+
+        // The old plugin retained an abort listener for every completed wait.
+        let previous = opencode_plugin_source().replace(
+            OPENCODE_PLUGIN_CONTRACT,
+            "cognia-opencode-contract v3 (OpenCode 2 plugin API, leased message ids, explicit CA)",
+        );
+        std::fs::write(&path, previous).unwrap();
+        assert_eq!(classify(&root, &legacy), OpencodeStatus::Stale);
 
         // An older contract → Stale.
         std::fs::write(&path, format!("// {MANAGED_MARKER}\nexport default {{}}\n")).unwrap();

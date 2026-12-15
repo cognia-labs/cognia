@@ -18,6 +18,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::verify::{CatalogEntry, Rollout, VulnerabilityScan};
+use chrono::{DateTime, Utc};
 
 /// The asset id every host release is published under.
 pub const HOST_ASSET_ID: &str = "host";
@@ -75,6 +76,7 @@ pub struct HostRelease {
 /// Where a host stands, for [`select_host_release`].
 #[derive(Debug, Clone, Copy)]
 pub struct HostReleaseQuery<'a> {
+    pub now: DateTime<Utc>,
     /// The channel the host follows (pushed by its owner's device).
     pub channel: &'a str,
     /// `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`,
@@ -199,7 +201,7 @@ fn is_commit(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn artifact_of(server: &CatalogEntry, target: &str) -> Option<HostArtifact> {
+fn artifact_of(server: &CatalogEntry, target: &str, now: DateTime<Utc>) -> Option<HostArtifact> {
     if target.starts_with("oci-") {
         let repository = server.image.as_deref()?;
         let last = repository.rsplit('/').next().unwrap_or_default();
@@ -208,7 +210,7 @@ fn artifact_of(server: &CatalogEntry, target: &str) -> Option<HostArtifact> {
         let scan = server
             .vulnerability_scan
             .as_ref()
-            .filter(|scan| scan.admits())?;
+            .filter(|scan| scan.admits(now))?;
         (!last.is_empty() && !repository.contains('@') && !last.contains(':') && pinned).then(
             || HostArtifact::Image {
                 repository: repository.to_owned(),
@@ -230,7 +232,7 @@ fn artifact_of(server: &CatalogEntry, target: &str) -> Option<HostArtifact> {
 /// Every complete host release in `entries`: matched `host-server` and
 /// `host-brain` pairs naming one contract, with a pinned artifact, neither
 /// revoked.
-pub fn host_releases(entries: &[CatalogEntry]) -> Vec<HostRelease> {
+pub fn host_releases(entries: &[CatalogEntry], now: DateTime<Utc>) -> Vec<HostRelease> {
     type Unit<'a> = (&'a str, &'a str, &'a str);
     let mut servers: BTreeMap<Unit<'_>, Vec<&CatalogEntry>> = BTreeMap::new();
     let mut brains: BTreeMap<Unit<'_>, Vec<&CatalogEntry>> = BTreeMap::new();
@@ -274,7 +276,7 @@ pub fn host_releases(entries: &[CatalogEntry]) -> Vec<HostRelease> {
         else {
             continue;
         };
-        let Some(artifact) = artifact_of(server, target) else {
+        let Some(artifact) = artifact_of(server, target, now) else {
             continue;
         };
         releases.push(HostRelease {
@@ -304,7 +306,7 @@ pub fn select_host_release(
     query: &HostReleaseQuery<'_>,
 ) -> Option<HostRelease> {
     let channels = visible_channels(query.channel);
-    host_releases(entries)
+    host_releases(entries, query.now)
         .into_iter()
         .filter(|release| release.target == query.target)
         .filter(|release| channels.contains(&release.channel.as_str()))
@@ -324,6 +326,10 @@ mod tests {
     use crate::verify::verify_signed_catalog;
     use serde_json::json;
 
+    fn host_releases(entries: &[CatalogEntry]) -> Vec<HostRelease> {
+        super::host_releases(entries, fixture().2)
+    }
+
     fn verified_entries() -> Vec<CatalogEntry> {
         let (bundle, trust, now) = fixture();
         verify_signed_catalog(&bundle, &trust, now)
@@ -338,6 +344,7 @@ mod tests {
         current: Option<&'a str>,
     ) -> HostReleaseQuery<'a> {
         HostReleaseQuery {
+            now: fixture().2,
             channel,
             target,
             current_version: current,
@@ -477,6 +484,9 @@ mod tests {
         assert_eq!(vulnerability_scan.findings.high, 1);
         assert_eq!(vulnerability_scan.waivers[0].id, "CVE-2026-0001");
 
+        let mut expired = scan();
+        expired["waivers"][0]["expires"] = json!("2001-01-01");
+        assert!(image_release(json!({ "vulnerabilityScan": expired })).is_empty());
         let mut unwaived = scan();
         unwaived["waivers"] = json!([]);
         let mut reasonless = scan();

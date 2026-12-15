@@ -2050,8 +2050,11 @@ impl DockerSandboxBackend {
             )
             .await
             .map_err(failed)?;
+        if !head.succeeded() {
+            return Err(failed("git could not resolve the workspace commit".into()));
+        }
         let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-        if head.is_empty() {
+        if !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(failed("git did not report the workspace commit".into()));
         }
 
@@ -2061,7 +2064,7 @@ impl DockerSandboxBackend {
         let stem = format!(
             "{}-{}-{}",
             file_component(agent_id),
-            &head[..head.len().min(12)],
+            &head[..12],
             unix_now()
         );
         let bundle = dir.join(format!("{stem}.bundle"));

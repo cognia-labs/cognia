@@ -83,6 +83,9 @@ pub struct BridgeTarget {
     pub addr: SocketAddr,
     pub adapter: Adapter,
     pub password: Option<String>,
+    /// When true, enforce read-only isolation in the proxy layer regardless of
+    /// upstream VNC authentication or view-password policy.
+    pub read_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +143,9 @@ impl Bridge {
     pub async fn start(target: BridgeTarget, attachment: Attachment, ticket_ttl: Duration) -> Result<Bridge> {
         if target.adapter == Adapter::CogniaFrames {
             return Err(crate::frames::invalid());
+        }
+        if target.read_only && target.adapter != Adapter::Vnc {
+            return Err(RemoteDesktopError::new("remote_desktop_binding_cannot_be_read_only"));
         }
         Self::start_upstream(Upstream::Tcp(target), attachment, ticket_ttl).await
     }
@@ -246,7 +252,7 @@ fn new_ticket() -> String {
     )
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -445,7 +451,9 @@ async fn relay_upstream(
         Upstream::Frames(target) => {
             let mut frames = target.hub.subscribe(&target.target_id, target.source);
             let _ = state.send(BridgeState::Connected);
-            let (mut reader, mut writer) = tokio::io::split(viewer);
+            let (mut reader, writer) = tokio::io::split(viewer);
+            // Only complete records can interleave, even on a congested relay.
+            let writer = tokio::sync::Mutex::new(writer);
             let inbound = async {
                 if let Some(input) = &target.input {
                     let mut refusals =
@@ -453,7 +461,17 @@ async fn relay_upstream(
                     let mut consecutive = 0;
                     loop {
                         let result = match crate::frames::read_input(&mut reader).await {
-                            Ok(Some(message)) => input.input(message).await,
+                            Ok(Some((sequence, message))) => {
+                                let result = input.input(message).await;
+                                target.hub.wake(&target.target_id);
+                                if let Some(sequence) = sequence {
+                                    let bytes = crate::frames::input_receipt(sequence, &result);
+                                    if writer.lock().await.write_all(&bytes).await.is_err() {
+                                        return Ok(());
+                                    }
+                                }
+                                result
+                            }
                             Ok(None) => return Ok(()),
                             Err(error) => Err(error),
                         };
@@ -523,7 +541,7 @@ async fn relay_upstream(
                         frame = header.encode()?.to_vec();
                         frame.extend_from_slice(jpeg);
                     }
-                    if writer.write_all(&frame).await.is_err() {
+                    if writer.lock().await.write_all(&frame).await.is_err() {
                         return Ok(());
                     }
                     sent_pixels = true;
@@ -564,9 +582,17 @@ async fn relay(
     // stream, or its pipe dropped mid-write) is a clean close; a server
     // failure is a lost connection. The server closing is relayed to the
     // viewer as end of stream so its transport closes too.
+    let read_only = target.read_only;
+    let adapter = target.adapter;
     let (mut viewer_read, mut viewer_write) = tokio::io::split(viewer);
     let (mut server_read, mut server_write) = server.split();
     let upstream = async {
+        if read_only {
+            if adapter != Adapter::Vnc {
+                return Err(RemoteDesktopError::new("remote_desktop_binding_cannot_be_read_only"));
+            }
+            return rfb::relay_view_only_upstream(&mut viewer_read, &mut server_write).await;
+        }
         let mut buffer = vec![0; PIPE_BYTES];
         loop {
             let read = match viewer_read.read(&mut buffer).await {
@@ -800,6 +826,33 @@ mod tests {
         crate::frames::tests::gate_source(Arc::new(std::sync::atomic::AtomicBool::new(true)), false)
     }
     #[tokio::test]
+    async fn opted_in_input_gets_a_correlated_receipt_through_the_native_pump() {
+        for refused in [false, true] {
+            let (_bridge, mut viewer, _, _) = native_bridge(refused, test_source()).await;
+            let message = serde_json::to_vec(&serde_json::json!({
+                "sequence": 77, "input": {
+                    "frameId":uuid::Uuid::new_v4().to_string(),
+                    "action":{"kind":"pressKey","chord":"Tab"}
+                }
+            }))
+            .unwrap();
+            viewer.write_u32(message.len() as u32).await.unwrap();
+            viewer.write_all(&message).await.unwrap();
+            let receipt = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let packet = crate::frames::read_frame(&mut viewer).await.unwrap();
+                    if packet.starts_with(b"CGIR") {
+                        break packet;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(&receipt[4..8], &77_u32.to_be_bytes());
+            assert_eq!(receipt[8], if refused { 1 } else { 0 });
+        }
+    }
+    #[tokio::test]
     async fn native_input_eof_closes_cleanly_and_refusals_are_bounded() {
         let (mut bridge, viewer, _, _) = native_bridge(false, test_source()).await;
         drop(viewer);
@@ -943,6 +996,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: Some("secret".into()),
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -974,6 +1028,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: Some("secret".into()),
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -996,6 +1051,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: Some("wrong".into()),
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -1021,6 +1077,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: None,
+                read_only: false,
             },
             Attachment::Loopback,
             Duration::from_millis(50),
@@ -1047,6 +1104,7 @@ mod tests {
                 addr: echo_addr,
                 adapter: Adapter::None,
                 password: None,
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -1071,6 +1129,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: None,
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -1092,6 +1151,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: Some("secret".into()),
+                read_only: false,
             },
             Attachment::Remote,
             TICKET_TTL,
@@ -1138,6 +1198,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: None,
+                read_only: false,
             },
             Attachment::Remote,
             Duration::from_millis(50),
@@ -1157,6 +1218,7 @@ mod tests {
                 addr,
                 adapter: Adapter::Vnc,
                 password: None,
+                read_only: false,
             },
             Attachment::Loopback,
             TICKET_TTL,
@@ -1183,6 +1245,7 @@ mod tests {
                 addr: echo_addr,
                 adapter: Adapter::None,
                 password: None,
+                read_only: false,
             },
             Attachment::Remote,
             TICKET_TTL,
@@ -1202,13 +1265,71 @@ mod tests {
             BridgeTarget {
                 addr: "127.0.0.1:9".parse().unwrap(),
                 adapter: Adapter::CogniaFrames,
-                password: None
+                password: None,
+                read_only: false,
             },
             Attachment::Remote,
             TICKET_TTL
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn read_only_vnc_bridge_blocks_input_even_when_upstream_offers_only_none() {
+        // Upstream VNC server offering ONLY SecurityTypes=None (no auth).
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"RFB 003.008\n").await.unwrap();
+            let mut banner = [0u8; 12];
+            socket.read_exact(&mut banner).await.unwrap();
+            socket.write_all(&[1, rfb::SECURITY_NONE]).await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), rfb::SECURITY_NONE);
+            socket.write_u32(0).await.unwrap();
+            socket.write_all(b"SERVERINIT").await.unwrap();
+            let mut received = Vec::new();
+            let _ = socket.read_to_end(&mut received).await;
+            received
+        });
+        let mut bridge = Bridge::start(
+            BridgeTarget {
+                addr,
+                adapter: Adapter::Vnc,
+                password: Some("view-pass".into()),
+                read_only: true,
+            },
+            Attachment::Remote,
+            TICKET_TTL,
+        )
+        .await
+        .unwrap();
+        let (mut viewer, host_end) = tokio::io::duplex(PIPE_BYTES);
+        bridge.attach_handle().attach(Box::new(host_end)).unwrap();
+        let mut banner = [0u8; 12];
+        viewer.read_exact(&mut banner).await.unwrap();
+        viewer.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut offer = [0u8; 2];
+        viewer.read_exact(&mut offer).await.unwrap();
+        viewer.write_all(&[rfb::SECURITY_NONE]).await.unwrap();
+        let mut result = [0u8; 4];
+        viewer.read_exact(&mut result).await.unwrap();
+        // Send ClientInit(shared=0), KeyEvent, PointerEvent, ClientCutText, FramebufferUpdateRequest.
+        let fb_req = [3u8, 1, 0, 0, 0, 0, 0, 100, 0, 100];
+        viewer.write_all(&[0]).await.unwrap();
+        viewer.write_all(&[4, 1, 0, 0, 0, 0, 0, b'x']).await.unwrap();
+        viewer.write_all(&[5, 1, 0, 5, 0, 5]).await.unwrap();
+        viewer.write_all(&[6, 0, 0, 0, 0, 0, 0, 3, b'a', b'b', b'c']).await.unwrap();
+        viewer.write_all(&fb_req).await.unwrap();
+        let mut init = [0u8; 10];
+        viewer.read_exact(&mut init).await.unwrap();
+        assert_eq!(&init, b"SERVERINIT");
+        drop(viewer);
+        assert_eq!(bridge.finished().await, BridgeState::Closed);
+        let mut expected = vec![1u8];
+        expected.extend_from_slice(&fb_req);
+        assert_eq!(server.await.unwrap(), expected);
     }
     /// Requires a real loopback socket; run outside a sandbox that refuses bind.
     #[tokio::test]

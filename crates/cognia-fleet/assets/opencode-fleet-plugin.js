@@ -145,11 +145,16 @@ async function settle(cfg, command, error, result) {
 
 const sleep = (ms, signal) =>
   new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true })
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener("abort", done, { once: true })
   })
 
-export default {
+const fleetPlugin = {
   id: "cognia.fleet",
   setup: async (ctx) => {
     const cwd = ctx.location?.directory || process.cwd()
@@ -171,7 +176,8 @@ export default {
         cfg,
         "/api/fleet/hook",
         envelope("Capabilities", { cwd, ...capabilities }),
-        1000
+        1000,
+        stop.signal
       )
       if (accepted !== undefined) announcedToken = cfg.token
     }
@@ -183,6 +189,7 @@ export default {
       while (!stop.signal.aborted) {
         const cfg = loadConfig()
         if (cfg) await announce(cfg)
+        if (stop.signal.aborted) return
         if (!cfg || seen.size === 0) {
           await sleep(3000, stop.signal)
           continue
@@ -195,9 +202,11 @@ export default {
           25000,
           stop.signal
         )
+        if (stop.signal.aborted) return
         const commands = (polled && polled.commands) || []
         if (polled === undefined) await sleep(3000, stop.signal)
         for (const command of commands) {
+          if (stop.signal.aborted) return
           let failure
           let result
           try {
@@ -317,3 +326,5 @@ export default {
     }
   },
 }
+
+export default fleetPlugin

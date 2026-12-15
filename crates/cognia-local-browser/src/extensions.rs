@@ -649,7 +649,20 @@ fn read_json_file(path: &Path) -> Result<Value> {
 
 /// `_locales/<locale>/messages.json` as a lower-cased name → message map.
 fn load_messages(dir: &Path, locale: &str) -> BTreeMap<String, String> {
-    let path = dir.join("_locales").join(locale).join("messages.json");
+    if locale.is_empty()
+        || !locale
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+    {
+        return BTreeMap::new();
+    }
+    let mut path = dir.to_path_buf();
+    for segment in ["_locales", locale, "messages.json"] {
+        path.push(segment);
+        if !path.symlink_metadata().is_ok_and(|m| !m.is_symlink()) {
+            return BTreeMap::new();
+        }
+    }
     let Ok(Value::Object(messages)) = read_json_file(&path) else {
         return BTreeMap::new();
     };
@@ -1912,6 +1925,18 @@ mod tests {
         assert!(dir.path().join("_locales/en/messages.json").is_file());
         assert!(!dir.path().join("_metadata").exists());
         assert!(!dir.path().join("__MACOSX").exists());
+    }
+
+    #[test]
+    fn locales_require_a_single_directory_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("_locales")).unwrap();
+        std::fs::write(
+            dir.path().join("messages.json"),
+            r#"{"name":{"message":"outside"}}"#,
+        )
+        .unwrap();
+        assert!(load_messages(dir.path(), "..").is_empty());
     }
 
     #[test]

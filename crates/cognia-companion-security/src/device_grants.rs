@@ -120,9 +120,7 @@ pub enum WorkspaceCapability {
     FilesRead,
     #[serde(rename = "files.write")]
     FilesWrite,
-    /// Dormant: stored and listed, but no command honours it until a session
-    /// read names a workspace the Host can check (see
-    /// [`WorkspaceCapability::for_command`]).
+    /// Read the workspace's conversation list and text transcript only.
     #[serde(rename = "sessions.read")]
     SessionsRead,
 }
@@ -200,22 +198,22 @@ impl WorkspaceCapability {
     /// The workspace grant a restricted device needs to run `command`
     /// (ADR-0245 §2–§3), or `None` when no workspace grant can authorize it.
     ///
-    /// Only the workspace file commands are listed, each because it resolves
+    /// Only workspace file and history commands are listed. Each resolves
     /// its root from the request's `workspaceId` on the Host. A Host
     /// capability is never mapped as a whole: `workspace.write` also guards
     /// agent runs, backups and the automation kill switch, and none of those
     /// is confined to a workspace. The chunked upload commands are left out:
     /// their handles are not bound to the device or workspace that opened
     /// them.
-    ///
-    /// `sessions.read` is grantable and stored, but no command honours it
-    /// yet: a session read names no workspace the Host could check it
-    /// against, so every session read from a restricted device is refused.
+    /// Scoped history pages use the canonical brain, which checks session
+    /// ownership independently for each page before projecting text.
     pub fn for_command(command: &str) -> Option<Self> {
         if WORKSPACE_READ_COMMANDS.contains(&command) {
             Some(Self::FilesRead)
         } else if WORKSPACE_WRITE_COMMANDS.contains(&command) {
             Some(Self::FilesWrite)
+        } else if matches!(command, "session_list" | "message_get_by_session") {
+            Some(Self::SessionsRead)
         } else {
             None
         }
@@ -223,13 +221,6 @@ impl WorkspaceCapability {
 
     pub fn all() -> [Self; 3] {
         [Self::FilesRead, Self::FilesWrite, Self::SessionsRead]
-    }
-
-    /// Stored and listed but authorizing nothing: no command maps to it
-    /// ([`WorkspaceCapability::for_command`]), so it is never reported as
-    /// access a device holds.
-    pub fn is_dormant(self) -> bool {
-        matches!(self, Self::SessionsRead)
     }
 }
 
@@ -307,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_grant_authorizes_only_workspace_file_commands() {
+    fn file_grants_authorize_only_workspace_file_commands() {
         // ADR-0245 §2: a workspace grant used to stand in for whole Host
         // capabilities, so `files.write` on one workspace opened every
         // `workspace.write` command (agent runs, backup import, the
@@ -339,30 +330,32 @@ mod tests {
     }
 
     #[test]
-    fn only_sessions_read_is_dormant_and_the_open_commands_need_no_grant() {
-        assert_eq!(
-            WorkspaceCapability::all()
-                .into_iter()
-                .filter(|capability| capability.is_dormant())
-                .collect::<Vec<_>>(),
-            vec![WorkspaceCapability::SessionsRead]
-        );
+    fn the_open_commands_need_no_grant() {
         for command in RESTRICTED_DEVICE_OPEN_COMMANDS {
             assert_eq!(WorkspaceCapability::for_command(command), None, "{command}");
         }
     }
 
     #[test]
-    fn sessions_read_is_stored_but_authorizes_no_command_yet() {
-        // Dormant by design until session reads name a workspace the Host can
-        // check (ADR-0245 implementation status).
-        assert_eq!(
-            WorkspaceCapability::parse("sessions.read"),
-            Some(WorkspaceCapability::SessionsRead)
-        );
+    fn session_read_only_opens_scoped_history_pages() {
+        for command in ["session_list", "message_get_by_session"] {
+            assert_eq!(
+                WorkspaceCapability::for_command(command),
+                Some(WorkspaceCapability::SessionsRead)
+            );
+        }
         for command in WORKSPACE_READ_COMMANDS
             .iter()
             .chain(WORKSPACE_WRITE_COMMANDS)
+            .copied()
+            .chain([
+                "message_send",
+                "session_history_search",
+                "session_timeline",
+                "message_update",
+                "message_delete",
+                "session_media",
+            ])
         {
             assert_ne!(
                 WorkspaceCapability::for_command(command),

@@ -38,10 +38,10 @@ impl WeaviateBackend {
         })
     }
 
-    fn translate_filter_graphql(filters: &[Filter], mode: FilterMode) -> String {
+    fn translate_filter_graphql(filters: &[Filter], mode: FilterMode) -> Result<String> {
         let operands: Vec<String> = filters
             .iter()
-            .filter_map(|f| {
+            .map(|f| {
                 let op = match f.operation {
                     FilterOp::Equals => "Equal",
                     FilterOp::NotEquals => "NotEqual",
@@ -49,28 +49,37 @@ impl WeaviateBackend {
                     FilterOp::GreaterThanOrEquals => "GreaterThanEqual",
                     FilterOp::LessThan => "LessThan",
                     FilterOp::LessThanOrEquals => "LessThanEqual",
-                    _ => return None,
+                    _ => {
+                        return Err(VectorError::Configuration(
+                            "Unsupported filter operation".into(),
+                        ))
+                    }
                 };
-                let val = if let Some(s) = f.value.as_str() {
-                    format!("valueText: \"{s}\"")
+                let val = if f.value.is_string() {
+                    format!("valueText: {}", f.value)
                 } else if f.value.is_number() {
                     format!("valueNumber: {}", f.value)
                 } else if let Some(b) = f.value.as_bool() {
                     format!("valueBoolean: {b}")
                 } else {
-                    return None;
+                    return Err(VectorError::Configuration(
+                        "Unsupported filter value".into(),
+                    ));
                 };
-                Some(format!(
-                    "{{ path: [\"{}\"], operator: {op}, {val} }}",
-                    f.key
+                Ok(format!(
+                    "{{ path: [{}], operator: {op}, {val} }}",
+                    serde_json::Value::String(f.key.clone())
                 ))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let op = match mode {
             FilterMode::And => "And",
             FilterMode::Or => "Or",
         };
-        format!("{{ operator: {op}, operands: [{}] }}", operands.join(","))
+        Ok(format!(
+            "{{ operator: {op}, operands: [{}] }}",
+            operands.join(",")
+        ))
     }
 }
 
@@ -337,11 +346,10 @@ impl VectorBackend for WeaviateBackend {
             .filter
             .as_ref()
             .map(|f| {
-                format!(
-                    ", where: {}",
-                    Self::translate_filter_graphql(f, opts.filter_mode)
-                )
+                Self::translate_filter_graphql(f, opts.filter_mode)
+                    .map(|clause| format!(", where: {clause}"))
             })
+            .transpose()?
             .unwrap_or_default();
         let vec_str = query_vector
             .iter()
@@ -487,6 +495,23 @@ impl VectorBackend for WeaviateBackend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filter_strings_are_escaped_and_unsupported_operations_fail() {
+        let mut filter = Filter {
+            key: "a\"b".into(),
+            value: serde_json::json!("c\"d"),
+            operation: FilterOp::Equals,
+        };
+        let clause = WeaviateBackend::translate_filter_graphql(
+            std::slice::from_ref(&filter),
+            FilterMode::And,
+        )
+        .unwrap();
+        assert!(clause.contains(r#"a\"b"#) && clause.contains(r#"c\"d"#));
+        filter.operation = FilterOp::NotContains;
+        assert!(WeaviateBackend::translate_filter_graphql(&[filter], FilterMode::And).is_err());
+    }
+
     use super::*;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -520,7 +545,7 @@ mod tests {
             value: serde_json::json!("rust"),
             operation: FilterOp::Equals,
         }];
-        let s = WeaviateBackend::translate_filter_graphql(&filters, FilterMode::And);
+        let s = WeaviateBackend::translate_filter_graphql(&filters, FilterMode::And).unwrap();
         assert!(s.contains("operator: And"));
         assert!(s.contains("Equal"));
         assert!(s.contains("rust"));
@@ -533,7 +558,7 @@ mod tests {
             value: serde_json::json!(0.5),
             operation: FilterOp::GreaterThanOrEquals,
         }];
-        let s = WeaviateBackend::translate_filter_graphql(&filters, FilterMode::Or);
+        let s = WeaviateBackend::translate_filter_graphql(&filters, FilterMode::Or).unwrap();
         assert!(s.contains("operator: Or"));
         assert!(s.contains("GreaterThanEqual"));
         assert!(s.contains("valueNumber"));

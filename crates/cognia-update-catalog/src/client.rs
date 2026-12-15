@@ -110,10 +110,16 @@ impl TrustFile {
     pub fn save(&self, trust: &TrustState) -> Result<(), String> {
         let parent = self.path.parent().ok_or("trust path has no parent")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        let temp = parent.join(format!(".trust.{}.tmp", std::process::id()));
+        use std::io::Write;
+        let mut temp =
+            tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
         let body = serde_json::to_vec_pretty(trust).map_err(|error| error.to_string())?;
-        std::fs::write(&temp, body).map_err(|error| error.to_string())?;
-        std::fs::rename(&temp, &self.path).map_err(|error| error.to_string())
+        temp.write_all(&body)
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|error| error.to_string())?;
+        temp.persist(&self.path)
+            .map(|_| ())
+            .map_err(|error| error.error.to_string())
     }
 }
 
@@ -147,11 +153,13 @@ pub async fn check_host_release(
         .catalog(&check.channel)
         .await?
         .ok_or_else(|| format!("no catalog is published for the {} channel", check.channel))?;
-    let now = DateTime::<Utc>::from_timestamp_millis(check.now_ms).unwrap_or_default();
+    let now =
+        DateTime::<Utc>::from_timestamp_millis(check.now_ms).ok_or("invalid verification time")?;
     let verified = verify_signed_catalog(&bundle, &trust.load(root), now)
         .map_err(|error| error.to_string())?;
     trust.save(&verified.trust)?;
     let query = HostReleaseQuery {
+        now,
         channel: &check.channel,
         target: &check.target,
         current_version: Some(&check.current_version),
@@ -203,6 +211,7 @@ impl HttpUpdateNetwork {
     fn client(&self, url: &str, timeout: Duration) -> Result<reqwest::Client, String> {
         cognia_net::proxy_config::managed_client(
             reqwest::Client::builder()
+                .https_only(url.starts_with("https://"))
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(timeout),
             url,
@@ -241,13 +250,9 @@ impl UpdateNetwork for HttpUpdateNetwork {
                 response.status()
             ));
         }
-        let bytes = response
-            .bytes()
+        let bytes = cognia_net::http_download::read_bounded_response(response, MAX_CATALOG_BYTES)
             .await
             .map_err(|error| format!("catalog: {error}"))?;
-        if bytes.len() > MAX_CATALOG_BYTES {
-            return Err("catalog: larger than any catalog should be".into());
-        }
         serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| format!("catalog: {error}"))
@@ -281,9 +286,10 @@ impl UpdateNetwork for HttpUpdateNetwork {
                 response.status()
             ));
         }
-        response
-            .json()
+        let bytes = cognia_net::http_download::read_bounded_response(response, MAX_CATALOG_BYTES)
             .await
+            .map_err(|error| format!("rollout: {error}"))?;
+        serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| format!("rollout: {error}"))
     }
@@ -362,6 +368,35 @@ mod tests {
         assert!(error.contains("https"));
     }
 
+    #[tokio::test]
+    async fn catalog_rejects_an_oversized_response_before_reading_the_body() {
+        use std::io::{Read, Write};
+        cognia_net::proxy_config::apply_current(Default::default()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_CATALOG_BYTES + 1
+            )
+            .unwrap();
+        });
+        let network = HttpUpdateNetwork::new(&url);
+        let https = network
+            .client(DEFAULT_UPDATE_URL, Duration::from_secs(5))
+            .unwrap();
+        assert!(https.get(&url).send().await.unwrap_err().is_builder());
+        assert_eq!(
+            network.catalog("stable").await.unwrap_err(),
+            "catalog: download_body_too_large"
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn saved_trust_wins_unless_the_build_ships_a_newer_root() {
         let tmp = tempfile::tempdir().unwrap();
@@ -375,6 +410,11 @@ mod tests {
         let mut advanced = TrustState::new(root(2));
         advanced.seen_versions.targets = Some(7);
         file.save(&advanced).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| file.save(&advanced).unwrap());
+            }
+        });
         assert_eq!(file.load(&root(1)), advanced);
         assert_eq!(file.load(&root(3)).root.version, 3);
     }

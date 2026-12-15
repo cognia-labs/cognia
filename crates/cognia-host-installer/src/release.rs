@@ -144,6 +144,8 @@ pub async fn select_install_release(
     now_ms: i64,
 ) -> Result<VerifiedRelease, ReleaseError> {
     let root = root.ok_or(ReleaseError::NoTrustRoot)?;
+    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now_ms)
+        .ok_or_else(|| ReleaseError::Untrusted("invalid verification time".into()))?;
     if let Some(version) = version {
         let order = std::iter::once(channel).chain(CHANNELS.into_iter().filter(|c| *c != channel));
         for looked_in in order {
@@ -151,7 +153,7 @@ pub async fn select_install_release(
             else {
                 continue;
             };
-            if let Some(release) = host_releases(&entries)
+            if let Some(release) = host_releases(&entries, now)
                 .into_iter()
                 .find(|release| release.target == target && release.version == version)
             {
@@ -167,6 +169,7 @@ pub async fn select_install_release(
         .await?
         .ok_or_else(|| ReleaseError::NoCatalog(channel.to_owned()))?;
     let query = HostReleaseQuery {
+        now,
         channel,
         target,
         current_version: None,

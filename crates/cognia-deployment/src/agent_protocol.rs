@@ -227,6 +227,9 @@ pub struct CollectLogsParameters {
 pub enum AgentToControllerMessage {
     Hello(AgentHello),
     Heartbeat(AgentHeartbeat),
+    /// Separate from the strict heartbeat payload so older controllers still
+    /// process the heartbeat and ignore this optional observation.
+    Readiness(bool),
     Transition(AgentTransition),
 }
 

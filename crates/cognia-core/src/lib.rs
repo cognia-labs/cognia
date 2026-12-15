@@ -20,6 +20,7 @@ pub mod node_runtime;
 pub mod process_probe;
 #[cfg(feature = "rt")]
 pub mod rt;
+pub mod sandbox_home;
 #[cfg(feature = "signal")]
 pub mod shutdown_signal;
 #[cfg(feature = "sqlite")]

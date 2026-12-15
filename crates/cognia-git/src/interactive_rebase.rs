@@ -169,7 +169,7 @@ pub async fn run_checked(
             return Err(GitError::InvalidArgument(
                 format!(
                     "HEAD moved from {} to {} since the rebase plan was created",
-                    &eh[..eh.len().min(7)],
+                    eh.chars().take(7).collect::<String>(),
                     &actual_head.to_string()[..7]
                 )
                 .into(),
@@ -181,7 +181,7 @@ pub async fn run_checked(
             return Err(GitError::InvalidArgument(
                 format!(
                     "base commit changed from {} to {} since the rebase plan was created",
-                    &eb[..eb.len().min(7)],
+                    eb.chars().take(7).collect::<String>(),
                     &actual_base.to_string()[..7]
                 )
                 .into(),
@@ -501,6 +501,10 @@ mod tests {
         let commits = list_commits(&rp, base_sha.trim()).unwrap();
         let plan = vec![entry(&commits[0].hash, RebaseAction::Pick)];
 
+        for (head, base) in [(Some("abcdef日"), None), (None, Some("abcdef日"))] {
+            let result = run_checked(&rp, base_sha.trim(), &plan, head, base).await;
+            assert!(matches!(result, Err(GitError::InvalidArgument(_))));
+        }
         // A new commit lands after the plan was generated.
         std::fs::write(p.join("c.txt"), "c\n").unwrap();
         git(p, &["add", "."]);

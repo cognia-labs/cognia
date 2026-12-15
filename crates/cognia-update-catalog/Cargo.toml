@@ -27,6 +27,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 # `client` only.
+tempfile = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 cognia-net = { path = "../cognia-net", optional = true }
 futures-util = { workspace = true, optional = true }
@@ -36,12 +37,11 @@ url = { workspace = true, optional = true }
 
 [dev-dependencies]
 parking_lot.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
 # The update Worker client and the host release check.
-client = ["dep:async-trait", "dep:cognia-net", "dep:futures-util", "dep:reqwest", "dep:tokio", "dep:url"]
+client = ["dep:tempfile", "dep:async-trait", "dep:cognia-net", "dep:futures-util", "dep:reqwest", "dep:tokio", "dep:url"]
 # Sign catalogs with the conformance fixture's keys, for other crates' tests.
 test-support = []
 

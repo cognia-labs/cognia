@@ -989,6 +989,8 @@ async fn fixed_desktop_report_at(
         Ok(Err(EnvdError::Unauthorized(_))) => Err(EnvdError::Unauthorized(
             "boundary observation refused".into(),
         )),
+        Ok(Err(EnvdError::Transport(detail))) => Err(EnvdError::Transport(detail)),
+        Ok(Err(EnvdError::Rpc(detail))) => Err(EnvdError::Rpc(detail)),
         Ok(Err(_)) => Err(EnvdError::Protocol("boundary observation failed".into())),
         Err(_) => Err(EnvdError::Transport(
             "boundary observation timed out".into(),

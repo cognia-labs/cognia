@@ -11,6 +11,8 @@
 // I/O and structural validation; provider-specific credential validation is
 // delegated to `SubscriptionProvider::validate`.
 
+use std::collections::BTreeMap;
+
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -196,6 +198,19 @@ pub struct CommandCodeCredentialData {
     pub base_url: Option<String>,
 }
 
+/// Optional host-managed control-plane credentials for providers whose usage
+/// OpenAPI uses a distinct signing credential (e.g. Volcengine IAM AK/SK +
+/// optional enterprise seat ID). Never serialized into `AccountSummary` or
+/// forwarded on inference requests.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCredentials {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_id: Option<String>,
+}
+
 /// Generic API-key credentials retain the registry provider identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -206,6 +221,49 @@ pub struct ApiKeyCredentialData {
     pub stored_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Legacy Volcengine usage credentials kept for schemaVersion=4 backward
+    /// compatibility with installed vaults, encrypted backups, and WebDAV sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_credentials: Option<UsageCredentials>,
+    /// Generic usage-scoped secrets keyed by plugin `credentials.extra[].id`.
+    /// Never serialized into `AccountSummary` or forwarded on inference requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_secrets: BTreeMap<String, String>,
+    /// Generic non-secret usage-scoped fields (e.g. `seatId`, `orgId`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_fields: BTreeMap<String, String>,
+}
+
+impl ApiKeyCredentialData {
+    pub fn has_any_usage_credentials(&self) -> bool {
+        self.usage_credentials.is_some() || !self.usage_secrets.is_empty()
+    }
+
+    /// Sorted list of stored usage secret key names (never secret values).
+    pub fn effective_usage_secret_keys(&self) -> Vec<String> {
+        let mut keys: std::collections::BTreeSet<String> =
+            self.usage_secrets.keys().cloned().collect();
+        if self.usage_credentials.is_some() {
+            keys.insert("accessKeyId".to_string());
+            keys.insert("secretAccessKey".to_string());
+        }
+        keys.into_iter().collect()
+    }
+
+    /// Non-secret usage fields, transparently projecting legacy `usage_credentials.seat_id`.
+    pub fn effective_usage_fields(&self) -> BTreeMap<String, String> {
+        let mut fields = self.usage_fields.clone();
+        if let Some(seat_id) = self
+            .usage_credentials
+            .as_ref()
+            .and_then(|u| u.seat_id.as_ref())
+        {
+            fields
+                .entry("seatId".to_string())
+                .or_insert_with(|| seat_id.clone());
+        }
+        fields
+    }
 }
 
 /// Discriminated union of every provider-specific credential shape. Tag is
@@ -373,6 +431,28 @@ pub struct AccountSummary {
         skip_serializing_if = "Option::is_none"
     )]
     pub reauth_reason: Option<String>,
+    /// Non-secret indicator that optional control-plane usage credentials
+    /// (e.g. Volcengine AK/SK) are stored on this account.
+    #[serde(
+        rename = "hasUsageCredentials",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub has_usage_credentials: bool,
+    /// Key names (never values) of usage-scoped secrets stored on this account.
+    #[serde(
+        rename = "storedUsageSecretKeys",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub stored_usage_secret_keys: Vec<String>,
+    /// Non-secret usage-scoped fields (e.g. `seatId`, `orgId`) for form prefill.
+    #[serde(
+        rename = "usageFields",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub usage_fields: BTreeMap<String, String>,
 }
 
 impl AccountSummary {
@@ -444,6 +524,15 @@ impl AccountSummary {
         } else {
             "ready"
         };
+        let (has_usage_credentials, stored_usage_secret_keys, usage_fields) =
+            match &account.credential {
+                ProviderCredential::ApiKey(data) => (
+                    data.has_any_usage_credentials(),
+                    data.effective_usage_secret_keys(),
+                    data.effective_usage_fields(),
+                ),
+                _ => (false, Vec::new(), BTreeMap::new()),
+            };
         Self {
             id: account.id.clone(),
             label: account.label.clone(),
@@ -459,6 +548,9 @@ impl AccountSummary {
             health: health.to_string(),
             is_external,
             reauth_reason,
+            has_usage_credentials,
+            stored_usage_secret_keys,
+            usage_fields,
         }
     }
 }
@@ -815,6 +907,11 @@ fn runtime_projection_changed(previous: &ProviderVault, next: &ProviderVault) ->
             }
             (ProviderCredential::Commandcode(old), ProviderCredential::Commandcode(next)) => {
                 old.access_token == next.access_token && old.base_url == next.base_url
+            }
+            (ProviderCredential::ApiKey(old), ProviderCredential::ApiKey(next)) => {
+                old.provider_id == next.provider_id
+                    && old.access_token == next.access_token
+                    && old.base_url == next.base_url
             }
             (old, next) => old == next,
         };

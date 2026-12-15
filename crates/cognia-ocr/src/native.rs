@@ -125,7 +125,7 @@ pub struct NativeOcrRegistry {
 
 #[derive(Default)]
 struct RegistryInner {
-    backends: Vec<Box<dyn NativeBackend>>,
+    backends: Vec<Arc<dyn NativeBackend>>,
 }
 
 impl NativeOcrRegistry {
@@ -135,7 +135,7 @@ impl NativeOcrRegistry {
 
     pub async fn register(&self, backend: Box<dyn NativeBackend>) {
         let mut guard = self.inner.lock().await;
-        guard.backends.push(backend);
+        guard.backends.push(Arc::from(backend));
     }
 
     pub async fn list_ids(&self) -> Vec<&'static str> {
@@ -162,13 +162,19 @@ impl NativeOcrRegistry {
         &self,
         payload: &NativeOcrInvokePayload,
     ) -> Result<NativeOcrResult, NativeOcrError> {
-        let guard = self.inner.lock().await;
-        for backend in guard.backends.iter() {
-            if backend.id() == payload.backend {
-                return backend.extract(payload);
-            }
-        }
-        Err(NativeOcrError::UnknownBackend(payload.backend.clone()))
+        let backend = self
+            .inner
+            .lock()
+            .await
+            .backends
+            .iter()
+            .find(|backend| backend.id() == payload.backend)
+            .cloned()
+            .ok_or_else(|| NativeOcrError::UnknownBackend(payload.backend.clone()))?;
+        let payload = payload.clone();
+        tokio::task::spawn_blocking(move || backend.extract(&payload))
+            .await
+            .map_err(|e| NativeOcrError::BackendFailure(e.to_string()))?
     }
 }
 

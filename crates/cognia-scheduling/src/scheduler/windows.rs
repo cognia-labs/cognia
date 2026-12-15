@@ -548,6 +548,55 @@ impl WindowsScheduler {
     }
 
     /// Build the action command for schtasks
+    fn powershell_action(
+        program: &str,
+        args: &[String],
+        directory: Option<&str>,
+        env: &std::collections::HashMap<String, String>,
+    ) -> Result<(String, Vec<String>)> {
+        if std::iter::once(program)
+            .chain(args.iter().map(String::as_str))
+            .chain(directory)
+            .chain(env.values().map(String::as_str))
+            .any(|value| value.contains(['\0', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']))
+        {
+            return Err(SchedulerError::SecurityViolation(
+                "unsupported PowerShell quote or NUL".into(),
+            ));
+        }
+        let literal = |value: &str| format!("'{}'", value.replace('\'', "''"));
+        let mut script = String::from("$ErrorActionPreference='Stop'; ");
+        for (key, value) in env {
+            Self::validate_env_name(key)?;
+            script.push_str(&format!("$env:{key}={}; ", literal(value)));
+        }
+        if let Some(dir) = directory {
+            script.push_str(&format!("Set-Location -LiteralPath {}; ", literal(dir)));
+        }
+        script.push_str(&format!("& {}", literal(program)));
+        for arg in args {
+            script.push(' ');
+            script.push_str(&literal(arg));
+        }
+        script.push_str("; exit $LASTEXITCODE");
+        let encoded = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        Ok((
+            "powershell.exe".into(),
+            vec![
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-EncodedCommand".into(),
+                encoded,
+            ],
+        ))
+    }
+
     fn build_action_command(action: &SystemTaskAction) -> Result<(String, Vec<String>)> {
         match action {
             SystemTaskAction::ExecuteScript {
@@ -560,93 +609,38 @@ impl WindowsScheduler {
                 memory_mb,
                 use_sandbox,
             } => {
-                // For scripts, we invoke Cognia's sandbox executor
-                // The script is passed via a temporary file or base64 encoded
                 let code_b64 =
                     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, code);
-
-                // Build command to invoke Cognia with script execution
-                // Using PowerShell to handle complex arguments
-                let mut ps_args = vec![
-                    "-NoProfile".to_string(),
-                    "-ExecutionPolicy".to_string(),
-                    "Bypass".to_string(),
-                    "-Command".to_string(),
+                let mut argv = vec![
+                    "execute-script".to_string(),
+                    "--language".into(),
+                    language.clone(),
+                    if *use_sandbox {
+                        "--sandbox".into()
+                    } else {
+                        "--native".into()
+                    },
+                    "--timeout".into(),
+                    timeout_secs.to_string(),
+                    "--memory".into(),
+                    memory_mb.to_string(),
+                    "--code-b64".into(),
+                    code_b64,
                 ];
-
-                let sandbox_flag = if *use_sandbox {
-                    "--sandbox"
-                } else {
-                    "--native"
-                };
-                let cognia_cmd = format!(
-                    "& '{}' execute-script --language {} {} --timeout {} --memory {} --code-b64 '{}'",
-                    Self::get_cognia_exe_path(),
-                    language,
-                    sandbox_flag,
-                    timeout_secs,
-                    memory_mb,
-                    code_b64
-                );
-
-                // Add environment variables
-                let mut env_setup = String::new();
-                for (k, v) in env {
-                    Self::validate_env_name(k)?;
-                    env_setup.push_str(&format!("$env:{}='{}'; ", k, v.replace("'", "''")));
-                }
-
-                // Add working directory
-                let cd_cmd = working_dir
-                    .as_ref()
-                    .map(|d| format!("Set-Location '{}'; ", d))
-                    .unwrap_or_default();
-
-                // Add additional args
-                let extra_args: String = args
-                    .iter()
-                    .map(|a| format!(" '{}'", a.replace("'", "''")))
-                    .collect();
-
-                ps_args.push(format!(
-                    "{}{}{}{}",
-                    env_setup, cd_cmd, cognia_cmd, extra_args
-                ));
-
-                Ok(("powershell.exe".to_string(), ps_args))
+                argv.extend(args.iter().cloned());
+                Self::powershell_action(
+                    &Self::get_cognia_exe_path(),
+                    &argv,
+                    working_dir.as_deref(),
+                    env,
+                )
             }
             SystemTaskAction::RunCommand {
                 command,
                 args,
                 working_dir,
                 env,
-            } => {
-                // For commands, use cmd.exe wrapper for env and directory handling
-                let mut cmd_parts = vec![];
-
-                // Set environment variables
-                for (k, v) in env {
-                    Self::validate_env_name(k)?;
-                    cmd_parts.push(format!("set {}={}", k, v));
-                }
-
-                // Change directory
-                if let Some(dir) = working_dir {
-                    cmd_parts.push(format!("cd /d \"{}\"", dir));
-                }
-
-                // Add the actual command
-                let full_cmd = if args.is_empty() {
-                    command.clone()
-                } else {
-                    format!("{} {}", command, args.join(" "))
-                };
-                cmd_parts.push(full_cmd);
-
-                let cmd_line = cmd_parts.join(" && ");
-
-                Ok(("cmd.exe".to_string(), vec!["/C".to_string(), cmd_line]))
-            }
+            } => Self::powershell_action(command, args, working_dir.as_deref(), env),
             SystemTaskAction::LaunchApp { path, args } => Ok((path.clone(), args.clone())),
             SystemTaskAction::OpenUrl { url } => {
                 validate_open_url(url).map_err(SchedulerError::InvalidConfig)?;
@@ -843,6 +837,94 @@ impl WindowsScheduler {
         let command = Self::capture_tag(&exec_block, "Command")?;
         let arguments = Self::capture_tag(&exec_block, "Arguments").unwrap_or_default();
         let working_dir = Self::capture_tag(&exec_block, "WorkingDirectory");
+        if command.to_ascii_lowercase().ends_with("powershell.exe") {
+            if let Some(encoded) =
+                arguments.strip_prefix("-NoProfile -NonInteractive -EncodedCommand ")
+            {
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    encoded.trim(),
+                )
+                .ok()?;
+                if bytes.len() % 2 != 0 {
+                    return None;
+                }
+                let words = bytes
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect::<Vec<_>>();
+                let script = String::from_utf16(&words).ok()?;
+                // Decode only the literal grammar emitted by powershell_action.
+                // Reconstruct metadata without evaluating any PowerShell text.
+                let mut rest = script.strip_prefix("$ErrorActionPreference='Stop'; ")?;
+                let quoted = Regex::new(r"^'((?:''|[^'])*)'").ok()?;
+                let parse = |input: &str| {
+                    let value = quoted.captures(input)?;
+                    Some((
+                        value.get(1)?.as_str().replace("''", "'"),
+                        value.get(0)?.end(),
+                    ))
+                };
+                let mut env = std::collections::HashMap::new();
+                while let Some(assignment) = rest.strip_prefix("$env:") {
+                    let (name, value) = assignment.split_once('=')?;
+                    Self::validate_env_name(name).ok()?;
+                    let (value_text, len) = parse(value)?;
+                    env.insert(name.to_owned(), value_text);
+                    rest = value[len..].strip_prefix("; ")?;
+                }
+                let mut directory = working_dir.clone();
+                if let Some(path) = rest.strip_prefix("Set-Location -LiteralPath ") {
+                    let (value, len) = parse(path)?;
+                    directory = Some(value);
+                    rest = path[len..].strip_prefix("; ")?;
+                }
+                rest = rest
+                    .strip_prefix("& ")?
+                    .strip_suffix("; exit $LASTEXITCODE")?;
+                let (program, len) = parse(rest)?;
+                rest = &rest[len..];
+                let mut args = Vec::new();
+                while !rest.is_empty() {
+                    let arg = rest.strip_prefix(' ')?;
+                    let (value, len) = parse(arg)?;
+                    args.push(value);
+                    rest = &arg[len..];
+                }
+                if program == Self::get_cognia_exe_path()
+                    && args.len() >= 10
+                    && args[0] == "execute-script"
+                    && args[1] == "--language"
+                    && args[4] == "--timeout"
+                    && args[6] == "--memory"
+                    && args[8] == "--code-b64"
+                {
+                    return Some(SystemTaskAction::ExecuteScript {
+                        language: args[2].clone(),
+                        code: String::from_utf8(
+                            base64::Engine::decode(
+                                &base64::engine::general_purpose::STANDARD,
+                                &args[9],
+                            )
+                            .ok()?,
+                        )
+                        .ok()?,
+                        working_dir: directory,
+                        timeout_secs: args[5].parse().ok()?,
+                        memory_mb: args[7].parse().ok()?,
+                        use_sandbox: args[3] == "--sandbox",
+                        args: args.split_off(10),
+                        env,
+                    });
+                }
+                return Some(SystemTaskAction::RunCommand {
+                    command: program,
+                    args,
+                    working_dir: directory,
+                    env,
+                });
+            }
+        }
 
         if command.to_ascii_lowercase().contains("powershell")
             && arguments.contains("execute-script")
@@ -1429,6 +1511,45 @@ mod tests {
                 "expected invalid cron for {expression}"
             );
         }
+    }
+
+    #[test]
+    fn configured_values_never_enter_the_task_command_line() {
+        let (program, args) = WindowsScheduler::powershell_action(
+            "tool",
+            &["a'b".into()],
+            Some("C:\\test folder"),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(program, "powershell.exe");
+        assert_eq!(args[2], "-EncodedCommand");
+        let bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &args[3]).unwrap();
+        let script = String::from_utf16(
+            &bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(script.contains("'a''b'"));
+        let xml = format!(
+            "<Exec><Command>{program}</Command><Arguments>{}</Arguments></Exec>",
+            args.join(" ")
+        );
+        let Some(SystemTaskAction::RunCommand {
+            command,
+            args,
+            working_dir,
+            ..
+        }) = WindowsScheduler::parse_action_from_xml(&xml)
+        else {
+            panic!("expected action metadata");
+        };
+        assert_eq!(command, "tool");
+        assert_eq!(args, ["a'b"]);
+        assert_eq!(working_dir.as_deref(), Some("C:\\test folder"));
     }
 
     #[test]

@@ -25,7 +25,7 @@ fn system_time_to_millis(t: SystemTime) -> u64 {
 /// Walk a single skill directory. Returns `None` if there's no SKILL.md.
 pub fn read_skill_dir(dir: &Path) -> Option<NativeSkill> {
     let skill_md = dir.join("SKILL.md");
-    if !skill_md.is_file() {
+    if !dir.symlink_metadata().ok()?.is_dir() || !skill_md.symlink_metadata().ok()?.is_file() {
         return None;
     }
     let dir_name = dir
@@ -49,7 +49,7 @@ pub fn read_skill_dir(dir: &Path) -> Option<NativeSkill> {
     ];
     for (subdir, kind) in kinds {
         let sub = dir.join(subdir);
-        if !sub.is_dir() {
+        if !sub.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
         walk_resources(&sub, &sub, kind, &mut resources);
@@ -87,7 +87,7 @@ fn walk_resources(start: &Path, root: &Path, kind: &str, out: &mut Vec<NativeSki
         if symlink_meta.file_type().is_symlink() {
             continue;
         }
-        if path.is_dir() {
+        if symlink_meta.is_dir() {
             walk_resources(&path, root, kind, out);
             continue;
         }
@@ -228,7 +228,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn skills_scan_dir(path: String) -> Result<Vec<NativeSkill>, String> {
     let root = PathBuf::from(&path);
-    if !root.is_dir() {
+    if !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Ok(Vec::new());
     }
     let entries =
@@ -236,7 +236,7 @@ pub fn skills_scan_dir(path: String) -> Result<Vec<NativeSkill>, String> {
     let paths: Vec<_> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
         .collect();
     // These reads are independent and can wait on filesystem/endpoint security
     // I/O. Bound workers per scan; small catalogs avoid thread startup entirely.
@@ -301,9 +301,7 @@ pub fn skills_scan_codex() -> Result<Vec<NativeSkill>, String> {
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub fn skills_move_to_trash(app: tauri::AppHandle, dir_name: String) -> Result<String, String> {
-    if dir_name.contains('/') || dir_name.contains('\\') || dir_name.contains("..") {
-        return Err(format!("invalid dir_name: {}", dir_name));
-    }
+    super::install::validate_dir_name(&dir_name)?;
     use tauri::Manager;
     let app_data = app
         .path()
@@ -351,9 +349,7 @@ pub struct UninstallResult {
 /// confirm with the user first; this command does no extra prompting.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn skills_uninstall_native(dir_name: String) -> Result<UninstallResult, String> {
-    if dir_name.contains('/') || dir_name.contains('\\') || dir_name.contains("..") {
-        return Err(format!("invalid dir_name: {}", dir_name));
-    }
+    super::install::validate_dir_name(&dir_name)?;
     let Some(home) = dirs::home_dir() else {
         return Err("could not resolve home directory".into());
     };
@@ -722,6 +718,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn scan_skips_links_at_skill_and_resource_roots() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("SKILL.md"), "outside").unwrap();
+        symlink(other.path(), root.path().join("linked")).unwrap();
+        let local = root.path().join("local");
+        fs::create_dir(&local).unwrap();
+        let md = local.join("SKILL.md");
+        symlink(other.path().join("SKILL.md"), &md).unwrap();
+        assert!(skills_scan_dir(root.path().display().to_string())
+            .unwrap()
+            .is_empty());
+        fs::remove_file(&md).unwrap();
+        fs::write(&md, "local").unwrap();
+        for name in ["references", "scripts", "assets"] {
+            symlink(other.path(), local.join(name)).unwrap();
+        }
+        assert!(read_skill_dir(&local).unwrap().resources.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn read_skill_dir_rejects_symlinks_in_resource_walker() {
         use std::os::unix::fs::symlink;
         let dir = temp_dir("symlink");
@@ -771,6 +790,9 @@ mod tests {
 
     #[test]
     fn skills_uninstall_native_rejects_path_traversal() {
+        for bad in ["", ".", " ", ".trash"] {
+            assert!(super::super::install::validate_dir_name(bad).is_err());
+        }
         assert!(skills_uninstall_native("../etc".to_string()).is_err());
         assert!(skills_uninstall_native("a/b".to_string()).is_err());
         assert!(skills_uninstall_native("a\\b".to_string()).is_err());

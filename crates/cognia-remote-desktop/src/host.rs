@@ -736,6 +736,7 @@ impl RemoteDesktopHost {
                 addr: SocketAddr::new(endpoint.pinned_ip, endpoint.port),
                 adapter: binding.adapter,
                 password,
+                read_only: mode == SessionMode::View,
             },
             if principal.is_local() {
                 Attachment::Loopback

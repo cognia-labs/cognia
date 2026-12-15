@@ -373,6 +373,7 @@ impl WebhookRouter {
                 ));
             }
         }
+        entries.retain(|_, previous| previous.route_id != entry.route_id);
         entry.path = path.clone();
         entries.insert(path.clone(), entry);
         Ok(self.bound_integration_url_for_path(&path))
@@ -726,8 +727,8 @@ fn timestamp_within_skew(value: &str, max_skew_seconds: i64) -> bool {
     let Some(timestamp) = timestamp else {
         return false;
     };
-    (chrono::Utc::now().timestamp_millis() - timestamp).abs()
-        <= max_skew_seconds.max(0).saturating_mul(1_000)
+    chrono::Utc::now().timestamp_millis().abs_diff(timestamp)
+        <= max_skew_seconds.max(0).saturating_mul(1_000) as u64
 }
 
 fn constant_time_equal(expected: &[u8], provided: &[u8]) -> bool {
@@ -1983,6 +1984,17 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), expected);
         }
+        assert!(!timestamp_within_skew(&i64::MIN.to_string(), 300));
+        let mut renamed = router
+            .inner
+            .integration_entries
+            .read()
+            .get("demo")
+            .unwrap()
+            .clone();
+        renamed.path = "renamed".into();
+        router.upsert_integration(renamed).unwrap();
+        assert!(!router.inner.integration_entries.read().contains_key("demo"));
         let pending = router.inner.integration_spool.pending(10).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].event_type.as_deref(), Some("issue.created"));

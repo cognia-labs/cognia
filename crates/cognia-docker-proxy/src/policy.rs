@@ -53,11 +53,16 @@ pub struct PoolPolicy {
     pub workspaces_volume: String,
     /// OCI runtimes a container may ask for (`runc`, and `runsc` for gVisor).
     pub allowed_runtimes: BTreeSet<String>,
+    /// The proxy operator's own runner policy, independent of the request.
+    pub runner_network: String,
+    pub seccomp_profile: Option<String>,
 }
 
 impl PoolPolicy {
     pub fn new(deployment_id: impl Into<String>, workspaces_volume: impl Into<String>) -> Self {
         Self {
+            runner_network: "bridge".into(),
+            seccomp_profile: None,
             deployment_id: deployment_id.into(),
             workspaces_volume: workspaces_volume.into(),
             allowed_runtimes: ["runc", "runsc"].iter().map(|s| s.to_string()).collect(),
@@ -197,8 +202,23 @@ pub fn strip_version(path: &str) -> &str {
     }
 }
 
+/// Both roles must classify the same path the daemon routes. Only the
+/// escaped colon and at-sign in Docker image references need decoding.
+pub(crate) fn check_path(path: &str) -> Result<(), String> {
+    if path.split('/').any(|part| matches!(part, "." | ".."))
+        || path.contains('\\')
+        || path.split('%').skip(1).any(|part| {
+            !part.starts_with("3A") && !part.starts_with("3a") && !part.starts_with("40")
+        })
+    {
+        return Err("invalid Docker path segment".into());
+    }
+    Ok(())
+}
+
 /// Classify a request, or say why it is refused.
 pub fn classify(verb: Verb, path: &str) -> Result<Route, String> {
+    check_path(path)?;
     let path = strip_version(path);
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let refuse = || {
@@ -361,6 +381,22 @@ pub fn check_snapshot_remove(query: Option<&str>, id: &str) -> Result<(), String
     Ok(())
 }
 
+pub(crate) fn check_pool_pull(query: Option<&str>) -> Result<(), String> {
+    let values = query_map(query)?;
+    if values
+        .keys()
+        .any(|key| !matches!(key.as_str(), "platform" | "tag" | "fromImage"))
+    {
+        return Err("only an image pull is allowed".into());
+    }
+    let name = values.get("fromImage").ok_or("missing image name")?;
+    let leaf = name.rsplit('/').next().unwrap_or_default();
+    if leaf.trim().is_empty() || leaf.trim().starts_with("cognia-snapshot-") {
+        return Err("invalid or reserved image name".into());
+    }
+    Ok(())
+}
+
 fn object<'a>(value: &'a Value, field: &str) -> Result<Option<&'a Map<String, Value>>, String> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(None),
@@ -451,9 +487,25 @@ pub fn check_container_create(policy: &PoolPolicy, body: &Value) -> Result<(), S
         return Err("the create body must be a JSON object".to_string());
     }
     labels_are_ours(policy, body)?;
-    let Some(host) = object(body, "HostConfig")? else {
-        return Ok(());
-    };
+    let host = object(body, "HostConfig")?.ok_or("HostConfig required")?;
+    if !host
+        .get("CapDrop")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "ALL"))
+    {
+        return Err("pool containers must drop ALL capabilities".into());
+    }
+    require_empty(host, "GroupAdd")?;
+    if let Some(networks) = object(body, "NetworkingConfig")? {
+        require_empty(networks, "EndpointsConfig")?;
+    }
+    if !host
+        .get("NetworkMode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode == "none" || mode == policy.runner_network)
+    {
+        return Err("pool containers must use the configured runner network or none".into());
+    }
     if host.get("Privileged").and_then(Value::as_bool) == Some(true) {
         return Err("HostConfig.Privileged is not allowed".to_string());
     }
@@ -515,6 +567,14 @@ pub fn check_container_create(policy: &PoolPolicy, body: &Value) -> Result<(), S
             _ => return Err("HostConfig.SecurityOpt must be an array".to_string()),
         };
         for opt in opts {
+            let raw = opt.as_str().ok_or("invalid security option")?.trim();
+            if let Some((key, profile)) = raw.split_once(['=', ':']) {
+                if key.trim().eq_ignore_ascii_case("seccomp")
+                    && Some(profile) != policy.seccomp_profile.as_deref()
+                {
+                    return Err("unapproved seccomp profile".into());
+                }
+            }
             let normalized = opt
                 .as_str()
                 .unwrap_or_default()
@@ -636,7 +696,9 @@ mod tests {
     use serde_json::json;
 
     fn policy() -> PoolPolicy {
-        PoolPolicy::new("dep1", "dep1_workspaces")
+        let mut trusted = PoolPolicy::new("dep1", "dep1_workspaces");
+        trusted.seccomp_profile = Some(r#"{"defaultAction":"SCMP_ACT_ERRNO"}"#.into());
+        trusted
     }
 
     fn ours() -> Value {
@@ -929,6 +991,9 @@ mod tests {
             check_container_create(&policy(), &pool_agent_body()),
             Ok(())
         );
+        let mut endpoints = pool_agent_body();
+        endpoints["NetworkingConfig"] = json!({"EndpointsConfig":{"other":{}}});
+        assert!(check_container_create(&policy(), &endpoints).is_err());
         // The staging container: no workspace, a writable bundle volume.
         let mut staging = pool_agent_body();
         staging["HostConfig"]["Mounts"] = json!([
@@ -967,6 +1032,13 @@ mod tests {
     #[test]
     fn refuses_every_escape_from_the_container() {
         let cases = [
+            ("CapDrop", json!([])),
+            ("GroupAdd", json!(["extra"])),
+            ("NetworkMode", json!("custom-network")),
+            (
+                "SecurityOpt",
+                json!([r#"seccomp={"defaultAction":"SCMP_ACT_ALLOW"}"#]),
+            ),
             ("Privileged", json!(true)),
             ("Binds", json!(["/:/host"])),
             ("Devices", json!([{ "PathOnHost": "/dev/kvm" }])),

@@ -101,6 +101,37 @@ pub fn windows_path_to_wsl(path: &Path) -> Result<String, SandboxError> {
     })
 }
 
+// Windows cannot pass a Linux descriptor through wsl.exe. Compile the shared
+// syscall policy in the guest and pass the filter to bwrap itself. All caller
+// data stays in argv. Missing bindings or unsupported syscalls fail before exec.
+const WSL_FILTER: &str = r#"import errno, os, seccomp, sys
+policy = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
+for name in sys.argv[1].split(","):
+    policy.add_rule(seccomp.ERRNO(errno.EPERM), name)
+program = os.fdopen(os.memfd_create("cognia-wsl-filter"), "w+b")
+policy.export_bpf(program)
+if os.fstat(program.fileno()).st_size == 0:
+    raise RuntimeError("empty seccomp filter")
+program.seek(0)
+os.dup2(program.fileno(), 3)
+os.set_inheritable(3, True)
+os.execv(sys.argv[2], sys.argv[2:])
+"#;
+
+fn filtered_wsl_bwrap() -> Vec<String> {
+    vec![
+        "--exec".into(),
+        "/usr/bin/python3".into(),
+        "-I".into(),
+        "-c".into(),
+        WSL_FILTER.into(),
+        crate::BLOCKED_SYSCALLS.join(","),
+        "/usr/bin/bwrap".into(),
+        "--seccomp".into(),
+        "3".into(),
+    ]
+}
+
 /// Build the `wsl.exe` argument list that runs `command` inside WSL2 `bwrap`
 /// with strict mount isolation and optional `--unshare-net` (Wave 3 / D3.3).
 ///
@@ -122,9 +153,13 @@ pub fn build_wsl_bwrap_args(
             reason: "empty argv".into(),
         });
     }
-    let mut args = vec![
-        "--exec".to_string(),
-        "bwrap".to_string(),
+    let mut args = filtered_wsl_bwrap();
+    args.extend([
+        "--unshare-user".to_string(),
+        "--unshare-ipc".to_string(),
+        "--unshare-uts".to_string(),
+        "--cap-drop".to_string(),
+        "ALL".to_string(),
         "--unshare-pid".to_string(),
         "--die-with-parent".to_string(),
         "--new-session".to_string(),
@@ -149,7 +184,7 @@ pub fn build_wsl_bwrap_args(
         "--ro-bind".to_string(),
         "/etc".to_string(),
         "/etc".to_string(),
-    ];
+    ]);
     if network == "off" {
         args.push("--unshare-net".to_string());
     }
@@ -178,10 +213,22 @@ pub fn build_wsl_bwrap_args(
         args.push(wsl_scratch);
     }
     // Re-deny protected credential/VCS paths inside bound trees.
+    for denied in &filesystem.deny_write {
+        let dest = windows_path_to_wsl(Path::new(denied))?;
+        args.extend(["--ro-bind-try".to_owned(), dest.clone(), dest]);
+    }
     for denied in &filesystem.deny_read {
-        if let Ok(wsl) = windows_path_to_wsl(Path::new(denied)) {
-            args.push("--tmpfs".to_string());
-            args.push(wsl);
+        let path = Path::new(denied);
+        let dest = windows_path_to_wsl(path)?;
+        if path.is_file() {
+            args.extend(["--ro-bind".to_owned(), "/dev/null".to_owned(), dest]);
+        } else {
+            args.extend([
+                "--tmpfs".to_owned(),
+                dest.clone(),
+                "--remount-ro".to_owned(),
+                dest,
+            ]);
         }
     }
     let wsl_cwd = windows_path_to_wsl(&command.cwd)?;
@@ -207,7 +254,21 @@ pub fn build_wsl_bwrap_args(
 #[cfg(windows)]
 fn probe_wsl_bwrap_live() -> Result<String, String> {
     let output = std::process::Command::new("wsl.exe")
-        .args(["--exec", "bwrap", "--version"])
+        .args(filtered_wsl_bwrap())
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-net",
+            "--cap-drop",
+            "ALL",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/true",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -215,7 +276,7 @@ fn probe_wsl_bwrap_live() -> Result<String, String> {
         .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "wsl.exe bwrap unavailable: {}",
+            "WSL2 bwrap with python3-seccomp unavailable: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -284,7 +345,10 @@ impl WindowsSandboxBackend {
         let host_timeout = if command.timeout.is_zero() {
             300
         } else {
-            command.timeout.as_secs()
+            command
+                .timeout
+                .as_secs()
+                .saturating_add(u64::from(command.timeout.subsec_nanos() != 0))
         };
         let mut child = Command::new("wsl.exe")
             .args(&args)
@@ -613,7 +677,10 @@ fn build_runner_payload<'a>(
             argv: &command.argv,
             cwd: command.cwd.to_string_lossy().into_owned(),
             env: &command.env,
-            timeout_seconds: command.timeout.as_secs(),
+            timeout_seconds: command
+                .timeout
+                .as_secs()
+                .saturating_add(u64::from(command.timeout.subsec_nanos() != 0)),
             limits: RunnerLimits {
                 max_memory_mb,
                 max_job_memory_mb: 0,
@@ -704,7 +771,11 @@ impl SandboxedExec for WindowsSandboxBackend {
         let host_timeout = if command.timeout.is_zero() {
             315
         } else {
-            command.timeout.as_secs().saturating_add(15)
+            command
+                .timeout
+                .as_secs()
+                .saturating_add(u64::from(command.timeout.subsec_nanos() != 0))
+                .saturating_add(15)
         };
         let child = Command::new(&runner)
             .arg("--protocol-v2")
@@ -801,9 +872,9 @@ impl SandboxedExec for WindowsSandboxBackend {
         }
         let capabilities = self.capabilities();
         let docker_hint = if probe_windows_docker_available() {
-            " (local Docker detected: enable local Docker container sandboxes for isolated execution, or install WSL2 + bwrap)"
+            " (local Docker detected: enable local Docker container sandboxes for isolated execution, or install WSL2 + bwrap + python3-seccomp)"
         } else {
-            " (fail-closed: install Docker Desktop or WSL2 + bwrap for Windows sandbox confinement)"
+            " (fail-closed: install Docker Desktop or WSL2 + bwrap + python3-seccomp for Windows sandbox confinement)"
         };
         SandboxHealth {
             available: capabilities.is_ok(),
@@ -823,7 +894,7 @@ impl SandboxedExec for WindowsSandboxBackend {
             return crate::types::ProbeReport {
                 backend: "windows-wsl2-bwrap".into(),
                 confined: true,
-                detail: "confined via WSL2 bubblewrap (mount + PID + --unshare-net; egress allowlists require local Docker)".into(),
+                detail: "confined via WSL2 bubblewrap (mount + PID + seccomp + --unshare-net; egress allowlists require local Docker)".into(),
                 network_allowlist: NetworkAllowlistProbe {
                     state: NetworkAllowlistState::Unavailable,
                     detail: "windows_wsl2_bwrap_allowlist_unenforced: use local Docker for egress allowlists".into(),
@@ -834,11 +905,11 @@ impl SandboxedExec for WindowsSandboxBackend {
         // Keep this distinct from a crashed runner in the active health UI.
         let detail = match self.capabilities() {
             Ok(capabilities) if !capabilities.filesystem_enforcement => {
-                "not confined: windows_filesystem_roots_unenforced; filesystem enforcement is inert (enable local Docker or install WSL2 + bwrap)"
+                "not confined: windows_filesystem_roots_unenforced; filesystem enforcement is inert (enable local Docker or install WSL2 + bwrap + python3-seccomp)"
                     .into()
             }
-            Ok(_) => "not confined: windows_network_unenforced; network Off is unavailable (enable local Docker or install WSL2 + bwrap)".into(),
-            Err(error) => format!("not confined: {error} (fail-closed: enable local Docker or install WSL2 + bwrap)"),
+            Ok(_) => "not confined: windows_network_unenforced; network Off is unavailable (enable local Docker or install WSL2 + bwrap + python3-seccomp)".into(),
+            Err(error) => format!("not confined: {error} (fail-closed: enable local Docker or install WSL2 + bwrap + python3-seccomp)"),
         };
         crate::types::ProbeReport {
             backend: "windows-cognia-sandbox".into(),
@@ -1194,6 +1265,7 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
         fs.readable_trees.push(r"C:\deps".into());
         fs.writable_trees.push(r"C:\work".into());
         fs.deny_read.push(r"C:\Users\alice\.ssh".into());
+        fs.deny_write.push(r"C:\work\.git".into());
         let command = SandboxCommand {
             argv: vec!["sh".into(), "-c".into(), "echo hi".into()],
             cwd: PathBuf::from(r"C:\work"),
@@ -1203,11 +1275,33 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
         };
         let off_args = build_wsl_bwrap_args(&command, &policy(NetworkPolicy::Off), &fs).unwrap();
         assert_eq!(off_args[0], "--exec");
-        assert_eq!(off_args[1], "bwrap");
+        assert_eq!(off_args[1], "/usr/bin/python3");
+        assert_eq!(off_args[2], "-I");
+        assert!(off_args[4].contains("export_bpf"));
+        assert_eq!(off_args[5], crate::BLOCKED_SYSCALLS.join(","));
+        assert_eq!(&off_args[6..9], ["/usr/bin/bwrap", "--seccomp", "3"]);
+        assert!(off_args
+            .windows(3)
+            .any(|args| args == ["--ro-bind-try", "/mnt/c/work/.git", "/mnt/c/work/.git"]));
+        for flag in [
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--cap-drop",
+            "--remount-ro",
+        ] {
+            assert!(off_args.iter().any(|arg| arg == flag));
+        }
         assert!(off_args.contains(&"--unshare-net".to_string()));
-        assert!(off_args.windows(3).any(|w| w == ["--ro-bind", "/mnt/c/deps", "/mnt/c/deps"]));
-        assert!(off_args.windows(3).any(|w| w == ["--bind", "/mnt/c/work", "/mnt/c/work"]));
-        assert!(off_args.windows(2).any(|w| w == ["--tmpfs", "/mnt/c/Users/alice/.ssh"]));
+        assert!(off_args
+            .windows(3)
+            .any(|w| w == ["--ro-bind", "/mnt/c/deps", "/mnt/c/deps"]));
+        assert!(off_args
+            .windows(3)
+            .any(|w| w == ["--bind", "/mnt/c/work", "/mnt/c/work"]));
+        assert!(off_args
+            .windows(2)
+            .any(|w| w == ["--tmpfs", "/mnt/c/Users/alice/.ssh"]));
         assert!(off_args.windows(2).any(|w| w == ["--chdir", "/mnt/c/work"]));
 
         let on_args = build_wsl_bwrap_args(&command, &policy(NetworkPolicy::On), &fs).unwrap();

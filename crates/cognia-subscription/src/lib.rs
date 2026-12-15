@@ -30,6 +30,7 @@ pub mod preset;
 pub mod provider;
 pub mod siwc;
 pub mod vault;
+pub mod volcengine;
 
 // ADR-0067 Tier B: extracted from app_lib's `subscription/` module; the
 // 17-command top-level IPC surface (`commands.rs`) stays app-side because it

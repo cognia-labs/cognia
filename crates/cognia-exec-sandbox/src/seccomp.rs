@@ -36,51 +36,7 @@ use seccompiler::{
     SeccompRule,
 };
 
-/// Human-readable names of the blocked syscalls — the single source of truth
-/// the unit test asserts against so the list can't silently drift.
-///
-/// Beyond the memory-introspection (`ptrace`, `process_vm_*`) and io_uring
-/// surface, we deny the kernel-keyring (`keyctl` / `add_key` / `request_key`
-/// — keyring poisoning), `bpf` (a documented privilege-escalation surface),
-/// and the namespace / mount manipulation calls (`unshare` / `setns` /
-/// `mount` / `umount2` / `pivot_root`). The unprivileged user namespace bwrap
-/// sets up already blocks privileged variants of the latter, so these are
-/// defense-in-depth against nested-namespace and keyring tricks the reference
-/// sandboxes also deny. `bwrap` itself needs none of them once its own
-/// namespace setup is done (the filter is inherited AFTER bwrap execs the
-/// target), so denying them does not break sandbox setup.
-pub const BLOCKED_SYSCALLS: &[&str] = &[
-    "ptrace",
-    "process_vm_readv",
-    "process_vm_writev",
-    "pidfd_getfd",
-    "io_uring_setup",
-    "io_uring_enter",
-    "io_uring_register",
-    "keyctl",
-    "add_key",
-    "request_key",
-    "bpf",
-    "unshare",
-    "setns",
-    "mount",
-    "umount2",
-    "pivot_root",
-    // New-mount-API family (Linux 5.2+ / 5.12+). The legacy `mount` syscall is
-    // already denied above, but `fsopen`/`fsconfig`/`fsmount` +
-    // `open_tree`/`move_mount`/`mount_setattr` are an ENTIRELY separate code
-    // path that can construct and graft a filesystem without ever calling
-    // `mount(2)` — a documented bwrap-era bypass that srt / codex also deny.
-    // `clone`/`clone3` are deliberately NOT blocked: glibc uses `clone3` for
-    // thread creation and only falls back on ENOSYS (not EPERM), so denying it
-    // would break threaded programs inside the sandbox.
-    "open_tree",
-    "move_mount",
-    "fsopen",
-    "fsconfig",
-    "fsmount",
-    "mount_setattr",
-];
+pub use crate::BLOCKED_SYSCALLS;
 
 /// Syscall numbers to deny (EPERM). Kept beside `BLOCKED_SYSCALLS` so the two
 /// stay 1:1 (asserted by the test).

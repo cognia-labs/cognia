@@ -2,17 +2,23 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::exec_backend::ExecBackend;
-use crate::process::{ExternalAgentEventSink, ExternalAgentProcessState, ExternalAgentSpawnConfig};
+use crate::process::{
+    ExternalAgentEventSink, ExternalAgentProcessState, ExternalAgentSpawnConfig,
+    ExternalAgentStdoutFraming,
+};
 
 pub const WORKSPACE_RUNTIME_WORKSPACES_ENV: &str = "COGNIA_WORKSPACE_RUNTIME_WORKSPACES";
 pub const WORKSPACE_RUNTIME_URL_TEMPLATE_ENV: &str = "COGNIA_WORKSPACE_RUNTIME_URL_TEMPLATE";
@@ -364,6 +370,7 @@ impl HttpWorkspaceRuntimeClient {
 
     fn control_timeout(operation: &str) -> Duration {
         match operation {
+            "agent.events" => Self::POLL_TIMEOUT,
             "browser.screencast.ack" => Self::ACK_TIMEOUT,
             "browser.screencast.start" | "browser.screencast.stop" | "browser.cancel" => {
                 Self::FAST_CONTROL_TIMEOUT
@@ -532,7 +539,8 @@ struct RuntimeAgentEntry {
     endpoint: WorkspaceRuntimeEndpoint,
     state: ExternalAgentProcessState,
     config: ExternalAgentSpawnConfig,
-    cancel_events: Arc<AtomicBool>,
+    drained: tokio::sync::watch::Sender<()>,
+    stream_id: Option<String>,
 }
 
 pub struct WorkspaceRuntimeBackend {
@@ -636,15 +644,44 @@ impl WorkspaceRuntimeBackend {
         &self,
         agent_id: String,
         endpoint: WorkspaceRuntimeEndpoint,
+        framing: ExternalAgentStdoutFraming,
         sink: Arc<dyn ExternalAgentEventSink>,
-        cancel: Arc<AtomicBool>,
+        stream_id: Option<String>,
+        mut cancelled: tokio::sync::watch::Receiver<()>,
     ) {
         let client = Arc::clone(&self.client);
         let agents = Arc::clone(&self.agents);
         tokio::spawn(async move {
             let mut cursor = 0;
-            while !cancel.load(Ordering::Relaxed) {
-                match client.events(&endpoint, cursor).await {
+            let mut stdout_buf = String::new();
+            let mut stderr_buf = String::new();
+            let poll = |after: u64| {
+                let client = &client;
+                let endpoint = &endpoint;
+                let stream_id = &stream_id;
+                let agent_id = &agent_id;
+                async move {
+                    let Some(stream_id) = stream_id else {
+                        // Older runtime images still expose only the shared journal.
+                        return client.events(endpoint, after).await;
+                    };
+                    let batch = client
+                        .control(
+                            endpoint,
+                            "agent.events",
+                            json!({ "id": agent_id, "streamId": stream_id, "after": after }),
+                        )
+                        .await?;
+                    serde_json::from_value(batch).map_err(|e| format!("invalid agent events: {e}"))
+                }
+            };
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancelled.changed() => return,
+                    result = poll(cursor) => result,
+                };
+                match result {
                     Ok(events) => {
                         for event in events {
                             cursor = cursor.max(event.sequence);
@@ -652,39 +689,109 @@ impl WorkspaceRuntimeBackend {
                                 continue;
                             }
                             match event.kind.as_str() {
-                                "stdout" => sink.stdout_line(
-                                    &agent_id,
-                                    event.data.as_deref().unwrap_or_default(),
-                                ),
-                                "stderr" => sink.stderr_line(
-                                    &agent_id,
-                                    event.data.as_deref().unwrap_or_default(),
-                                ),
-                                "exit" => {
-                                    if let Some(entry) = agents.lock().get_mut(&agent_id) {
-                                        entry.state = ExternalAgentProcessState::Stopped;
+                                "stdout" => {
+                                    let chunk = event.data.as_deref().unwrap_or_default();
+                                    match framing {
+                                        ExternalAgentStdoutFraming::Raw => {
+                                            if event.extra.get("encoding").and_then(Value::as_str)
+                                                == Some("base64")
+                                            {
+                                                sink.stdout_raw(&agent_id, chunk);
+                                            } else if !chunk.is_empty() {
+                                                sink.stdout_raw(
+                                                    &agent_id,
+                                                    &BASE64.encode(chunk.as_bytes()),
+                                                );
+                                            }
+                                        }
+                                        ExternalAgentStdoutFraming::Line => {
+                                            for line in push_lf_lines(&mut stdout_buf, chunk) {
+                                                sink.stdout_line(&agent_id, &line);
+                                            }
+                                        }
                                     }
+                                }
+                                "stderr" => {
+                                    let chunk = event.data.as_deref().unwrap_or_default();
+                                    for line in push_lf_lines(&mut stderr_buf, chunk) {
+                                        sink.stderr_line(&agent_id, &line);
+                                    }
+                                }
+                                "exit" => {
+                                    if framing == ExternalAgentStdoutFraming::Line {
+                                        if let Some(line) = flush_lf_line(&mut stdout_buf) {
+                                            sink.stdout_line(&agent_id, &line);
+                                        }
+                                    }
+                                    if let Some(line) = flush_lf_line(&mut stderr_buf) {
+                                        sink.stderr_line(&agent_id, &line);
+                                    }
+                                    let finished = agents.lock().remove(&agent_id);
                                     sink.exited(&agent_id, event.code, event.signal);
-                                    cancel.store(true, Ordering::Relaxed);
+                                    drop(finished);
+                                    if stream_id.is_some() {
+                                        // This ACK only releases the old run's retained batch.
+                                        let _ = poll(cursor).await;
+                                    }
+                                    return;
                                 }
                                 _ => {}
                             }
                         }
                     }
-                    Err(error) => log::warn!("workspace runtime event poll failed: {error}"),
+                    Err(error) if error.contains("runtime_code=agent_stream_gone") => {
+                        let finished = agents.lock().remove(&agent_id);
+                        sink.stderr_line(&agent_id, "Workspace runtime output stream expired");
+                        sink.exited(&agent_id, None, None);
+                        drop(finished);
+                        return;
+                    }
+                    Err(error) => {
+                        log::warn!("workspace runtime event poll failed: {error}");
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                if stream_id.is_none() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
             }
         });
     }
 
-    fn entry_snapshot(&self, id: &str) -> Result<(WorkspaceRuntimeEndpoint, String), String> {
+    fn entry_snapshot(&self, id: &str) -> Result<(WorkspaceRuntimeEndpoint, Option<String>), String> {
         let agents = self.agents.lock();
         let entry = agents
             .get(id)
             .ok_or_else(|| format!("Agent {id} not found"))?;
-        Ok((entry.endpoint.clone(), entry.workspace_id.clone()))
+        Ok((entry.endpoint.clone(), entry.stream_id.clone()))
     }
+}
+
+/// Split arbitrary stream chunks on LF (`\n`), stripping one optional trailing
+/// CR so CRLF inputs work while Unicode separators (U+2028/U+2029) remain intact.
+fn push_lf_lines(buf: &mut String, chunk: &str) -> Vec<String> {
+    buf.push_str(chunk);
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.find('\n') {
+        let mut line = buf.drain(..=pos).collect::<String>();
+        line.pop(); // remove '\n'
+        if line.ends_with('\r') {
+            line.pop();
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn flush_lf_line(buf: &mut String) -> Option<String> {
+    if buf.is_empty() {
+        return None;
+    }
+    let mut line = std::mem::take(buf);
+    if line.ends_with('\r') {
+        line.pop();
+    }
+    Some(line)
 }
 
 fn state_from_wire(value: &str) -> ExternalAgentProcessState {
@@ -728,12 +835,14 @@ impl ExecBackend for WorkspaceRuntimeBackend {
         let endpoint = self.endpoint(&workspace_id).await?;
         self.ensure_command(&endpoint, &workspace_id, &config, &runtime_cwd)
             .await?;
-        self.client
+        let spawned = self.client
             .control(
                 &endpoint,
                 "agent.spawn",
                 json!({
                     "id": config.id,
+                    "outputStream": true,
+                    "rawStdout": config.framing == ExternalAgentStdoutFraming::Raw,
                     "command": config.command,
                     "args": config.args,
                     "env": config.env,
@@ -742,7 +851,9 @@ impl ExecBackend for WorkspaceRuntimeBackend {
             )
             .await?;
         let id = config.id.clone();
-        let cancel_events = Arc::new(AtomicBool::new(false));
+        let framing = config.framing;
+        let stream_id = spawned["streamId"].as_str().map(str::to_owned);
+        let (drained, cancelled) = tokio::sync::watch::channel(());
         self.agents.lock().insert(
             id.clone(),
             RuntimeAgentEntry {
@@ -750,33 +861,61 @@ impl ExecBackend for WorkspaceRuntimeBackend {
                 endpoint: endpoint.clone(),
                 state: ExternalAgentProcessState::Running,
                 config,
-                cancel_events: Arc::clone(&cancel_events),
+                drained,
+                stream_id: stream_id.clone(),
             },
         );
-        self.start_event_pump(id.clone(), endpoint, sink, cancel_events);
+        self.start_event_pump(id.clone(), endpoint, framing, sink, stream_id, cancelled);
         Ok(id)
     }
 
     async fn send(&self, id: &str, message: &str) -> Result<(), String> {
-        let (endpoint, _) = self.entry_snapshot(id)?;
+        let (endpoint, stream_id) = self.entry_snapshot(id)?;
+        let framed = if message.ends_with('\n') {
+            message.to_string()
+        } else {
+            format!("{message}\n")
+        };
         self.client
             .control(
                 &endpoint,
                 "agent.send",
-                json!({ "id": id, "message": message }),
+                json!({ "id": id, "streamId": stream_id, "message": framed }),
             )
             .await?;
         Ok(())
     }
 
     async fn kill(&self, id: &str) -> Result<(), String> {
-        let (endpoint, _) = self.entry_snapshot(id)?;
+        let (endpoint, stream_id, mut drained) = {
+            let agents = self.agents.lock();
+            let Some(entry) = agents.get(id) else {
+                return Ok(());
+            };
+            (
+                entry.endpoint.clone(),
+                entry.stream_id.clone(),
+                entry.drained.subscribe(),
+            )
+        };
         self.client
-            .control(&endpoint, "agent.kill", json!({ "id": id }))
+            .control(
+                &endpoint,
+                "agent.kill",
+                json!({ "id": id, "streamId": stream_id }),
+            )
             .await?;
-        if let Some(entry) = self.agents.lock().get_mut(id) {
-            entry.state = ExternalAgentProcessState::Stopped;
-            entry.cancel_events.store(true, Ordering::Relaxed);
+        if stream_id.is_some() {
+            // The control reply may beat the final batch to the Host. Entry
+            // removal drops the sender only once that batch has been consumed.
+            let _ = tokio::time::timeout(Duration::from_secs(10), drained.changed())
+                .await
+                .map_err(|_| format!("Agent {id} output did not drain after stop"))?;
+        } else {
+            let mut agents = self.agents.lock();
+            if drained.has_changed().is_ok() {
+                agents.remove(id);
+            }
         }
         Ok(())
     }
@@ -856,16 +995,15 @@ impl ExecBackend for WorkspaceRuntimeBackend {
 
 pub struct WorkspaceRoutingBackend {
     legacy: Arc<dyn ExecBackend>,
-    runtime: Arc<dyn ExecBackend>,
+    runtime: Arc<WorkspaceRuntimeBackend>,
     workspaces_root: PathBuf,
     enabled_workspaces: HashSet<String>,
-    owners: Mutex<HashMap<String, bool>>,
 }
 
 impl WorkspaceRoutingBackend {
     pub fn new(
         legacy: Arc<dyn ExecBackend>,
-        runtime: Arc<dyn ExecBackend>,
+        runtime: Arc<WorkspaceRuntimeBackend>,
         workspaces_root: PathBuf,
         enabled_workspaces: HashSet<String>,
     ) -> Arc<Self> {
@@ -874,7 +1012,6 @@ impl WorkspaceRoutingBackend {
             runtime,
             workspaces_root,
             enabled_workspaces,
-            owners: Mutex::new(HashMap::new()),
         })
     }
 
@@ -887,11 +1024,13 @@ impl WorkspaceRoutingBackend {
         })
     }
 
-    fn owner(&self, id: &str) -> Result<Arc<dyn ExecBackend>, String> {
-        match self.owners.lock().get(id).copied() {
-            Some(true) => Ok(Arc::clone(&self.runtime)),
-            Some(false) => Ok(Arc::clone(&self.legacy)),
-            None => Err(format!("Agent {id} not found")),
+    fn owner(&self, id: &str) -> &dyn ExecBackend {
+        // The runtime forgets a run on exit. A separate routing map would
+        // retain every historical id, including ones later reused locally.
+        if self.runtime.agents.lock().contains_key(id) {
+            self.runtime.as_ref()
+        } else {
+            self.legacy.as_ref()
         }
     }
 }
@@ -911,19 +1050,19 @@ impl ExecBackend for WorkspaceRoutingBackend {
         config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
     ) -> Result<String, String> {
-        let runtime = self.use_runtime(&config);
-        let backend = if runtime { &self.runtime } else { &self.legacy };
-        let id = backend.spawn(config, sink).await?;
-        self.owners.lock().insert(id.clone(), runtime);
-        Ok(id)
+        if self.use_runtime(&config) {
+            self.runtime.spawn(config, sink).await
+        } else {
+            self.legacy.spawn(config, sink).await
+        }
     }
 
     async fn send(&self, id: &str, message: &str) -> Result<(), String> {
-        self.owner(id)?.send(id, message).await
+        self.owner(id).send(id, message).await
     }
 
     async fn kill(&self, id: &str) -> Result<(), String> {
-        self.owner(id)?.kill(id).await
+        self.owner(id).kill(id).await
     }
 
     async fn kill_all(&self) -> Result<(), String> {
@@ -932,8 +1071,7 @@ impl ExecBackend for WorkspaceRoutingBackend {
     }
 
     async fn status(&self, id: &str) -> Option<ExternalAgentProcessState> {
-        let backend = self.owner(id).ok()?;
-        backend.status(id).await
+        self.owner(id).status(id).await
     }
 
     async fn list(&self) -> Vec<String> {
@@ -945,19 +1083,19 @@ impl ExecBackend for WorkspaceRoutingBackend {
     }
 
     async fn is_running(&self, id: &str) -> Result<bool, String> {
-        self.owner(id)?.is_running(id).await
+        self.owner(id).is_running(id).await
     }
 
     async fn get_info(&self, id: &str) -> Result<Value, String> {
-        self.owner(id)?.get_info(id).await
+        self.owner(id).get_info(id).await
     }
 
     async fn set_running(&self, id: &str) -> Result<(), String> {
-        self.owner(id)?.set_running(id).await
+        self.owner(id).set_running(id).await
     }
 
     async fn set_failed(&self, id: &str) -> Result<(), String> {
-        self.owner(id)?.set_failed(id).await
+        self.owner(id).set_failed(id).await
     }
 
     fn kind(&self) -> &'static str {
@@ -1508,7 +1646,11 @@ mod tests {
         }
         let router = WorkspaceRoutingBackend::new(
             Arc::new(KindBackend("legacy")),
-            Arc::new(KindBackend("runtime")),
+            WorkspaceRuntimeBackend::new(
+                Arc::new(FakeLocator::default()),
+                Arc::new(FakeClient::default()),
+                PathBuf::from("/workspaces"),
+            ),
             PathBuf::from("/workspaces"),
             HashSet::from(["ws-enabled".to_string()]),
         );
@@ -1557,8 +1699,225 @@ mod tests {
             Duration::from_secs(10)
         );
         assert_eq!(
+            HttpWorkspaceRuntimeClient::control_timeout("agent.events"),
+            HttpWorkspaceRuntimeClient::POLL_TIMEOUT
+        );
+        assert_eq!(
             HttpWorkspaceRuntimeClient::control_timeout("browser.navigate"),
             Duration::from_secs(180)
         );
+    }
+
+    #[test]
+    fn lf_line_buffer_reassembles_split_json_chunks_without_splitting_u2028() {
+        let mut buf = String::new();
+        assert!(push_lf_lines(&mut buf, "{\"text\":\"a\u{2028}").is_empty());
+        assert_eq!(
+            push_lf_lines(&mut buf, "b\"}\r\n{\"tail\":1}"),
+            vec!["{\"text\":\"a\u{2028}b\"}".to_string()]
+        );
+        assert_eq!(flush_lf_line(&mut buf), Some("{\"tail\":1}".to_string()));
+    }
+
+    #[tokio::test]
+    async fn scoped_stream_drains_raw_bytes_before_kill_returns() {
+        #[derive(Default)]
+        struct Stream {
+            stopped: tokio::sync::Notify,
+            ack: tokio::sync::Notify,
+            output: Mutex<Vec<u8>>,
+            exited: AtomicBool,
+        }
+        #[async_trait]
+        impl WorkspaceRuntimeClient for Stream {
+            async fn control(
+                &self,
+                _: &WorkspaceRuntimeEndpoint,
+                operation: &str,
+                payload: Value,
+            ) -> Result<Value, String> {
+                match operation {
+                    "agent.resolve" => Ok(json!({ "path": "/bin/agent" })),
+                    "agent.spawn" => {
+                        assert_eq!(payload["outputStream"], true);
+                        assert_eq!(payload["rawStdout"], true);
+                        Ok(json!({ "streamId": "first-run" }))
+                    }
+                    "agent.kill" => {
+                        assert_eq!(payload["streamId"], "first-run");
+                        self.stopped.notify_one();
+                        Ok(Value::Null)
+                    }
+                    "agent.events" => {
+                        assert_eq!(payload["streamId"], "first-run");
+                        if payload["after"] == 2 {
+                            self.ack.notify_one();
+                            return Ok(json!([]));
+                        }
+                        self.stopped.notified().await;
+                        Ok(json!([
+                            {"type":"stdout","sequence":1,"agentId":"a","encoding":"base64","data":"/wAK"},
+                            {"type":"exit","sequence":2,"agentId":"a","code":0}
+                        ]))
+                    }
+                    _ => panic!("unexpected operation {operation}"),
+                }
+            }
+            async fn events(
+                &self,
+                _: &WorkspaceRuntimeEndpoint,
+                _: u64,
+            ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
+                panic!("scoped stream must not consume the shared journal")
+            }
+        }
+        impl ExternalAgentEventSink for Stream {
+            fn stdout_line(&self, _: &str, _: &str) {
+                panic!("expected raw bytes")
+            }
+            fn stdout_raw(&self, _: &str, data: &str) {
+                self.output.lock().extend(BASE64.decode(data).unwrap());
+            }
+            fn stderr_line(&self, _: &str, _: &str) {}
+            fn exited(&self, _: &str, _: Option<i32>, _: Option<String>) {
+                assert_eq!(*self.output.lock(), [255, 0, 10]);
+                self.exited.store(true, Ordering::SeqCst);
+            }
+        }
+        let stream = Arc::new(Stream::default());
+        let backend = WorkspaceRuntimeBackend::new(
+            Arc::new(FakeLocator::default()),
+            stream.clone(),
+            PathBuf::from("/workspaces"),
+        );
+        let mut cfg = config("a", "/workspaces/ws-a");
+        cfg.framing = ExternalAgentStdoutFraming::Raw;
+        backend.spawn(cfg, stream.clone()).await.unwrap();
+        backend.kill("a").await.unwrap();
+        assert!(stream.exited.load(Ordering::SeqCst));
+        tokio::time::timeout(Duration::from_secs(1), stream.ack.notified())
+            .await
+            .unwrap();
+        assert!(backend.list().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_terminates_frames_with_newline_and_raw_framing_emits_stdout_raw() {
+        struct RecordingClient {
+            calls: Mutex<Vec<(String, Value)>>,
+            events: Mutex<Vec<WorkspaceRuntimeEvent>>,
+        }
+        #[async_trait]
+        impl WorkspaceRuntimeClient for RecordingClient {
+            async fn control(
+                &self,
+                _endpoint: &WorkspaceRuntimeEndpoint,
+                operation: &str,
+                payload: Value,
+            ) -> Result<Value, String> {
+                self.calls.lock().push((operation.to_string(), payload));
+                Ok(json!({ "ok": true }))
+            }
+            async fn events(
+                &self,
+                _endpoint: &WorkspaceRuntimeEndpoint,
+                since: u64,
+            ) -> Result<Vec<WorkspaceRuntimeEvent>, String> {
+                let all = self.events.lock();
+                Ok(all
+                    .iter()
+                    .filter(|e| e.sequence > since)
+                    .cloned()
+                    .collect())
+            }
+        }
+        #[derive(Default)]
+        struct CaptureSink {
+            raw: Mutex<Vec<String>>,
+            lines: Mutex<Vec<String>>,
+            exited: AtomicBool,
+        }
+        impl ExternalAgentEventSink for CaptureSink {
+            fn stdout_line(&self, _agent_id: &str, line: &str) {
+                self.lines.lock().push(line.to_string());
+            }
+            fn stdout_raw(&self, _agent_id: &str, base64: &str) {
+                self.raw.lock().push(base64.to_string());
+            }
+            fn stderr_line(&self, _agent_id: &str, _line: &str) {}
+            fn exited(&self, _agent_id: &str, _code: Option<i32>, _signal: Option<String>) {
+                self.exited.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let client = Arc::new(RecordingClient {
+            calls: Mutex::new(Vec::new()),
+            events: Mutex::new(vec![
+                WorkspaceRuntimeEvent {
+                    sequence: 1,
+                    kind: "stdout".into(),
+                    agent_id: Some("pi-raw".into()),
+                    data: Some("{\"a\":1}\n".into()),
+                    code: None,
+                    signal: None,
+                    state: None,
+                    session_id: None,
+                    extra: serde_json::Map::new(),
+                },
+                WorkspaceRuntimeEvent {
+                    sequence: 2,
+                    kind: "exit".into(),
+                    agent_id: Some("pi-raw".into()),
+                    data: None,
+                    code: Some(0),
+                    signal: None,
+                    state: None,
+                    session_id: None,
+                    extra: serde_json::Map::new(),
+                },
+            ]),
+        });
+        let backend = WorkspaceRuntimeBackend::new(
+            Arc::new(FakeLocator::default()),
+            client.clone(),
+            PathBuf::from("/workspaces"),
+        );
+        let sink = Arc::new(CaptureSink::default());
+        let mut spawn_cfg = config("pi-raw", "/workspaces/ws-a");
+        spawn_cfg.framing = ExternalAgentStdoutFraming::Raw;
+        backend.spawn(spawn_cfg, sink.clone()).await.expect("spawn");
+        backend
+            .send("pi-raw", "{\"type\":\"get_state\"}")
+            .await
+            .expect("send");
+
+        let send_call = client
+            .calls
+            .lock()
+            .iter()
+            .find(|(op, _)| op == "agent.send")
+            .cloned()
+            .expect("agent.send call");
+        assert_eq!(send_call.1["message"], "{\"type\":\"get_state\"}\n");
+
+        for _ in 0..20 {
+            if sink.exited.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(sink.lines.lock().is_empty());
+        let decoded = sink
+            .raw
+            .lock()
+            .iter()
+            .map(|b64| String::from_utf8(BASE64.decode(b64).unwrap()).unwrap())
+            .collect::<String>();
+        assert_eq!(decoded, "{\"a\":1}\n");
+        assert!(backend.list().await.is_empty());
+        backend
+            .spawn(config("pi-raw", "/workspaces/ws-a"), sink)
+            .await
+            .expect("a drained run releases its id");
     }
 }

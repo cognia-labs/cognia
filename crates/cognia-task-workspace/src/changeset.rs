@@ -500,16 +500,19 @@ fn reject_sensitive_history(root: &Path, base: &str, head: &str) -> Result<(), C
     }
 }
 
+/// The states a changeset may be re-captured from, pinned to
+/// `protocol/scm-changeset-lifecycle.json` by the `lifecycle_contract` tests.
+pub(crate) const RECAPTURABLE_STATES: &[ChangesetState] = &[
+    ChangesetState::Draft,
+    ChangesetState::Ready,
+    ChangesetState::Approved,
+    ChangesetState::ChangesRequested,
+    ChangesetState::Conflicted,
+    ChangesetState::Failed,
+];
+
 fn recapture_allowed(state: ChangesetState) -> bool {
-    matches!(
-        state,
-        ChangesetState::Draft
-            | ChangesetState::Ready
-            | ChangesetState::Approved
-            | ChangesetState::ChangesRequested
-            | ChangesetState::Conflicted
-            | ChangesetState::Failed
-    )
+    RECAPTURABLE_STATES.contains(&state)
 }
 
 struct CaptureOverlay {
@@ -1145,11 +1148,35 @@ fn require_head(record: &AgentChangeset, head: &str) -> Result<(), ChangesetErro
     }
 }
 
+/// The states a review may be recorded in. The remote Git host of a
+/// lightweight SSH workspace reads the same rules from
+/// `protocol/scm-changeset-lifecycle.json`; the `lifecycle_contract` tests pin
+/// the two together.
+pub(crate) const REVIEW_RECORDABLE_STATES: &[ChangesetState] = &[
+    ChangesetState::Ready,
+    ChangesetState::Approved,
+    ChangesetState::ChangesRequested,
+];
+
+/// The state a recorded review leaves its changeset in.
+pub(crate) fn state_after_review(verdict: ChangesetReviewVerdict) -> ChangesetState {
+    match verdict {
+        ChangesetReviewVerdict::Approve => ChangesetState::Approved,
+        ChangesetReviewVerdict::RequestChanges => ChangesetState::ChangesRequested,
+        ChangesetReviewVerdict::Comment | ChangesetReviewVerdict::Unavailable => {
+            ChangesetState::Ready
+        }
+    }
+}
+
+/// The most of a check's log a record keeps: its last characters.
+pub(crate) const CHECK_LOG_TAIL_CHARS: usize = 8000;
+
 pub(crate) fn cap_check_log(check: &mut ChangesetCheck) {
     if let Some(log) = &mut check.log_tail {
         let count = log.chars().count();
-        if count > 8000 {
-            *log = log.chars().skip(count - 8000).collect();
+        if count > CHECK_LOG_TAIL_CHARS {
+            *log = log.chars().skip(count - CHECK_LOG_TAIL_CHARS).collect();
         }
     }
 }
@@ -1474,22 +1501,13 @@ impl crate::TaskWorkspaceService {
         let store = self.store.lock();
         let mut record = get_record(&store, id)?;
         require_head(&record, &review.head_sha)?;
-        if !matches!(
-            record.state,
-            ChangesetState::Ready | ChangesetState::Approved | ChangesetState::ChangesRequested
-        ) {
+        if !REVIEW_RECORDABLE_STATES.contains(&record.state) {
             return Err(ChangesetError::IllegalTransition {
                 from: record.state,
                 to: ChangesetState::Ready,
             });
         }
-        record.state = match review.verdict {
-            ChangesetReviewVerdict::Approve => ChangesetState::Approved,
-            ChangesetReviewVerdict::RequestChanges => ChangesetState::ChangesRequested,
-            ChangesetReviewVerdict::Comment | ChangesetReviewVerdict::Unavailable => {
-                ChangesetState::Ready
-            }
-        };
+        record.state = state_after_review(review.verdict);
         record.review = Some(review);
         save_update(&store, &mut record)?;
         Ok(record)
@@ -3474,5 +3492,120 @@ mod tests {
         assert_eq!(value["changesetId"], "cs");
         assert_eq!(value["baseSha"], "base");
         assert!(value.get("changeset_id").is_none());
+    }
+}
+
+/// Binds this file's changeset rules to `protocol/scm-changeset-lifecycle.json`,
+/// the data the remote Git host of a lightweight SSH workspace runs from
+/// (`lib/scm/remote/lifecycle.ts`). Its TypeScript twin reads the same file, so
+/// a rule changed on one side only fails one of them.
+#[cfg(test)]
+mod lifecycle_contract {
+    use super::*;
+    use serde_json::Value;
+
+    const LIFECYCLE: &str = include_str!("../../../protocol/scm-changeset-lifecycle.json");
+
+    fn lifecycle() -> Value {
+        serde_json::from_str(LIFECYCLE).expect("the lifecycle protocol is JSON")
+    }
+
+    fn state(name: &str) -> ChangesetState {
+        serde_json::from_value(Value::String(name.to_owned())).expect("a changeset state")
+    }
+
+    fn states(value: &Value) -> Vec<ChangesetState> {
+        value
+            .as_array()
+            .expect("a state list")
+            .iter()
+            .map(|name| state(name.as_str().expect("a state name")))
+            .collect()
+    }
+
+    fn all_states() -> Vec<ChangesetState> {
+        states(&lifecycle()["changesetStates"])
+    }
+
+    #[test]
+    fn the_state_list_names_every_state_once() {
+        let listed = all_states();
+        let unique: BTreeSet<String> = listed
+            .iter()
+            .map(|state| serde_json::to_string(state).unwrap())
+            .collect();
+        assert_eq!(unique.len(), listed.len());
+        assert_eq!(listed.len(), 11, "a new ChangesetState must be added to the protocol");
+    }
+
+    #[test]
+    fn every_transition_matches_the_protocol() {
+        let lifecycle = lifecycle();
+        let table = lifecycle["changesetTransitions"].as_object().expect("a table");
+        assert_eq!(table.len(), all_states().len());
+        for from in all_states() {
+            let key = serde_json::to_value(from).unwrap();
+            let allowed = states(&table[key.as_str().unwrap()]);
+            for to in all_states() {
+                assert_eq!(
+                    validate_changeset_transition(from, to).is_ok(),
+                    allowed.contains(&to),
+                    "{from:?} -> {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recapture_matches_the_protocol() {
+        let allowed = states(&lifecycle()["recapturableStates"]);
+        assert_eq!(RECAPTURABLE_STATES, allowed.as_slice());
+        for state in all_states() {
+            assert_eq!(recapture_allowed(state), allowed.contains(&state), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn review_recording_matches_the_protocol() {
+        let lifecycle = lifecycle();
+        assert_eq!(
+            REVIEW_RECORDABLE_STATES,
+            states(&lifecycle["reviewRecordableStates"]).as_slice()
+        );
+        let after = lifecycle["stateAfterReview"].as_object().expect("a verdict map");
+        assert_eq!(after.len(), 4);
+        for (verdict, next) in after {
+            let verdict: ChangesetReviewVerdict =
+                serde_json::from_value(Value::String(verdict.clone())).expect("a verdict");
+            assert_eq!(state_after_review(verdict), state(next.as_str().unwrap()), "{verdict:?}");
+        }
+        assert_eq!(
+            lifecycle["checkLogTailChars"].as_u64(),
+            Some(CHECK_LOG_TAIL_CHARS as u64)
+        );
+    }
+
+    fn merge(base: &mut Value, patch: &Value) {
+        for (key, value) in patch.as_object().expect("a patch object") {
+            base[key] = value.clone();
+        }
+    }
+
+    #[test]
+    fn eligibility_matches_the_protocol_fixtures() {
+        let lifecycle = lifecycle();
+        let fixtures = &lifecycle["eligibility"];
+        let cases = fixtures["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let mut record = fixtures["base"].clone();
+            merge(&mut record, &case["patch"]);
+            let changeset: AgentChangeset =
+                serde_json::from_value(record).expect("a changeset fixture");
+            let expected: Vec<EligibilityGap> =
+                serde_json::from_value(case["gaps"].clone()).expect("gap fixtures");
+            let actual = changeset_eligibility(&changeset).err().unwrap_or_default();
+            assert_eq!(actual, expected, "{}", case["name"]);
+        }
     }
 }

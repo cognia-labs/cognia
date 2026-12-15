@@ -97,7 +97,7 @@ pub trait Store: Send + Sync {
         tenant_id: &str,
         target_id: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<Operation>, StoreError>;
+    ) -> Result<(Vec<Operation>, i64), StoreError>;
     /// The full state-change trail of one operation, oldest first.
     async fn list_operation_events(
         &self,
@@ -150,6 +150,7 @@ pub trait Store: Send + Sync {
         &self,
         tenant_id: &str,
         target_id: &str,
+        ready: Option<bool>,
     ) -> Result<(), StoreError>;
     async fn claim_operation_for_target(
         &self,
@@ -260,7 +261,7 @@ impl Store for InMemoryStore {
             .servers
             .iter()
             .filter(|((tenant, _), _)| tenant == tenant_id)
-            .map(|(_, detail)| detail.summary.clone())
+            .map(|(_, detail)| current_summary(detail.summary.clone()))
             .collect())
     }
 
@@ -274,7 +275,11 @@ impl Store for InMemoryStore {
             .lock()
             .servers
             .get(&(tenant_id.into(), target_id.into()))
-            .cloned())
+            .cloned()
+            .map(|mut detail| {
+                detail.summary = current_summary(detail.summary);
+                detail
+            }))
     }
 
     async fn get_deployment_target(
@@ -455,7 +460,7 @@ impl Store for InMemoryStore {
         tenant_id: &str,
         target_id: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<Operation>, StoreError> {
+    ) -> Result<(Vec<Operation>, i64), StoreError> {
         let data = self.inner.lock();
         let mut operations: Vec<Operation> = data
             .operations
@@ -475,7 +480,13 @@ impl Store for InMemoryStore {
                 .then_with(|| right.id.cmp(&left.id))
         });
         operations.truncate(limit);
-        Ok(operations)
+        let cursor = data
+            .events
+            .iter()
+            .rev()
+            .find(|item| item.tenant_id == tenant_id)
+            .map_or(0, |item| item.event.id);
+        Ok((operations, cursor))
     }
 
     async fn list_operation_events(
@@ -623,13 +634,18 @@ impl Store for InMemoryStore {
         &self,
         tenant_id: &str,
         target_id: &str,
+        ready: Option<bool>,
     ) -> Result<(), StoreError> {
         let mut data = self.inner.lock();
         let server = data
             .servers
             .get_mut(&(tenant_id.into(), target_id.into()))
             .ok_or(StoreError::NotFound)?;
-        server.summary.health = ServerHealth::Healthy;
+        server.summary.health = match ready {
+            Some(true) => ServerHealth::Healthy,
+            Some(false) => ServerHealth::Unavailable,
+            None => ServerHealth::Unknown,
+        };
         server.summary.last_seen_at = Some(Utc::now());
         Ok(())
     }
@@ -815,7 +831,6 @@ impl PgStore {
         worker_id: &str,
         lease_seconds: i64,
     ) -> Result<Option<Operation>, StoreError> {
-        self.requeue_expired_leases().await?;
         let mut client = self.client().await?;
         let transaction = tenant_scope(&mut client, tenant_id).await?;
         let row = transaction
@@ -828,7 +843,7 @@ impl PgStore {
                  ), acquired AS (
                    INSERT INTO target_operation_locks
                      (tenant_id, target_id, operation_id, lease_owner, lease_expires_at)
-                   SELECT tenant_id, target_id, id, $1, now() + make_interval(secs => $2)
+                   SELECT tenant_id, target_id, id, $1, now() + make_interval(secs => $2::bigint)
                    FROM candidate
                    ON CONFLICT (tenant_id, target_id) DO UPDATE SET
                      operation_id=EXCLUDED.operation_id,
@@ -838,7 +853,7 @@ impl PgStore {
                    RETURNING tenant_id, target_id, operation_id
                  )
                  UPDATE operations o SET state='validating', lease_owner=$1,
-                   lease_expires_at=now() + make_interval(secs => $2), updated_at=now()
+                   lease_expires_at=now() + make_interval(secs => $2::bigint), updated_at=now()
                  FROM acquired a WHERE o.id=a.operation_id RETURNING o.*",
                 &[&worker_id, &lease_seconds, &tenant_id, &target_id],
             )
@@ -862,7 +877,7 @@ impl PgStore {
         let transaction = tenant_scope(&mut client, tenant_id).await?;
         let changed = transaction
             .execute(
-                "UPDATE operations SET lease_expires_at=now() + make_interval(secs => $3), updated_at=now()
+                "UPDATE operations SET lease_expires_at=now() + make_interval(secs => $3::bigint), updated_at=now()
                  WHERE id=$1 AND lease_owner=$2 AND lease_expires_at > now()",
                 &[&operation_id, &worker_id, &lease_seconds],
             )
@@ -872,7 +887,7 @@ impl PgStore {
             transaction
                 .execute(
                     "UPDATE target_operation_locks SET
-                     lease_expires_at=now() + make_interval(secs => $3)
+                     lease_expires_at=now() + make_interval(secs => $3::bigint)
                      WHERE operation_id=$1 AND lease_owner=$2 AND lease_expires_at>now()",
                     &[&operation_id, &worker_id, &lease_seconds],
                 )
@@ -988,8 +1003,7 @@ impl PgStore {
         if next == OperationState::Succeeded {
             transaction
                 .execute(
-                    "UPDATE server_reports SET health='healthy', last_seen_at=now(),
-                       release_digest=COALESCE($3, release_digest)
+                    "UPDATE server_reports SET release_digest=COALESCE($3, release_digest)
                      WHERE tenant_id=$1 AND id=$2",
                     &[&current.tenant_id, &current.target_id, &release_digest],
                 )
@@ -1471,9 +1485,19 @@ impl Store for PgStore {
         tenant_id: &str,
         target_id: Option<&str>,
         limit: usize,
-    ) -> Result<Vec<Operation>, StoreError> {
+    ) -> Result<(Vec<Operation>, i64), StoreError> {
         let mut client = self.client().await?;
         let transaction = tenant_scope(&mut client, tenant_id).await?;
+        // Read the cursor first. A change racing with the page can be seen twice
+        // and reconciled by version, but must not fall between the page and SSE.
+        let cursor: i64 = transaction
+            .query_one(
+                "SELECT COALESCE(MAX(id), 0) FROM operation_events WHERE tenant_id=$1",
+                &[&tenant_id],
+            )
+            .await
+            .map_err(database_error)?
+            .get(0);
         // `$2::text IS NULL` keeps one prepared statement for both the whole
         // fleet and a single target.
         let rows = transaction
@@ -1486,7 +1510,12 @@ impl Store for PgStore {
             .await
             .map_err(database_error)?;
         transaction.commit().await.map_err(database_error)?;
-        rows.iter().map(operation_from_row).collect()
+        Ok((
+            rows.iter()
+                .map(operation_from_row)
+                .collect::<Result<_, _>>()?,
+            cursor,
+        ))
     }
 
     async fn list_operation_events(
@@ -1710,14 +1739,16 @@ impl Store for PgStore {
         &self,
         tenant_id: &str,
         target_id: &str,
+        ready: Option<bool>,
     ) -> Result<(), StoreError> {
         let mut client = self.client().await?;
         let transaction = tenant_scope(&mut client, tenant_id).await?;
         let updated = transaction
             .execute(
-                "UPDATE server_reports SET health='healthy', last_seen_at=now()
-                 WHERE tenant_id=$1 AND id=$2",
-                &[&tenant_id, &target_id],
+                "UPDATE server_reports SET health=CASE $3::boolean
+                    WHEN true THEN 'healthy' WHEN false THEN 'unavailable' ELSE 'unknown' END,
+                    last_seen_at=now() WHERE tenant_id=$1 AND id=$2",
+                &[&tenant_id, &target_id, &ready],
             )
             .await
             .map_err(database_error)?;
@@ -1796,8 +1827,6 @@ fn materialize_memory_result(
         .servers
         .get_mut(&(operation.tenant_id.clone(), operation.target_id.clone()))
     {
-        server.summary.health = ServerHealth::Healthy;
-        server.summary.last_seen_at = Some(Utc::now());
         if let Some(release) = release_digest_from_result(operation, operation.result.as_ref()) {
             server.summary.release_digest = Some(release);
         }
@@ -1981,9 +2010,20 @@ fn operation_from_row(row: &Row) -> Result<Operation, StoreError> {
     })
 }
 
+fn current_summary(mut summary: ServerSummary) -> ServerSummary {
+    // Three missed 20-second agent heartbeats invalidate the last workload check.
+    if summary
+        .last_seen_at
+        .is_some_and(|seen| seen <= Utc::now() - Duration::seconds(60))
+    {
+        summary.health = ServerHealth::Unavailable;
+    }
+    summary
+}
+
 fn server_from_row(row: &Row) -> Result<ServerSummary, StoreError> {
     let health: String = row.get("health");
-    Ok(ServerSummary {
+    Ok(current_summary(ServerSummary {
         id: row.get("id"),
         label: row.get("label"),
         topology: row.get("topology"),
@@ -1992,7 +2032,7 @@ fn server_from_row(row: &Row) -> Result<ServerSummary, StoreError> {
             .map_err(|error| StoreError::Database(error.to_string()))?,
         release_digest: row.get("release_digest"),
         last_seen_at: row.get("last_seen_at"),
-    })
+    }))
 }
 
 fn server_detail_from_row(row: &Row) -> Result<ServerDetail, StoreError> {
@@ -2080,6 +2120,174 @@ mod tests {
     fn production_source() -> &'static str {
         const SOURCE: &str = include_str!("store.rs");
         SOURCE.split("#[cfg(test)]").next().expect("source prefix")
+    }
+
+    #[test]
+    fn postgres_lease_seconds_are_bound_as_i64() {
+        use tokio_postgres::types::{ToSql, Type};
+        assert!(<i64 as ToSql>::accepts(&Type::INT8));
+        assert!(!<i64 as ToSql>::accepts(&Type::FLOAT8));
+        let sql = production_source();
+        assert_eq!(sql.matches("make_interval(secs => $2::bigint)").count(), 2);
+        assert_eq!(sql.matches("make_interval(secs => $3::bigint)").count(), 2);
+    }
+
+    /// Uses the real production migrations and the global expiry sweep.
+    #[tokio::test]
+    #[ignore = "set COGNIA_OPS_TEST_DATABASE_URL to a disposable PostgreSQL database"]
+    async fn postgres_lease_lifecycle() -> anyhow::Result<()> {
+        let url = std::env::var("COGNIA_OPS_TEST_DATABASE_URL")?;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let store = PgStore::connect(&url, 2).await?;
+        let tenant = Uuid::new_v4().to_string();
+        let target = "staging";
+        let operation = store
+            .create_operation(NewOperation {
+                tenant_id: tenant.clone(),
+                target_id: target.into(),
+                kind: OperationKind::Preflight,
+                request: json!({}),
+                created_by: "operator".into(),
+                idempotency_key: "preflight".into(),
+                admin_lease: None,
+            })
+            .await?;
+        let id = operation.id;
+        let (page, cursor) = store.list_operations(&tenant, None, 100).await?;
+        assert_eq!(page[0].id, id);
+        assert_eq!(page[0].state, OperationState::Queued);
+        assert!(cursor > 0);
+
+        // A zero-length lease expires at commit, without a timing-dependent sleep.
+        let expired = store
+            .claim_operation_for_target(&tenant, target, "first", 0)
+            .await?
+            .expect("claim before expiry");
+        assert_eq!(expired.id, id);
+        assert!(!store.heartbeat_operation(&tenant, id, "first", 60).await?);
+        assert_eq!(store.requeue_expired_leases().await?, 1);
+        let claimed = store
+            .claim_operation_for_target(&tenant, target, "second", 30)
+            .await?
+            .expect("reclaim after expiry");
+        assert_eq!(claimed.id, id);
+        assert_eq!(claimed.state, OperationState::Validating);
+        assert!(!store.heartbeat_operation(&tenant, id, "first", 60).await?);
+        assert!(
+            store
+                .heartbeat_operation(&tenant, id, "second", 120)
+                .await?
+        );
+
+        // Both writes in the renewal transaction must be visible to a new reader.
+        let mut client = store.client().await?;
+        let transaction = tenant_scope(&mut client, &tenant).await?;
+        let renewed: bool = transaction
+            .query_one(
+                "SELECT o.lease_expires_at = l.lease_expires_at
+                    AND o.lease_expires_at = o.updated_at + interval '120 seconds'
+                 FROM operations o JOIN target_operation_locks l ON l.operation_id=o.id
+                 WHERE o.id=$1 AND o.lease_owner=l.lease_owner",
+                &[&id],
+            )
+            .await?
+            .get(0);
+        assert!(renewed);
+        transaction.commit().await?;
+        drop(client);
+
+        for state in [
+            OperationState::Preparing,
+            OperationState::Executing,
+            OperationState::Verifying,
+            OperationState::Succeeded,
+        ] {
+            let updated = store
+                .transition_operation(&tenant, id, "second", state, None, None)
+                .await?;
+            assert_eq!(updated.state, state);
+        }
+        assert!(!store.heartbeat_operation(&tenant, id, "second", 60).await?);
+        assert!(store
+            .claim_operation_for_target(&tenant, target, "third", 60)
+            .await?
+            .is_none());
+        let events = store.events_after(&tenant, cursor).await?;
+        assert_eq!(events.last().unwrap().state, OperationState::Succeeded);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_controller_schedules_global_lease_recovery() {
+        assert!(!production_source().contains("self.requeue_expired_leases("));
+        assert_eq!(
+            include_str!("main.rs")
+                .matches(".requeue_expired_leases(")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_agent_reports_are_unavailable_for_both_fleet_and_detail() {
+        let store = InMemoryStore::default();
+        let key = ("tenant-a".into(), "staging".into());
+        store.inner.lock().servers.insert(
+            key,
+            ServerDetail {
+                summary: ServerSummary {
+                    id: "staging".into(),
+                    label: "Staging".into(),
+                    topology: "compose".into(),
+                    public_url: "https://staging.example".into(),
+                    health: ServerHealth::Healthy,
+                    release_digest: None,
+                    last_seen_at: Some(Utc::now() - Duration::seconds(61)),
+                },
+                target_revision: 1,
+                production_certified: false,
+                certification_issues: Vec::new(),
+                capabilities: ProviderCapabilities::default(),
+            },
+        );
+        assert!(matches!(
+            store.list_servers("tenant-a").await.unwrap()[0].health,
+            ServerHealth::Unavailable
+        ));
+        assert!(matches!(
+            store
+                .get_server("tenant-a", "staging")
+                .await
+                .unwrap()
+                .unwrap()
+                .summary
+                .health,
+            ServerHealth::Unavailable
+        ));
+        store
+            .record_agent_heartbeat("tenant-a", "staging", None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.list_servers("tenant-a").await.unwrap()[0].health,
+            ServerHealth::Unknown
+        ));
+        store
+            .record_agent_heartbeat("tenant-a", "staging", Some(true))
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.list_servers("tenant-a").await.unwrap()[0].health,
+            ServerHealth::Healthy
+        ));
+        store
+            .record_agent_heartbeat("tenant-a", "staging", Some(false))
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.list_servers("tenant-a").await.unwrap()[0].health,
+            ServerHealth::Unavailable
+        ));
     }
 
     /// The migration with its `--` comments removed, for the same reason:

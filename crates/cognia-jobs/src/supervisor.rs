@@ -151,6 +151,10 @@ impl JobGroup {
         {
             let _ = signal;
             if self.owned {
+                #[cfg(windows)]
+                if let Some(pid) = self.child.id() {
+                    cognia_core::process_probe::terminate_windows_process_tree(pid);
+                }
                 let _ = self.child.start_kill();
             }
         }
@@ -370,8 +374,12 @@ pub struct JobSupervisor {
 
 impl Drop for JobSupervisor {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        for group in self.process_groups.lock().values() { group.lock().signal(libc::SIGKILL); }
+        for group in self.process_groups.lock().values() {
+            #[cfg(unix)]
+            group.lock().signal(libc::SIGKILL);
+            #[cfg(not(unix))]
+            group.lock().signal(9);
+        }
     }
 }
 
@@ -527,8 +535,9 @@ impl JobSupervisor {
             .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?;
 
         let mut cmd = tokio::process::Command::new(&req.program);
-        cmd.args(&req.args)
-            .current_dir(&req.cwd)
+        #[cfg(not(windows))]
+        cmd.args(&req.args);
+        cmd.current_dir(&req.cwd)
             .env_clear()
             // The Host's proxy, applied BEFORE the request's own env so an
             // explicit override in the job definition still wins. Without it a
@@ -554,6 +563,8 @@ impl JobSupervisor {
             cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             if req.windows_verbatim_arguments {
                 cmd.raw_arg(req.args.join(" "));
+            } else {
+                cmd.args(&req.args);
             }
         }
 
@@ -858,11 +869,15 @@ impl JobSupervisor {
             .ok_or_else(|| JobError::NotFound(job_id.to_string()))?;
         let live = self.live.lock().get(job_id).cloned();
         let mut slice = match live {
-            Some(job) => job.output.lock().read(from_offset, max_bytes),
+            Some(job) => {
+                job.output
+                    .lock()
+                    .read_page(from_offset, max_bytes, !record.status.is_terminal())
+            }
             // Terminal job whose live state was dropped: reopen the log.
             None => {
-                let mut out = JobOutput::open(&self.log_dir, job_id, Instant::now())?;
-                out.read(from_offset, max_bytes)
+                let out = JobOutput::open(&self.log_dir, job_id, Instant::now())?;
+                out.read_page(from_offset, max_bytes, false)
             }
         };
         slice.status = record.status;
@@ -2143,6 +2158,43 @@ mod tests {
 
         for id in ids {
             let _ = sup.kill(&id, None).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn incomplete_live_utf8_waits_for_a_continuation_or_exit() {
+        for (suffix, expected, offset) in [(r"printf '\270\255'", "中", 3), ("exit 0", "�", 1)] {
+            let dir = TempDir::new().unwrap();
+            let sup = supervisor(&dir);
+            let script =
+                format!(r"printf '\344'; while [ ! -f resume ]; do sleep 0.01; done; {suffix}");
+            let mut request = sh(&script, session("s1"));
+            request.cwd = dir.path().to_path_buf();
+            let rec = sup.spawn(request).await.unwrap();
+            let live = sup.live.lock()[&rec.id].clone();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while live.output.lock().total_bytes() == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let pending = sup.read(&rec.id, 0, 1).unwrap();
+            assert_eq!(pending.data, "");
+            assert_eq!(pending.next_offset, 0);
+            let wait = sup.wait_for_output(&rec.id, 0, 1, Duration::from_secs(3));
+            tokio::pin!(wait);
+            assert!(tokio::time::timeout(Duration::from_millis(20), &mut wait)
+                .await
+                .is_err());
+            std::fs::write(dir.path().join("resume"), b"").unwrap();
+            let page = wait.await.unwrap();
+            assert_eq!(page.data, expected);
+            assert_eq!(page.next_offset, offset);
+            if offset == 1 {
+                assert!(page.status.is_terminal());
+            }
         }
     }
 

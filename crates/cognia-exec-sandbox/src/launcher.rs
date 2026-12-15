@@ -303,6 +303,21 @@ pub fn bwrap_prefix(bwrap: &str, scope: &LaunchScope, empty_dir: &Path) -> Vec<S
         }
     }
 
+    // A later carve-out replaces every nested mount. Reapply only the
+    // protections inside reopened roots, never the denied ancestor itself.
+    let carved = |root: &&String| {
+        scope
+            .denied_readable
+            .iter()
+            .any(|deny| Path::new(root).starts_with(deny) && *root != deny)
+            || writable
+                .iter()
+                .chain(&scope.readable)
+                .any(|other| other != *root && Path::new(root).starts_with(other))
+    };
+    let writes: Vec<_> = writable.iter().filter(carved).cloned().collect();
+    let reads: Vec<_> = scope.readable.iter().filter(carved).cloned().collect();
+    push_protected_binds(&mut args, &writes, &reads, empty_dir);
     if !scope.cwd.is_empty() {
         args.push("--chdir".to_string());
         args.push(scope.cwd.clone());
@@ -506,6 +521,9 @@ pub fn render_sbpl(scope: &LaunchScope) -> String {
             .collect();
         sbpl::push_app_store_carveouts(&mut out, &declared);
     }
+    // Preserve write denials inside reopened workspaces.
+    push_protected_denies(&mut out, &writable);
+    push_secret_read_denies(&mut out, &writable);
     if matches!(scope.network, NetworkPolicy::On) {
         out.push_str("(allow network*)\n");
     } else {
@@ -1167,6 +1185,31 @@ mod tests {
             .into_owned()
     }
 
+    #[test]
+    fn reopened_workspaces_keep_nested_protections() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let root = work.to_string_lossy().into_owned();
+        let scope = LaunchScope {
+            cwd: root.clone(),
+            denied_readable: vec![dir.path().to_string_lossy().into_owned()],
+            ..scope()
+        };
+        let git = work.join(".git").to_string_lossy().into_owned();
+        let args = bwrap_prefix("bwrap", &scope, &empty());
+        assert!(
+            args.iter().rposition(|s| s == &git).unwrap()
+                > args
+                    .windows(3)
+                    .rposition(|parts| parts[0] == "--bind" && parts[1] == root)
+                    .unwrap()
+        );
+        let profile = render_sbpl(&scope);
+        assert!(
+            profile.rfind(&git).unwrap() > profile.rfind(&format!("(subpath \"{root}\")")).unwrap()
+        );
+    }
     #[test]
     fn bwrap_prefix_re_denies_protected_paths_under_writable() {
         let p = bwrap_prefix("bwrap", &scope(), &empty());

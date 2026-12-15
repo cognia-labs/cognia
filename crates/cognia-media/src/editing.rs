@@ -281,6 +281,12 @@ fn validate_render_request(
         }
         durations.push((clip.end_time - clip.start_time) / clip.playback_speed);
     }
+    if clips
+        .last()
+        .is_some_and(|clip| clip.transition_out.is_some())
+    {
+        return Err(invalid("the last clip cannot transition to another clip"));
+    }
     for (index, clip) in clips.iter().enumerate().take(clips.len() - 1) {
         if let Some(transition) = &clip.transition_out {
             validate_transition(transition, durations[index], durations[index + 1])?;
@@ -782,6 +788,15 @@ mod tests {
             has_audio: true,
             ..silent
         };
+        for duration in [f64::NAN, f64::INFINITY, 10.0] {
+            let mut last = with_audio.clone();
+            last.transition_out = Some(VideoTransitionSpec {
+                kind: "fade".to_string(),
+                duration,
+                parameters: HashMap::new(),
+            });
+            assert!(validate_render_request(&[last], &options).is_err());
+        }
         let durations = validate_render_request(&[with_audio.clone()], &options)
             .expect("audio clip accepted for wav export");
         let (graph, _, audio_label) =

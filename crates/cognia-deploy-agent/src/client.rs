@@ -69,17 +69,39 @@ impl AgentRuntime {
             .send(Message::Text(serde_json::to_string(&hello)?.into()))
             .await?;
 
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+        let public_url = match &self.config.platform {
+            crate::PlatformConfig::Compose(config) => &config.public_url,
+            crate::PlatformConfig::Kubernetes(config) => &config.public_url,
+        };
+        let client = crate::driver::smoke_client()?;
+        let period = Duration::from_secs(20);
+        let mut heartbeat = tokio::time::interval(period);
+        // Poll the workload independently. A slow /readyz must not delay agent
+        // heartbeats, including while a long-running restore is in flight.
+        let probes =
+            futures_util::stream::unfold(tokio::time::interval(period), |mut timer| async {
+                timer.tick().await;
+                let ready = matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        crate::driver::http_ready_smoke(&client, public_url)
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                Some((ready, timer))
+            });
+        tokio::pin!(probes);
+        let mut operations = futures_util::stream::FuturesUnordered::new();
         loop {
-            tokio::select! {
-                _ = heartbeat.tick() => {
-                    let heartbeat = AgentToControllerMessage::Heartbeat(AgentHeartbeat {
-                        operation_id: None,
-                        observed_at: now_unix_seconds(),
-                    });
-                    writer.send(Message::Text(serde_json::to_string(&heartbeat)?.into())).await?;
-                }
-                message = reader.next() => {
+            let report = tokio::select! {
+                _ = heartbeat.tick() => AgentToControllerMessage::Heartbeat(AgentHeartbeat {
+                    operation_id: None,
+                    observed_at: now_unix_seconds(),
+                }),
+                Some(ready) = probes.next() => AgentToControllerMessage::Readiness(ready),
+                Some(transition) = operations.next(), if !operations.is_empty() => transition,
+                message = reader.next(), if operations.is_empty() => {
                     let Some(message) = message else { anyhow::bail!("controller closed connection") };
                     let message = message?;
                     if message.is_ping() {
@@ -90,16 +112,17 @@ impl AgentRuntime {
                     let message: ControllerToAgentMessage = serde_json::from_str(&text)?;
                     match message {
                         ControllerToAgentMessage::Operation(operation) => {
-                            let operation_id = operation.operation_id.clone();
-                            let outcome = self.executor.execute(*operation, now_unix_seconds()).await;
-                            let transition = AgentToControllerMessage::Transition(AgentTransition {
-                                operation_id,
-                                state: outcome.state,
-                                result: outcome.result,
-                                error_code: outcome.error_code,
-                                error_message: outcome.error_message,
+                            operations.push(async move {
+                                let operation_id = operation.operation_id.clone();
+                                let outcome = self.executor.execute(*operation, now_unix_seconds()).await;
+                                AgentToControllerMessage::Transition(AgentTransition {
+                                    operation_id,
+                                    state: outcome.state,
+                                    result: outcome.result,
+                                    error_code: outcome.error_code,
+                                    error_message: outcome.error_message,
+                                })
                             });
-                            writer.send(Message::Text(serde_json::to_string(&transition)?.into())).await?;
                         }
                         ControllerToAgentMessage::Ping { nonce } => {
                             writer.send(Message::Text(serde_json::json!({ "type": "pong", "nonce": nonce }).to_string().into())).await?;
@@ -110,7 +133,17 @@ impl AgentRuntime {
                             anyhow::bail!("certificate rotated; reconnecting with the renewed identity")
                         }
                     }
+                    continue;
                 }
+            };
+            if let Err(error) = writer
+                .send(Message::Text(serde_json::to_string(&report)?.into()))
+                .await
+            {
+                // A failed heartbeat must not cancel a partially applied operation.
+                // Finish persisting its outcome before reconnecting for redelivery.
+                let _ = operations.next().await;
+                return Err(error.into());
             }
         }
     }

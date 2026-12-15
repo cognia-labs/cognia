@@ -251,6 +251,9 @@ mod win {
         for (k, v) in environment {
             block.extend(wide(&format!("{k}={v}")));
         }
+        if block.is_empty() {
+            block.push(0);
+        }
         block.push(0); // final terminating NUL after the last entry's NUL
         block
     }
@@ -504,20 +507,23 @@ mod win {
         unsafe { ConvertStringSidToSidW(PCWSTR(sid_str.as_ptr()), &mut psid) }
             .map_err(|e| format!("ConvertStringSidToSidW failed: {e}"))?;
         let sid_len = unsafe { GetLengthSid(psid) };
-        let label = TOKEN_MANDATORY_LABEL {
-            Label: SID_AND_ATTRIBUTES {
-                Sid: psid,
-                Attributes: SE_GROUP_INTEGRITY,
-            },
-        };
-        let res = unsafe {
-            SetTokenInformation(
-                token,
-                TokenIntegrityLevel,
-                &label as *const _ as *const core::ffi::c_void,
-                std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + sid_len,
-            )
-        };
+        // Supply a contiguous aligned label and SID for the complete API byte count.
+        let label_bytes = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
+        let bytes = label_bytes + sid_len as usize;
+        let mut buffer = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+        let label = buffer.as_mut_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        unsafe {
+            let dest = buffer.as_mut_ptr().cast::<u8>().add(label_bytes);
+            std::ptr::copy_nonoverlapping(psid.0.cast::<u8>(), dest, sid_len as usize);
+            label.write(TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: PSID(dest.cast()),
+                    Attributes: SE_GROUP_INTEGRITY,
+                },
+            });
+        }
+        let res =
+            unsafe { SetTokenInformation(token, TokenIntegrityLevel, label.cast(), bytes as u32) };
         // The SID from ConvertStringSidToSidW is LocalAlloc'd; this runner is a
         // one-shot process that exits immediately after, so the OS reclaims it —
         // no explicit LocalFree needed (and avoids pulling Win32_System_Memory).

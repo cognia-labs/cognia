@@ -531,9 +531,9 @@ impl Driver for ComposeDriver {
     ) -> Result<Value, DriverError> {
         let volume_name = safe_resource_name("cognia-restore", destination_volume_id)?;
         let release = active.map(|active| (active.release, active.target));
-        // A retry of an attempt that already switched: prove it, do not redo it.
-        if self.serves_volume(&volume_name).await? {
-            let readiness = http_ready_smoke(&self.client, &self.public_url).await?;
+        // The override can survive a crash between stopping the server and starting it.
+        if self.configures_volume(&volume_name).await? {
+            let readiness = self.activate_restored_volume(release).await?;
             return Ok(json!({
                 "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
                 "destinationVolumeId": volume_name,
@@ -630,7 +630,7 @@ impl Driver for ComposeDriver {
 impl ComposeDriver {
     /// Whether the runtime override already points the server's data at
     /// `volume_name`.
-    async fn serves_volume(&self, volume_name: &str) -> Result<bool, DriverError> {
+    async fn configures_volume(&self, volume_name: &str) -> Result<bool, DriverError> {
         let current = tokio::fs::read(&self.runtime_override_file)
             .await
             .map_err(|error| DriverError::Configuration(error.to_string()))?;
@@ -682,6 +682,26 @@ impl ComposeDriver {
         Ok(())
     }
 
+    async fn activate_restored_volume(
+        &self,
+        release: Option<(&AgentRelease, &DeploymentTarget)>,
+    ) -> Result<Value, DriverError> {
+        self.compose(
+            &[
+                "up",
+                "-d",
+                "--no-deps",
+                "--wait",
+                "--wait-timeout",
+                "300",
+                "cognia-server",
+            ],
+            release,
+        )
+        .await?;
+        http_ready_smoke(&self.client, &self.public_url).await
+    }
+
     async fn switch_data_volume(
         &self,
         volume_name: &str,
@@ -698,24 +718,7 @@ impl ComposeDriver {
                 .await;
             return Err(error);
         }
-        let activation = async {
-            self.compose(
-                &[
-                    "up",
-                    "-d",
-                    "--no-deps",
-                    "--wait",
-                    "--wait-timeout",
-                    "300",
-                    "cognia-server",
-                ],
-                release,
-            )
-            .await?;
-            http_ready_smoke(&self.client, &self.public_url).await?;
-            Ok::<(), DriverError>(())
-        }
-        .await;
+        let activation = self.activate_restored_volume(release).await;
         if let Err(primary) = activation {
             restore_runtime_override(&self.runtime_override_file, &previous).await?;
             let rollback = self
@@ -940,6 +943,19 @@ impl KubernetesDriver {
         mounted_data_pvc(&statefulset, &self.data_pvc_name)
     }
 
+    async fn activate_restored_volume(&self) -> Result<Value, DriverError> {
+        self.kubectl(&["scale", "statefulset/cognia-server", "--replicas=1"])
+            .await?;
+        self.kubectl(&[
+            "rollout",
+            "status",
+            "statefulset/cognia-server",
+            "--timeout=300s",
+        ])
+        .await?;
+        http_ready_smoke(&self.client, &self.public_url).await
+    }
+
     async fn switch_data_volume(&self, pvc_name: &str) -> Result<(), DriverError> {
         let current = self
             .kubectl(&[
@@ -1004,20 +1020,7 @@ impl KubernetesDriver {
                 .await;
             return Err(error);
         }
-        let activation = async {
-            self.kubectl(&["scale", "statefulset/cognia-server", "--replicas=1"])
-                .await?;
-            self.kubectl(&[
-                "rollout",
-                "status",
-                "statefulset/cognia-server",
-                "--timeout=300s",
-            ])
-            .await?;
-            http_ready_smoke(&self.client, &self.public_url).await?;
-            Ok::<(), DriverError>(())
-        }
-        .await;
+        let activation = self.activate_restored_volume().await;
         if let Err(primary) = activation {
             let _ = self
                 .kubectl(&["scale", "statefulset/cognia-server", "--replicas=0"])
@@ -1164,16 +1167,9 @@ impl Driver for KubernetesDriver {
         // data volume, so the active release needs no restating here.
         let job_name = safe_resource_name("restore", recovery_point_id)?;
         validate_dns_name("destination PVC", destination_volume_id)?;
-        // A retry of an attempt that already switched: prove it, do not redo it.
+        // The pod template can already select the PVC with the StatefulSet still at zero.
         if self.mounted_data_pvc().await? == destination_volume_id {
-            self.kubectl(&[
-                "rollout",
-                "status",
-                "statefulset/cognia-server",
-                "--timeout=300s",
-            ])
-            .await?;
-            let readiness = http_ready_smoke(&self.client, &self.public_url).await?;
+            let readiness = self.activate_restored_volume().await?;
             return Ok(json!({
                 "verification": { "resumed": "trafficAlreadySwitched", "readiness": readiness },
                 "destinationVolumeId": destination_volume_id,
@@ -1423,7 +1419,7 @@ async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), DriverError> {
         .map_err(|error| DriverError::Configuration(error.to_string()))
 }
 
-fn smoke_client() -> Result<reqwest::Client, DriverError> {
+pub(crate) fn smoke_client() -> Result<reqwest::Client, DriverError> {
     crate::ensure_crypto_provider();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -1461,7 +1457,7 @@ async fn http_strict_smoke(
         .map_err(|error| DriverError::Readiness(error.to_string()))
 }
 
-async fn http_ready_smoke(
+pub(crate) async fn http_ready_smoke(
     client: &reqwest::Client,
     public_url: &Url,
 ) -> Result<Value, DriverError> {
@@ -2281,6 +2277,68 @@ mod tests {
         assert_eq!(quantity_bytes("500M"), Some(500_000_000));
         assert_eq!(quantity_bytes("1073741824"), Some(1 << 30));
         assert_eq!(quantity_bytes("1.5Gi"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn interrupted_switch_reactivates_the_configured_volume_before_probing() {
+        use super::{ComposeDriver, Driver};
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("fake-cli");
+        let log = dir.path().join("fake-cli.log");
+        fs::write(&cli, r#"#!/bin/sh
+echo "$*" >> "$0.log"
+case "$*" in
+  *"get statefulset/cognia-server"*) echo '{"spec":{"replicas":0,"template":{"spec":{"containers":[{"volumeMounts":[{"name":"restored","mountPath":"/data"}]}],"volumes":[{"name":"restored","persistentVolumeClaim":{"claimName":"restored"}}]}}}}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+        let url = Url::parse("http://127.0.0.1:1").unwrap();
+        let runtime_override_file = dir.path().join("override.json");
+        let compose = ComposeDriver::new(crate::ComposeConfig {
+            deployment_root: dir.path().into(),
+            runtime_override_file: runtime_override_file.clone(),
+            docker_binary: cli.clone(),
+            project_name: "server".into(),
+            snapshot_adapter: None,
+            public_url: url.clone(),
+        })
+        .unwrap();
+        write_runtime_override(&runtime_override_file, "cognia-restore-restored")
+            .await
+            .unwrap();
+        compose
+            .restore("backup-1", "restored", None)
+            .await
+            .unwrap_err();
+        let kubernetes = KubernetesDriver::new(KubernetesConfig {
+            kubectl_binary: cli,
+            namespace: "cognia".into(),
+            public_url: url,
+            maintenance_image: format!("registry/maintenance@sha256:{}", "a".repeat(64)),
+            data_pvc_name: "cognia-data".into(),
+            snapshot_class_name: "cognia-snapshots".into(),
+            restore_storage_class_name: "encrypted-block".into(),
+            restore_storage_size: "100Gi".into(),
+        })
+        .unwrap();
+        kubernetes
+            .restore("backup-1", "restored", None)
+            .await
+            .unwrap_err();
+        let commands = fs::read_to_string(log).unwrap();
+        assert!(
+            commands.contains("up -d --no-deps --wait --wait-timeout 300 cognia-server"),
+            "{commands}"
+        );
+        assert!(
+            commands.contains("scale statefulset/cognia-server --replicas=1"),
+            "{commands}"
+        );
+        assert!(!commands.contains("delete") && !commands.contains("volume rm"));
     }
 
     /// F27: after a restore the server's `/data` is the restored PVC, and

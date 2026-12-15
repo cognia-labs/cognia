@@ -681,6 +681,58 @@
         "additionalProperties": false
       }
     },
+    "browser_act_at": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "browserSessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "click",
+              "double_click",
+              "hover"
+            ]
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "middle",
+              "right"
+            ]
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "browserSessionId",
+          "x",
+          "y",
+          "action",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
     "browser_back": {
       "inputSchemaSource": "zod-contract",
       "inputSchema": {
@@ -689,6 +741,11 @@
           "browserSessionId": {
             "type": "string",
             "minLength": 1
+          },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           },
           "adminLease": {
             "type": "string",
@@ -711,6 +768,11 @@
             "type": "string",
             "minLength": 1
           },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
           "pageId": {
             "type": "string",
             "minLength": 1
@@ -723,6 +785,63 @@
         "required": [
           "browserSessionId",
           "pageId",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "browser_download_delete": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "browserSessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "downloadId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "browserSessionId",
+          "downloadId",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "browser_download_save": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "browserSessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "downloadId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targetPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "browserSessionId",
+          "downloadId",
+          "targetPath",
           "adminLease"
         ],
         "additionalProperties": false
@@ -794,6 +913,11 @@
             "type": "string",
             "minLength": 1
           },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -812,6 +936,15 @@
         "type": "object",
         "properties": {
           "browserSessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pageId": {
             "type": "string",
             "minLength": 1
           },
@@ -842,6 +975,11 @@
           "browserSessionId": {
             "type": "string",
             "minLength": 1
+          },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           },
           "url": {
             "type": "string",
@@ -1007,6 +1145,11 @@
             "type": "string",
             "minLength": 1
           },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -1169,6 +1312,11 @@
             "type": "string",
             "minLength": 1
           },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
           "zoom": {
             "type": "number",
             "exclusiveMinimum": 0
@@ -1194,6 +1342,11 @@
           "browserSessionId": {
             "type": "string",
             "minLength": 1
+          },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           },
           "adminLease": {
             "type": "string",
@@ -1280,6 +1433,11 @@
           "browserSessionId": {
             "type": "string",
             "minLength": 1
+          },
+          "humanEpoch": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
           },
           "pageId": {
             "type": "string",
@@ -2940,6 +3098,19 @@
         "properties": {
           "configId": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "type": "string"
+          },
+          "activeRuns": {
+            "type": "string",
+            "enum": [
+              "cancel",
+              "drain"
+            ]
+          },
+          "retryCleanup": {
+            "type": "boolean"
           },
           "adminLease": {
             "type": "string",
@@ -8324,6 +8495,36 @@
             "type": "string",
             "minLength": 1
           },
+          "confirmStop": {
+            "type": "boolean",
+            "const": true
+          },
+          "expectedRunStats": {
+            "type": "object",
+            "properties": {
+              "runCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "successCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "failureCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "runCount",
+              "successCount",
+              "failureCount"
+            ],
+            "additionalProperties": false
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -9246,7 +9447,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "example": ""
+            "minLength": 1,
+            "maxLength": 64
           },
           "adminLease": {
             "type": "string",
@@ -9267,8 +9469,105 @@
         "properties": {
           "profile": {
             "type": "object",
-            "additionalProperties": {},
-            "example": {}
+            "required": [
+              "id",
+              "name",
+              "host",
+              "port",
+              "username",
+              "authMethod"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "host": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "authMethod": {
+                "type": "string",
+                "enum": [
+                  "password",
+                  "privateKey",
+                  "agent"
+                ]
+              },
+              "privateKeyPath": {
+                "type": "string"
+              },
+              "credentialRef": {
+                "type": "string"
+              },
+              "jumpChain": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "host",
+                    "port",
+                    "username",
+                    "authMethod"
+                  ],
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "username": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "authMethod": {
+                      "type": "string",
+                      "enum": [
+                        "password",
+                        "privateKey",
+                        "agent"
+                      ]
+                    },
+                    "credentialRef": {
+                      "type": "string"
+                    },
+                    "privateKeyPath": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "proxyCommand": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
           },
           "adminLease": {
             "type": "string",
@@ -10867,6 +11166,9 @@
               "cancelled"
             ]
           },
+          "executorStopUnproven": {
+            "type": "boolean"
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -10886,6 +11188,14 @@
         "properties": {
           "runId": {
             "type": "string"
+          },
+          "selection": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {},
+              "example": {}
+            }
           },
           "adminLease": {
             "type": "string",

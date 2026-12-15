@@ -123,6 +123,34 @@ pub fn launcher_file_name(os: &str) -> &'static str {
     }
 }
 
+fn launcher_candidates_in(
+    name: &str,
+    exe_dir: Option<&Path>,
+    workspace_root: Option<&Path>,
+    development: bool,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+        // Only the app uses dev-full. The preparation hook builds helpers
+        // with Cargo's dev profile in this same (possibly custom) target dir.
+        if development && dir.ends_with("dev-full") {
+            candidates.push(dir.with_file_name("debug").join(name));
+        }
+        candidates.push(dir.join(name));
+    }
+    if let Some(root) = workspace_root {
+        let profiles = if development {
+            ["debug", "release"]
+        } else {
+            ["release", "debug"]
+        };
+        for profile in profiles {
+            candidates.push(root.join("target").join(profile).join(name));
+        }
+    }
+    candidates
+}
+
 /// Strip a Windows executable suffix and lower-case, matching the CLI's
 /// `command.toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, "")`.
 pub(crate) fn base_command(command: &str) -> String {
@@ -581,25 +609,18 @@ impl SandboxHost for DesktopSandboxHost {
     /// the packaged sidecar lands next to the app executable, and a repo
     /// checkout falls back to the shared `target/` directory.
     fn launcher_candidates(&self) -> Vec<PathBuf> {
-        let name = launcher_file_name(self.os());
-        let mut candidates = Vec::new();
+        let current = std::env::current_exe().ok();
+        let mut candidates = launcher_candidates_in(
+            launcher_file_name(self.os()),
+            current.as_deref().and_then(Path::parent),
+            Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2),
+            cfg!(debug_assertions),
+        );
         if let Some(explicit) = std::env::var_os(LAUNCHER_ENV) {
             let path = PathBuf::from(explicit);
             if !path.as_os_str().is_empty() {
-                candidates.push(path);
+                candidates.insert(0, path);
             }
-        }
-        if let Ok(current) = std::env::current_exe() {
-            if let Some(parent) = current.parent() {
-                candidates.push(parent.join(name));
-            }
-        }
-        if let Some(root) = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|crates| crates.parent())
-        {
-            candidates.push(root.join("target").join("release").join(name));
-            candidates.push(root.join("target").join("debug").join(name));
         }
         candidates
     }
@@ -643,6 +664,7 @@ pub fn find_sandbox_launcher(host: &dyn SandboxHost) -> Option<PathBuf> {
     host.launcher_candidates()
         .into_iter()
         .find(|candidate| host.is_executable(candidate))
+        .inspect(|path| log::debug!("Selected external-agent launcher: {}", path.display()))
 }
 
 /// Remove every `--writable <root>` pair naming exactly `root`.
@@ -1127,6 +1149,27 @@ pub fn wrap_with_sandbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_full_prefers_the_prepared_launcher_under_the_same_target_dir() {
+        let candidates = launcher_candidates_in(
+            "launcher",
+            Some(Path::new("custom/dev-full")),
+            Some(Path::new("repo")),
+            true,
+        );
+        assert_eq!(candidates[0], Path::new("custom/debug/launcher"));
+        assert_eq!(candidates[2], Path::new("repo/target/debug/launcher"));
+        assert_eq!(candidates[3], Path::new("repo/target/release/launcher"));
+        let packaged = launcher_candidates_in(
+            "launcher",
+            Some(Path::new("app/bin")),
+            Some(Path::new("repo")),
+            false,
+        );
+        assert_eq!(packaged[0], Path::new("app/bin/launcher"));
+        assert_eq!(packaged[1], Path::new("repo/target/release/launcher"));
+    }
 
     #[test]
     fn shared_openclaude_global_configuration_is_prepared_as_a_file() {

@@ -538,7 +538,10 @@ mod tests {
         );
         assert_eq!(
             env_keys("pi", &[]),
-            Some(vec!["PI_CODING_AGENT_DIR".into()])
+            Some(vec![
+                "PI_CODING_AGENT_DIR".into(),
+                "PI_CODING_AGENT_SESSION_DIR".into(),
+            ])
         );
         // "copilot" contains "pi": the Pi row matches the bare command only.
         assert_eq!(env_keys("copilot", &[]), Some(vec!["COPILOT_HOME".into()]));

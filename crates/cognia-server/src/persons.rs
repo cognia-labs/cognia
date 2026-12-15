@@ -84,8 +84,14 @@ async fn wait_stopped(stopped: Option<watch::Receiver<bool>>) {
 /// purge (which removes the entry) lets the person start again.
 struct PurgeMarker { flag: Arc<AtomicBool>, durable: bool }
 impl Drop for PurgeMarker { fn drop(&mut self) { if !self.durable { self.flag.store(false, Ordering::SeqCst); } } }
+/// Keep purge excluded from key creation through installation in the fleet.
+struct PreparedPerson {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    config: BrainConfig,
+    receipt_scope: PersonReceiptScope,
+}
 /// What one locked pass of `acquire` decided.
-enum Admission { Ready(RequestGuard), Wait(watch::Receiver<bool>), Probe(Vec<(String, Arc<Usage>)>) }
+enum Admission { Ready(RequestGuard), Prepare, Wait(watch::Receiver<bool>), Probe(Vec<(String, Arc<Usage>)>) }
 
 pub struct Fleet {
     template: BrainConfig,
@@ -93,7 +99,7 @@ pub struct Fleet {
     ledger: Arc<cognia_companion::security_store::SecurityStore>,
     entries: Mutex<BTreeMap<String, Entry>>,
     // Snapshots never block an HTTP /healthz reader on lifecycle I/O.
-    snapshots: parking_lot::RwLock<Vec<PersonBrainStatus>>,
+    snapshots: parking_lot::RwLock<BTreeMap<String, PersonBrainStatus>>,
     people: parking_lot::RwLock<BTreeMap<String, PersonPartition>>,
     active_accounts: parking_lot::RwLock<BTreeMap<String, Arc<PersonBrainAuthority>>>,
     data_scopes: parking_lot::RwLock<BTreeMap<String, PersonReceiptScope>>,
@@ -239,21 +245,30 @@ impl Fleet {
             .map_err(|_| "person_storage_failed")?;
         cognia_secrets::secret_store::set(METADATA_SERVICE, &person.account_id, &metadata).map_err(|_| "person_storage_failed")
     }
+    fn snapshot(entry: &Entry) -> PersonBrainStatus {
+        let status = entry.supervisor.as_ref().map(|sup| sup.status());
+        PersonBrainStatus {
+            account_id: entry.person.account_id.clone(),
+            last_used_ms: entry.usage.last_used_ms.load(Ordering::SeqCst),
+            running: status.as_ref().is_some_and(|s| s.running),
+            parked: status.as_ref().is_some_and(|s| s.parked),
+            restart_count: status.as_ref().map_or(0, |s| s.restart_count),
+            ready: status.as_ref().is_some_and(|s| s.ready),
+            in_flight: entry.usage.in_flight.load(Ordering::SeqCst),
+            rss_bytes: status.map_or(0, |s| s.rss_bytes),
+        }
+    }
     fn refresh(&self, entries: &BTreeMap<String, Entry>) {
-        *self.snapshots.write() = entries.values().map(|entry| PersonBrainStatus {
-            account_id: entry.person.account_id.clone(), last_used_ms: entry.usage.last_used_ms.load(Ordering::SeqCst),
-            running: entry.supervisor.as_ref().is_some_and(|sup| sup.status().running),
-            parked: entry.supervisor.as_ref().is_some_and(|sup| sup.status().parked),
-            restart_count: entry.supervisor.as_ref().map_or(0, |sup| sup.status().restart_count),
-            ready: ws_bridge::account_connected(&entry.person.account_id), in_flight: entry.usage.in_flight.load(Ordering::SeqCst),
-            rss_bytes: ws_bridge::account_rss_bytes(&entry.person.account_id),
-        }).collect();
+        *self.snapshots.write() = entries.iter()
+            .map(|(account, entry)| (account.clone(), Self::snapshot(entry))).collect();
     }
     /// Revoke the brain's bridge authority now and begin stopping it; await
     /// the result with [`wait_stopped`] after releasing the lock.
     fn stop_entry(&self, entry: &mut Entry) -> Option<watch::Receiver<bool>> {
         if let Some(authority) = self.active_accounts.write().remove(&entry.person.account_id) { authority.stop(); }
-        entry.begin_stop()
+        let stopped = entry.begin_stop();
+        self.snapshots.write().insert(entry.person.account_id.clone(), Self::snapshot(entry));
+        stopped
     }
 
     fn persist_usage(&self, entry: &mut Entry) {
@@ -287,13 +302,19 @@ impl Fleet {
         for stopped in stopping { wait_stopped(stopped).await; }
     }
     pub async fn shutdown(&self) {
+        self.shutdown_until(tokio::time::Instant::now() + Duration::from_secs(30)).await;
+    }
+    pub async fn shutdown_until(&self, drain_deadline: tokio::time::Instant) {
         self.stopping.store(true, Ordering::SeqCst);
-        for authority in self.active_accounts.read().values() { authority.stop(); }
         let mut entries = self.entries.lock().await;
         // Server drain precedes this call. Remaining requests are allowed to
         // finish before their children are stopped.
         loop {
             if entries.values().all(|entry| entry.usage.in_flight.load(Ordering::SeqCst) == 0) { break; }
+            if tokio::time::Instant::now() >= drain_deadline {
+                log::warn!("person requests exceeded the drain deadline");
+                break;
+            }
             drop(entries);
             tokio::time::sleep(Duration::from_millis(25)).await;
             entries = self.entries.lock().await;
@@ -305,10 +326,42 @@ impl Fleet {
         for stopped in stopping { wait_stopped(stopped).await; }
     }
 
+    // Serialize key creation with other starts and purge of this account.
+    // The lock travels with the blocking task, even if its caller is cancelled.
+    async fn prepare_person(&self, person: &PersonPartition) -> Result<Option<PreparedPerson>, &'static str> {
+        let lock = cognia_companion::host_surface_gate::person_execution_lock(&person.account_id).lock_owned().await;
+        {
+            let entries = self.entries.lock().await;
+            if let Some(entry) = entries.get(&person.account_id) {
+                if entry.purging.load(Ordering::SeqCst) { return Err("person_purging"); }
+                // Another request may have finished this same start while we waited.
+                if entry.occupies_slot() { return Ok(None); }
+            }
+            if self.stopping.load(Ordering::SeqCst) { return Err("person_brain_stopping"); }
+            if let Some(code) = cognia_companion::standing::authority().revocation(&standing_person(person)) { return Err(code); }
+        }
+        let mut config = self.template.clone();
+        let existing_scope = self.data_scopes.read().get(&person.account_id).cloned();
+        let person = person.clone();
+        tokio::task::spawn_blocking(move || {
+            let root = config.data_dir.join("persons").join(&person.account_id);
+            std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
+            let key_existed = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.account_id).map_err(|_| "person_storage_failed")?.is_some();
+            let key = cognia_companion_rpc::headless::get_or_create_account_content_key(&person.account_id).map_err(|_| "person_storage_failed")?;
+            let receipt_scope = if key_existed { existing_scope } else { None }
+                .unwrap_or_else(|| PersonReceiptScope { account_id: person.account_id.clone(), data_generation: uuid::Uuid::new_v4().to_string() });
+            let metadata = serde_json::to_string(&Metadata { org: person.org_id.clone(), user: person.user_id.clone(), data_generation: Some(receipt_scope.data_generation.clone()), purging: false }).map_err(|_| "person_storage_failed")?;
+            cognia_secrets::secret_store::set(METADATA_SERVICE, &person.account_id, &metadata).map_err(|_| "person_storage_failed")?;
+            config.account_id = person.account_id.clone(); config.account_content_key = key; config.data_dir = root;
+            Ok(Some(PreparedPerson { _lock: lock, config, receipt_scope }))
+        }).await.map_err(|_| "person_storage_failed")?
+    }
+
     /// One pass of `acquire` under the fleet lock. It never waits: a brain
     /// that must stop first is signalled here and awaited by the caller with
     /// the lock released, after which the pass runs again on fresh state.
-    fn admit_locked(&self, entries: &mut BTreeMap<String, Entry>, person: &PersonPartition) -> Result<Admission, &'static str> {
+    fn admit_locked(&self, entries: &mut BTreeMap<String, Entry>, person: &PersonPartition,
+        prepared: &mut Option<PreparedPerson>) -> Result<Admission, &'static str> {
         // ADR-0253 §3: under the fleet lock, so a revocation's brain stop
         // cannot be overtaken by an admission that looked before it.
         if let Some(code) = cognia_companion::standing::authority().revocation(&standing_person(person)) { return Err(code); }
@@ -341,17 +394,10 @@ impl Fleet {
                     .map(|(key, entry)| (key.clone(), entry.usage.clone())).collect();
                 return if unconfirmed.is_empty() { Err("person_brain_capacity") } else { Ok(Admission::Probe(unconfirmed)) };
             }
-            let root = self.template.data_dir.join("persons").join(&person.account_id);
-            std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
-            let key_existed = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.account_id).map_err(|_| "person_storage_failed")?.is_some();
-            let key = cognia_companion_rpc::headless::get_or_create_account_content_key(&person.account_id).map_err(|_| "person_storage_failed")?;
-            let receipt_scope = if key_existed { self.data_scopes.read().get(&person.account_id).cloned() } else { None }
-                .unwrap_or_else(|| PersonReceiptScope { account_id: person.account_id.clone(), data_generation: uuid::Uuid::new_v4().to_string() });
-            let metadata = serde_json::to_string(&Metadata { org: person.org_id.clone(), user: person.user_id.clone(), data_generation: Some(receipt_scope.data_generation.clone()), purging: false }).map_err(|_| "person_storage_failed")?;
-            cognia_secrets::secret_store::set(METADATA_SERVICE, &person.account_id, &metadata).map_err(|_| "person_storage_failed")?;
+            let Some(PreparedPerson { _lock, config, receipt_scope }) = prepared.take() else {
+                return Ok(Admission::Prepare);
+            };
             self.data_scopes.write().insert(person.account_id.clone(), receipt_scope);
-            let mut config = self.template.clone();
-            config.account_id = person.account_id.clone(); config.account_content_key = key; config.data_dir = root;
             let supervisor = BrainSupervisor::new_person(config, self.state.clone());
             self.people.write().insert(person.account_id.clone(), person.clone());
             self.active_accounts.write().insert(person.account_id.clone(), supervisor.person_authority().expect("person supervisor authority"));
@@ -364,7 +410,7 @@ impl Fleet {
         entry.usage.in_flight.fetch_add(1, Ordering::SeqCst);
         entry.usage.last_used_ms.store(now_ms(), Ordering::SeqCst);
         let guard = RequestGuard(entry.usage.clone(), self.data_scopes.read().get(&person.account_id).expect("persisted person data generation").clone());
-        self.refresh(entries);
+        self.snapshots.write().insert(person.account_id.clone(), Self::snapshot(entry));
         Ok(Admission::Ready(guard))
     }
 }
@@ -377,14 +423,18 @@ impl PersonBrainFleet for Fleet {
         // then exempt, because a negative change stops it.
         cognia_companion::standing::authority().admit(&standing_person(person)).await?;
         let mut probed = false;
+        let mut prepared = None;
         let guard = loop {
             let admission = {
                 let mut entries = self.entries.lock().await;
                 if self.stopping.load(Ordering::SeqCst) { return Err("person_brain_stopping"); }
-                self.admit_locked(&mut entries, person)?
+                self.admit_locked(&mut entries, person, &mut prepared)?
             };
             match admission {
                 Admission::Ready(guard) => break guard,
+                Admission::Prepare => {
+                    prepared = self.prepare_person(person).await?;
+                }
                 Admission::Wait(stopped) => wait_stopped(Some(stopped)).await,
                 Admission::Probe(accounts) => {
                     if probed { return Err("person_brain_capacity"); }
@@ -403,7 +453,8 @@ impl PersonBrainFleet for Fleet {
         };
         let deadline = tokio::time::Instant::now() + self.template.ready_timeout;
         loop {
-            if ws_bridge::account_connected(&person.account_id) { return Ok(Box::new(guard)); }
+            if ws_bridge::connected_person_runtime_health(&person.account_id)
+                .is_some_and(|health| health.required_ready()) { return Ok(Box::new(guard)); }
             if self.stopping.load(Ordering::SeqCst) { return Err("person_brain_stopping"); }
             if tokio::time::Instant::now() >= deadline { return Err("person_brain_starting"); }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -413,7 +464,8 @@ impl PersonBrainFleet for Fleet {
         self.bridge_authority(account_id).is_some_and(|active| active.accepts(generation))
     }
     fn bridge_authority(&self, account_id: &str) -> Option<Arc<PersonBrainAuthority>> {
-        if self.stopping.load(Ordering::SeqCst) { None } else { self.active_accounts.read().get(account_id).cloned() }
+        // Keep the active generation valid until its requests have drained.
+        self.active_accounts.read().get(account_id).cloned()
     }
     fn receipt_scope(&self, account_id: &str) -> Option<PersonReceiptScope> { self.data_scopes.read().get(account_id).cloned() }
     fn person(&self, account_id: &str) -> Option<PersonPartition> {
@@ -422,25 +474,35 @@ impl PersonBrainFleet for Fleet {
     fn org_people(&self, org: &str) -> Vec<String> {
         self.people.read().values().filter(|person| person.org_id == org).map(|person| person.user_id.clone()).collect()
     }
-    fn statuses(&self) -> Vec<PersonBrainStatus> { self.snapshots.read().clone() }
+    fn statuses(&self) -> Vec<PersonBrainStatus> { self.snapshots.read().values().cloned().collect() }
     async fn list(&self) -> Result<serde_json::Value, String> {
-        let entries = self.entries.lock().await;
-        self.refresh(&entries);
-        let people: Vec<_> = entries.values().map(|entry| entry.person.clone()).collect();
-        drop(entries);
-        let mut list = Vec::new();
-        for person in people {
-            let standing = match cognia_companion::standing::authority()
-                .actions(&standing_person(&person), None, cognia_companion::standing::Freshness::Cached).await {
-                Ok(_) => "member",
-                Err(refusal) if refusal.code == "person_not_member" => "not-member",
-                Err(refusal) if refusal.code == "org_suspended" => "org-suspended",
-                Err(_) => "unresolved",
-            };
-            if let Some(status) = self.statuses().into_iter().find(|status| status.account_id == person.account_id) {
-                let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
-                value["standing"] = standing.into(); list.push(value);
+        let people: Vec<_> = self.entries.lock().await.values()
+            .map(|entry| (entry.person.clone(), Self::snapshot(entry))).collect();
+        // A cache miss may call the collaboration plane. Limit those calls
+        // independently of the historical roster and preserve account order.
+        const STANDING_CONCURRENCY: usize = 8;
+        let mut checks = tokio::task::JoinSet::new();
+        let mut list = Vec::with_capacity(people.len());
+        let mut people = people.into_iter();
+        loop {
+            while checks.len() < STANDING_CONCURRENCY {
+                let Some((person, status)) = people.next() else { break; };
+                let index = list.len();
+                list.push(serde_json::to_value(status).map_err(|e| e.to_string())?);
+                checks.spawn(async move {
+                    let standing = match cognia_companion::standing::authority()
+                        .actions(&standing_person(&person), None, cognia_companion::standing::Freshness::Cached).await {
+                        Ok(_) => "member",
+                        Err(refusal) if refusal.code == "person_not_member" => "not-member",
+                        Err(refusal) if refusal.code == "org_suspended" => "org-suspended",
+                        Err(_) => "unresolved",
+                    };
+                    (index, standing)
+                });
             }
+            let Some(check) = checks.join_next().await else { break; };
+            let (index, standing) = check.map_err(|error| error.to_string())?;
+            list[index]["standing"] = standing.into();
         }
         Ok(serde_json::json!({ "persons": list }))
     }
@@ -450,7 +512,11 @@ impl PersonBrainFleet for Fleet {
         // their data goes: the rest of the fleet keeps serving meanwhile.
         let (marker, stopped) = {
             let mut entries = self.entries.lock().await;
-            if entries.get(&person.account_id).is_some_and(|entry| entry.usage.in_flight.load(Ordering::SeqCst) != 0) {
+            // Ordinary purge refuses active turns, including those outliving their
+            // HTTP request. A previously recorded purge must still finish cleanup.
+            if entries.get(&person.account_id).is_some_and(|entry|
+                entry.usage.in_flight.load(Ordering::SeqCst) != 0
+                    || (!entry.purging.load(Ordering::SeqCst) && reports_runs(&person.account_id, now_ms()))) {
                 return Err("person_brain_busy");
             }
             // Purges of one person are serialized by its execution lock.
@@ -489,7 +555,7 @@ impl PersonBrainFleet for Fleet {
 #[cognia_companion::person_partition::async_trait]
 impl cognia_companion::standing::DepartureEnforcer for Fleet {
     fn active_people(&self) -> Vec<cognia_companion::host_surface_gate::Person> {
-        let running: Vec<String> = self.snapshots.read().iter().filter(|status| status.running).map(|status| status.account_id.clone()).collect();
+        let running: Vec<String> = self.snapshots.read().values().filter(|status| status.running).map(|status| status.account_id.clone()).collect();
         let people = self.people.read();
         let mut active: Vec<_> = running.iter().filter_map(|account| people.get(account)).map(standing_person).collect();
         active.extend(cognia_companion::host_surface_gate::person_execution_lease_people().iter().map(standing_person));
@@ -872,6 +938,7 @@ mod tests {
         fleet.entries.lock().await.get(&a.account_id).unwrap().usage.last_used_ms.store(0, Ordering::SeqCst);
         fleet.reap().await;
         assert!(ws_bridge::account_connected(&a.account_id), "the reaper stopped a brain mid-turn");
+        assert_eq!(fleet.purge(&a).await, Err("person_brain_busy"));
         let _b_socket = install_person_socket_for_testing(&fleet.state, &b.account_id);
         assert!(matches!(fleet.acquire(&b).await, Err("person_brain_capacity")), "eviction stopped a brain mid-turn");
         assert!(ws_bridge::account_connected(&a.account_id));
@@ -961,6 +1028,83 @@ mod tests {
         assert!(!ws_bridge::account_connected(&a.account_id));
         assert!(ws_bridge::account_connected(&b.account_id));
         drop(request); fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cold_person_preparation_does_not_block_warm_admission_or_refresh_other_people() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 2);
+        let warm = person("warm");
+        let cold = person("cold");
+        let _warm = install_person_socket_for_testing(&fleet.state, &warm.account_id);
+        let _cold = install_person_socket_for_testing(&fleet.state, &cold.account_id);
+        let first = fleet.acquire(&warm).await.unwrap();
+        let lock = cognia_companion::host_surface_gate::person_execution_lock(&cold.account_id).lock_owned().await;
+        let mut pending = Box::pin(fleet.acquire(&cold));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut pending).await.is_err());
+        drop(tokio::time::timeout(Duration::from_secs(1), fleet.acquire(&warm)).await.unwrap().unwrap());
+        drop(lock);
+        let second = pending.await.unwrap();
+        drop(first);
+        // A warm admission does not rebuild the historic roster.
+        let historical = person("historical");
+        fleet.entries.lock().await.insert(historical.account_id.clone(), Fleet::entry(historical.clone(), 0));
+        drop(fleet.acquire(&cold).await.unwrap());
+        assert!(!fleet.snapshots.read().contains_key(&historical.account_id));
+        let list = fleet.list().await.unwrap();
+        let listed = list["persons"].as_array().unwrap();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|status| status["standing"] == "member"));
+        drop(second);
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fleet_waits_for_required_runtimes_after_person_hello() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 1);
+        let a = person("starting");
+        let _socket = ws_bridge::test_support::install_person_socket_with_capabilities_for_testing(
+            &fleet.state, &a.account_id, &["runtime-health"],
+        );
+        assert!(matches!(fleet.acquire(&a).await, Err("person_brain_starting")));
+        assert!(!fleet.statuses()[0].ready);
+        fleet.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fleet_shutdown_drains_while_the_request_still_has_its_bridge() {
+        let _slot = lock_slot().await; clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap(); let fleet = fixture(temp.path(), 1);
+        let a = person("draining");
+        let _socket = install_person_socket_for_testing(&fleet.state, &a.account_id);
+        let request = fleet.acquire(&a).await.unwrap();
+        let mut drain = Box::pin(fleet.shutdown());
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut drain).await.is_err());
+        assert!(ws_bridge::account_connected(&a.account_id));
+        assert!(matches!(fleet.acquire(&a).await, Err("person_brain_stopping")));
+        drop(request);
+        tokio::time::timeout(Duration::from_secs(1), drain).await.unwrap();
+        assert!(!ws_bridge::account_connected(&a.account_id));
+    }
+
+    #[tokio::test]
+    async fn a_stuck_request_cannot_extend_the_shutdown_deadline() {
+        let _slot = lock_slot().await;
+        clear_socket_for_testing();
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = fixture(temp.path(), 1);
+        let a = person("stuck");
+        let _socket = install_person_socket_for_testing(&fleet.state, &a.account_id);
+        let request = fleet.acquire(&a).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), fleet.shutdown_until(tokio::time::Instant::now()))
+            .await.unwrap();
+        assert!(!ws_bridge::account_connected(&a.account_id));
+        drop(request);
     }
 
     #[tokio::test]

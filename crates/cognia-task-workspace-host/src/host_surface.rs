@@ -324,13 +324,12 @@ fn spawn_worktree_hook(
 ) {
     cognia_core::rt::spawn(async move {
         let settings = cognia_hooks::load_effective_settings(Some(&cwd));
-        let cwd_trusted = cognia_hooks::trust::resolve_trusted_cwd(Some(&cwd)).is_some();
         let decision = cognia_hooks::run_session_scoped(
             &settings,
             hook_event,
             &session_id,
-            Some(&cwd),
-            cwd_trusted,
+            settings.trusted_cwd.as_deref(),
+            settings.trusted_cwd.is_some(),
             // Worktree lifecycle is host bookkeeping, not an agent turn.
             cognia_hooks::HookAgentIdentity {
                 kind: Some("system".to_string()),

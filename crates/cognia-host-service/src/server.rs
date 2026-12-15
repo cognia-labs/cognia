@@ -70,6 +70,11 @@ impl HostLayout {
         self.root.join("brain").join("sidecar").join("claude-host.mjs")
     }
 
+    /// Bundled managed-desktop release resources directory inside a native host archive (C02).
+    pub fn managed_desktop_resources(&self) -> PathBuf {
+        self.root.join("resources").join("managed-desktop")
+    }
+
     /// Every file the service needs that is not there.
     pub fn missing(&self, exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         [

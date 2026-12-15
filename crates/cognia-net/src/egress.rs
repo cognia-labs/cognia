@@ -82,15 +82,19 @@ fn is_cgnat_v4(v4: &Ipv4Addr) -> bool {
     o[0] == 100 && (o[1] & 0xc0) == 64
 }
 
-fn is_forbidden_v4(v4: &Ipv4Addr) -> bool {
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local() // 169.254.0.0/16 — incl. the cloud metadata IP.
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || v4.is_documentation()
-        || is_cgnat_v4(v4)
+/// IPv4 transition and translation spaces can represent non-public IPv4
+/// destinations. No public-only routing policy admits these networks.
+fn is_transition_v6(v6: &Ipv6Addr) -> bool {
+    let [a, b, c, d, e, f, ..] = v6.segments();
+    matches!(
+        (a, b, c, d, e, f),
+        (0, 0, 0, 0, 0, 0)
+            | (0, 0, 0, 0, 0xffff, 0)
+            | (0x64, 0xff9b, 0, 0, 0, 0)
+            | (0x64, 0xff9b, 1, _, _, _)
+            | (0x2001, 0, _, _, _, _)
+            | (0x2002, _, _, _, _, _)
+    )
 }
 
 /// fc00::/7 — IPv6 unique-local addresses (the RFC 4193 private range).
@@ -110,21 +114,7 @@ fn is_link_local_v6(v6: &Ipv6Addr) -> bool {
 /// hostname that resolves (or rebinds) to an internal target cannot become an
 /// SSRF primitive against the host's own network.
 pub fn is_forbidden_dest_ip(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_v4(v4),
-        IpAddr::V6(v6) => {
-            // An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) must be judged by
-            // its embedded v4 rules, or `::ffff:127.0.0.1` would slip through.
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_v4(&mapped);
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_ula_v6(v6)
-                || is_link_local_v6(v6)
-        }
-    }
+    classify_dest(ip) != DestClass::Public
 }
 
 /// How a user-configured destination may be reached (ADR-0234 §4). The
@@ -155,7 +145,8 @@ pub fn classify_dest(ip: &IpAddr) -> DestClass {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return classify_dest(&IpAddr::V4(mapped));
             }
-            if v6.is_loopback()
+            if is_transition_v6(v6)
+                || v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_link_local_v6(v6)
@@ -171,7 +162,8 @@ pub fn classify_dest(ip: &IpAddr) -> DestClass {
 }
 
 fn classify_v4(v4: &Ipv4Addr) -> DestClass {
-    if v4.is_loopback()
+    if matches!(v4.octets()[0], 0 | 240..=255)
+        || v4.is_loopback()
         || v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_broadcast()
@@ -379,6 +371,24 @@ pub fn is_metadata_ip(ip: &IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_excludes_reserved_and_translation_ranges() {
+        for address in [
+            "0.1.2.3",
+            "240.0.0.1",
+            "::1234",
+            "64:ff9b::1",
+            "64:ff9b:1::1",
+            "::ffff:0:1:2",
+            "2001::1",
+            "2002::1",
+        ] {
+            let ip = address.parse().unwrap();
+            assert!(is_forbidden_dest_ip(&ip), "{address}");
+            assert_eq!(classify_dest(&ip), DestClass::Forbidden, "{address}");
+        }
+    }
 
     #[test]
     fn classify_dest_separates_lan_public_and_never_dialed() {

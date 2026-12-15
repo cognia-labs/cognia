@@ -84,6 +84,29 @@ const HEADLESS_LOCAL_ACCOUNT_ID: &str = "local_acct_a";
 /// data directory takes precedence; neither present leaves provisioning dormant.
 const MANAGED_DESKTOP_RELEASE_DIR: &str = "/usr/share/cognia/managed-desktop";
 
+/// Resolve the bundled managed-desktop release manifest directory for this Host:
+/// prefer the native host archive layout beside the running binary (`<root>/resources/managed-desktop`),
+/// falling back to `/usr/share/cognia/managed-desktop` for OCI container deployments (C02).
+fn resolve_managed_desktop_release_dir_for(server_binary: Option<&Path>) -> PathBuf {
+    if let Some(dir) = server_binary
+        .and_then(cognia_host_service::server::HostLayout::from_server_binary)
+        .map(|layout| layout.managed_desktop_resources())
+        .filter(|dir| {
+            dir.join(cognia_companion_rpc::managed_desktop_release::RELEASE_FILE)
+                .symlink_metadata()
+                .is_ok()
+        })
+    {
+        return dir;
+    }
+    PathBuf::from(MANAGED_DESKTOP_RELEASE_DIR)
+}
+
+fn resolve_managed_desktop_release_dir() -> PathBuf {
+    let exe = std::env::current_exe().ok();
+    resolve_managed_desktop_release_dir_for(exe.as_deref())
+}
+
 /// Managed desktop monitor changes go to `/ws/events` subscribers.
 fn managed_desktop_events(
     bus: Arc<EventBus>,
@@ -2978,10 +3001,11 @@ async fn run_serve(
     let deployment_id = cognia_companion_rpc::deployment_id::resolve(&data_dir)
         .map_err(|e| format!("deployment id: {e}"))?;
     log::info!("deployment id: {deployment_id}");
+    let release_dir = resolve_managed_desktop_release_dir();
     if let Err(error) =
         cognia_companion_rpc::managed_desktops::install(
             &data_dir,
-            Some(Path::new(MANAGED_DESKTOP_RELEASE_DIR)),
+            Some(release_dir.as_path()),
             &deployment_id,
             Some(managed_desktop_events(Arc::clone(&shared.event_bus))),
         )
@@ -3356,6 +3380,7 @@ async fn run_serve(
     // runs — the degraded store serves reads and /healthz reports
     // `brain.configured: false`.
     let mut brain_supervisor: Option<Arc<brain::BrainSupervisor>> = None;
+    let mut brain_task = None;
     let mut person_fleet: Option<Arc<cognia_server::persons::Fleet>> = None;
     match resolve_brain_entry() {
         Some(entry) => {
@@ -3408,7 +3433,7 @@ async fn run_serve(
             // ADR-0260 §8: paired clients read this start, and hear it change,
             // before the first brain claims it.
             supervisor.publish_host_startup();
-            supervisor.start();
+            brain_task = Some(supervisor.start());
             log::info!("brain supervisor started");
             brain_supervisor = Some(supervisor);
         }
@@ -3466,88 +3491,104 @@ async fn run_serve(
     }
     let _ = cognia_host_service::sd_notify::notify("STOPPING=1");
     cognia_companion::server::begin_draining();
-    // ADR-0233 A7: stop the managed desktop worker between transactions.
-    cognia_companion_rpc::managed_desktops::shutdown();
-    if let Some(fleet) = person_fleet {
-        cognia_companion::standing::install_enforcer(None);
-        fleet.shutdown().await;
-        cognia_companion::person_partition::install(None);
-    }
-    if let Some(supervisor) = brain_supervisor {
-        supervisor.shutdown();
-    }
-    if let Some(services) = headless_services() {
-        if let Err(error) = cognia_plugin_runtime::teardown_account_runtimes(
-            &services.plugin_runtime,
-            &services.python_plugins,
-            &services.wasm_plugins,
-            &services.vscode_plugins,
-        )
-        .await
-        {
-            log::warn!("headless plugin teardown failed: {error}");
+    // Share the service manager's 300 s grace across all phases. Reserve
+    // the last minute for child disposal, services and listener teardown.
+    let started = tokio::time::Instant::now();
+    let drain_deadline = started + std::time::Duration::from_secs(240);
+    let deadline = started + std::time::Duration::from_secs(295);
+    let shutdown = async {
+        while cognia_companion::server::active_mutations() != 0 {
+            if tokio::time::Instant::now() >= drain_deadline {
+                log::warn!("active mutations exceeded the drain deadline");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        services.code_server.stop_all().await;
-        let _ = services.gateway.stop();
-        kill_sidecar(services.sidecar.clone()).await;
-    }
-    if let Some(supervisor) = cognia_jobs::host::supervisor() {
-        if let Err(error) = supervisor.shutdown().await {
-            log::warn!("jobs: headless shutdown failed: {error}");
+        // ADR-0233 A7: stop the managed desktop worker between transactions.
+        cognia_companion_rpc::managed_desktops::shutdown();
+        if let Some(fleet) = person_fleet {
+            cognia_companion::standing::install_enforcer(None);
+            fleet.shutdown_until(drain_deadline).await;
+            cognia_companion::person_partition::install(None);
         }
-    }
-    // Ends every live WebDAV/SFTP session and the file-share tunnel.
-    if let Some(file_share) = cognia_file_share::service::get() {
-        file_share.shutdown().await;
-    }
-    if let Some(ingress_handle) = ingress_handle {
-        let mut ingress_terminated = ingress_handle.terminated.clone();
-        let _ = ingress_handle.shutdown.send(());
-        let ingress_drained =
-            tokio::time::timeout(std::time::Duration::from_secs(30), async move {
-                while !*ingress_terminated.borrow() {
-                    if ingress_terminated.changed().await.is_err() {
-                        break;
-                    }
+        if let Some(supervisor) = brain_supervisor {
+            supervisor.shutdown();
+            if let Some(task) = brain_task {
+                if let Err(error) = task.await {
+                    log::warn!("brain supervisor join failed: {error}");
                 }
-            })
-            .await;
-        if ingress_drained.is_err() {
-            log::warn!("tunnel ingress listener drain exceeded 30 seconds; forcing shutdown");
+            }
         }
-    }
-    if let Some(browser_handle) = browser_handle {
-        // Close browser device sockets as "going away" before clearing the
-        // flag, which they would otherwise read as access switched off.
-        cognia_companion::ws_browser_companion::close_all_for_host_stop();
-        cognia_companion::browser_access::set_submissions_enabled(false);
-        let mut browser_terminated = browser_handle.terminated.clone();
-        let _ = browser_handle.shutdown.send(());
-        let browser_drained =
-            tokio::time::timeout(std::time::Duration::from_secs(30), async move {
-                while !*browser_terminated.borrow() {
-                    if browser_terminated.changed().await.is_err() {
-                        break;
+        if let Some(services) = headless_services() {
+            if let Err(error) = cognia_plugin_runtime::teardown_account_runtimes(
+                &services.plugin_runtime,
+                &services.python_plugins,
+                &services.wasm_plugins,
+                &services.vscode_plugins,
+            )
+            .await
+            {
+                log::warn!("headless plugin teardown failed: {error}");
+            }
+            services.code_server.stop_all().await;
+            let _ = services.gateway.stop();
+            kill_sidecar(services.sidecar.clone()).await;
+        }
+        if let Some(supervisor) = cognia_jobs::host::supervisor() {
+            if let Err(error) = supervisor.shutdown().await {
+                log::warn!("jobs: headless shutdown failed: {error}");
+            }
+        }
+        // Ends every live WebDAV/SFTP session and the file-share tunnel.
+        if let Some(file_share) = cognia_file_share::service::get() {
+            file_share.shutdown().await;
+        }
+        if let Some(ingress_handle) = ingress_handle {
+            let mut ingress_terminated = ingress_handle.terminated.clone();
+            let _ = ingress_handle.shutdown.send(());
+            let ingress_drained =
+                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                    while !*ingress_terminated.borrow() {
+                        if ingress_terminated.changed().await.is_err() {
+                            break;
+                        }
                     }
-                }
-            })
-            .await;
-        if browser_drained.is_err() {
-            log::warn!("companion browser listener drain exceeded 30 seconds; forcing shutdown");
+                })
+                .await;
+            if ingress_drained.is_err() {
+                log::warn!("tunnel ingress listener drain exceeded 30 seconds; forcing shutdown");
+            }
         }
-    }
-    let mut terminated = handle.terminated.clone();
-    let _ = handle.shutdown.send(());
-    let drained = tokio::time::timeout(std::time::Duration::from_secs(300), async {
+        if let Some(browser_handle) = browser_handle {
+            // Close browser device sockets as "going away" before clearing the
+            // flag, which they would otherwise read as access switched off.
+            cognia_companion::ws_browser_companion::close_all_for_host_stop();
+            cognia_companion::browser_access::set_submissions_enabled(false);
+            let mut browser_terminated = browser_handle.terminated.clone();
+            let _ = browser_handle.shutdown.send(());
+            let browser_drained =
+                tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                    while !*browser_terminated.borrow() {
+                        if browser_terminated.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            if browser_drained.is_err() {
+                log::warn!("companion browser listener drain exceeded 30 seconds; forcing shutdown");
+            }
+        }
+        let mut terminated = handle.terminated.clone();
+        let _ = handle.shutdown.send(());
         while !*terminated.borrow() {
             if terminated.changed().await.is_err() {
                 break;
             }
         }
-    })
-    .await;
-    if drained.is_err() {
-        log::warn!("companion API drain exceeded 300 seconds; forcing shutdown");
+    };
+    if tokio::time::timeout_at(deadline, shutdown).await.is_err() {
+        log::warn!("Host shutdown exceeded its shared deadline");
     }
     Ok(())
 }
@@ -4928,5 +4969,39 @@ mod tests {
             .expect("missing current symlink must enter RollbackFailed instead of crash-looping");
         assert!(matches!(state, HostUpdateBootState::RollbackFailed { .. }));
         assert_eq!(home.current_version(), None);
+    }
+
+    #[test]
+    fn managed_desktop_release_dir_prefers_native_host_layout_before_oci_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server_bin = tmp.path().join("bin").join("cognia-server");
+        std::fs::create_dir_all(server_bin.parent().unwrap()).unwrap();
+        std::fs::write(&server_bin, b"bin").unwrap();
+
+        // Without bundled resources in the native layout, fall back to OCI system dir.
+        assert_eq!(
+            super::resolve_managed_desktop_release_dir_for(Some(&server_bin)),
+            std::path::PathBuf::from(super::MANAGED_DESKTOP_RELEASE_DIR)
+        );
+
+        // A README-only native resources directory must not shadow the OCI system directory.
+        let bundled = tmp.path().join("resources").join("managed-desktop");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(bundled.join("README.md"), b"readme").unwrap();
+        assert_eq!(
+            super::resolve_managed_desktop_release_dir_for(Some(&server_bin)),
+            std::path::PathBuf::from(super::MANAGED_DESKTOP_RELEASE_DIR)
+        );
+
+        // Once the native host archive ships a release manifest, prefer it.
+        std::fs::write(
+            bundled.join(cognia_companion_rpc::managed_desktop_release::RELEASE_FILE),
+            b"{}",
+        )
+        .unwrap();
+        assert_eq!(
+            super::resolve_managed_desktop_release_dir_for(Some(&server_bin)),
+            bundled
+        );
     }
 }

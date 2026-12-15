@@ -174,7 +174,7 @@ async fn serve() -> Result<(), String> {
             .map_err(|_| "guest_config")?;
     let envelope: Envelope = read_header(&mut std::io::stdin().lock())?;
     if envelope.version != VERSION
-        || envelope.instance_nonce != config.instance_nonce
+        || !nonce_matches(&envelope.instance_nonce, &config.instance_nonce)
         || envelope.operation_id.len() > 128
         || envelope.boot_epoch.is_empty()
     {
@@ -547,8 +547,22 @@ async fn gui_profile() -> Result<serde_json::Value, String> {
     )
 }
 
+fn nonce_matches(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nonce_equality_checks_all_bytes() {
+        assert!(super::nonce_matches("abc", "abc"));
+        assert!(!super::nonce_matches("abc", "abd"));
+        assert!(!super::nonce_matches("abc", "ab"));
+    }
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn driver_relay_refuses_identity_change_before_forwarding_a_queued_input() {

@@ -16,6 +16,54 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const SECURITY_NONE: u8 = 1;
 pub const SECURITY_VNC_AUTH: u8 = 2;
 const MAX_REASON_BYTES: u32 = 4096;
+const MAX_VIEW_ONLY_SKIP_BYTES: u32 = 16 * 1024 * 1024;
+const MAX_FENCE_PAYLOAD_BYTES: u8 = 64;
+
+/// Client-to-server RFB message types (RFC 6143 §7.5 + noVNC/TigerVNC extensions).
+const MSG_SET_PIXEL_FORMAT: u8 = 0;
+const MSG_SET_ENCODINGS: u8 = 2;
+const MSG_FRAMEBUFFER_UPDATE_REQUEST: u8 = 3;
+const MSG_KEY_EVENT: u8 = 4;
+const MSG_POINTER_EVENT: u8 = 5;
+const MSG_CLIENT_CUT_TEXT: u8 = 6;
+const MSG_ENABLE_CONTINUOUS_UPDATES: u8 = 150;
+const MSG_FENCE: u8 = 248;
+const MSG_XVP_CLIENT: u8 = 250;
+const MSG_SET_DESKTOP_SIZE: u8 = 251;
+const MSG_QEMU_CLIENT: u8 = 255;
+const QEMU_SUB_EXTENDED_KEY_EVENT: u8 = 0;
+
+/// Allowlist of display, compression, cursor, and display-flow-control RFB
+/// encodings permitted in `SetEncodings` during `View` sessions (C03).
+/// Everything else — including QEMU extended key/pointer/audio/LED, GII,
+/// ExtendedDesktopSize, Xvp, ExtendedMouseButtons, and ExtendedClipboard —
+/// is stripped so the upstream server never negotiates interactive extensions.
+fn is_allowed_view_only_encoding(encoding: i32) -> bool {
+    matches!(
+        encoding,
+        0             // Raw
+        | 1           // CopyRect
+        | 2           // RRE
+        | 5           // Hextile
+        | 6           // Zlib
+        | 7           // Tight
+        | 16          // ZRLE
+        | 21          // JPEG
+        | 50          // H.264
+        | -260        // TightPNG
+        | -32..=-23   // QualityLevel 0..9
+        | -256..=-247 // CompressLevel 0..9
+        | -223        // DesktopSize
+        | -224        // LastRect
+        | -239        // Cursor
+        | -240        // XCursor
+        | -307        // DesktopName
+        | -312        // Fence
+        | -313        // ContinuousUpdates
+        | -314        // CursorWithAlpha
+        | 0x574d_5664 // VMwareCursor
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Version {
@@ -249,6 +297,179 @@ pub async fn present_authenticated<C: AsyncRead + AsyncWrite + Unpin>(client: &m
     Ok(version)
 }
 
+async fn read_viewer_exact<R: AsyncRead + Unpin>(viewer: &mut R, buf: &mut [u8]) -> Option<()> {
+    viewer.read_exact(buf).await.ok().map(|_| ())
+}
+
+async fn discard_viewer_bytes<R: AsyncRead + Unpin>(viewer: &mut R, mut remaining: u32) -> Option<()> {
+    let mut scratch = [0u8; 8192];
+    while remaining > 0 {
+        let step = (remaining as usize).min(scratch.len());
+        viewer.read_exact(&mut scratch[..step]).await.ok()?;
+        remaining -= step as u32;
+    }
+    Some(())
+}
+
+/// Forward viewer-to-server RFB traffic for a `View` session while enforcing
+/// read-only isolation in the Cognia proxy layer (independent of upstream VNC
+/// password enforcement or `SecurityTypes=None`).
+///
+/// Forces `ClientInit.shared-flag = 1`, strips mutating pseudo-encodings from
+/// `SetEncodings`, drops keyboard/pointer/clipboard/resize/power messages while
+/// keeping framing synchronized, and fails closed on unknown message types.
+pub async fn relay_view_only_upstream<R, W>(viewer: &mut R, server: &mut W) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut client_init = [0u8; 1];
+    if read_viewer_exact(viewer, &mut client_init).await.is_none() {
+        return Ok(());
+    }
+    // Always request a shared session so a view-only observer cannot evict
+    // an active controller on the VNC server.
+    server.write_all(&[1u8]).await.map_err(io_error)?;
+
+    loop {
+        let mut header = [0u8; 1];
+        if read_viewer_exact(viewer, &mut header).await.is_none() {
+            return Ok(());
+        }
+        match header[0] {
+            MSG_SET_PIXEL_FORMAT => {
+                let mut msg = [0u8; 20];
+                msg[0] = MSG_SET_PIXEL_FORMAT;
+                if read_viewer_exact(viewer, &mut msg[1..]).await.is_none() {
+                    return Ok(());
+                }
+                server.write_all(&msg).await.map_err(io_error)?;
+            }
+            MSG_SET_ENCODINGS => {
+                let mut meta = [0u8; 3];
+                if read_viewer_exact(viewer, &mut meta).await.is_none() {
+                    return Ok(());
+                }
+                let count = u16::from_be_bytes([meta[1], meta[2]]) as usize;
+                let mut raw = vec![0u8; count * 4];
+                if read_viewer_exact(viewer, &mut raw).await.is_none() {
+                    return Ok(());
+                }
+                let mut filtered = Vec::with_capacity(4 + raw.len());
+                filtered.extend_from_slice(&[MSG_SET_ENCODINGS, 0, 0, 0]);
+                let mut kept = 0u16;
+                for chunk in raw.chunks_exact(4) {
+                    let encoding = i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if is_allowed_view_only_encoding(encoding) {
+                        filtered.extend_from_slice(chunk);
+                        kept += 1;
+                    }
+                }
+                let count_bytes = kept.to_be_bytes();
+                filtered[2] = count_bytes[0];
+                filtered[3] = count_bytes[1];
+                server.write_all(&filtered).await.map_err(io_error)?;
+            }
+            MSG_FRAMEBUFFER_UPDATE_REQUEST => {
+                let mut msg = [0u8; 10];
+                msg[0] = MSG_FRAMEBUFFER_UPDATE_REQUEST;
+                if read_viewer_exact(viewer, &mut msg[1..]).await.is_none() {
+                    return Ok(());
+                }
+                server.write_all(&msg).await.map_err(io_error)?;
+            }
+            MSG_KEY_EVENT => {
+                let mut body = [0u8; 7];
+                if read_viewer_exact(viewer, &mut body).await.is_none() {
+                    return Ok(());
+                }
+            }
+            MSG_POINTER_EVENT => {
+                let mut body = [0u8; 5];
+                if read_viewer_exact(viewer, &mut body).await.is_none() {
+                    return Ok(());
+                }
+            }
+            MSG_CLIENT_CUT_TEXT => {
+                let mut meta = [0u8; 7];
+                if read_viewer_exact(viewer, &mut meta).await.is_none() {
+                    return Ok(());
+                }
+                let raw_len = u32::from_be_bytes([meta[3], meta[4], meta[5], meta[6]]);
+                let signed_len = raw_len as i32;
+                let payload_len = if signed_len < 0 {
+                    signed_len.unsigned_abs()
+                } else {
+                    raw_len
+                };
+                if payload_len > MAX_VIEW_ONLY_SKIP_BYTES {
+                    return Err(RemoteDesktopError::new("remote_desktop_protocol_invalid"));
+                }
+                if discard_viewer_bytes(viewer, payload_len).await.is_none() {
+                    return Ok(());
+                }
+            }
+            MSG_ENABLE_CONTINUOUS_UPDATES => {
+                let mut msg = [0u8; 10];
+                msg[0] = MSG_ENABLE_CONTINUOUS_UPDATES;
+                if read_viewer_exact(viewer, &mut msg[1..]).await.is_none() {
+                    return Ok(());
+                }
+                server.write_all(&msg).await.map_err(io_error)?;
+            }
+            MSG_FENCE => {
+                let mut meta = [0u8; 8];
+                if read_viewer_exact(viewer, &mut meta).await.is_none() {
+                    return Ok(());
+                }
+                let payload_len = meta[7];
+                if payload_len > MAX_FENCE_PAYLOAD_BYTES {
+                    return Err(RemoteDesktopError::new("remote_desktop_protocol_invalid"));
+                }
+                let mut msg = vec![0u8; 9 + usize::from(payload_len)];
+                msg[0] = MSG_FENCE;
+                msg[1..9].copy_from_slice(&meta);
+                if read_viewer_exact(viewer, &mut msg[9..]).await.is_none() {
+                    return Ok(());
+                }
+                server.write_all(&msg).await.map_err(io_error)?;
+            }
+            MSG_XVP_CLIENT => {
+                let mut body = [0u8; 3];
+                if read_viewer_exact(viewer, &mut body).await.is_none() {
+                    return Ok(());
+                }
+            }
+            MSG_SET_DESKTOP_SIZE => {
+                let mut meta = [0u8; 7];
+                if read_viewer_exact(viewer, &mut meta).await.is_none() {
+                    return Ok(());
+                }
+                let screen_count = u32::from(meta[5]);
+                if discard_viewer_bytes(viewer, screen_count * 16).await.is_none() {
+                    return Ok(());
+                }
+            }
+            MSG_QEMU_CLIENT => {
+                let mut sub = [0u8; 1];
+                if read_viewer_exact(viewer, &mut sub).await.is_none() {
+                    return Ok(());
+                }
+                match sub[0] {
+                    QEMU_SUB_EXTENDED_KEY_EVENT => {
+                        let mut body = [0u8; 10];
+                        if read_viewer_exact(viewer, &mut body).await.is_none() {
+                            return Ok(());
+                        }
+                    }
+                    _ => return Err(RemoteDesktopError::new("remote_desktop_protocol_invalid")),
+                }
+            }
+            _ => return Err(RemoteDesktopError::new("remote_desktop_protocol_invalid")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +685,75 @@ mod tests {
         viewer.write_u8(SECURITY_VNC_AUTH).await.unwrap();
         assert_eq!(
             task.await.unwrap().unwrap_err().code,
+            "remote_desktop_protocol_invalid"
+        );
+    }
+
+    #[tokio::test]
+    async fn view_only_filter_drops_input_and_clipboard_while_forwarding_display_messages() {
+        let (mut viewer_tx, mut viewer_rx) = duplex(4096);
+        let (mut server_tx, mut server_rx) = duplex(4096);
+        let relay_task = tokio::spawn(async move {
+            relay_view_only_upstream(&mut viewer_rx, &mut server_tx).await
+        });
+
+        // ClientInit with shared=0 must be normalized to shared=1.
+        viewer_tx.write_all(&[0]).await.unwrap();
+        // SetEncodings with Raw(0), Tight(7), QEMUExtendedKeyEvent(-258),
+        // QEMU Pointer(-257), GII(-305), ExtendedMouseButtons(-316),
+        // ExtendedClipboard(0xc0a1e5ce), ExtendedDesktopSize(-308).
+        let mut set_enc = vec![MSG_SET_ENCODINGS, 0, 0, 8];
+        for enc in [0i32, 7, -258, -257, -305, -316, 0xc0a1_e5ce_u32 as i32, -308] {
+            set_enc.extend_from_slice(&enc.to_be_bytes());
+        }
+        viewer_tx.write_all(&set_enc).await.unwrap();
+        // KeyEvent (dropped).
+        viewer_tx.write_all(&[MSG_KEY_EVENT, 1, 0, 0, 0, 0, 0, b'a']).await.unwrap();
+        // PointerEvent (dropped).
+        viewer_tx.write_all(&[MSG_POINTER_EVENT, 1, 0, 10, 0, 20]).await.unwrap();
+        // Standard ClientCutText (dropped).
+        viewer_tx.write_all(&[MSG_CLIENT_CUT_TEXT, 0, 0, 0, 0, 0, 0, 4, b'p', b'w', b'n', b'!']).await.unwrap();
+        // Extended clipboard ClientCutText with negative i32 length (-4) (dropped).
+        let neg_len = (-4i32).to_be_bytes();
+        viewer_tx.write_all(&[MSG_CLIENT_CUT_TEXT, 0, 0, 0, neg_len[0], neg_len[1], neg_len[2], neg_len[3], 1, 2, 3, 4]).await.unwrap();
+        // QEMU extended key event (dropped).
+        viewer_tx.write_all(&[MSG_QEMU_CLIENT, QEMU_SUB_EXTENDED_KEY_EVENT, 0, 1, 0, 0, 0, 65, 0, 0, 0, 30]).await.unwrap();
+        // XVP reboot (dropped) + SetDesktopSize with 1 screen (dropped).
+        viewer_tx.write_all(&[MSG_XVP_CLIENT, 0, 1, 2]).await.unwrap();
+        let mut resize = vec![MSG_SET_DESKTOP_SIZE, 0, 4, 0, 3, 0, 1, 0];
+        resize.extend_from_slice(&[0u8; 16]);
+        viewer_tx.write_all(&resize).await.unwrap();
+        // FramebufferUpdateRequest (forwarded).
+        let fb_req = [MSG_FRAMEBUFFER_UPDATE_REQUEST, 1, 0, 0, 0, 0, 4, 0, 3, 0];
+        viewer_tx.write_all(&fb_req).await.unwrap();
+        // Fence with 2-byte payload (forwarded).
+        let fence = [MSG_FENCE, 0, 0, 0, 0, 0, 0, 1, 2, 0xaa, 0xbb];
+        viewer_tx.write_all(&fence).await.unwrap();
+        drop(viewer_tx);
+
+        relay_task.await.unwrap().unwrap();
+        let mut received = Vec::new();
+        server_rx.read_to_end(&mut received).await.unwrap();
+
+        let mut expected = vec![1u8]; // normalized shared ClientInit
+        expected.extend_from_slice(&[MSG_SET_ENCODINGS, 0, 0, 2]);
+        expected.extend_from_slice(&0i32.to_be_bytes());
+        expected.extend_from_slice(&7i32.to_be_bytes());
+        expected.extend_from_slice(&fb_req);
+        expected.extend_from_slice(&fence);
+        assert_eq!(received, expected);
+    }
+
+    #[tokio::test]
+    async fn view_only_filter_fails_closed_on_unknown_client_message() {
+        let (mut viewer_tx, mut viewer_rx) = duplex(256);
+        let (mut server_tx, _server_rx) = duplex(256);
+        let relay_task = tokio::spawn(async move {
+            relay_view_only_upstream(&mut viewer_rx, &mut server_tx).await
+        });
+        viewer_tx.write_all(&[1, 99]).await.unwrap();
+        assert_eq!(
+            relay_task.await.unwrap().unwrap_err().code,
             "remote_desktop_protocol_invalid"
         );
     }

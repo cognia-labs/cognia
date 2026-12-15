@@ -139,6 +139,30 @@ pub const EXECUTOR_STOP_UNPROVEN: &str = "executorStopUnproven";
 /// repository's integration worktree for good.
 const MAX_EXECUTOR_HOLD_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// The states each queue operation accepts, and the changeset states a
+/// prepare takes. The remote Git host of a lightweight SSH workspace reads the
+/// same rules from `protocol/scm-changeset-lifecycle.json`; the
+/// `lifecycle_contract` tests pin the two together.
+pub(crate) const RECORD_CHECK_STATES: &[IntegrationState] = &[IntegrationState::Prepared];
+pub(crate) const REBUILD_STATES: &[IntegrationState] = &[IntegrationState::Stale];
+pub(crate) const DROP_STATES: &[IntegrationState] = &[
+    IntegrationState::Prepared,
+    IntegrationState::Stale,
+    IntegrationState::Conflicted,
+];
+pub(crate) const ABORT_STATES: &[IntegrationState] = &[
+    IntegrationState::Preparing,
+    IntegrationState::Prepared,
+    IntegrationState::Stale,
+    IntegrationState::Conflicted,
+];
+pub(crate) const PUBLISH_STATES: &[IntegrationState] = &[IntegrationState::Prepared];
+pub(crate) const ROLLBACK_STATES: &[IntegrationState] = &[IntegrationState::Published];
+pub(crate) const PREPARE_CHANGESET_STATES: &[ChangesetState] =
+    &[ChangesetState::Approved, ChangesetState::Queued];
+/// How many prepares one integration gets (the first plus its rebuilds).
+pub(crate) const MAX_INTEGRATION_ATTEMPTS: u32 = 3;
+
 type QueueKey = (String, String);
 type QueueLocks = Mutex<HashMap<QueueKey, Arc<Mutex<()>>>>;
 static QUEUE_LOCKS: OnceLock<QueueLocks> = OnceLock::new();
@@ -897,7 +921,7 @@ impl TaskWorkspaceService {
                     "rebuild must retain every non-dropped, non-conflicted item".into(),
                 ));
             }
-            if previous.attempt >= 3 {
+            if previous.attempt >= MAX_INTEGRATION_ATTEMPTS {
                 let mut failed = previous.clone();
                 failed.state = IntegrationState::Failed;
                 failed.error = Some(IntegrationFailure {
@@ -912,10 +936,7 @@ impl TaskWorkspaceService {
         }
         let ids: HashSet<_> = request.changeset_ids.iter().map(String::as_str).collect();
         for changeset in &changesets {
-            if !matches!(
-                changeset.state,
-                ChangesetState::Approved | ChangesetState::Queued
-            ) {
+            if !PREPARE_CHANGESET_STATES.contains(&changeset.state) {
                 return Err(IntegrationError::ChangesetState {
                     changeset_id: changeset.changeset_id.clone(),
                     state: changeset.state,
@@ -1226,7 +1247,7 @@ impl TaskWorkspaceService {
         executor_stop_unproven_until: Option<i64>,
     ) -> Result<IntegrationRun, IntegrationError> {
         self.with_integration_lock(id, |mut run| {
-            if run.state != IntegrationState::Prepared {
+            if !RECORD_CHECK_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -1266,7 +1287,7 @@ impl TaskWorkspaceService {
 
     pub fn rebuild_integration(&self, id: &str) -> Result<IntegrationRun, IntegrationError> {
         self.with_integration_lock(id, |run| {
-            if run.state != IntegrationState::Stale {
+            if !REBUILD_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -1309,10 +1330,7 @@ impl TaskWorkspaceService {
             self.refuse_while_executor_held(id)?;
             let admin = self.git_admin_lock(Path::new(&run.repo_common_dir));
             let _admin_guard = admin.as_ref().map(|lock| lock.lock());
-            if !matches!(
-                run.state,
-                IntegrationState::Prepared | IntegrationState::Stale | IntegrationState::Conflicted
-            ) {
+            if !DROP_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -1382,13 +1400,7 @@ impl TaskWorkspaceService {
             }
             let admin = self.git_admin_lock(Path::new(&run.repo_common_dir));
             let _admin_guard = admin.as_ref().map(|lock| lock.lock());
-            if !matches!(
-                run.state,
-                IntegrationState::Preparing
-                    | IntegrationState::Prepared
-                    | IntegrationState::Stale
-                    | IntegrationState::Conflicted
-            ) {
+            if !ABORT_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -1867,7 +1879,7 @@ impl TaskWorkspaceService {
         required_checks: Vec<String>,
     ) -> Result<IntegrationRun, IntegrationError> {
         self.with_integration_lock(id, |mut run| {
-            if run.state != IntegrationState::Prepared {
+            if !PUBLISH_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -1975,7 +1987,7 @@ impl TaskWorkspaceService {
 
     pub fn rollback_integration(&self, id: &str) -> Result<IntegrationRun, IntegrationError> {
         self.with_integration_lock(id, |mut run| {
-            if run.state != IntegrationState::Published {
+            if !ROLLBACK_STATES.contains(&run.state) {
                 return Err(IntegrationError::InvalidState {
                     integration_id: id.into(),
                     state: run.state,
@@ -5094,6 +5106,71 @@ mod tests {
                 fs::read(fixture.source.join("left.txt")).unwrap(),
                 original_file
             );
+        }
+    }
+}
+
+/// Binds the integration queue's state guards to
+/// `protocol/scm-changeset-lifecycle.json`, the data the remote Git host of a
+/// lightweight SSH workspace runs from (`lib/scm/remote/lifecycle.ts`).
+#[cfg(test)]
+mod lifecycle_contract {
+    use super::*;
+    use serde_json::Value;
+
+    const LIFECYCLE: &str = include_str!("../../../protocol/scm-changeset-lifecycle.json");
+
+    fn lifecycle() -> Value {
+        serde_json::from_str(LIFECYCLE).expect("the lifecycle protocol is JSON")
+    }
+
+    fn list<T: serde::de::DeserializeOwned>(value: &Value) -> Vec<T> {
+        serde_json::from_value(value.clone()).expect("a state list")
+    }
+
+    #[test]
+    fn the_integration_state_list_is_complete() {
+        let states: Vec<IntegrationState> = list(&lifecycle()["integration"]["states"]);
+        assert_eq!(states.len(), 11, "a new IntegrationState must be added to the protocol");
+    }
+
+    #[test]
+    fn operation_guards_match_the_protocol() {
+        let lifecycle = lifecycle();
+        let integration = &lifecycle["integration"];
+        let operations = integration["operationStates"].as_object().expect("operations");
+        let guards: [(&str, &[IntegrationState]); 6] = [
+            ("recordCheck", RECORD_CHECK_STATES),
+            ("rebuild", REBUILD_STATES),
+            ("drop", DROP_STATES),
+            ("abort", ABORT_STATES),
+            ("publish", PUBLISH_STATES),
+            ("rollback", ROLLBACK_STATES),
+        ];
+        assert_eq!(operations.len(), guards.len());
+        for (name, guard) in guards {
+            let expected: Vec<IntegrationState> = list(&operations[name]);
+            assert_eq!(guard, expected.as_slice(), "{name}");
+        }
+        let prepare: Vec<ChangesetState> = list(&integration["prepareChangesetStates"]);
+        assert_eq!(PREPARE_CHANGESET_STATES, prepare.as_slice());
+        assert_eq!(
+            integration["maxAttempts"].as_u64(),
+            Some(u64::from(MAX_INTEGRATION_ATTEMPTS))
+        );
+    }
+
+    #[test]
+    fn check_gaps_match_the_protocol_fixtures() {
+        let lifecycle = lifecycle();
+        let cases = lifecycle["checkGaps"]["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let checks: Vec<ChangesetCheck> = list(&case["checks"]);
+            let required: Vec<String> = list(&case["required"]);
+            let expected: Vec<EligibilityGap> = list(&case["gaps"]);
+            let sha = case["sha"].as_str().expect("a sha");
+            assert_eq!(check_gaps(&checks, sha, &required), expected, "{}", case["name"]);
         }
     }
 }

@@ -22,8 +22,8 @@
 //!   ring buffer ([`LagRecovery`], [`LiveReceiver`]) and only reports the lag
 //!   when the buffer has already dropped a frame it missed: one producer's
 //!   burst no longer ends every subscriber's stream.
-//!   Person brains instead use partition-filtered, non-lossy queues: process
-//!   stdout cannot be reconstructed by resyncing persisted application data.
+//!   Person brains use partition-filtered queues and refill stdout from the
+//!   ring, so unrelated bursts never consume their live capacity.
 //! - **Ring buffer**: capped at [`BUFFER_CAPACITY`] entries *and* entries
 //!   older than [`RETENTION_MS`] are pruned periodically and on subscribe.
 //!   This keeps the replay window bounded in both count and time without an
@@ -69,6 +69,8 @@ pub const PURGED_PARTITION: &str = "";
 /// Broadcast channel depth — must be a power of two per tokio's requirement.
 /// 256 slots give a comfortable burst margin before slow subscribers lag.
 const BROADCAST_CAPACITY: usize = 256;
+/// One queue per person socket. A slow reader recovers via the retained ring.
+const PERSON_QUEUE_CAPACITY: usize = 1024;
 
 // ---------------------------------------------------------------------------
 // EventFrame
@@ -170,7 +172,7 @@ pub enum SubscribeResult<R = tokio::sync::broadcast::Receiver<EventFrame>> {
 pub struct EventBus {
     tx: tokio::sync::broadcast::Sender<EventFrame>,
     // Serializes publication with person subscription snapshots, preserving
-    // order and an exact replay/live boundary for their non-lossy queues.
+    // order and an exact replay/live boundary for their live queues.
     person_subscribers: Mutex<Vec<PersonSubscriber>>,
     buffer: Mutex<VecDeque<EventFrame>>,
     seq_counter: AtomicU64,
@@ -185,7 +187,7 @@ pub struct EventBus {
 struct PersonSubscriber {
     account_id: String,
     device_id: String,
-    tx: tokio::sync::mpsc::UnboundedSender<EventFrame>,
+    tx: tokio::sync::broadcast::Sender<EventFrame>,
 }
 
 impl PersonSubscriber {
@@ -197,7 +199,7 @@ impl PersonSubscriber {
 
 fn forward_person_frame(subscribers: &mut Vec<PersonSubscriber>, frame: &EventFrame) {
     subscribers.retain(|subscriber| {
-        !subscriber.tx.is_closed()
+        subscriber.tx.receiver_count() > 0
             && (!subscriber.accepts(frame) || subscriber.tx.send(frame.clone()).is_ok())
     });
 }
@@ -398,18 +400,17 @@ impl EventBus {
         frame
     }
 
-    /// Non-lossy live relay for an authenticated person brain's own events.
+    /// Bounded live relay for an authenticated person brain's own events.
     /// Unrelated partitions and frames targeted at its devices never enter
     /// this queue. The socket must still apply its usual audience predicates.
-    /// Queued frames are released when the socket drops its receiver; closed
-    /// senders are removed on the next publication. Unlike persisted data,
-    /// process stdout cannot tolerate bounded-queue eviction or replay gaps.
+    /// Use [`LagRecovery::for_person`] to refill process output on lag.
+    /// An unrecoverable gap must terminate the stream explicitly.
     pub fn subscribe_person(
         &self,
         since: Option<u64>,
         now_ms: i64,
         account_id: &str,
-    ) -> SubscribeResult<tokio::sync::mpsc::UnboundedReceiver<EventFrame>> {
+    ) -> SubscribeResult {
         let mut subscribers = self.person_subscribers.lock();
         let (replay, replay_cursor) = match self.subscribe(since, now_ms) {
             SubscribeResult::Ok {
@@ -419,7 +420,7 @@ impl EventBus {
             } => (replay, replay_cursor),
             SubscribeResult::ResyncRequired => return SubscribeResult::ResyncRequired,
         };
-        let (tx, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, receiver) = tokio::sync::broadcast::channel(PERSON_QUEUE_CAPACITY);
         let subscriber = PersonSubscriber {
             account_id: account_id.to_owned(),
             device_id: format!("brain-{account_id}"),
@@ -429,7 +430,7 @@ impl EventBus {
             .into_iter()
             .filter(|frame| subscriber.accepts(frame))
             .collect();
-        subscribers.retain(|subscriber| !subscriber.tx.is_closed());
+        subscribers.retain(|subscriber| subscriber.tx.receiver_count() > 0);
         subscribers.push(subscriber);
         SubscribeResult::Ok {
             receiver,
@@ -512,12 +513,16 @@ impl EventBus {
     /// Ephemeral frames are never retained, so a refill cannot return them:
     /// they were never meant to be replayed.
     pub fn frames_after(&self, seq: u64) -> Option<Vec<EventFrame>> {
+        self.frames_after_matching(seq, |_| true)
+    }
+
+    fn frames_after_matching(&self, seq: u64, accepts: impl Fn(&EventFrame) -> bool) -> Option<Vec<EventFrame>> {
         let buf = self.buffer.lock();
         if self.evicted_through.load(Ordering::Relaxed) > seq {
             return None;
         }
         let mut frames: Vec<EventFrame> =
-            buf.iter().filter(|frame| frame.seq > seq).cloned().collect();
+            buf.iter().filter(|frame| frame.seq > seq && accepts(frame)).cloned().collect();
         // Concurrent publishers can append slightly out of sequence order.
         frames.sort_by_key(|frame| frame.seq);
         Some(frames)
@@ -589,6 +594,7 @@ pub enum Received {
 /// pass the result to `admit`. [`LiveReceiver`] does exactly that for a plain
 /// receiver; a loop that owns its receiver does it inline.
 pub struct LagRecovery {
+    person: Option<(String, String)>,
     /// Highest sequence handed to the subscriber.
     delivered: u64,
     backlog: VecDeque<EventFrame>,
@@ -602,9 +608,18 @@ impl LagRecovery {
     /// replay cursor, or the high-water mark for a live-only subscription).
     pub fn new(cursor: u64) -> Self {
         Self {
+            person: None,
             delivered: cursor,
             backlog: VecDeque::new(),
             refilled_through: 0,
+        }
+    }
+
+    /// Keep refills scoped exactly like the live person subscription.
+    pub fn for_person(cursor: u64, account: &str) -> Self {
+        Self {
+            person: Some((account.into(), format!("brain-{account}"))),
+            ..Self::new(cursor)
         }
     }
 
@@ -635,7 +650,12 @@ impl LagRecovery {
                 Some(Ok(frame))
             }
             Received::Live(Err(RecvError::Lagged(skipped))) => {
-                let Some(frames) = bus.frames_after(self.delivered) else {
+                let Some(frames) = bus.frames_after_matching(self.delivered, |frame| {
+                    self.person.as_ref().is_none_or(|(account, device)| {
+                        frame.partition_account_id.as_deref() == Some(account.as_str())
+                            && frame.visible_to(device)
+                    })
+                }) else {
                     return Some(Err(RecvError::Lagged(skipped)));
                 };
                 log::info!(
@@ -781,7 +801,39 @@ mod tests {
         assert!(matches!(bus.subscribe(Some(gone.seq), now_ms()), SubscribeResult::Ok { .. }));
         // The person's brain subscription is gone with them.
         bus.publish_person("claude://message".into(), json!({}), "pb_gone".into());
-        assert!(matches!(receiver.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)));
+        assert!(matches!(receiver.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Closed)));
+    }
+
+    #[test]
+    fn person_queue_refills_stdout_in_order_and_surfaces_an_unrecoverable_gap() {
+        let bus = EventBus::new();
+        let SubscribeResult::Ok { mut receiver, replay_cursor, .. } =
+            bus.subscribe_person(None, now_ms(), "a") else { panic!("subscribe") };
+        let mut recovery = LagRecovery::for_person(replay_cursor, "a");
+        for i in 0..PERSON_QUEUE_CAPACITY * 2 {
+            bus.publish_person("external-agent://stdout".into(), json!({"data":i}), "a".into());
+            bus.publish_person("external-agent://stdout".into(), json!({"data":"other"}), "b".into());
+        }
+        let receive_lag = |rx: &mut tokio::sync::broadcast::Receiver<EventFrame>| {
+            let Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) = rx.try_recv()
+                else { panic!("slow reader did not encounter a bounded queue") };
+            Received::Live(Err(tokio::sync::broadcast::error::RecvError::Lagged(n)))
+        };
+        assert!(recovery.admit(&bus, receive_lag(&mut receiver)).is_none());
+        for i in 0..PERSON_QUEUE_CAPACITY * 2 {
+            let frame = recovery.take_refilled().unwrap();
+            assert_eq!(frame.payload["data"], i);
+            recovery.admit(&bus, Received::Refilled(frame)).unwrap().unwrap();
+        }
+        assert!(recovery.take_refilled().is_none());
+        while let Ok(frame) = receiver.try_recv() {
+            assert!(recovery.admit(&bus, Received::Live(Ok(frame))).is_none());
+        }
+        for i in 0..BUFFER_CAPACITY + 2 {
+            bus.publish_person("external-agent://stdout".into(), json!({"data":i}), "a".into());
+        }
+        assert!(matches!(recovery.admit(&bus, receive_lag(&mut receiver)),
+            Some(Err(tokio::sync::broadcast::error::RecvError::Lagged(_)))));
     }
 
     #[test]

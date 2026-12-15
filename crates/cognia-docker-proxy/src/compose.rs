@@ -157,6 +157,7 @@ fn named(segment: &str) -> bool {
 
 /// Classify a request, or say why it is refused.
 pub fn classify(verb: Verb, path: &str) -> Result<ComposeRoute, String> {
+    crate::policy::check_path(path)?;
     let path = crate::policy::strip_version(path);
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let refuse = || {
@@ -611,6 +612,21 @@ fn limit(map: &Map<String, Value>, field: &str) -> Option<i64> {
 pub fn no_wider(body: &Value, replaced: &Value) -> Result<(), String> {
     let new = host_config(body);
     let old = host_config(replaced);
+    if let Some(networks) = body
+        .pointer("/NetworkingConfig/EndpointsConfig")
+        .and_then(Value::as_object)
+    {
+        let existing = replaced
+            .pointer("/NetworkSettings/Networks")
+            .and_then(Value::as_object);
+        for name in networks.keys() {
+            if name != text(&old, "NetworkMode")
+                && !existing.is_some_and(|map| map.contains_key(name))
+            {
+                return Err(format!("network {name} would be added"));
+            }
+        }
+    }
 
     for field in ["Privileged", "PublishAllPorts"] {
         if flag(&new, field) && !flag(&old, field) {
@@ -919,6 +935,8 @@ mod tests {
             assert_eq!(classify(verb, path), Ok(route), "{verb:?} {path}");
         }
         let refused = [
+            (Verb::Get, "/images/../json"),
+            (Verb::Get, "/images/%2E/json"),
             (Verb::Post, "/build"),
             (Verb::Post, "/commit"),
             (Verb::Post, "/containers/c1/kill"),
@@ -1054,6 +1072,13 @@ mod tests {
             Ok("c1".into())
         );
         assert!(network_attach_container(&json!({})).is_err());
+    }
+
+    #[test]
+    fn only_existing_network_memberships_are_allowed() {
+        let mut body = server_create();
+        body["NetworkingConfig"]["EndpointsConfig"]["new-network"] = json!({});
+        assert!(no_wider(&body, &replaced()).is_err());
     }
 
     #[test]

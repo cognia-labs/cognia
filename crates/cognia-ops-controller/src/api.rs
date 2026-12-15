@@ -522,7 +522,9 @@ async fn list_operations(
         .list_operations(&claims.tenant_id, query.target_id.as_deref(), limit)
         .await
     {
-        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Ok((items, cursor)) => {
+            Json(json!({ "items": items, "lastEventId": cursor })).into_response()
+        }
         Err(error) => store_error(error),
     }
 }

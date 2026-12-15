@@ -264,6 +264,8 @@ pub fn push_result(
     branch: &str,
     credential: Option<&GitCredential>,
 ) -> Result<(), String> {
+    validate_result_branch(branch)?;
+    validate_result_remote(&Git::isolated(root), remote_url)?;
     let refspec = format!("+refs/heads/{branch}:refs/heads/{branch}");
     // Negotiation finds the base as common, so a partial clone sends only the
     // work instead of walking history it holds no blobs for.
@@ -273,6 +275,7 @@ pub fn push_result(
         "push",
         "--quiet",
         "--no-verify",
+        "--",
         remote_url,
         &refspec,
     ]);
@@ -433,12 +436,29 @@ fn export_git(
 // Desktop
 // ---------------------------------------------------------------------------
 
-fn working_dir_of(path: &Path, subdir: &str) -> String {
-    if subdir.is_empty() {
-        path.to_string_lossy().into_owned()
-    } else {
-        path.join(subdir).to_string_lossy().into_owned()
+fn validate_result_remote(git: &Git<'_>, url: &str) -> Result<(), String> {
+    // Local repositories are supported only when already configured by the owner.
+    if Path::new(url).is_absolute() && named_remote(git, url).is_some() {
+        return Ok(());
     }
+    crate::validate_project_remote(url).map(|_| ())
+}
+
+fn working_dir_of(path: &Path, subdir: &str) -> Result<String, String> {
+    crate::code_snapshot::validate_subdir(subdir)?;
+    let joined = path.join(subdir);
+    let resolved = joined
+        .canonicalize()
+        .map_err(|e| format!("code_result_invalid: invalid working directory: {e}"))?;
+    let root = path
+        .canonicalize()
+        .map_err(|e| format!("code_result_invalid: invalid root: {e}"))?;
+    if !resolved.starts_with(root) || !resolved.is_dir() {
+        return Err("code_result_invalid: subdirectory outside worktree".into());
+    }
+    Ok(if subdir.is_empty() { path } else { &joined }
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// The worktree holding `branch`, from `git worktree list --porcelain`.
@@ -500,6 +520,7 @@ pub fn apply_git_result(
     bundle: Option<&Path>,
     dest: &Path,
 ) -> Result<AppliedCodeResult, String> {
+    crate::code_snapshot::validate_subdir(&result.subdir)?;
     let branch = result
         .branch
         .as_deref()
@@ -522,7 +543,7 @@ pub fn apply_git_result(
     let local = match local_branch(&git, branch, commit)? {
         LocalBranch::Applied { name, path } => {
             return Ok(AppliedCodeResult {
-                working_dir: working_dir_of(Path::new(&path), &result.subdir),
+                working_dir: working_dir_of(Path::new(&path), &result.subdir)?,
                 path,
                 branch: Some(name),
                 commit: Some(commit.to_string()),
@@ -563,6 +584,7 @@ pub fn apply_git_result(
                             toplevel.display()
                         ));
                     }
+                    crate::validate_project_remote(url)?;
                     (url.to_string(), scratch_ref.clone(), None)
                 }
             }
@@ -600,7 +622,7 @@ pub fn apply_git_result(
     applied?;
     Ok(AppliedCodeResult {
         path: dest.to_string_lossy().into_owned(),
-        working_dir: working_dir_of(dest, &result.subdir),
+        working_dir: working_dir_of(dest, &result.subdir)?,
         branch: Some(local),
         commit: Some(commit.to_string()),
         reused: false,
@@ -637,6 +659,7 @@ fn fetch_tip(
         "--quiet",
         "--no-tags",
         "--no-write-fetch-head",
+        "--",
         source,
         &refspec,
     ])
@@ -927,6 +950,17 @@ mod tests {
             }
         }
         inbox.commit_upload(&upload.upload_id).unwrap().snapshot_id
+    }
+
+    #[test]
+    fn result_boundaries_reject_untrusted_paths_and_remote_forms() {
+        let dir = TempDir::new().unwrap();
+        for path in ["..", "/tmp", "C:/windows", "file\\child"] {
+            assert!(working_dir_of(dir.path(), path).is_err());
+        }
+        for url in ["-option", "file:///tmp/repo", "ext::test"] {
+            assert!(validate_result_remote(&Git::isolated(dir.path()), url).is_err());
+        }
     }
 
     #[test]

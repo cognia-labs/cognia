@@ -147,23 +147,7 @@ fn evaluate_script(
 }
 
 fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || ip.is_unspecified()
-                || ip.octets()[0] == 0
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-        }
-    }
+    cognia_net::egress::is_forbidden_dest_ip(&ip)
 }
 
 fn matching_grant<'a>(
@@ -208,6 +192,12 @@ async fn validate_network_target(
         .collect::<Vec<SocketAddr>>();
     if addresses.is_empty() {
         return Err("DNS resolution returned no addresses".into());
+    }
+    if addresses
+        .iter()
+        .any(|address| cognia_net::egress::is_metadata_ip(&address.ip()))
+    {
+        return Err("cloud metadata endpoints are denied".into());
     }
     if addresses.iter().any(|address| is_private_ip(address.ip()))
         && !grant.is_some_and(|value| value.allow_private)
@@ -254,12 +244,30 @@ fn query_contains_secret(target: &url::Url, secret: &str) -> bool {
         .any(|(name, value)| name.contains(secret) || value.contains(secret))
 }
 
+fn balance_redirect(
+    current: &url::Url,
+    location: &str,
+    status: u16,
+    method: &mut reqwest::Method,
+) -> Result<url::Url, String> {
+    let next = current
+        .join(location)
+        .map_err(|e| format!("invalid redirect: {e}"))?;
+    if current.origin() != next.origin() || !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err("unsupported balance request redirect".into());
+    }
+    if matches!(status, 301..=303) {
+        *method = reqwest::Method::GET;
+    }
+    Ok(next)
+}
+
 async fn execute_template(
     template: &ScriptRequestTemplate,
     same_origin: &url::Url,
     grants: &[BalanceScriptGrant],
 ) -> Result<ScriptResponseData, String> {
-    let method = match template.method.to_ascii_uppercase().as_str() {
+    let mut method = match template.method.to_ascii_uppercase().as_str() {
         "GET" => reqwest::Method::GET,
         "POST" => reqwest::Method::POST,
         _ => return Err("balance scripts may only use GET or POST".into()),
@@ -303,7 +311,11 @@ async fn execute_template(
             &template.credential_header,
             format!("{}{}", template.credential_prefix, secret),
         );
-        if let Some(body) = &template.body {
+        if let Some(body) = template
+            .body
+            .as_ref()
+            .filter(|_| method == reqwest::Method::POST)
+        {
             if body.len() > MAX_RESPONSE_BYTES {
                 return Err("script request body exceeds 1 MiB".into());
             }
@@ -322,9 +334,8 @@ async fn execute_template(
                 .get(reqwest::header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .ok_or_else(|| "redirect is missing Location".to_string())?;
-            current = current
-                .join(location)
-                .map_err(|error| format!("invalid redirect: {error}"))?;
+            current =
+                balance_redirect(&current, location, response.status().as_u16(), &mut method)?;
             continue;
         }
         let status = response.status().as_u16();
@@ -461,12 +472,44 @@ mod tests {
         assert!(is_private_ip("127.0.0.1".parse().unwrap()));
         assert!(is_private_ip("10.0.0.1".parse().unwrap()));
         assert!(!is_private_ip("1.1.1.1".parse().unwrap()));
+        for raw in [
+            "100.64.0.1",
+            "240.0.0.1",
+            "224.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::1",
+        ] {
+            assert!(is_private_ip(raw.parse().unwrap()), "{raw}");
+        }
         assert!(validate_source_id("../secret").is_err());
         assert!(validate_source_id("provider:source-1").is_ok());
         assert!(query_contains_secret(
             &url::Url::parse("https://example.test/?token=s%65cret").unwrap(),
             "secret"
         ));
+    }
+
+    #[test]
+    fn balance_redirects_stay_on_origin_and_preserve_only_explicit_resubmissions() {
+        let url = url::Url::parse("https://example.test/v1").unwrap();
+        for location in [
+            "http://example.test/v1",
+            "https://other.test/v1",
+            "https://example.test:8443/v1",
+        ] {
+            let mut method = reqwest::Method::POST;
+            assert!(balance_redirect(&url, location, 307, &mut method).is_err());
+        }
+        for status in [301, 302, 303, 307, 308] {
+            let mut method = reqwest::Method::POST;
+            assert_eq!(
+                balance_redirect(&url, "/v2", status, &mut method)
+                    .unwrap()
+                    .path(),
+                "/v2"
+            );
+            assert_eq!(method == reqwest::Method::POST, status >= 307);
+        }
     }
 
     fn script_request(method: &str, credential_ref: &str) -> ScriptRequestTemplate {

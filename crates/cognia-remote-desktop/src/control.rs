@@ -138,7 +138,7 @@ impl ControlLeaseCore {
         self.expire();
         if self.lease.as_ref().is_some_and(|lease| {
             lease.principal == principal
-                && lease.dto.token == token
+                && crate::bridge::constant_time_eq(lease.dto.token.as_bytes(), token.as_bytes())
                 && lease.dto.fence == fence
                 && self.fence == fence
         }) {

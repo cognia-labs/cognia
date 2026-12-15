@@ -9,7 +9,7 @@ use std::io::Read;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const HOME: &str = "/home/cua";
 pub(crate) const CONTROL_SOCKET: &str = "/run/cognia-desktop/control.sock";
@@ -295,6 +295,86 @@ fn components(path: &str, directory: bool) -> io::Result<Vec<CString>> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileVersion {
+    dev: u64,
+    ino: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+impl FileVersion {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            len: meta.len(),
+        }
+    }
+
+    fn encode(self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.dev, self.ino, self.mtime, self.mtime_nsec, self.len
+        )
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.trim().split(':');
+        Some(Self {
+            dev: parts.next()?.parse().ok()?,
+            ino: parts.next()?.parse().ok()?,
+            mtime: parts.next()?.parse().ok()?,
+            mtime_nsec: parts.next()?.parse().ok()?,
+            len: parts.next()?.parse().ok()?,
+        })
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn canonical_pin_key(parts: &[CString]) -> String {
+    let mut joined = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            joined.push(b'/');
+        }
+        joined.extend_from_slice(part.as_bytes());
+    }
+    format!("{:016x}", fnv1a_64(&joined))
+}
+
+fn staging_file_name(target: &CString) -> io::Result<CString> {
+    CString::new(format!(".cognia-upload-{:016x}.tmp", fnv1a_64(target.as_bytes())))
+        .map_err(|_| refused())
+}
+
+fn renameat_in_dir(directory: &File, from: &CString, to: &CString) -> io::Result<()> {
+    let rc = unsafe {
+        libc::renameat(
+            directory.as_raw_fd(),
+            from.as_ptr(),
+            directory.as_raw_fd(),
+            to.as_ptr(),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// File transport accounting and inode pins belong to one root connection.
 /// This is not a cumulative workload-volume ledger; exec output is uncharged.
 pub(crate) struct Session {
@@ -303,8 +383,36 @@ pub(crate) struct Session {
     // Pin created inodes until the connection ends, preventing inode-reuse from
     // turning the session-created hardlink exception into outside-file access.
     created: BTreeMap<(u64, u64), File>,
+    // Pin `(dev, ino, mtime, len)` across chunked downloads so concurrent
+    // replacement/truncation refuses instead of returning mixed-version bytes (C09).
+    read_pins: BTreeMap<String, FileVersion>,
+    read_pin_dir: Option<PathBuf>,
     pin_limit: usize,
     fatal: bool,
+}
+
+fn unlinkat_in_dir(directory: &File, name: &CString) {
+    unsafe {
+        let _ = libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0);
+    }
+}
+
+fn default_read_pin_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        // `/run/cognia-desktop` is `0710 root:nogroup`, which uid 1000 cannot
+        // write; keep uid-private download pins in a 0700 temp directory outside `/home/cua` (C09).
+        let uid = unsafe { libc::geteuid() };
+        let dir = std::env::temp_dir().join(format!(".cognia-read-pins-{uid}"));
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::set_permissions(
+                &dir,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            );
+            return Some(dir);
+        }
+    }
+    None
 }
 
 fn pin_limit(soft_limit: u64) -> usize {
@@ -327,6 +435,11 @@ fn is_exec_unavailable(error: &io::Error) -> bool {
 
 impl Session {
     fn open(home: &Path) -> io::Result<Self> {
+        let read_pin_dir = default_read_pin_dir();
+        Self::open_with_pin_dir(home, read_pin_dir)
+    }
+
+    fn open_with_pin_dir(home: &Path, read_pin_dir: Option<PathBuf>) -> io::Result<Self> {
         let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
         if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
             return Err(io::Error::last_os_error());
@@ -339,9 +452,42 @@ impl Session {
             home,
             transferred: 0,
             created: BTreeMap::new(),
+            read_pins: BTreeMap::new(),
+            read_pin_dir,
             pin_limit: pin_limit(limit.rlim_cur),
             fatal: false,
         })
+    }
+
+    fn load_read_pin(&self, key: &str) -> Option<FileVersion> {
+        if let Some(pin) = self.read_pins.get(key) {
+            return Some(*pin);
+        }
+        let dir = self.read_pin_dir.as_ref()?;
+        let text = std::fs::read_to_string(dir.join(key)).ok()?;
+        FileVersion::decode(&text)
+    }
+
+    fn save_read_pin(&mut self, key: &str, version: FileVersion) {
+        const MAX_READ_PINS: usize = 128;
+        if self.read_pins.len() >= MAX_READ_PINS && !self.read_pins.contains_key(key) {
+            if let Some(oldest) = self.read_pins.keys().next().cloned() {
+                self.clear_read_pin(&oldest);
+            }
+        }
+        self.read_pins.insert(key.to_owned(), version);
+        if let Some(dir) = &self.read_pin_dir {
+            if std::fs::create_dir_all(dir).is_ok() {
+                let _ = std::fs::write(dir.join(key), version.encode());
+            }
+        }
+    }
+
+    fn clear_read_pin(&mut self, key: &str) {
+        self.read_pins.remove(key);
+        if let Some(dir) = &self.read_pin_dir {
+            let _ = std::fs::remove_file(dir.join(key));
+        }
     }
 
     fn directory(&self, parts: &[CString]) -> io::Result<File> {
@@ -444,15 +590,32 @@ impl Session {
                 offset,
                 length,
             } => {
+                let parts = components(&path, false)?;
+                let pin_key = canonical_pin_key(&parts);
                 let file = self.file(&path, false)?;
+                let before = FileVersion::from_metadata(&file.metadata()?);
+                if offset == 0 {
+                    self.save_read_pin(&pin_key, before);
+                } else if let Some(pinned) = self.load_read_pin(&pin_key) {
+                    if pinned != before {
+                        self.clear_read_pin(&pin_key);
+                        return Err(refused());
+                    }
+                }
                 let mut chunk = vec![0; length];
                 let count = file.read_at(&mut chunk, offset)?;
+                let after = FileVersion::from_metadata(&file.metadata()?);
+                if after != before {
+                    self.clear_read_pin(&pin_key);
+                    return Err(refused());
+                }
                 self.charge(count)?;
                 chunk.truncate(count);
-                Ok(ResultValue::FileRead {
-                    chunk,
-                    eof: offset + count as u64 >= file.metadata()?.len(),
-                })
+                let eof = offset + count as u64 >= after.len;
+                if eof {
+                    self.clear_read_pin(&pin_key);
+                }
+                Ok(ResultValue::FileRead { chunk, eof })
             }
             Request::FileWrite {
                 path,
@@ -463,11 +626,99 @@ impl Session {
                 // Charge before opening/creating anything, including zero-length
                 // finalization. No truncation or write happens on quota failure.
                 self.charge(chunk.len())?;
-                let file = self.file(&path, true)?;
-                file.write_all_at(&chunk, offset)?;
+                // Stage writes into a sibling temporary file in the same
+                // directory and publish atomically via `renameat` only on
+                // `final == true` so interrupted uploads never corrupt the target (C09).
+                let mut parts = components(&path, false)?;
+                let target_name = parts.pop().ok_or_else(refused)?;
+                let directory = self.directory(&parts)?;
+                // Validate any existing destination before staging (refuses symlinks/hardlinks/FIFOs).
+                let existing_target = match openat(&directory, &target_name, libc::O_RDONLY, 0) {
+                    Ok(existing) => {
+                        self.validate_file(&existing)?;
+                        let meta = existing.metadata()?;
+                        Some((meta.dev(), meta.ino()))
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
+                };
+                let staging_name = staging_file_name(&target_name)?;
+                let (staging, created) = if offset == 0 {
+                    if existing_target.is_none() && self.created.len() >= self.pin_limit {
+                        return Err(refused());
+                    }
+                    match openat(
+                        &directory,
+                        &staging_name,
+                        libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                        0o600,
+                    ) {
+                        Ok(file) => (file, true),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            // Never pass O_TRUNC before validate_file (prevents truncating
+                            // a pre-existing hardlinked inode before rejecting it) (C09).
+                            let existing_stage = openat(&directory, &staging_name, libc::O_RDWR, 0)?;
+                            self.validate_file(&existing_stage)?;
+                            existing_stage.set_len(0)?;
+                            (existing_stage, false)
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    let existing_stage = openat(&directory, &staging_name, libc::O_RDWR, 0)?;
+                    self.validate_file(&existing_stage)?;
+                    let meta = existing_stage.metadata()?;
+                    let already_pinned = self.created.contains_key(&(meta.dev(), meta.ino()));
+                    if existing_target.is_none()
+                        && !already_pinned
+                        && self.created.len() >= self.pin_limit
+                    {
+                        return Err(refused());
+                    }
+                    (existing_stage, false)
+                };
+                self.validate_file(&staging)?;
+                let staging_meta = staging.metadata()?;
+                let staging_id = (staging_meta.dev(), staging_meta.ino());
+                if let Err(error) = staging.write_all_at(&chunk, offset) {
+                    unlinkat_in_dir(&directory, &staging_name);
+                    return Err(error);
+                }
                 if r#final {
-                    file.set_len(offset + chunk.len() as u64)?;
-                    file.sync_all()?;
+                    if let Err(error) = staging
+                        .set_len(offset + chunk.len() as u64)
+                        .and_then(|()| staging.sync_all())
+                    {
+                        unlinkat_in_dir(&directory, &staging_name);
+                        return Err(error);
+                    }
+                    // Verify staging path still refers to our validated inode right before
+                    // renameat to mitigate path-swap TOCTOU (C09).
+                    let check_stage = openat(&directory, &staging_name, libc::O_RDONLY, 0)?;
+                    let check_meta = check_stage.metadata()?;
+                    if (check_meta.dev(), check_meta.ino()) != staging_id {
+                        return Err(refused());
+                    }
+                    if let Err(error) = renameat_in_dir(&directory, &staging_name, &target_name) {
+                        unlinkat_in_dir(&directory, &staging_name);
+                        return Err(error);
+                    }
+                    let _ = directory.sync_all();
+                    if let Some(old_id) = existing_target {
+                        if self.created.remove(&old_id).is_some() {
+                            self.created.insert(staging_id, staging.try_clone()?);
+                        }
+                    } else if !self.created.contains_key(&staging_id)
+                        && self.created.len() < self.pin_limit
+                    {
+                        self.created.insert(staging_id, staging.try_clone()?);
+                    }
+                } else if created
+                    && existing_target.is_none()
+                    && !self.created.contains_key(&staging_id)
+                    && self.created.len() < self.pin_limit
+                {
+                    self.created.insert(staging_id, staging.try_clone()?);
                 }
                 Ok(ResultValue::FileWrite {
                     bytes: chunk.len(),
@@ -1156,6 +1407,8 @@ mod tests {
             .handle(write("a", 0, &[0, 255], false))
             .error
             .is_none());
+        // Target must remain absent until the final chunk publishes atomically (C09).
+        assert!(!home.0.join("a").exists());
         assert!(session.handle(write("a", 2, &[1, 2], true)).error.is_none());
         match session.handle(read("a")).result.unwrap() {
             ResultValue::FileRead { chunk, eof } => {
@@ -1166,8 +1419,11 @@ mod tests {
         }
         assert!(session.handle(write("a", 0, b"x", true)).error.is_none());
         assert_eq!(std::fs::read(home.0.join("a")).unwrap(), b"x");
-        assert!(session.handle(write("a", 2, b"x", false)).error.is_none());
-        assert_eq!(std::fs::read(home.0.join("a")).unwrap(), b"x\0x");
+        // An interrupted overwrite must not corrupt the existing target file (C09).
+        assert!(session.handle(write("a", 0, b"partial", false)).error.is_none());
+        assert_eq!(std::fs::read(home.0.join("a")).unwrap(), b"x");
+        assert!(session.handle(write("a", 7, b"!", true)).error.is_none());
+        assert_eq!(std::fs::read(home.0.join("a")).unwrap(), b"partial!");
         assert!(session
             .handle(write("a", FILE_LIMIT, b"x", true))
             .error
@@ -1204,6 +1460,7 @@ mod tests {
             })
             .error
             .is_none());
+        assert!(exact.handle(write("oversized", 0, b"", false)).error.is_none());
         assert!(exact
             .handle(write("oversized", FILE_LIMIT - 1, b"x", true))
             .error
@@ -1212,6 +1469,63 @@ mod tests {
         assert!(exact.handle(write("a", 0, b"x", true)).error.is_none());
         assert_eq!(exact.transferred, SESSION_LIMIT);
         assert!(exact.handle(read("a")).error.is_some());
+    }
+
+    #[test]
+    fn interrupted_upload_preserves_target_and_concurrent_replace_refuses_download() {
+        let home = Home::new();
+        let pin_dir = Home::new();
+        let original = vec![0x11u8; CHUNK_LIMIT * 2];
+        std::fs::write(home.0.join("doc.bin"), &original).unwrap();
+
+        // 1) Interrupted upload across session drop must leave original bytes intact (C09).
+        {
+            let mut s1 = Session::open_with_pin_dir(&home.0, Some(pin_dir.0.clone())).unwrap();
+            assert!(s1
+                .handle(write("doc.bin", 0, &vec![0x22u8; CHUNK_LIMIT], false))
+                .error
+                .is_none());
+        }
+        assert_eq!(std::fs::read(home.0.join("doc.bin")).unwrap(), original);
+
+        // 2) Concurrent replacement between chunk 0 and chunk 1 (even across separate
+        // single-shot sessions) must refuse chunk 1 instead of returning mixed inodes (C09).
+        let mut r1 = Session::open_with_pin_dir(&home.0, Some(pin_dir.0.clone())).unwrap();
+        let first = r1.handle(Request::FileRead {
+            path: "doc.bin".into(),
+            offset: 0,
+            length: CHUNK_LIMIT,
+        });
+        assert!(first.error.is_none());
+        let replacement = home.0.join("doc.bin.new");
+        std::fs::write(&replacement, vec![0x33u8; CHUNK_LIMIT * 2]).unwrap();
+        std::fs::rename(&replacement, home.0.join("doc.bin")).unwrap();
+
+        let mut r2 = Session::open_with_pin_dir(&home.0, Some(pin_dir.0.clone())).unwrap();
+        let second = r2.handle(Request::FileRead {
+            path: "doc.bin".into(),
+            offset: CHUNK_LIMIT as u64,
+            length: CHUNK_LIMIT,
+        });
+        assert_eq!(second.error.as_deref(), Some("operation_refused"));
+
+        // 3) Pre-existing hardlink at the deterministic staging filename must be refused
+        // WITHOUT truncating the hardlinked file (C09).
+        let victim = home.0.join("victim.txt");
+        std::fs::write(&victim, b"precious-data").unwrap();
+        let target_cstr = CString::new("target.bin").unwrap();
+        let stage_name = staging_file_name(&target_cstr).unwrap();
+        std::fs::hard_link(&victim, home.0.join(stage_name.to_str().unwrap())).unwrap();
+        let mut s_hard = home.session();
+        assert!(s_hard.handle(write("target.bin", 0, b"new", true)).error.is_some());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious-data");
+
+        // 4) Multi-chunk upload at pin_limit == 1 succeeds across chunk 0 and chunk 1 (C09).
+        let mut s_pin = home.session();
+        s_pin.pin_limit = 1;
+        assert!(s_pin.handle(write("multi.bin", 0, b"ab", false)).error.is_none());
+        assert!(s_pin.handle(write("multi.bin", 2, b"cd", true)).error.is_none());
+        assert_eq!(std::fs::read(home.0.join("multi.bin")).unwrap(), b"abcd");
     }
 
     #[test]

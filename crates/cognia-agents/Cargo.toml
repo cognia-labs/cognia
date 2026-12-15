@@ -31,6 +31,7 @@ tauri-host = ["dep:tauri"]
 
 [dependencies]
 cognia-core = { path = "../cognia-core" }
+chrono.workspace = true
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

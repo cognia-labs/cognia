@@ -11,6 +11,11 @@
 //! Fields deliberately excluded, and why — so a reader who expects one here
 //! finds the reason instead of assuming an oversight:
 //!
+//! `aiSdkRuntime` — server-authoritative (mirrored down, never accepted up).
+//!   The execution Host owns the shell timeout, meter and minimal-mode kill switch. Paired
+//!   clients need these defaults to show the effective thread mode and can submit individual
+//!   mode choices through session.runtime.
+//!
 //! `fileSharing` — server-authoritative (mirrored down, never accepted up).
 //!   The host enforces file-sharing policy for the files it serves (ADR-0222), so the desktop
 //!   owns it. A paired phone reads it to offer only what the host will allow, and must never

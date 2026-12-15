@@ -353,7 +353,10 @@ fn canonical_cloud_provider_hosts(provider: &str) -> &'static [&'static str] {
         "siliconflow" | "siliconflow-anthropic" => &["api.siliconflow.cn"],
         "moonshot" | "kimi-anthropic" => &["api.moonshot.cn"],
         "kimi-coding" => &["api.kimi.com"],
-        "doubao" | "volcengine" | "volcengine-agentplan" => &["ark.cn-beijing.volces.com"],
+        "doubao" | "volcengine" | "volcengine-agentplan" => &[
+            "ark.cn-beijing.volces.com",
+            "ark.ap-southeast.bytepluses.com",
+        ],
         "baichuan" => &["api.baichuan-ai.com"],
         "lingyi" | "yi" => &["api.lingyiwanwu.com"],
         "stepfun" | "stepfun-anthropic" => &["api.stepfun.com"],
@@ -384,7 +387,7 @@ fn canonical_cloud_provider_hosts(provider: &str) -> &'static [&'static str] {
         "jina" => &["api.jina.ai"],
         "fal" => &["rest.alpha.fal.ai"],
         "longcat-anthropic" => &["api.longcat.chat"],
-        "xiaomi-mimo-anthropic" => &["api.xiaomimimo.com"],
+        "xiaomi-mimo" | "xiaomi-mimo-anthropic" => &["api.xiaomimimo.com"],
         "qiniu-anthropic" => &["api.qnaigc.com"],
         "shengsuanyun" => &["router.shengsuanyun.com"],
         "packycode" => &["www.packyapi.com"],
@@ -2278,5 +2281,25 @@ mod tests {
             "operation": "mcp-discover"
         }))
         .is_ok());
+    }
+
+    #[test]
+    fn xiaomi_mimo_canonical_host_allows_sealed_key_on_payg_endpoint() {
+        assert!(allows_host_sealed_provider_endpoint(
+            "xiaomi-mimo",
+            "https://api.xiaomimimo.com/v1"
+        ));
+        assert!(allows_host_sealed_provider_endpoint(
+            "xiaomi-mimo-anthropic",
+            "https://api.xiaomimimo.com/anthropic"
+        ));
+        assert!(!allows_host_sealed_provider_endpoint(
+            "xiaomi-mimo",
+            "https://token-plan-cn.xiaomimimo.com/v1"
+        ));
+        assert!(!allows_host_sealed_provider_endpoint(
+            "xiaomi-mimo",
+            "https://evil.example.com/v1"
+        ));
     }
 }

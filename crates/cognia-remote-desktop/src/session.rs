@@ -114,6 +114,8 @@ impl SessionMode {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionOpened {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_receipts: Option<bool>,
     pub session_id: String,
     pub transport: SessionTransport,
     /// Loopback only: the WebSocket URL carrying the one-shot ticket.
@@ -240,6 +242,7 @@ impl Broker {
 
     pub fn commit(self: &Arc<Self>, admission: Admission, bridge: Bridge) -> Result<SessionOpened> {
         let native_release = bridge.native_release();
+        let input_receipts = native_release.is_some().then_some(true);
         let url = bridge.url.clone();
         let attach = bridge.attach_handle();
         let principal = admission.principal.id().to_owned();
@@ -316,6 +319,7 @@ impl Broker {
             );
         }
         Ok(SessionOpened {
+            input_receipts,
             session_id,
             transport: if url.is_some() {
                 SessionTransport::Loopback
@@ -615,6 +619,7 @@ mod tests {
                 addr: SocketAddr::from(([127, 0, 0, 1], 9)),
                 adapter: Adapter::None,
                 password: None,
+                read_only: false,
             },
             attachment,
             Duration::from_secs(3600),
@@ -688,6 +693,7 @@ mod tests {
             .commit(admission(&broker, "t", SessionMode::View, false), idle_bridge().await)
             .unwrap();
         assert!(view.lease.is_none());
+        assert!(view.input_receipts.is_none());
         let first = broker
             .commit(admission(&broker, "t", SessionMode::Control, false), idle_bridge().await)
             .unwrap();

@@ -247,7 +247,7 @@ async fn run_socket(
     };
     if state
         .store
-        .record_agent_heartbeat(&identity.tenant_id, &identity.target_id)
+        .record_agent_heartbeat(&identity.tenant_id, &identity.target_id, None)
         .await
         .is_err()
     {
@@ -275,6 +275,7 @@ async fn run_socket(
         }
     }
     let worker_id = format!("{}:{}", identity.agent_id, Uuid::new_v4());
+    let mut readiness = None;
     let mut active_operation: Option<Uuid> = None;
     let mut pending_terminal: Option<PendingTerminal> = None;
     let mut poll = tokio::time::interval(Duration::from_secs(1));
@@ -310,7 +311,7 @@ async fn run_socket(
                             continue;
                         }
                         // The store did not answer: keep the operation and ask again.
-                        Err(_) => {}
+                        Err(error) => tracing::warn!(%error, %operation_id, "operation lease renewal failed"),
                     }
                     // F29: the agent sent its result once; keep asking the store
                     // to record it rather than holding the lease on it forever.
@@ -334,7 +335,14 @@ async fn run_socket(
                     &worker_id,
                     AGENT_LEASE_SECONDS,
                 ).await;
-                let Ok(Some(operation)) = claimed else { continue };
+                let operation = match claimed {
+                    Ok(Some(operation)) => operation,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(%error, target_id = %identity.target_id, "claiming operation failed");
+                        continue;
+                    }
+                };
                 let operation_id = operation.id;
                 match prepare_operation(&state, &worker_id, operation, &signer).await {
                     Ok(signed) => {
@@ -366,11 +374,24 @@ async fn run_socket(
                 let Message::Text(text) = message else { continue };
                 let Ok(message) = serde_json::from_str::<AgentToControllerMessage>(&text) else { continue };
                 match message {
+                    AgentToControllerMessage::Readiness(ready) => {
+                        if readiness != Some(ready) {
+                            readiness = Some(ready);
+                            if let Err(error) = state.store.record_agent_heartbeat(
+                                &identity.tenant_id, &identity.target_id, readiness,
+                            ).await {
+                                tracing::warn!(%error, "recording workload readiness failed");
+                            }
+                        }
+                    }
                     AgentToControllerMessage::Heartbeat(heartbeat) => {
-                        let _ = state.store.record_agent_heartbeat(
+                        if let Err(error) = state.store.record_agent_heartbeat(
                             &identity.tenant_id,
                             &identity.target_id,
-                        ).await;
+                            readiness,
+                        ).await {
+                            tracing::warn!(%error, "recording agent heartbeat failed");
+                        }
                         if let Some(operation_id) = heartbeat.operation_id.and_then(|id| Uuid::parse_str(&id).ok()) {
                             let _ = state.store.heartbeat_operation(&identity.tenant_id, operation_id, &worker_id, AGENT_LEASE_SECONDS).await;
                         }

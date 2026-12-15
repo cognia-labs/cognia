@@ -744,11 +744,15 @@ pub fn host_node_version() -> String {
 
 #[cfg(any(feature = "tauri-host", test))]
 fn source_dir_from_root(root: &Path) -> Option<PathBuf> {
-    // Array-form Tauri resources encode the source's `../` as `_up_/`.
-    [root.to_path_buf(), root.join("_up_")]
-        .into_iter()
-        .map(|base| base.join("packages/agent-dsh/runtime"))
-        .find(|candidate| candidate.is_dir())
+    // Prefer this install's staged sidecar over older _up_ resource layouts.
+    [
+        root.join("resources/sidecar"),
+        root.to_path_buf(),
+        root.join("_up_"),
+    ]
+    .into_iter()
+    .map(|base| base.join("packages/agent-dsh/runtime"))
+    .find(|candidate| candidate.is_dir())
 }
 
 /// Where the shipped `packages/agent-dsh/runtime/` artifacts live on this host.
@@ -1864,7 +1868,7 @@ mod tests {
 
     #[test]
     fn source_dir_resolves_direct_and_tauri_parent_resource_layouts() {
-        for prefix in ["", "_up_"] {
+        for prefix in ["", "_up_", "resources/sidecar"] {
             let root = tempfile::tempdir().unwrap();
             let source = root.path().join(prefix).join("packages/agent-dsh/runtime");
             std::fs::create_dir_all(&source).unwrap();

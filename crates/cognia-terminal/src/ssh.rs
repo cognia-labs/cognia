@@ -1061,14 +1061,18 @@ fn expand_proxy_command(template: &str, host: &str, port: u16) -> Result<String,
         return Err("SSH ProxyCommand is empty".into());
     }
     // Prevent shell metacharacter injection via `%h` expansion.
-    if host.chars().any(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(
-                c,
-                ';' | '&' | '|' | '`' | '$' | '(' | ')' | '\'' | '"' | '\\' | '<' | '>'
-            )
-    }) {
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains(['%', '^', '!'])
+        || host.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    ';' | '&' | '|' | '`' | '$' | '(' | ')' | '\'' | '"' | '\\' | '<' | '>'
+                )
+        })
+    {
         return Err("SSH host contains characters not permitted with ProxyCommand".into());
     }
     let mut expanded = String::with_capacity(trimmed.len() + host.len() + 8);
@@ -3897,7 +3901,9 @@ mod tests {
             .unwrap(),
             "nc -X connect -x 127.0.0.1:7890 prod.example 2222 %"
         );
-        assert!(super::expand_proxy_command("nc %h %p", "evil;rm -rf /", 22).is_err());
+        for invalid in ["-option", "host%", "host^", "host!", "evil;rm -rf /"] {
+            assert!(super::expand_proxy_command("nc %h %p", invalid, 22).is_err());
+        }
     }
 
     fn request() -> SshSpawnRequest {

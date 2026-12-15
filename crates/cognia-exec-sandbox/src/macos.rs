@@ -168,7 +168,7 @@ impl SandboxedExec for MacOsSandboxBackend {
             }
         }
 
-        let timeout_secs = command.timeout.as_secs();
+        let timeout_budget = command.timeout;
         // Capture the pid BEFORE `wait_with_output` consumes the child, so the
         // timeout branch can signal the process group.
         let child_pid = child.id();
@@ -188,7 +188,7 @@ impl SandboxedExec for MacOsSandboxBackend {
         let stderr_task = tokio::spawn(crate::output::read_capped(stderr));
         let wait_future = child.wait();
         let timed_out;
-        let status = if timeout_secs == 0 {
+        let status = if timeout_budget.is_zero() {
             timed_out = false;
             match wait_future.await {
                 Ok(out) => out,
@@ -203,7 +203,7 @@ impl SandboxedExec for MacOsSandboxBackend {
                 }
             }
         } else {
-            match timeout(Duration::from_secs(timeout_secs), wait_future).await {
+            match timeout(timeout_budget, wait_future).await {
                 Ok(Ok(out)) => {
                     timed_out = false;
                     out

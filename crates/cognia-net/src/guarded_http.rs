@@ -6,12 +6,12 @@
 //! enforce its own destination policy to close that remote-resolution gap.
 
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use reqwest::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, LOCATION,
-    PROXY_AUTHORIZATION, REFERER, TRANSFER_ENCODING, WWW_AUTHENTICATE,
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_LOCATION,
+    CONTENT_TYPE, COOKIE, HOST, LOCATION, PROXY_AUTHORIZATION, REFERER, TRANSFER_ENCODING,
 };
 use reqwest::{ClientBuilder, Method, Request, RequestBuilder, Response, StatusCode, Url};
 
@@ -362,33 +362,7 @@ pub fn host_is_private(url: &str) -> bool {
 }
 
 fn ip_is_private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => ipv4_is_private(v4),
-        IpAddr::V6(v6) => ipv6_is_private(v6),
-    }
-}
-
-fn ipv4_is_private(v4: Ipv4Addr) -> bool {
-    if v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
-        return true;
-    }
-    if v4.is_multicast() || v4.is_broadcast() {
-        return true;
-    }
-    let [a, b, ..] = v4.octets();
-    // 100.64.0.0/10 CGNAT + 240.0.0.0/4 reserved.
-    (a == 100 && (64..=127).contains(&b)) || a >= 240
-}
-
-fn ipv6_is_private(v6: Ipv6Addr) -> bool {
-    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
-        return true;
-    }
-    if let Some(v4) = v6.to_ipv4() {
-        return ipv4_is_private(v4);
-    }
-    let first = v6.segments()[0];
-    (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+    crate::egress::is_forbidden_dest_ip(&ip)
 }
 
 /// A DNS override that can only be constructed after checking every answer.
@@ -624,6 +598,18 @@ pub fn strip_credential_headers(headers: &mut reqwest::header::HeaderMap) {
     }
 }
 
+// The desktop bridge's resolver errors include the destination URL. The
+// plugin boundary must discard those details, including on timeout.
+async fn resolve_plugin_destination(
+    timeout: Duration,
+    resolution: impl Future<Output = Result<CheckedHost, String>>,
+) -> Result<CheckedHost, String> {
+    tokio::time::timeout(timeout, resolution)
+        .await
+        .map_err(|_| "request failed: DNS resolution timed out")?
+        .map_err(|_| "request failed: destination denied".to_string())
+}
+
 /// Send `request`, following redirects by hand so every hop is checked.
 ///
 /// For each redirect: the target must be HTTP(S); a cross-origin hop loses all
@@ -638,6 +624,7 @@ pub fn strip_credential_headers(headers: &mut reqwest::header::HeaderMap) {
 pub async fn send_with_checked_redirects<F, A>(
     mut request: Request,
     make_builder: F,
+    explicit_local: impl Fn(&Url) -> bool,
     authorize_hop: A,
 ) -> Result<Response, String>
 where
@@ -653,8 +640,24 @@ where
         );
         let builder =
             make_builder(request.url().as_str())?.redirect(reqwest::redirect::Policy::none());
-        let client = crate::proxy_config::managed_client(builder, request.url().as_str())
-            .map_err(|error| format!("client build failed: {error}"))?;
+        // Fix the route before any lookup. A blocked policy must not trigger
+        // DNS, and changes to the active policy apply only to the next hop.
+        crate::proxy_config::ensure_crypto_provider();
+        let (builder, _) = crate::proxy_config::apply_reqwest_policy(builder, url.as_str())
+            .map_err(|error| format!("client build failed: {:?}", error.code))?;
+        // An allowlist entry naming a local destination is distinct from a
+        // public domain or wildcard. As in send_checked_with_policy, even
+        // proxies with remote DNS require a locally approved destination.
+        let builder = if explicit_local(&url) {
+            builder
+        } else {
+            resolve_plugin_destination(Duration::from_secs(10), CheckedHost::resolve(&url))
+                .await?
+                .pin(builder)
+        };
+        let client = builder
+            .build()
+            .map_err(|_| "client build failed: ProxyInvalidConfig")?;
         let response = client.execute(request).await.map_err(request_failed)?;
         if !is_redirect(response.status()) {
             return Ok(response);
@@ -676,11 +679,12 @@ where
         let status = response.status();
         let mut next = match replay {
             Some(next) => next,
-            None if matches!(status.as_u16(), 307 | 308) => return Err(
-                "request failed: a 307/308 redirect would resend a body that cannot be replayed"
-                    .into(),
-            ),
-            // 301/302/303 turn this into a bodyless GET in prepare_redirect.
+            None if !rewrites_redirect_to_get(status, &method) => {
+                return Err(
+                    "request failed: redirect would resend a body that cannot be replayed".into(),
+                );
+            }
+            // This redirect status + method rewrites to a bodyless GET in prepare_redirect.
             None => {
                 let mut next = Request::new(method, url);
                 *next.headers_mut() = headers;
@@ -699,36 +703,39 @@ where
     unreachable!("redirect limit returns before the loop ends")
 }
 
+/// Fetch Standard §4.4 (HTTP-redirect fetch):
+/// - 301 / 302 rewrite POST → GET (HEAD and other methods stay unchanged)
+/// - 303 rewrites any method other than GET / HEAD → GET
+/// - 307 / 308 preserve method and body
+fn rewrites_redirect_to_get(status: StatusCode, method: &Method) -> bool {
+    (status == StatusCode::SEE_OTHER && *method != Method::GET && *method != Method::HEAD)
+        || (matches!(status.as_u16(), 301 | 302) && *method == Method::POST)
+}
+
 fn prepare_redirect(request: &mut Request, status: StatusCode, target: Url) {
-    if (status == StatusCode::SEE_OTHER && request.method() != Method::HEAD)
-        || (matches!(status.as_u16(), 301 | 302) && request.method() != Method::GET)
-    {
+    if rewrites_redirect_to_get(status, request.method()) {
         *request.method_mut() = Method::GET;
         *request.body_mut() = None;
         for name in [
             CONTENT_LENGTH,
             CONTENT_TYPE,
             CONTENT_ENCODING,
+            CONTENT_LANGUAGE,
+            CONTENT_LOCATION,
             TRANSFER_ENCODING,
         ] {
             request.headers_mut().remove(name);
         }
     }
-    if request.url().origin() != target.origin() {
-        for name in [
-            AUTHORIZATION,
-            COOKIE,
-            PROXY_AUTHORIZATION,
-            WWW_AUTHENTICATE,
-            HOST,
-        ] {
-            request.headers_mut().remove(name);
-        }
-        request.headers_mut().remove("cookie2");
-    }
-    // Match reqwest's automatic Referer behavior without leaking userinfo or
-    // sending an HTTPS URL as a Referer to a plaintext destination.
-    if request.url().scheme() == "https" && target.scheme() == "http" {
+    let cross_origin = request.url().origin() != target.origin();
+    if cross_origin {
+        // Strip every credential header (including API-key / custom token variants),
+        // Host, and Referer so cross-origin redirects never leak credentials or
+        // query-string tokens from the previous hop.
+        strip_credential_headers(request.headers_mut());
+        request.headers_mut().remove(HOST);
+        request.headers_mut().remove(REFERER);
+    } else if request.url().scheme() == "https" && target.scheme() == "http" {
         request.headers_mut().remove(REFERER);
     } else {
         let mut referer = request.url().clone();
@@ -745,6 +752,14 @@ fn prepare_redirect(request: &mut Request, status: StatusCode, target: Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_restricts_translated_and_reserved_addresses() {
+        for address in ["0.1.2.3", "240.0.0.1", "[64:ff9b::1]", "[2002::1]"] {
+            assert!(host_is_private(&format!("https://{address}/")));
+        }
+    }
+    use reqwest::header::WWW_AUTHENTICATE;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
 
@@ -1628,9 +1643,12 @@ mod tests {
                 .header(AUTHORIZATION, "Bearer secret")
                 .header(COOKIE, "session=secret")
                 .header("cookie2", "session=legacy-secret")
+                .header("x-api-key", "api-secret")
                 .header(WWW_AUTHENTICATE, "Basic secret")
                 .header(CONTENT_TYPE, "text/plain")
                 .header(CONTENT_LENGTH, "7")
+                .header(CONTENT_LANGUAGE, "en")
+                .header(CONTENT_LOCATION, "/start")
                 .body("payload")
                 .build()
                 .unwrap();
@@ -1642,12 +1660,16 @@ mod tests {
             assert!(!request.headers().contains_key(AUTHORIZATION));
             assert!(!request.headers().contains_key(COOKIE));
             assert!(!request.headers().contains_key("cookie2"));
+            assert!(!request.headers().contains_key("x-api-key"));
             assert!(!request.headers().contains_key(WWW_AUTHENTICATE));
+            assert!(!request.headers().contains_key(REFERER));
             if status <= 303 {
                 assert_eq!(request.method(), Method::GET);
                 assert!(request.body().is_none());
                 assert!(!request.headers().contains_key(CONTENT_TYPE));
                 assert!(!request.headers().contains_key(CONTENT_LENGTH));
+                assert!(!request.headers().contains_key(CONTENT_LANGUAGE));
+                assert!(!request.headers().contains_key(CONTENT_LOCATION));
             } else {
                 assert_eq!(request.method(), Method::POST);
                 assert_eq!(request.body().unwrap().as_bytes().unwrap(), b"payload");
@@ -1674,6 +1696,42 @@ mod tests {
         assert!(!request.headers().contains_key(AUTHORIZATION));
         assert!(!request.headers().contains_key(COOKIE));
         assert!(!request.headers().contains_key(REFERER));
+
+        // Fetch Standard §4.4: HEAD stays HEAD across every redirect status,
+        // and non-POST methods (e.g. PUT) are preserved on 301/302/307/308
+        // while 303 rewrites them to a bodyless GET.
+        for status in [301, 302, 303, 307, 308] {
+            let mut head = reqwest::Client::new()
+                .head("https://public.test/meta")
+                .build()
+                .unwrap();
+            prepare_redirect(
+                &mut head,
+                StatusCode::from_u16(status).unwrap(),
+                Url::parse("https://public.test/meta2").unwrap(),
+            );
+            assert_eq!(head.method(), Method::HEAD, "HEAD must survive {status}");
+
+            let mut put = reqwest::Client::new()
+                .put("https://public.test/item")
+                .header(CONTENT_TYPE, "text/plain")
+                .body("updated")
+                .build()
+                .unwrap();
+            prepare_redirect(
+                &mut put,
+                StatusCode::from_u16(status).unwrap(),
+                Url::parse("https://public.test/item2").unwrap(),
+            );
+            if status == 303 {
+                assert_eq!(put.method(), Method::GET);
+                assert!(put.body().is_none());
+                assert!(!put.headers().contains_key(CONTENT_TYPE));
+            } else {
+                assert_eq!(put.method(), Method::PUT, "PUT must survive {status}");
+                assert_eq!(put.body().unwrap().as_bytes().unwrap(), b"updated");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1816,6 +1874,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plugin_dns_errors_keep_timeouts_distinct_without_the_destination() {
+        let timeout = Duration::from_millis(1);
+        let stalled = resolve_plugin_destination(timeout, std::future::pending()).await;
+        assert_eq!(
+            stalled.unwrap_err(),
+            "request failed: DNS resolution timed out"
+        );
+        let url = Url::parse("https://public.test/api?key=synthetic-query-value").unwrap();
+        let failed = CheckedHost::resolve_with(&url, |_, _| async {
+            Err(std::io::Error::other("DNS unavailable"))
+        });
+        assert_eq!(
+            resolve_plugin_destination(timeout, failed)
+                .await
+                .unwrap_err(),
+            "request failed: destination denied"
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_hop_uses_one_proxy_snapshot_and_keeps_literal_checks() {
+        use crate::proxy_config::{apply_current, ProxyConfig, ProxyMode, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        let proxy = MockServer::start().await;
+        let origin = MockServer::start().await;
+        Mock::given(path("/file"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("through-proxy"))
+            .mount(&proxy)
+            .await;
+        let endpoint = format!("{}/file?key=synthetic-query-value", origin.uri());
+        apply_current(ProxyConfig {
+            mode: ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: proxy.address().port(),
+            bypass: vec![],
+            ..ProxyConfig::default()
+        })
+        .unwrap();
+        let refused = send_with_checked_redirects(
+            credential_request(endpoint.clone()),
+            |_| Ok(reqwest::Client::builder()),
+            |_| false,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(proxy.received_requests().await.unwrap().is_empty());
+        let result = send_with_checked_redirects(
+            credential_request(endpoint),
+            |_| Ok(reqwest::Client::builder()),
+            |_| {
+                // A concurrent policy change applies to the next hop only.
+                apply_current(ProxyConfig::default()).unwrap();
+                true
+            },
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.text().await.unwrap(), "through-proxy");
+        assert!(origin.received_requests().await.unwrap().is_empty());
+        assert_eq!(refused, "request failed: destination denied");
+    }
+
+    #[tokio::test]
     async fn cross_origin_redirects_drop_every_credential_header_and_the_referer() {
         let _guard = crate::proxy_config::NETWORK_ENV_TEST.lock().await;
         crate::proxy_config::apply_current(crate::proxy_config::ProxyConfig::default()).unwrap();
@@ -1824,6 +1947,7 @@ mod tests {
         let response = send_with_checked_redirects(
             credential_request(format!("{}/start", first.uri())),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |next| {
                 authorized
                     .lock()
@@ -1872,6 +1996,7 @@ mod tests {
         let response = send_with_checked_redirects(
             credential_request(format!("{}/same", first.uri())),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |_| Ok(()),
         )
         .await
@@ -1892,6 +2017,7 @@ mod tests {
         let error = send_with_checked_redirects(
             credential_request(format!("{}/start", first.uri())),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |_| Err("hop denied".into()),
         )
         .await
@@ -1930,6 +2056,7 @@ mod tests {
                 .build()
                 .unwrap(),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |_| Ok(()),
         )
         .await
@@ -1949,6 +2076,7 @@ mod tests {
         let error = send_with_checked_redirects(
             streamed(format!("{}/upload", server.uri())),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |_| Ok(()),
         )
         .await
@@ -1959,6 +2087,7 @@ mod tests {
         let response = send_with_checked_redirects(
             streamed(format!("{}/see-other", server.uri())),
             |_| Ok(reqwest::Client::builder()),
+            |url| host_is_private(url.as_str()),
             |next| {
                 assert_eq!(next.method(), Method::GET);
                 Ok(())

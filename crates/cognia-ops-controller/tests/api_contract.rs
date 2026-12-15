@@ -804,6 +804,7 @@ async fn operation_history_survives_the_session_that_queued_it() {
         .expect("list operations");
     assert_eq!(listed.status(), StatusCode::OK);
     let body = json_body(listed).await;
+    assert_eq!(body["lastEventId"], 2);
     let kinds: Vec<&str> = body["items"]
         .as_array()
         .expect("items")
@@ -855,13 +856,9 @@ async fn operation_history_survives_the_session_that_queued_it() {
         ))
         .await
         .expect("list across tenants");
-    assert_eq!(
-        json_body(cross_tenant).await["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
+    let other = json_body(cross_tenant).await;
+    assert_eq!(other["lastEventId"], 0);
+    assert_eq!(other["items"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]

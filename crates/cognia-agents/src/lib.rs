@@ -26,3 +26,4 @@ pub mod commands;
 pub mod gateway_config;
 pub mod io;
 pub mod paths;
+pub mod pi_sessions;
