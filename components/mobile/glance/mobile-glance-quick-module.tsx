@@ -142,7 +142,7 @@ export function MobileGlanceQuickModule({ size }: { size: GlanceModuleSize }) {
               data-slot="quick-action-plate"
               data-style={illustrated ? "plate" : "plain"}
               className={cn(
-                "grid place-items-center rounded-2xl transition-colors group-focus-visible:ring-2 group-focus-visible:ring-ring/50",
+                "grid place-items-center rounded-stage transition-colors group-focus-visible:ring-2 group-focus-visible:ring-ring/50",
                 illustrated
                   ? "size-14 overflow-hidden bg-foreground/[0.05] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_7%,transparent)] group-active:bg-foreground/[0.1]"
                   : // A line icon needs no frame: the plate boxed each glyph

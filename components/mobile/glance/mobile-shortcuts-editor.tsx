@@ -202,7 +202,7 @@ function ActiveRow({
       data-testid={`mobile-shortcuts-active-${item.id}`}
       className={cn(
         "flex min-h-11 items-center gap-2 bg-popover",
-        isDragging && "relative z-10 rounded-md shadow-md"
+        isDragging && "relative z-10 rounded-md shadow-(--elevation-2)"
       )}
     >
       <button

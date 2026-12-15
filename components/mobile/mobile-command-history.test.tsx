@@ -201,3 +201,22 @@ describe("MobileCommandHistory", () => {
     })
   })
 })
+
+it("bounds mounted commands per page and searches the entire history", async () => {
+  fixtureRows = Array.from({ length: 5000 }, (_, i) =>
+    row({ id: String(i), command: "history-" + i })
+  )
+  const user = userEvent.setup()
+  render(<MobileCommandHistory />)
+  expect(screen.getAllByTestId(/^command-history-row-/)).toHaveLength(50)
+  const scroll = jest.fn()
+  screen.getByRole("searchbox").parentElement!.scrollIntoView = scroll
+  await user.click(screen.getByRole("button", { name: "common.next" }))
+  expect(scroll).toHaveBeenCalledWith({ block: "start" })
+  expect(screen.getByTestId("command-history-row-50")).toBeVisible()
+  expect(screen.queryByTestId("command-history-row-0")).toBeNull()
+  await user.type(screen.getByRole("searchbox"), "4999")
+  expect(screen.getByTestId("command-history-row-4999")).toBeVisible()
+  await user.clear(screen.getByRole("searchbox"))
+  expect(screen.getByTestId("command-history-row-0")).toBeVisible()
+})

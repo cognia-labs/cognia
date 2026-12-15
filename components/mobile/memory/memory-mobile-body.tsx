@@ -266,7 +266,7 @@ export function MemoryMobileBody({ initialSelectedId, projectId }: MemoryMobileB
               className={cn(
                 "h-8 min-w-0 gap-1.5 truncate rounded-md border-0 px-2 text-sm",
                 tab === candidate
-                  ? "bg-background font-medium text-foreground shadow-sm"
+                  ? "bg-background font-medium text-foreground shadow-(--elevation-1)"
                   : "text-muted-foreground"
               )}
             >

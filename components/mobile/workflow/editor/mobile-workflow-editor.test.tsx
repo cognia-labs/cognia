@@ -194,10 +194,10 @@ beforeEach(() => {
  * it for free in production. The selection toolbar the select sub-mode shows
  * uses `Tooltip`, so a bare render here would throw where the app does not.
  */
-function renderEditor() {
+function renderEditor(onReady?: () => void) {
   return render(
     <TooltipProvider>
-      <MobileWorkflowEditor workflow={buildWorkflow()} />
+      <MobileWorkflowEditor workflow={buildWorkflow()} onReady={onReady} />
     </TooltipProvider>
   )
 }
@@ -229,6 +229,14 @@ describe("<MobileWorkflowEditor /> — a workflow compiled from a playbook (ADR-
 })
 
 describe("<MobileWorkflowEditor />", () => {
+  it("acknowledges readiness when the mobile flow instance is committed", () => {
+    const onReady = jest.fn()
+    renderEditor(onReady)
+    expect(onReady).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("do-init"))
+    expect(onReady).toHaveBeenCalledTimes(1)
+  })
+
   it("defaults to read mode with the FAB hidden", () => {
     renderEditor()
     expect(screen.getByTestId("canvas")).toHaveAttribute("data-mode", "read")

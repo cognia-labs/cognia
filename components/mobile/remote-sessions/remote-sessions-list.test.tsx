@@ -1,3 +1,6 @@
+import "fake-indexeddb/auto"
+import { getDb } from "@/lib/db/schema"
+import { sessionIndexChannel } from "@cognia/agent-config-types/host-state"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -15,13 +18,10 @@ jest.mock("@/hooks/data/use-dexie-first-query", () => ({
   useDexieFirstQuery: (opts: unknown) => useDexieFirstQueryMock(opts),
 }))
 
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({
-    sessions: {
-      orderBy: () => ({
-        reverse: () => ({ limit: () => ({ toArray: async () => [] }) }),
-      }),
-    },
+jest.mock("@/hooks/use-runtime-snapshot", () => ({
+  useRuntimeSnapshot: () => ({
+    target: { id: "host-one" },
+    host: { hostStateScope: { runtimeTargetId: "runtime-one" } },
   }),
 }))
 
@@ -33,6 +33,74 @@ beforeEach(() => {
 })
 
 describe("<RemoteSessionsList />", () => {
+  it("paginates and filters the mirror before taking the page, including Host turn status", async () => {
+    const db = getDb()
+    const rows = Array.from({ length: 51 }, (_, i) => ({
+      id: "s" + i,
+      title: "Session " + i,
+      createdAt: i + 1,
+      updatedAt: i + 1,
+      ...(i === 0
+        ? {
+            runtimeRef: { kind: "external" as const, agentId: "codex" },
+            workingDir: "/repo/unique",
+            hostBinding: { origin: { kind: "remote" as const, hostId: "host-two" } },
+          }
+        : {}),
+    }))
+    await db.sessions.bulkPut(rows)
+    const channel = sessionIndexChannel("runtime-one")
+    await db.hostStateChannels.put({
+      channel,
+      revision: 1,
+      hostGeneration: 1,
+      hostSeq: 1,
+      updatedAt: 1,
+      digest: "d",
+      state: {
+        kind: "session-index",
+        channel,
+        revision: 1,
+        sessions: [
+          {
+            sessionId: "s1",
+            turn: "awaiting-decision",
+            conversation: "present",
+            revision: 1,
+            transcriptRevision: 1,
+          },
+        ],
+      },
+    })
+    const user = userEvent.setup()
+    queryState.data = []
+    const view = render(<RemoteSessionsList onSelect={jest.fn()} />)
+    const refresh = async () => {
+      const { query } = useDexieFirstQueryMock.mock.calls.at(-1)?.[0] as {
+        query: () => Promise<NonNullable<QueryState["data"]>>
+      }
+      queryState.data = await query()
+      view.rerender(<RemoteSessionsList onSelect={jest.fn()} />)
+    }
+    await refresh()
+    expect(screen.queryByTestId("remote-session-row-s0")).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("remote-sessions-next"))
+    await refresh()
+    const row = screen.getByTestId("remote-session-row-s0")
+    expect(row).toHaveTextContent("host-two")
+    expect(row).toHaveTextContent("codex")
+    expect(row).toHaveTextContent("/repo/unique")
+    await user.type(screen.getByRole("searchbox"), "host-two")
+    await refresh()
+    expect(screen.getByTestId("remote-session-row-s0")).toBeInTheDocument()
+    expect(screen.queryByTestId("remote-session-row-s1")).not.toBeInTheDocument()
+    await user.clear(screen.getByRole("searchbox"))
+    await user.selectOptions(screen.getByRole("combobox"), "awaiting-decision")
+    await refresh()
+    expect(screen.getByTestId("remote-session-row-s1")).toBeInTheDocument()
+    expect(screen.queryByTestId("remote-session-row-s0")).not.toBeInTheDocument()
+  })
+
   it("renders a row per session and fires onSelect on click", async () => {
     queryState.data = [
       { id: "s1", title: "Build feature" },

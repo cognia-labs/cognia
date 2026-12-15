@@ -421,6 +421,38 @@ describe("<RemoteSessionDetail />", () => {
     expect(props.liveMessages).toBe(tail)
   })
 
+  it.each(["host", "external"])("routes a %s follow-up to the original agent chat", (kind) => {
+    liveQueryMock.mockReturnValue({ runtimeRef: { kind } })
+    streamMock.mockReturnValue(baseStream())
+    render(<RemoteSessionDetail sessionId="s1" />)
+    expect(screen.queryByTestId("remote-composer-input")).not.toBeInTheDocument()
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/?session=s1")
+  })
+
+  it("uses the live attachment's owner even before the session mirror catches up", () => {
+    liveQueryMock.mockReturnValue({ runtimeRef: { kind: "builtin", engine: "ai-sdk" } })
+    streamMock.mockReturnValue(baseStream({ sourceHostAgent: true }))
+    render(<RemoteSessionDetail sessionId="s1" />)
+    expect(screen.queryByTestId("remote-composer-input")).not.toBeInTheDocument()
+    expect(screen.getByTestId("remote-agent-on-source")).toBeInTheDocument()
+  })
+
+  it("does not send a desktop agent follow-up to another device's local agent", () => {
+    liveQueryMock.mockReturnValue({ runtimeRef: { kind: "external", agentId: "local" } })
+    streamMock.mockReturnValue(baseStream({ sourceHostAgent: true }))
+    render(<RemoteSessionDetail sessionId="s1" />)
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+    expect(screen.getByTestId("remote-agent-on-source")).toBeInTheDocument()
+  })
+
+  it("leaves an agent local to the source desktop under its control", () => {
+    liveQueryMock.mockReturnValue({ sourceHostAgent: true })
+    streamMock.mockReturnValue(baseStream())
+    render(<RemoteSessionDetail sessionId="s1" />)
+    expect(screen.queryByTestId("remote-composer-input")).not.toBeInTheDocument()
+    expect(screen.getByTestId("remote-agent-on-source")).toBeInTheDocument()
+  })
+
   it("sends a follow-up via the composer", async () => {
     const send = jest.fn().mockResolvedValue(undefined)
     streamMock.mockReturnValue(baseStream({ send }))

@@ -72,9 +72,7 @@ export type ConnectorPolicy = Pick<AdapterInstanceRow, "id" | "displayName" | "d
       | "a2uiEnabled"
       | "hostCapabilityCeiling"
       | "trigger"
-      // Only `delegate` reads these: background work has no carrier without a
-      // team or workflow, so without them the editor showed that preset as
-      // permanently unavailable even on a bot that had one bound.
+      // The editor shows the bound delegation target, defaulting to a single agent.
       | "defaultTeamId"
       | "defaultWorkflowId"
     >

@@ -46,7 +46,7 @@ import {
   resolveConversationSearchOptions,
 } from "@/lib/chat/conversation-search-scope"
 import { listCharacters } from "@/lib/db/characters"
-import { listSessionStates, type SessionStateRow } from "@/lib/db/session-state"
+import { listUnreadSessionStates, type SessionStateRow } from "@/lib/db/session-state"
 import { listTeams } from "@/lib/db/teams"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -134,7 +134,7 @@ export function MobileChannelListSourceProvider({
   // state feeds the unread filter/sort and the row badges.
   const teams = useClientLiveQuery<readonly Team[]>(() => listTeams(), [], EMPTY_TEAMS)
   const sessionStates = useClientLiveQuery<readonly SessionStateRow[]>(
-    () => listSessionStates(),
+    () => listUnreadSessionStates(),
     [],
     EMPTY_STATES
   )

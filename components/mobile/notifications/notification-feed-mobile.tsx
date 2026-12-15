@@ -5,7 +5,7 @@
 // touch), a mark-all-read action, and a refresh button (the store is reactive,
 // but refresh re-surfaces snooze-elapsed rows). Reuses NotificationItem.
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -25,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useNotifications } from "@/hooks/notifications/use-notifications"
+import { openNotificationRecord } from "@/lib/companion/push-host"
 import { listNotifications } from "@/lib/db/notifications"
 import {
   dispatchNotificationCommand,
@@ -46,7 +47,7 @@ export function NotificationFeedMobile() {
   const router = useRouter()
   const {
     items,
-    markSeen,
+    markVisibleSeen,
     markRead,
     markDone,
     restore,
@@ -78,13 +79,39 @@ export function NotificationFeedMobile() {
     [items, sourceFilter]
   )
 
-  // Advance unseen → seen for visible active rows on mobile too (F22).
+  // A rendered page extends below the phone viewport. Advance only rows
+  // actually intersecting the screen, once per record and observer delivery.
+  const listRef = useRef<HTMLDivElement>(null)
+  const seen = useRef(new WeakSet<NotificationRecord>())
   useEffect(() => {
-    if (showDone || typeof markSeen !== "function") return
-    filteredActiveItems.slice(0, shownCount).forEach((record) => {
-      if (record.readState === "unseen") void markSeen(record.id)
+    const list = listRef.current
+    if (!list || showDone) return
+    const rows = new Map<Element, NotificationRecord>()
+    const observer = new IntersectionObserver((entries) => {
+      const visible: NotificationRecord[] = []
+      for (const { target, isIntersecting } of entries) {
+        const record = rows.get(target)
+        if (!isIntersecting || !record || seen.current.has(record)) continue
+        observer.unobserve(target)
+        seen.current.add(record)
+        visible.push(record)
+      }
+      if (!visible.length) return
+      void markVisibleSeen(visible.map((record) => record.id)).catch(() => {
+        for (const record of visible) seen.current.delete(record)
+      })
     })
-  }, [filteredActiveItems, markSeen, showDone, shownCount])
+    filteredActiveItems.slice(0, shownCount).forEach((record, index) => {
+      if (record.readState !== "unseen" || seen.current.has(record)) return
+      const element = list.children[index]
+      rows.set(element, record)
+      observer.observe(element)
+    })
+    return () => {
+      rows.clear()
+      observer.disconnect()
+    }
+  }, [filteredActiveItems, markVisibleSeen, showDone, shownCount])
 
   const archivedLimit = Math.max(100, shownCount + PAGE_SIZE)
   const loadDone = useCallback(() => {
@@ -102,8 +129,7 @@ export function NotificationFeedMobile() {
   }, [showDone, loadDone])
 
   const open = (record: NotificationRecord) => {
-    void markRead(record.id)
-    if (record.href) router.push(record.href)
+    openNotificationRecord(record, markRead, (href) => router.push(href))
   }
 
   // Same rule as the desktop center: a named refusal is information, and the
@@ -167,7 +193,7 @@ export function NotificationFeedMobile() {
               variant="ghost"
               className={cn(
                 "h-7 gap-1 rounded-md px-2 text-xs shadow-none",
-                !showDone && "bg-background text-foreground shadow-sm hover:bg-background"
+                !showDone && "bg-background text-foreground shadow-(--elevation-1) hover:bg-background"
               )}
               aria-pressed={!showDone}
               onClick={() => setShowDone(false)}
@@ -180,7 +206,7 @@ export function NotificationFeedMobile() {
               variant="ghost"
               className={cn(
                 "h-7 gap-1 rounded-md px-2 text-xs shadow-none",
-                showDone && "bg-background text-foreground shadow-sm hover:bg-background"
+                showDone && "bg-background text-foreground shadow-(--elevation-1) hover:bg-background"
               )}
               aria-pressed={showDone}
               onClick={() => setShowDone(true)}
@@ -261,7 +287,7 @@ export function NotificationFeedMobile() {
         </div>
       ) : (
         <>
-          <div className="divide-y rounded-md border">
+          <div ref={listRef} className="divide-y rounded-md border">
             {paged.map((record) => (
               <NotificationItem
                 key={record.id}

@@ -104,7 +104,7 @@ export function MobileChatRuntimeStrip({
   useEffect(() => claimQueueNotice(), [])
   const Icon = reconnecting ? LoaderIcon : offline ? CloudOffIcon : TriangleAlertIcon
   return (
-    <div
+    <Surface
       role="status"
       aria-live="polite"
       data-testid="chat-runtime-strip"
@@ -166,7 +166,7 @@ export function MobileChatRuntimeStrip({
         </button>
       ) : null}
       <OutboundQueueSheet open={queueOpen} onOpenChange={setQueueOpen} />
-    </div>
+    </Surface>
   )
 }
 

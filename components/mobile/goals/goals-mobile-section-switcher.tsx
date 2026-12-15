@@ -77,7 +77,7 @@ export function GoalsMobileSectionSwitcher({
             className={cn(
               // The look of a small outline Button, a primary one when chosen.
               "h-8 flex-none shrink-0 snap-start gap-1.5 px-3 font-normal whitespace-nowrap has-[>svg]:px-2.5",
-              "border-border bg-[var(--control-bg,var(--background))] text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground",
+              "border-border bg-[var(--control-bg,var(--background))] text-foreground shadow-(--elevation-1) hover:bg-accent hover:text-accent-foreground",
               "dark:border-input dark:bg-input/30 dark:text-foreground dark:hover:bg-input/50",
               "data-[state=active]:border-transparent data-[state=active]:bg-primary data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:bg-primary/90 data-[state=active]:hover:text-primary-foreground",
               "group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none",

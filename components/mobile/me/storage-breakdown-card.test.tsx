@@ -51,6 +51,14 @@ beforeEach(() => {
 })
 
 describe("<StorageBreakdownCard />", () => {
+  it("distinguishes an unreadable category from empty storage",()=>{
+    renderCard({stats:makeStats({byCategory:[{category:"chat",displayName:"Messages",itemCount:0,totalSize:0,sources:["messages"],incomplete:true}]})})
+    expect(screen.getByTestId("storage-category-chat")).toHaveTextContent("Size unavailable")
+    expect(screen.queryByText(/0B/)).toBeNull()
+    expect(screen.queryByTestId("storage-share-chat")).toBeNull()
+    expect(screen.getByTestId("storage-clear-chat")).toBeDisabled()
+  })
+
   it("shows a skeleton while the initial fetch is in flight", () => {
     renderCard({ isLoading: true, stats: null })
     expect(screen.getByTestId("storage-breakdown-card")).toHaveAttribute("aria-busy", "true")

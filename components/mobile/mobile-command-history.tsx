@@ -15,7 +15,7 @@
  * on mount. Rows are sorted newest-first (`ts` desc) and grouped by project.
  */
 
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { SearchIcon, TerminalSquareIcon } from "lucide-react"
@@ -35,17 +35,18 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
-import { getDb } from "@/lib/db/schema"
-import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
+import { listRecentTerminalHistory, type TerminalHistoryRow } from "@/lib/db/terminal-history"
 import { execTerminalCommand, type RemoteExecResult } from "@/lib/terminal/remote-api"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { Surface } from "@/components/surface/surface"
 
 /** Replay-dialog lifecycle: confirm → running → captured result. */
-type RunPhase = { kind: "confirm" } | { kind: "running" } | { kind: "done"; result: RemoteExecResult }
+type RunPhase =
+  { kind: "confirm" } | { kind: "running" } | { kind: "done"; result: RemoteExecResult }
 
 /** Wall-clock budget for a replayed command — a phone UI shouldn't hang longer. */
 const RUN_TIMEOUT_MS = 60_000
+const PAGE_SIZE = 50
 
 interface ProjectGroup {
   /** Owning project id, or `""` for the projectless bucket. */
@@ -76,12 +77,19 @@ function groupByProject(rows: TerminalHistoryRow[]): ProjectGroup[] {
 
 export function MobileCommandHistory() {
   const t = useTranslations("mobile.commandHistory")
+  const common = useTranslations("common")
+  const [page, setPage] = useState(0)
+  const searchHeader = useRef<HTMLDivElement>(null)
+  const showPage = (number: number) => {
+    setPage(number)
+    searchHeader.current?.scrollIntoView({ block: "start" })
+  }
   const format = useFormatter()
   const now = useNow()
   const [query, setQuery] = useState("")
 
   const { data } = useDexieFirstQuery<TerminalHistoryRow[]>({
-    query: () => getDb().terminalHistory.orderBy("ts").reverse().toArray(),
+    query: listRecentTerminalHistory,
     deps: [],
     initial: [],
     table: "terminalHistory",
@@ -96,7 +104,28 @@ export function MobileCommandHistory() {
     return rows.filter((row) => row.command.toLowerCase().includes(q))
   }, [rows, query])
 
-  const groups = useMemo(() => groupByProject(filtered), [filtered])
+  const pageCount = Math.ceil(filtered.length / PAGE_SIZE)
+  const activePage = Math.max(0, Math.min(page, pageCount - 1))
+  // A project can span several pages. Count rows across groups rather
+  // than mounting every row when all commands belong to one project.
+  const ordered = useMemo(() => groupByProject(filtered), [filtered])
+  const groups = useMemo(() => {
+    let skip = activePage * PAGE_SIZE
+    let remaining = PAGE_SIZE
+    const visible: ProjectGroup[] = []
+    for (const group of ordered) {
+      if (skip >= group.rows.length) {
+        skip -= group.rows.length
+        continue
+      }
+      const rows = group.rows.slice(skip, skip + remaining)
+      visible.push({ projectId: group.projectId, rows })
+      remaining -= rows.length
+      skip = 0
+      if (!remaining) break
+    }
+    return visible
+  }, [activePage, ordered])
 
   const handleCopy = async (command: string) => {
     try {
@@ -135,7 +164,9 @@ export function MobileCommandHistory() {
       setRunPhase({ kind: "done", result })
     } catch (error) {
       closeRunDialog()
-      toast.error(t("runError", { message: error instanceof Error ? error.message : String(error) }))
+      toast.error(
+        t("runError", { message: error instanceof Error ? error.message : String(error) })
+      )
     }
   }
 
@@ -145,7 +176,7 @@ export function MobileCommandHistory() {
         {t("intro")}
       </p>
 
-      <div className="relative">
+      <div ref={searchHeader} className="relative">
         <SearchIcon
           className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
           aria-hidden
@@ -153,7 +184,10 @@ export function MobileCommandHistory() {
         <Input
           type="search"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setPage(0)
+          }}
           placeholder={t("searchPlaceholder")}
           aria-label={t("searchAria")}
           className="pl-9"
@@ -224,6 +258,28 @@ export function MobileCommandHistory() {
             ))}
           </MeSection>
         ))
+      )}
+
+      {pageCount > 1 && (
+        <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t bg-background py-2">
+          <Button
+            variant="outline"
+            disabled={activePage === 0}
+            onClick={() => showPage(activePage - 1)}
+          >
+            {common("back")}
+          </Button>
+          <span aria-live="polite" className="text-sm tabular-nums">
+            {activePage + 1} / {pageCount}
+          </span>
+          <Button
+            variant="outline"
+            disabled={activePage + 1 >= pageCount}
+            onClick={() => showPage(activePage + 1)}
+          >
+            {common("next")}
+          </Button>
+        </div>
       )}
 
       <Dialog open={runTarget !== null} onOpenChange={(open) => !open && closeRunDialog()}>

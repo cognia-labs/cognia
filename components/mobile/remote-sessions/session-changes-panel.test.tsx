@@ -91,6 +91,16 @@ describe("SessionChangesPanel", () => {
     expect(screen.queryByTestId("session-changes-empty")).not.toBeInTheDocument()
   })
 
+  it.each(["failed", "cancelled"] as const)(
+    "distinguishes a %s capture from an unchanged turn",
+    (state) => {
+      setState({ changes: changeSet([]), runs: [{ runId: "run:1", createdAt: 10, state }] })
+      render(<SessionChangesPanel sessionId="s1" />)
+      expect(screen.getByTestId(`session-changes-${state}`)).toBeInTheDocument()
+      expect(screen.queryByTestId("session-changes-empty")).not.toBeInTheDocument()
+    }
+  )
+
   it("says a settled turn changed nothing", () => {
     setState({ changes: undefined })
     render(<SessionChangesPanel sessionId="s1" />)

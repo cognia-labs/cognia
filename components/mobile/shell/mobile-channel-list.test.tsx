@@ -78,7 +78,7 @@ const sessionStatesRef: {
 const markSessionRead = jest.fn(async (_id: string) => undefined)
 const setSessionAttention = jest.fn(async (_id: string, _change: unknown) => undefined)
 jest.mock("@/lib/db/session-state", () => ({
-  listSessionStates: () => sessionStatesRef.value,
+  listUnreadSessionStates: () => sessionStatesRef.value,
   markSessionRead: (id: string) => markSessionRead(id),
   setSessionAttention: (id: string, change: unknown) => setSessionAttention(id, change),
   sessionAttentionWritableIn: () => true,

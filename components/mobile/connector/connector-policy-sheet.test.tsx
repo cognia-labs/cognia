@@ -36,7 +36,10 @@ jest.mock("next-intl", () => ({
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
 jest.mock("sonner", () => ({
-  toast: { success: (...a: unknown[]) => toastSuccess(...a), error: (...a: unknown[]) => toastError(...a) },
+  toast: {
+    success: (...a: unknown[]) => toastSuccess(...a),
+    error: (...a: unknown[]) => toastError(...a),
+  },
 }))
 
 const updateMock = jest.fn(async (..._a: unknown[]) => 1)
@@ -65,13 +68,11 @@ function makePolicy(overrides: Partial<ConnectorPolicy> = {}): ConnectorPolicy {
   }
 }
 
-// The sheet never passed a target down, so the editor defaulted to `"direct"`
-// and offered `delegate` as permanently unavailable, even on a bot with a team
-// bound bot-wide. On a phone that is the only place this can be set at all.
+// Bound targets and the direct single-agent preset all support delegation.
 it.each([
   ["defaultTeamId", "team_1"],
   ["defaultWorkflowId", "wf_1"],
-])("enables delegate once the bot's %s carries it", async (field, value) => {
+])("supports delegation with the bot's bound %s", async (field, value) => {
   const user = userEvent.setup()
   render(
     <ConnectorPolicySheet
@@ -87,14 +88,16 @@ it.each([
   )
 })
 
-it("still refuses delegate on a bot with no carrier", async () => {
+it("persists background delegation for a single agent without a team or workflow", async () => {
   const user = userEvent.setup()
   render(<ConnectorPolicySheet open policy={makePolicy()} onOpenChange={jest.fn()} />)
   await user.click(screen.getByTestId("behavior-mode"))
-  expect(screen.getByRole("option", { name: /preset_delegate/ })).toHaveAttribute(
-    "aria-disabled",
-    "true"
-  )
+  await user.click(screen.getByRole("option", { name: "preset_delegate" }))
+  await user.click(screen.getByTestId("policy-save"))
+  await waitFor(() => expect(enqueueMock).toHaveBeenCalledTimes(1))
+  const axes = { defaultAutonomy: "act", defaultEngagement: "background" }
+  expect(sentPayload()).toMatchObject(axes)
+  expect(mirrorPatch()).toMatchObject(axes)
 })
 
 /** The wire payload the sheet handed to the outbound queue. */
@@ -145,7 +148,9 @@ describe("<ConnectorPolicySheet />", () => {
 
   it("saves a full quiet-hours window when both bounds are set", async () => {
     const user = userEvent.setup()
-    render(<ConnectorPolicySheet open policy={makePolicy({ muted: true })} onOpenChange={jest.fn()} />)
+    render(
+      <ConnectorPolicySheet open policy={makePolicy({ muted: true })} onOpenChange={jest.fn()} />
+    )
 
     fireEvent.change(screen.getByTestId("policy-quiet-from"), { target: { value: "22:00" } })
     fireEvent.change(screen.getByTestId("policy-quiet-to"), { target: { value: "07:00" } })

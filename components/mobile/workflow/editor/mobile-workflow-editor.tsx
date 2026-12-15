@@ -55,7 +55,7 @@ import { MobileWorkflowCopilotSheet } from "./mobile-workflow-copilot-sheet"
 import { useTapConnect } from "./use-tap-connect"
 import { useMobilePreviewRun } from "./use-mobile-preview-run"
 
-function MobileEditorInner({ store }: { store: EditorStore }) {
+function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: () => void }) {
   const t = useTranslations("mobile.workflow.editor")
   const tWorkflow = useTranslations("mobile.workflow")
   const tConnection = useTranslations("workflows.editor.connection")
@@ -73,6 +73,9 @@ function MobileEditorInner({ store }: { store: EditorStore }) {
   const [orientationStatus, setOrientationStatus] = useState<"pending" | "locked" | "unlocked" | "unavailable">("pending")
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [rf, setRf] = useState<WorkflowFlowInstance | null>(null)
+  useEffect(() => {
+    if (rf) onReady?.()
+  }, [rf, onReady])
   const canvasAreaRef = useRef<HTMLDivElement | null>(null)
   const tapConnect = useTapConnect(store)
   // Run, "Run from here", "Run only this node" and the Inspector's Run step:
@@ -443,10 +446,11 @@ function MobileEditorInner({ store }: { store: EditorStore }) {
 }
 
 export interface MobileWorkflowEditorProps {
+  onReady?: () => void
   workflow: VisualWorkflow
 }
 
-export function MobileWorkflowEditor({ workflow }: MobileWorkflowEditorProps) {
+export function MobileWorkflowEditor({ workflow, onReady }: MobileWorkflowEditorProps) {
   // One store per (component instance × workflow id) — mirrors the desktop
   // canvas so navigating between workflows rebuilds the store + history.
   const [store, setStore] = useState<EditorStore>(() => createEditorStore(workflow))
@@ -459,7 +463,7 @@ export function MobileWorkflowEditor({ workflow }: MobileWorkflowEditorProps) {
   return (
     <ReactFlowProvider>
       <EditorStoreProvider store={store}>
-        <MobileEditorInner store={store} />
+        <MobileEditorInner store={store} onReady={onReady} />
       </EditorStoreProvider>
     </ReactFlowProvider>
   )

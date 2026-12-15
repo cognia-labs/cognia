@@ -12,6 +12,8 @@
  * key exists in BOTH locales.
  */
 
+import type { HostStateTurnStatus } from "@cognia/agent-config-types/host-state"
+import { REMOTE_SESSION_STATUSES } from "./remote-sessions-list"
 import en from "@/i18n/messages/en/mobile/remoteSessions.json"
 import zh from "@/i18n/messages/zh-CN/mobile/remoteSessions.json"
 
@@ -49,6 +51,12 @@ function expectKeys(
 }
 
 describe("mobile session tab dynamic translation keys", () => {
+  it("covers every session status in both locales", () => {
+    const complete: Covers<HostStateTurnStatus | "unknown", typeof REMOTE_SESSION_STATUSES> = true
+    expect(complete).toBe(true)
+    expectKeys(en.list.status, zh.list.status, REMOTE_SESSION_STATUSES, "status")
+  })
+
   it("covers every change kind in both locales", () => {
     expectKeys(en.detail.changes.kinds, zh.detail.changes.kinds, RUN_CHANGE_KINDS, "kinds")
   })

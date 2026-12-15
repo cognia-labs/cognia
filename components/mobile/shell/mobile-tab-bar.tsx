@@ -71,6 +71,7 @@ export const MOBILE_TABS: TabSpec[] = [
     // Projects was open, and the reader had no tab that led back.
     matchPrefixes: [
       "/me",
+      "/agents",
       "/settings",
       "/pair",
       "/memory",

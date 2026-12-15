@@ -17,7 +17,7 @@ jest.mock("@/lib/db/teams", () => {
 })
 jest.mock("@/lib/db/session-state", () => {
   const states = [{ sessionId: "s1", lastReadAt: 0, unreadCount: 2 }]
-  return { listSessionStates: () => states }
+  return { listUnreadSessionStates: () => states }
 })
 jest.mock("@/lib/db/characters", () => ({ listCharacters: jest.fn(() => []) }))
 jest.mock("@/hooks/chat/use-chat-history-search", () => {

@@ -50,10 +50,12 @@ jest.mock("@/components/connectivity/pair/pair-api", () => ({
 }))
 
 jest.mock("@/lib/companion/host-orchestration", () => ({
+  companionPairPhaseOf: () => undefined,
   pairAndActivateCompanionHost: (...args: unknown[]) => mockPairAndActivate(...args),
   switchCompanionHost: (...args: unknown[]) => mockSwitchHost(...args),
 }))
 jest.mock("@/lib/companion/credential-book", () => ({
+  BrowserVaultLockedError: class extends Error {},
   companionCredentialBook: () => ({
     list: (...args: unknown[]) => mockListHosts(...args),
     getActive: jest.fn().mockResolvedValue(null),
@@ -74,8 +76,11 @@ jest.mock("@/lib/runtime/runtime-target-context", () => ({
 let activeAccountIdMock: string | null = "local_acct_a"
 jest.mock("@/stores/account/account-store", () => ({
   ...jest.requireActual("@/stores/account/account-store"),
-  useAccountStore: (selector: (state: { activeAccountId: string | null }) => unknown) =>
-    selector({ activeAccountId: activeAccountIdMock }),
+  useAccountStore: Object.assign(
+    (selector: (state: { activeAccountId: string | null }) => unknown) =>
+      selector({ activeAccountId: activeAccountIdMock }),
+    { getState: () => ({ activeAccountId: activeAccountIdMock }) }
+  ),
 }))
 jest.mock("@/lib/accounts/active-account-id", () => ({
   DEFAULT_LOCAL_ACCOUNT_ID: "local_acct_a",
@@ -391,6 +396,31 @@ describe("<PairOnboardingClient /> — coordinator", () => {
       expect.objectContaining({ accountId: "acct_mobile_second", platform: "mobile" })
     ))
   })
+
+  it.each(["account", "runtime"])(
+    "does not assign a spent invitation after a %s change",
+    async (source) => {
+      const user = userEvent.setup()
+      let finish!: () => void
+      const result = mockRegisterPairPayload.getMockImplementation()!
+      mockRegisterPairPayload.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        return result()
+      })
+      render(<PairOnboardingClient />)
+      await user.click(await screen.findByTestId("pair-discover-skip"))
+      fireEvent.change(screen.getByTestId("pair-payload"), { target: { value: PAIR_PAYLOAD } })
+      await user.click(screen.getByTestId("pair-submit"))
+      await waitFor(() => expect(mockRegisterPairPayload).toHaveBeenCalled())
+      if (source === "account") activeAccountIdMock = "local_acct_b"
+      else runtimeContextMock = { accountId: "local_acct_b", targetId: "host-new" }
+      await act(async () => finish())
+      expect(mockPairAndActivate).not.toHaveBeenCalled()
+      expect(await screen.findByTestId("pair-error-start-over")).toBeVisible()
+    }
+  )
 
   it("limits mobile recovery hosts to the active account when its runtime binding is gone", async () => {
     runtimeContextMock = null

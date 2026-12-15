@@ -38,6 +38,19 @@ describe("attachmentToFiles", () => {
     expect(files[0]!.name).toMatch(/^photo-\d+\.png$/)
   })
 
+  it("reuses the camera receipt and original index after a partial album replay", async () => {
+    const photo = { uri: "blob:1", mime: "image/jpeg" }
+    const options = { receiptId: "capture-1", onUnreadable: jest.fn() }
+    const all = await attachmentToFiles({ kind: "photos", items: [photo, photo] }, options)
+    jest.mocked(fetch).mockRejectedValueOnce(new Error("gone"))
+    const retry = await attachmentToFiles({ kind: "photos", items: [photo, photo] }, options)
+    expect(all[0]!.name).toBe("photo-capture-1-0.jpeg")
+    expect(retry[0]!.name).toBe(all[1]!.name)
+    expect((await attachmentToFiles({ kind: "photo", ...photo }, options))[0]!.name).toBe(
+      "photo-capture-1.jpeg"
+    )
+  })
+
   it("returns [] for a photo with neither base64 nor uri", async () => {
     expect(await attachmentToFiles({ kind: "photo", mime: "image/jpeg" })).toEqual([])
   })

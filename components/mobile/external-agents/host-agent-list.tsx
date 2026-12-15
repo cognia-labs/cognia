@@ -25,6 +25,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -247,7 +248,7 @@ function HostAgentRows({
                 {t("groupCount", { count: group.records.length })}
               </span>
             </p>
-            <div className="divide-y overflow-hidden rounded-xl border border-transparent bg-card shadow-(--card-shadow)">
+            <Surface className="divide-y overflow-hidden rounded-xl border border-transparent shadow-(--card-shadow)">
               {group.records.map((record) => (
                 <HostAgentRow
                   key={record.configId}
@@ -257,7 +258,7 @@ function HostAgentRows({
                   onRemove={onRemove}
                 />
               ))}
-            </div>
+            </Surface>
           </div>
         )
       })}
@@ -436,7 +437,7 @@ export function HostAgentList() {
       )}
 
       {(host.pendingCleanups ?? []).length > 0 ? (
-        <div
+        <Surface
           className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3"
           data-testid="mobile-host-pending-cleanups"
         >
@@ -483,7 +484,7 @@ export function HostAgentList() {
               )
             })}
           </ul>
-        </div>
+        </Surface>
       ) : null}
 
       <RemoveHostAgentDialog

@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { GlanceProvider } from "@/components/glance/glance-context"
 import { GlancePresetMenu } from "@/components/glance/glance-preset-menu"
 import { GlanceStack } from "@/components/glance/glance-stack"
@@ -230,9 +231,9 @@ export function MobileGlanceDrawer() {
             </div>
           ) : (
             <GlanceProvider value={glance}>
-              <div className="overflow-hidden rounded-2xl border bg-background">
+              <Surface radius="stage" className="overflow-hidden border bg-background">
                 <GlanceStack entries={settings.entries} renderers={RENDERERS} />
-              </div>
+              </Surface>
             </GlanceProvider>
           )}
         </div>

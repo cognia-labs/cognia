@@ -603,6 +603,17 @@ describe("MessageActionSheet", () => {
     expect(screen.queryByTestId("message-action-edit-input")).not.toBeInTheDocument()
   })
 
+  it("reserves unknown outcomes for the explicit status check", () => {
+    const message = {
+      ...makeMessage("run once"),
+      role: "user" as const,
+      metadata: { turnAdmission: { state: "outcome_unknown", runId: "r1", at: 12 } },
+    }
+    renderSheet(message, jest.fn(), { onEditResend: jest.fn() })
+    expect(screen.queryByTestId("message-action-resend")).toBeNull()
+    expect(screen.queryByTestId("message-action-edit")).toBeNull()
+  })
+
   it("hides the resend row when onEditResend is not provided", () => {
     renderSheet(makeMessage("hello"), jest.fn())
     expect(screen.queryByTestId("message-action-resend")).not.toBeInTheDocument()

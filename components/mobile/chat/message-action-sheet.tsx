@@ -13,6 +13,7 @@
  * mirror fan-out).
  */
 
+import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { createContext, Fragment, useContext, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -151,12 +152,14 @@ export function MessageActionSheet({
   onOpenChange,
   onRegenerate,
   onDelete,
-  onEditResend,
+  onEditResend: editResend,
   character,
   messageMotion = "restrained",
   onSelect,
   allowedCommands,
 }: MessageActionSheetProps) {
+  const onEditResend =
+    turnAdmissionMetaOf(message?.metadata)?.state === "outcome_unknown" ? undefined : editResend
   const t = useTranslations("mobile.messageActions")
   // The rows the desktop bar also draws read its labels, so the two match.
   const tMessage = useTranslations("chat.message")

@@ -17,6 +17,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef } from "react"
+import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
@@ -46,6 +47,7 @@ import { createRemoteTranscriptSource } from "@/lib/chat/transcript/source"
 import { transport } from "@/lib/tauri"
 import { onTransportChange } from "@/lib/tauri/transport-instance"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
+import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { getSession } from "@/lib/db/sessions"
 import { MessageRenderProvider } from "@/components/chat/message-render-context"
 import { MessageActionSheet } from "@/components/mobile/chat/message-action-sheet"
@@ -92,7 +94,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
   // Router + Fusion runs from this device (ADR-0188 D25). `available` is the
   // host's own answer: its companion switch, and this device's grant.
   const fusion = useCompanionFusionRuns(sessionId)
-  const session = useLiveQuery(() => getSession(sessionId), [sessionId])
+  const session = useLiveQuery(() => getSession(sessionId), [sessionId], null)
   const tCopy = useTranslations("chat.copy")
   const messageDisplay = useMessageDisplay(session?.messageDisplayOverride)
   const transcript = useTranscriptController(sessionId, remoteTranscriptSource)
@@ -113,6 +115,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     pendingApproval,
     approvalsWaiting,
     dismissApproval,
+    sourceHostAgent,
     canControl,
     attachDowngrade,
     sessionEnded,
@@ -154,7 +157,14 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
   // run, as branches, so they are offered only by a Host that takes them and
   // only while this device controls the conversation.
   const runtimeSnapshot = useRuntimeSnapshot()
+  // Only the builtin engine accepts HostState messages. An explicit local
+  // lane can be resumed in chat. A desktop-only agent cannot be selected here.
+  const agentChat = session?.runtimeRef?.kind === "host" || session?.runtimeRef?.kind === "external"
+  const sourceAgent =
+    sourceHostAgent ?? (session && "sourceHostAgent" in session && session.sourceHostAgent === true)
+  const builtin = session !== null && !agentChat && !sourceAgent
   const branchOffered =
+    builtin &&
     hostStateMessageBranchNegotiatedIn(runtimeSnapshot) &&
     canControl &&
     !sessionEnded &&
@@ -353,7 +363,18 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
 
       <CompanionFusionRunList runs={fusion.runs} onDismiss={fusion.dismiss} />
 
-      {composable ? (
+      {composable && agentChat && !sourceAgent ? (
+        <Link
+          className="touch-target px-4 py-3 text-sm text-primary underline"
+          href={`/${buildSessionHref(sessionId)}`}
+        >
+          {t("continueAgent")}
+        </Link>
+      ) : composable && sourceAgent ? (
+        <p className="p-4 text-xs text-muted-foreground" data-testid="remote-agent-on-source">
+          {t("continueOnSource")}
+        </p>
+      ) : composable && builtin ? (
         <RemoteSessionComposer
           // One composer per session: its draft, staged files and in-flight
           // send belong to that session, and a send that resolves after a

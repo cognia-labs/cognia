@@ -38,6 +38,7 @@ jest.mock("@/lib/notifications/action-registry", () => ({
 const hook = {
   items: [] as NotificationRecord[],
   markSeen: jest.fn(),
+  markVisibleSeen: jest.fn().mockResolvedValue(undefined),
   markRead: jest.fn(),
   markDone: jest.fn(),
   restore: jest.fn().mockResolvedValue(undefined),
@@ -50,6 +51,7 @@ const hook = {
 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => hook }))
 
+import { registerPushTapRouter } from "@/lib/companion/push-host"
 import { NotificationFeedMobile } from "./notification-feed-mobile"
 
 function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
@@ -68,11 +70,68 @@ function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
   }
 }
 
+const nativeObserver = globalThis.IntersectionObserver
+let visible: (rows: Element[]) => void
+
 beforeEach(() => {
+  globalThis.IntersectionObserver = class extends nativeObserver {
+    constructor(callback: IntersectionObserverCallback) {
+      super(callback)
+      visible = (rows) =>
+        callback(
+          rows.map((target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry),
+          this
+        )
+    }
+  }
   jest.clearAllMocks()
   hook.items = []
   hook.sourceFilter = undefined
   listDone.mockResolvedValue([])
+})
+
+afterEach(() => {
+  globalThis.IntersectionObserver = nativeObserver
+})
+
+it("defers reading and navigation until the sending Host accepts the tap", async () => {
+  hook.items = [
+    rec({ id: "other", title: "From A", href: "/?session=a", meta: { pushDeviceId: "device-A" } }),
+  ]
+  let allow!: () => void
+  const route = jest.fn((_device: string, open: () => void) => {
+    allow = open
+  })
+  const dispose = registerPushTapRouter(route)
+  try {
+    render(<NotificationFeedMobile />)
+    await userEvent.click(screen.getByText("From A"))
+    expect(route).toHaveBeenCalledWith("device-A", expect.any(Function))
+    expect(hook.markRead).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+    allow()
+    expect(hook.markRead).toHaveBeenCalledWith("other")
+    expect(push).toHaveBeenCalledWith("/?session=a")
+  } finally {
+    dispose()
+  }
+})
+
+it("batches only intersecting rows and skips pending marks across unrelated updates", () => {
+  hook.items = Array.from({ length: 20 }, (_, i) => rec({ id: String(i) }))
+  const view = render(<NotificationFeedMobile />)
+  const rows = screen.getAllByTestId("notification-item")
+  expect(hook.markSeen).not.toHaveBeenCalled()
+  expect(hook.markVisibleSeen).not.toHaveBeenCalled()
+  visible(rows.slice(0, 5))
+  for (let i = 0; i < 5; i++) {
+    hook.items = hook.items.map((r, j) => (i === j ? { ...r, readState: "seen" } : r))
+    view.rerender(<NotificationFeedMobile />)
+    visible(rows.slice(i + 1, 5))
+  }
+  expect(hook.markVisibleSeen.mock.calls).toEqual([[["0", "1", "2", "3", "4"]]])
+  visible(rows.slice(5, 7))
+  expect(hook.markVisibleSeen).toHaveBeenLastCalledWith(["5", "6"])
 })
 
 it("shows the empty state when there are no notifications", () => {
@@ -143,8 +202,9 @@ it("marks visible unseen items seen, filters by source, and restores archived it
   dispatchCmd.mockResolvedValueOnce({ ok: false, error: "nope" })
   render(<NotificationFeedMobile />)
 
-  expect(hook.markSeen).toHaveBeenCalledWith("unseen-1")
-  expect(hook.markSeen).toHaveBeenCalledTimes(1)
+  visible(screen.getAllByTestId("notification-item"))
+  expect(hook.markVisibleSeen).toHaveBeenCalledWith(["unseen-1"])
+  expect(hook.markVisibleSeen).toHaveBeenCalledTimes(1)
 
   // Failed action keeps row unread and toasts error (F20):
   await user.click(screen.getByRole("button", { name: "Run" }))

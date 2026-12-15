@@ -169,7 +169,7 @@ describe("/me pages that embed a desktop settings section", () => {
   // renders a `components/settings/` section without the prop ships that
   // section as a bordered card framing the whole phone screen. Nothing in the
   // type system can catch that, so the catalogue is walked instead.
-  const meDir = join(process.cwd(), "app", "me")
+  const meDir = join(process.cwd(), "app", "(app)", "me")
 
   const pagesEmbeddingSettings = readdirSync(meDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())

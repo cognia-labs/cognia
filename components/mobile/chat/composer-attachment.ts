@@ -63,6 +63,8 @@ export async function packFileAsImageBlock(file: File): Promise<SendContentBlock
 }
 
 export interface AttachmentToFilesOptions {
+  /** Stable across redelivery of the same restored activity result. */
+  receiptId?: string
   /**
    * Told how many items of a multi-photo pick could not be read. With it, the
    * readable photos are returned and the caller tells the user about the rest;
@@ -100,7 +102,11 @@ export async function attachmentToFiles(
       if (!response.ok) throw new Error(`Failed to read photo (${response.status})`)
       const blob = await response.blob()
       const ext = attachment.mime.split("/")[1] ?? "jpeg"
-      return [new File([blob], `photo-${Date.now()}.${ext}`, { type: attachment.mime })]
+      return [
+        new File([blob], `photo-${options.receiptId ?? Date.now()}.${ext}`, {
+          type: attachment.mime,
+        }),
+      ]
     }
     case "photos": {
       const files = await Promise.allSettled(
@@ -109,7 +115,9 @@ export async function attachmentToFiles(
           if (!response.ok) throw new Error(`Failed to read photo (${response.status})`)
           const blob = await response.blob()
           const ext = item.mime.split("/")[1] ?? "jpeg"
-          return new File([blob], `photo-${Date.now()}-${i}.${ext}`, { type: item.mime })
+          return new File([blob], `photo-${options.receiptId ?? Date.now()}-${i}.${ext}`, {
+            type: item.mime,
+          })
         })
       )
       const readable: File[] = []

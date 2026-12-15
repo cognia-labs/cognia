@@ -64,17 +64,19 @@ export function StorageBreakdownCard({
   onClearCategory,
 }: StorageBreakdownCardProps) {
   const t = useTranslations("mobile.me.storage")
+  const tBreakdown = useTranslations("settings.data.breakdown")
   const tCat = useTranslations("settings.data.breakdown.categories")
   const [pending, setPending] = useState<StorageCategory | null>(null)
 
   const rows = useMemo(
     () =>
       (stats?.byCategory ?? [])
-        .filter((c) => c.totalSize > 0)
+        .filter((c) => c.totalSize > 0 || c.incomplete)
         .slice()
         .sort((a, b) => b.totalSize - a.totalSize),
     [stats]
   )
+  const incomplete = rows.some(row=>row.incomplete)
   const used = rows.reduce((sum, c) => sum + c.totalSize, 0)
 
   const confirmClear = async () => {
@@ -106,7 +108,7 @@ export function StorageBreakdownCard({
       testid="storage-breakdown-card"
       title={t("breakdownTitle")}
       description={
-        rows.length > 0
+        incomplete ? tBreakdown("incomplete") : rows.length > 0
           ? t("breakdownSummary", { count: rows.length, total: formatBytes(used) })
           : health
             ? t(`health.${status}Hint`, { percent: Math.round(health.usagePercent) })
@@ -137,22 +139,22 @@ export function StorageBreakdownCard({
                 <ItemContent className="min-w-0">
                   <ItemTitle className="text-sm">{label}</ItemTitle>
                   <ItemDescription className="text-xs tabular-nums">
-                    {t("breakdownItems", { count: cat.itemCount })} · {formatBytes(cat.totalSize)}
+                    {cat.incomplete ? tBreakdown("incomplete") : <>{t("breakdownItems", { count: cat.itemCount })} · {formatBytes(cat.totalSize)}</>}
                   </ItemDescription>
                 </ItemContent>
                 <ItemActions className="shrink-0 gap-1">
-                  <span
+                  {!incomplete && <span
                     className="w-9 text-right text-xs font-medium tabular-nums text-muted-foreground"
                     data-testid={`storage-share-${cat.category}`}
                   >
                     {t("breakdownShare", { percent: share })}
-                  </span>
+                  </span>}
                   <Button
                     type="button"
                     size="icon"
                     variant="ghost"
                     className="touch-target size-8 shrink-0 text-muted-foreground"
-                    disabled={disabled}
+                    disabled={disabled || cat.incomplete}
                     aria-label={t("clearCategory", { category: label })}
                     data-testid={`storage-clear-${cat.category}`}
                     onClick={() => setPending(cat.category)}

@@ -72,6 +72,8 @@ describe("pickActiveTabId", () => {
     }
   })
   it("matches me for the hub's out-of-/me destinations", () => {
+    expect(pickActiveTabId("/agents")).toBe("me")
+    expect(pickActiveTabId("/agents/editor")).toBe("me")
     expect(pickActiveTabId("/memory")).toBe("me")
     expect(pickActiveTabId("/projects")).toBe("me")
     expect(pickActiveTabId("/search")).toBe("me")

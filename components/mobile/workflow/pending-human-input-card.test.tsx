@@ -2,7 +2,7 @@ import { selectOption } from "@/lib/testing/select-option"
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 const toastSuccess = jest.fn()
@@ -206,6 +206,89 @@ describe("<PendingHumanInputCard />", () => {
     await waitFor(() => expect(screen.queryByText("Release review")).not.toBeInTheDocument())
   })
 
+  it("keeps submission disabled until every selected field is uploaded", async () => {
+    const user = userEvent.setup()
+    let finish!: (result: { ref: string }) => void
+    uploadSessionAttachment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const fields = [
+      { id: "a", type: "file", label: "A" },
+      { id: "b", type: "file", label: "B" },
+    ]
+    mockCall.mockResolvedValueOnce({ requests: [{ ...request, fields }] })
+    render(<PendingHumanInputCard />)
+    await user.upload(await screen.findByLabelText("A"), new File(["a"], "a.txt"))
+    await waitFor(() => expect(uploadSessionAttachment).toHaveBeenCalledTimes(1))
+    await user.upload(screen.getByLabelText("B"), new File(["b"], "b.txt"))
+    await waitFor(() => expect(uploadSessionAttachment).toHaveBeenCalledTimes(2))
+    const approve = screen.getByRole("button", { name: "Approve" })
+    expect(approve).toBeDisabled()
+    await act(async () => finish({ ref: "ref-a" }))
+    await user.click(approve)
+    expect(mockCall).toHaveBeenCalledWith(
+      "workflow_human_input_submit",
+      expect.objectContaining({
+        values: { a: "ref-a", b: "cognia-upload:upl_1" },
+      })
+    )
+  })
+
+  it("discards a stale response that arrives after a resolved request refresh", async () => {
+    let finish!: (data: unknown) => void
+    mockCall
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      .mockResolvedValueOnce({ requests: [] })
+    render(<PendingHumanInputCard />)
+    await waitFor(() => expect(mockCall).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      subscriptions.get("workflow://human-input-resolved")?.({})
+    })
+    await act(async () => finish({ requests: [request] }))
+    expect(screen.queryByText("Release review")).not.toBeInTheDocument()
+  })
+
+  it("labels a stale list and checks it again when network returns", async () => {
+    mockCall.mockRejectedValueOnce(new Error("offline"))
+    render(<PendingHumanInputCard />)
+    expect(await screen.findByRole("alert")).toHaveTextContent("listUnavailable")
+    window.dispatchEvent(new Event("online"))
+    expect(await screen.findByText("Release review")).toBeVisible()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("does not offer a second submission when the Host reports this device already answered", async () => {
+    mockCall.mockResolvedValueOnce({ requests: [{ ...request, responded: true }] })
+    render(<PendingHumanInputCard />)
+    expect(await screen.findByText("responded")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull()
+    expect(screen.queryByLabelText(/Summary/)).toBeNull()
+  })
+
+  it("masks sensitive short text and drops the form while waiting for other responses", async () => {
+    const user = userEvent.setup()
+    mockCall
+      .mockResolvedValueOnce({
+        requests: [{ ...request, fields: [{ ...request.fields[0], sensitive: true }] }],
+      })
+      .mockResolvedValueOnce({ ok: true, completed: false })
+    render(<PendingHumanInputCard />)
+    const input = await screen.findByLabelText(/Summary/)
+    expect(input).toHaveAttribute("type", "password")
+    await user.type(input, "private note")
+    await user.click(screen.getByRole("button", { name: "Approve" }))
+    expect(await screen.findByText("responded")).toBeVisible()
+    expect(screen.queryByDisplayValue("private note")).toBeNull()
+  })
+
   it("surfaces upload and submission failures", async () => {
     const user = userEvent.setup()
     render(<PendingHumanInputCard />)
@@ -214,6 +297,8 @@ describe("<PendingHumanInputCard />", () => {
     const file = new File([new Uint8Array([1])], "proof.png", { type: "image/png" })
     await user.upload(screen.getByLabelText("Evidence"), file)
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("uploadFailedToast"))
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled()
+    await user.click(screen.getByRole("button", { name: "removeFile" }))
 
     mockCall.mockImplementation(async (name: string) => {
       if (name === "workflow_human_input_list") return { requests: [request] }

@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
@@ -188,20 +189,20 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
         <DropdownMenuContent align="end" className="w-72">
           <DropdownMenuLabel>{t("menu.title")}</DropdownMenuLabel>
           {mobile && directRoute === "unreachable" ? (
-            <div
+            <Surface
               className="mx-2 mb-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] leading-snug text-destructive"
               role="alert"
               data-testid="connection-direct-unreachable"
             >
               {t("directRoute.unreachable")}
-            </div>
+            </Surface>
           ) : mobile && directRoute === "relay-only" ? (
-            <div
+            <Surface
               className="mx-2 mb-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"
               data-testid="connection-direct-relay-only"
             >
               {t("directRoute.relayOnly")}
-            </div>
+            </Surface>
           ) : null}
           <DropdownMenuItem
             data-testid="connection-action-reconnect"

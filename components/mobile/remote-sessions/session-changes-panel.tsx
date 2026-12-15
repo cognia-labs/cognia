@@ -112,7 +112,15 @@ export function SessionChangesPanel({ sessionId }: SessionChangesPanelProps) {
         <p className="text-xs text-muted-foreground" data-testid="session-changes-untracked">
           {t("untracked")}
         </p>
-      ) : runPending && !changes ? (
+      ) : !changes?.files.length &&
+        (selectedRun?.state === "failed" || selectedRun?.state === "cancelled") ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid={`session-changes-${selectedRun.state}`}
+        >
+          {selectedRun.state === "failed" ? t("failed") : t("cancelled")}
+        </p>
+      ) : runPending && !changes?.files.length ? (
         <p className="text-xs text-muted-foreground" data-testid="session-changes-pending">
           {t("pending")}
         </p>

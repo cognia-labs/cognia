@@ -416,14 +416,21 @@ export function PairOnboardingClient() {
 
   const persistPairing = useCallback(
     async (config: CompanionConfig) => {
-      const accountId =
-        getActiveRuntimeTargetContext()?.accountId ??
-        activeAccountId ??
-        config.accountId
-      if (!accountId) throw new Error(t("accountContextMissing"))
-      await pairAndActivateCompanionHost({ accountId, platform: isWebHost ? "web" : "mobile", config })
+      // PairStep holds this callback from the instant the invitation was
+      // submitted. Never retarget its completed registration to a new profile.
+      const accountId = recoveryAccountId ?? config.accountId
+      const currentProfile = useAccountStore.getState().activeAccountId
+      const currentOwner = getActiveRuntimeTargetContext()?.accountId ?? currentProfile
+      if (!accountId || activeAccountId !== currentProfile || recoveryAccountId !== currentOwner) {
+        throw new Error(t("accountContextMissing"))
+      }
+      await pairAndActivateCompanionHost({
+        accountId,
+        platform: isWebHost ? "web" : "mobile",
+        config,
+      })
     },
-    [activeAccountId, isWebHost, t]
+    [activeAccountId, isWebHost, recoveryAccountId, t]
   )
 
   const onContinueToChat = useCallback(async () => {
