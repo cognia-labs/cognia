@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import { executeRunControlCommand, registerRunControlHandler } from "./run-control"
 import {
@@ -11,10 +10,8 @@ import {
 } from "./local-operator"
 
 describe("local console operator identity", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   /** A locally-started run: no initiator, exactly as every local producer writes it. */
   async function seedLocalRun(): Promise<void> {

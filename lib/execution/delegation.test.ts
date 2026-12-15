@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
   getExecutionRun,
@@ -91,19 +91,11 @@ describe("delegation runs", () => {
     children[1].obligationId = "a"
     expect(currentDelegationAttempts(children).map((run) => run.id)).toEqual(["b"])
   })
-  let disableDbRuntime: (() => void) | undefined
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   it("opens the card in the same tick it accepts, without waiting for a plan", async () => {

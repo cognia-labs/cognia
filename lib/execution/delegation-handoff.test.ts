@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   getExecutionRun,
   listExecutionRunEvents,
@@ -43,19 +43,10 @@ async function bind(runId: string): Promise<void> {
 }
 
 describe("delegation handoff", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   it("builds the brief out of what the run already knows", async () => {

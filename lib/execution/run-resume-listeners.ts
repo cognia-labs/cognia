@@ -8,7 +8,7 @@
  * where it runs, so the kernel names no feature.
  */
 
-type RunResumedListener = (runId: string) => void | Promise<void>
+type RunResumedListener = (runId: string, inboundJobId: string) => void | Promise<void>
 
 const listeners = new Set<RunResumedListener>()
 
@@ -24,6 +24,6 @@ export function onAgentRunResumed(listener: RunResumedListener): () => void {
  * Tell every listener that `runId` was resumed, and wait for them. A
  * listener's failure rejects, so the `resume` command reports it.
  */
-export async function notifyAgentRunResumed(runId: string): Promise<void> {
-  await Promise.all([...listeners].map((listener) => listener(runId)))
+export async function notifyAgentRunResumed(runId: string, inboundJobId: string): Promise<void> {
+  await Promise.all([...listeners].map((listener) => listener(runId, inboundJobId)))
 }

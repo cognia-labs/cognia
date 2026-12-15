@@ -85,7 +85,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "hooks/chat/agent-chat-send.ts":
     "buildHandoffContext:1;listMessages:2;prepareHandoffContext:1;preparePersonalDerivedHistory:2;preparePersonalHistory:7;resume:engineSession:3;resume:externalSessionId:1;resume:forkFromSessionId:2;resume:initialConversation:1;resume:resumeSessionId:4;steerSession:1",
   "hooks/chat/agent-chat-send-options.ts":
-    "convertToModelMessages:1;listMessages:2;preparePersonalHistory:4;renderBranchSeed:1;resume:engineSession:13;resume:expectedRuntimeSessionId:3;resume:forkFromSessionId:5;resume:initialConversation:4;resume:resumeSessionId:5;resume:sdkSessionId:2",
+    "listMessages:1;preparePersonalHistory:1;resume:engineSession:2",
   "hooks/chat/agent-chat-turn-helpers.ts": "preparePersonalHistory:1",
   "hooks/chat/agent-chat-turn-tasks.ts": "prepareOwnerHistory:2",
   "hooks/chat/use-agent-chat-controller.ts": "listMessages:1;preparePersonalDerivedHistory:1",
@@ -170,6 +170,8 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/session-aside-context.ts": "resume:sdkSessionId:1",
   "lib/chat/session-model-identity.ts": "resume:engineSession:1",
   "lib/chat/transcript/revision-events.ts": "resume:engineSession:3",
+  "lib/chat/transcript/runtime-send.ts":
+    "convertToModelMessages:1;listMessages:1;preparePersonalHistory:3;renderBranchSeed:1;resume:engineSession:11;resume:expectedRuntimeSessionId:3;resume:forkFromSessionId:5;resume:initialConversation:4;resume:resumeSessionId:5;resume:sdkSessionId:2",
   "lib/chat/turn-route/history.ts":
     "buildHandoffContext:1;prepareHandoffContext:1;preparePersonalHistory:1",
   "lib/chat/working-set.ts": "stored-message-read:1",
@@ -601,6 +603,7 @@ function digestComparisonCount(text: string): number {
 it("requires an actual digest comparison before retaining each engine's opaque memory", () => {
   const engines = [
     "hooks/chat/agent-chat-send-options.ts",
+    "lib/chat/transcript/runtime-send.ts",
     "lib/ai/agent/execution/sidecar-client.ts",
     "hooks/chat/agent-chat-external-turn.ts",
     "cli/src/agent/session-runner.ts",
@@ -731,7 +734,13 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   "hooks/chat/agent-chat-send-options.ts": [
     "preparePersonalHistory",
     "sidecarVisibilityDigest",
-    "invalidate",
+    "invalidateTranscriptRuntime",
+    "retainedVisibilityDigest === filtered.visibilityDigest",
+  ],
+  "lib/chat/transcript/runtime-send.ts": [
+    "preparePersonalHistory",
+    "sidecarVisibilityDigest",
+    "invalidateTranscriptRuntime",
     "personalHistory.withheldMessageIds.length > 0 && visibilityChanged",
   ],
   "hooks/chat/agent-chat-send.ts": [

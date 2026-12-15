@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 import * as schema from "@/lib/db/schema"
 import { waitFor } from "@testing-library/react"
@@ -131,10 +131,12 @@ describe("agent state execution bridge", () => {
   })
   afterEach(() => __resetAgentStateExecutionBridgeForTesting())
 
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
   beforeEach(async () => {
     __resetAgentStateExecutionBridgeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await dbFixture.restore()
   })
 
   it("keeps local Goal projection alive until the final owner releases it", async () => {

@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { __resetApprovalRegistryForTesting } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
 import { createExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { installExecutionRunControlHandlers } from "./control-handlers"
 import {
   createRunInterrupt,
@@ -43,9 +43,9 @@ async function seedRun(id: string, kind: "bot" | "agent-turn", sessionId?: strin
 describe("run approvals", () => {
   let dispose: (() => void) | undefined
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetApprovalRegistryForTesting()
     dispose = installExecutionRunControlHandlers().dispose
   })

@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
   runEventJournal,
@@ -49,12 +49,10 @@ jest.mock("@/lib/agent/plan/chat-handoff", () => ({
   settlePlanChatHandoffAfterTurn: (...args: unknown[]) => settlePlanChatHandoffAfterTurn(...args),
 }))
 
-describe("direct chat execution run", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
+describe("direct chat execution run", () => {
   it("settles a plan handed to the turn when the turn ends, once", async () => {
     settlePlanChatHandoffAfterTurn.mockClear()
     await startDirectChatExecutionRun({
@@ -390,8 +388,6 @@ describe("direct chat execution run", () => {
 })
 
 it("admits an ordinary chat row before authority resolution without starting execution", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   const input: import("./direct-chat-run").StartDirectChatExecutionRunInput = {
     sessionId: "planned-session",
     runId: "planned-run",
@@ -415,8 +411,6 @@ it("admits an ordinary chat row before authority resolution without starting exe
 })
 
 it("adopts a direct-chat turn into a pending delegation parent and settles the parent on finish (PG2)", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   const { acceptDelegation } = await import("./delegation")
   const { registerPendingDelegationParent } = await import("./direct-chat-run")
 
@@ -443,8 +437,6 @@ it("adopts a direct-chat turn into a pending delegation parent and settles the p
 })
 
 it("inherits a Host-captured coordinator parent before its first option resolution", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   await createExecutionRun({
     ...recordedRunMetadata("local", { runId: "coordinator-parent" }),
     id: "coordinator-parent",
@@ -479,8 +471,6 @@ it("inherits a Host-captured coordinator parent before its first option resoluti
 })
 
 it("cancels a prepared row when options or routing refuse before dispatch", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   await ensureDirectChatExecutionRun({
     sessionId: "refused-preparation",
     runId: "refused-preparation-run",
@@ -492,8 +482,6 @@ it("cancels a prepared row when options or routing refuse before dispatch", asyn
 })
 
 it("settles its own early preparation and releases it when another durable claimant wins", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   await ensureDirectChatExecutionRun({
     sessionId: "early",
     runId: "early-owned",
@@ -512,8 +500,6 @@ it("settles its own early preparation and releases it when another durable claim
 })
 
 it("settles only the owning preparation when sends overlap on one session", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   await ensureDirectChatExecutionRun({ sessionId: "overlap", runId: "prepare-a" })
   await ensureDirectChatExecutionRun({ sessionId: "overlap", runId: "prepare-b" })
   await finishUnstartedDirectChatExecutionRun("prepare-a")
@@ -526,8 +512,6 @@ it("settles only the owning preparation when sends overlap on one session", asyn
 })
 
 it("falls back to a root and observes a captured coordinator parent missing on this device", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   const child = await ensureDirectChatExecutionRun({
     sessionId: "thread",
     runId: "missing-parent-thread",
@@ -541,8 +525,6 @@ it("falls back to a root and observes a captured coordinator parent missing on t
 })
 
 it("keeps a legacy coordinator thread with no parent claim top-level with its own options", async () => {
-  await getDb().delete()
-  __resetDbForTesting()
   const child = await ensureDirectChatExecutionRun({
     sessionId: "legacy-thread",
     runId: "legacy-thread-run",

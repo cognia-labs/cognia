@@ -19,7 +19,7 @@ jest.mock("./personal-sink", () => {
   return { ...actual, readRunPersonalTaint: jest.fn(actual.readRunPersonalTaint) }
 })
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "./acting-authority"
 import { addPersonalMarksToRun } from "./personal-marks"
 import {
@@ -29,7 +29,7 @@ import {
 } from "./personal-egress"
 import { personalEgressToolDenied } from "@cognia/plugin-contract/types/execution/personal-egress"
 
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)
@@ -290,6 +290,26 @@ it("H3: own child streams are excluded, and a throwing iterator releases its lif
   }))
   expect(() => iterator.next()).toThrow("iterator failed")
   await expect(addPersonalMarksToRun({ executionRunId: other.id }, [mark])).resolves.toBeUndefined()
+})
+
+it("retains a clear snapshot across a status write but invalidates changed requesters", async () => {
+  const { personalEgressCachedFenced } = await import("./personal-egress")
+  const run = await startToolExecutionRun("cli-status", { title: "offline CLI" })
+  const context = { executionRunId: run.id }
+  await assertPersonalEgress(context)
+  const table = getDb().executionRuns
+  const snapshot = (await table.get(run.id))!
+  expect(snapshot.actingIdentity?.requesters).toEqual([])
+  await table.put({ ...snapshot, updatedAt: snapshot.updatedAt + 1 })
+  expect(personalEgressCachedFenced(context)).toBe(false)
+  await table.update(run.id, { "actingIdentity.requesters": [{ kind: "local-person" }] })
+  expect(personalEgressCachedFenced(context)).toBe(true)
+  await assertPersonalEgress(context)
+  await table.update(run.id, { "actingIdentity.requesters": [] })
+  expect(personalEgressCachedFenced(context)).toBe(true)
+  await assertPersonalEgress(context)
+  await table.update(run.id, { "actingIdentity.authorityRevision": 2 })
+  expect(personalEgressCachedFenced(context)).toBe(true)
 })
 
 it("H4: unrelated run creation, marking and deletion preserve a clear boundary snapshot", async () => {

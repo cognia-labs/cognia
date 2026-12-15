@@ -28,6 +28,8 @@ export interface ChildRunWaitingState {
 export type SubagentDispatchResultWithPause =
   import("@/types/plugin/plugin-agent-sdk").PluginSubagentDispatchResult & {
     taskPause?: ChildRunWaitingState
+    /** Immutable files produced and registered by the child via `deliver_file`. */
+    deliverables?: import("@/types/execution/file-handoff").FileHandoffItem[]
   }
 
 export interface ChildRunOutcome {
@@ -42,6 +44,8 @@ export interface ChildRunOutcome {
   waiting?: ChildRunWaitingState
   /** True when the run finished but its report could not be read due to transient storage error (A12). */
   reportUnavailable?: boolean
+  /** Immutable files produced by the child run for parent inspection / relay. */
+  deliverables?: import("@/types/execution/file-handoff").FileHandoffItem[]
 }
 
 /** A started engine: its settlement, and how to stop it early. */

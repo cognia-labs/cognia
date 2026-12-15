@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const stopAgentStateBridge = jest.fn()
 jest.mock("./agent-state-bridge", () => ({
@@ -7,7 +7,7 @@ jest.mock("./agent-state-bridge", () => ({
 }))
 
 import { waitFor } from "@testing-library/dom"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "./acting-authority"
 import {
   __resetWorkflowExecutionBridgeForTesting,
@@ -297,11 +297,11 @@ describe("workflow execution bridge", () => {
     expect(run?.actingIdentity?.authorizingPrincipal).toBeUndefined()
     expect(run?.authority).toBeUndefined()
   })
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     __resetWorkflowExecutionBridgeForTesting()
     stopAgentStateBridge.mockClear()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
   })
 
   afterEach(() => {

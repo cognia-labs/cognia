@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   claimExecutionRunInterrupt,
   getExecutionRun,
@@ -83,12 +83,9 @@ async function answer(
 }
 
 describe("delivery decisions (ADR-0264 §4)", () => {
-  let disableDbRuntime: (() => void) | undefined
-
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
     mockBotPlane = true
     mockHostEvent.mockResolvedValue({ delivered: true })
@@ -100,12 +97,6 @@ describe("delivery decisions (ADR-0264 §4)", () => {
         completionObligation: { profile: "merged" },
       })
     ).runId
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
   })
 
   describe("asking", () => {

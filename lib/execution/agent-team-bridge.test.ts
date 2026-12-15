@@ -1,6 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { AgentTeamRunRecord } from "@/types/agent/agent-team-runtime"
 import {
   agentTeamExecutionRunId,
@@ -59,19 +59,9 @@ describe("AgentTeam ExecutionRun bridge", () => {
       requesters: [],
     })
   })
-  let disableDbRuntime: (() => void) | undefined
 
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("creates one canonical team run and deduplicates replayed remote events", async () => {
     await ensureAgentTeamExecutionRun(sourceRun)

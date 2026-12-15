@@ -83,6 +83,10 @@ const unavailableDatabase = {}
 let currentDatabase: object | undefined
 let currentDatabaseName: string | undefined
 
+function emptyRequesterList(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0 && Object.keys(value).length === 0
+}
+
 /** Clear cached run taint when a test fixture restores rows into the same DB object. */
 export function __resetPersonalEgressForDatabase(db?: object): void {
   if (db) caches.delete(db)
@@ -119,11 +123,18 @@ function databaseCache(): { scope: object; cache: TaintCache } {
         if (entry.dependencies.has(id)) cache!.entries.delete(runId)
     }
     if (db) {
-      db.executionRuns.hook("updating", (changes, id) => {
+      db.executionRuns.hook("updating", (changes, id, previous) => {
         if (
-          Object.keys(changes).some((key) =>
-            /^(?:personalMarks|parentRunId|actingIdentity)(?:\.|$)/.test(key)
-          )
+          Object.entries(changes).some(([key, value]) => {
+            // Dexie reports a freshly cloned [] on full-row progress writes.
+            // Treat only an unchanged empty requester list as a no-op.
+            if (key === "actingIdentity.requesters")
+              return (
+                !emptyRequesterList(previous.actingIdentity?.requesters) ||
+                !emptyRequesterList(value)
+              )
+            return /^(?:personalMarks|parentRunId|actingIdentity)(?:\.|$)/.test(key)
+          })
         )
           invalidate(String(id))
       })

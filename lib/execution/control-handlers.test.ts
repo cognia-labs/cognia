@@ -3,14 +3,18 @@
 jest.mock("@/lib/agent/plan/repair-client", () => ({ buildPlanRepairClient: jest.fn() }))
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+
+jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
+  resumeCrashedAgentRun: jest.fn(),
+}))
 
 import {
   installExecutionRunControlHandlers,
   registerAgentRunController,
   registerSecurityScanRunController,
 } from "./control-handlers"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
   getExecutionRun,
@@ -159,9 +163,9 @@ jest.mock("@/lib/agent/plan/runtime", () => ({
 }))
 
 describe("execution source control handlers", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
   })
 
@@ -250,6 +254,30 @@ describe("execution source control handlers", () => {
       await expect(stop("run-elsewhere")).rejects.toThrow("Agent run is not active in this process")
     } finally {
       installed.dispose()
+    }
+  })
+
+  it("notifies the owner of the exact job restored by run recovery", async () => {
+    const { onAgentRunResumed } = await import("./run-resume-listeners")
+    const recovery = await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
+    jest
+      .mocked(recovery.resumeCrashedAgentRun)
+      .mockResolvedValueOnce({ resumed: true, inboundJobId: "job-recovered" })
+    const listener = jest.fn()
+    const off = onAgentRunResumed(listener)
+    const installed = installExecutionRunControlHandlers()
+    try {
+      await installed.agent({
+        runId: "run-recovery",
+        action: "resume",
+        idempotencyKey: "resume-scoped",
+        expectedRevision: 0,
+        actor: {},
+      })
+      expect(listener).toHaveBeenCalledWith("run-recovery", "job-recovered")
+    } finally {
+      installed.dispose()
+      off()
     }
   })
 
@@ -423,9 +451,9 @@ describe("execution source control handlers", () => {
 // travel back as a control command; a local write would be overwritten by the
 // next sync pull.
 describe("routed run control", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
   })
 
@@ -643,9 +671,9 @@ describe("plan approval over run control", () => {
 })
 
 describe("team run control", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
     mockGetAgentTeamRun.mockResolvedValue(undefined)
     mockControlSquadRun.mockResolvedValue({ ok: true })
@@ -915,9 +943,9 @@ describe("team run control", () => {
 })
 
 describe("unsupported actions report the kind, not a generic refusal", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
     mockGetAgentTeamRun.mockResolvedValue(undefined)
   })
@@ -955,9 +983,9 @@ describe("unsupported actions report the kind, not a generic refusal", () => {
 })
 
 describe("steering", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
     mockGetAgentTeamRun.mockResolvedValue(undefined)
     mockSteerSession.mockResolvedValue({ accepted: true as const })
@@ -1250,9 +1278,9 @@ describe("steering", () => {
 })
 
 describe("delegation controls fan out to the runs carrying the work", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
     mockGetAgentTeamRun.mockResolvedValue(undefined)
     mockSteerSession.mockResolvedValue({ accepted: true as const })
@@ -1349,9 +1377,9 @@ describe("delegation controls fan out to the runs carrying the work", () => {
 })
 
 describe("retry mints a replacement instead of reopening a settled run", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
   })
 
@@ -1711,9 +1739,9 @@ describe("job control", () => {
 })
 
 describe("security scan control", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
   })
 
@@ -1752,10 +1780,8 @@ describe("security scan control", () => {
 })
 
 describe("bot run control", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it.each(["approve", "deny"] as const)(
     "settles a parked Bot %s through the shared decision gate",
@@ -1898,10 +1924,8 @@ describe("bot run control", () => {
 })
 
 describe("parked agent tool approval (ADR-0224 A7, ADR-0239)", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("passes an allow for the request to the parked responder, and nothing more on a deny", async () => {
     const { awaitApproval } = await import("@/lib/ai/agent/execution/hitl/approval-registry")
@@ -1953,9 +1977,9 @@ describe("parked agent tool approval (ADR-0224 A7, ADR-0239)", () => {
 })
 
 describe("Squad steering delivery taxonomy (F06, T05)", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     jest.clearAllMocks()
   })
 

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { recordedRunMetadata, startToolExecutionRun } from "./acting-authority"
 import {
   applyRunAuthorityToSendOptions,
@@ -49,9 +49,9 @@ function row(id: string, overrides: Partial<ExecutionRun> = {}): ExecutionRun {
     ...overrides,
   }
 }
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().mcpServers.bulkPut(
     ["safe", "unsafe"].map((id) => ({
       id,

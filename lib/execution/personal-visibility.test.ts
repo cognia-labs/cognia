@@ -624,3 +624,42 @@ it.each(["member", undefined, "forged-owner"])(
     expect((await preparePairedHistory([privateMessage], "owner")).withheldMessageIds).toEqual([])
   }
 )
+
+it.each([20, 200, 1000])(
+  "reads %i canonical connector messages in one batch per visibility check",
+  async (length) => {
+    const run = await startToolExecutionRun("batch-visibility", {
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+    const messages = Array.from({ length }, (_, index) => ({
+      id: "m-" + index,
+      role: "user",
+      text: "hello",
+      createdAt: index,
+    }))
+    const table = getDb().messages
+    const bulk = jest.spyOn(table, "bulkGet")
+    const get = jest.spyOn(table, "get")
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await preparePersonalHistory("batch-visibility", messages, {
+          executionRunId: run.id,
+          session: {
+            platformBinding: {
+              platform: "lark",
+              adapterId: "a",
+              conversationRef: { platform: "lark", adapterId: "a" },
+              conversationKey: "room",
+            },
+          },
+        })
+        expect(result.messages).toHaveLength(messages.length)
+        expect(bulk).toHaveBeenCalledTimes(attempt + 1)
+      }
+      expect(get).not.toHaveBeenCalled()
+    } finally {
+      bulk.mockRestore()
+      get.mockRestore()
+    }
+  }
+)

@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import {
   createRunRetrospectiveService,
@@ -62,10 +61,8 @@ async function terminalRun(
 }
 
 describe("run retrospective service", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("generates once for a terminal ExecutionRun from redacted safe projections", async () => {
     await terminalRun("run-1")
@@ -130,9 +127,9 @@ describe("run retrospective service", () => {
 })
 
 describe("generateConfiguredRunRetrospective", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     mockBuildUtilityLlmClient.mockReset()
   })
 
@@ -160,9 +157,9 @@ describe("generateConfiguredRunRetrospective", () => {
 })
 
 describe("run retrospective prompts (ADR-0236)", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     mockBuildUtilityLlmClient.mockReset()
   })
   afterEach(() => {

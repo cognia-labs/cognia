@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 it("keeps an existing job's stored parent when a retry observes a newer session run", async () => {
   const original = await startToolExecutionRun("retry-session", {
@@ -38,12 +38,13 @@ jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsLarkUserAuth: jest.fn(async () => ({ configured: false })),
 }))
 import { waitFor } from "@testing-library/react"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import * as database from "@/lib/db/schema"
-jest.mock("@/lib/db/schema", () => ({
-  ...jest.requireActual("@/lib/db/schema"),
-  getDb: jest.fn(jest.requireActual("@/lib/db/schema").getDb),
-}))
+jest.mock("@/lib/db/schema", () => {
+  // The settings middleware imports schema while its exports are initializing.
+  const actual = jest.requireActual("@/lib/db/schema")
+  return Object.create(actual, { getDb: { value: jest.fn(() => actual.getDb()) } })
+})
 import {
   createExecutionRun,
   getExecutionRun,
@@ -137,10 +138,10 @@ const seed = (overrides: Partial<ExecutionRun> = {}): ExecutionRun => ({
   ...overrides,
 })
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.mocked(connectorsLarkUserAuth).mockResolvedValue({ configured: false } as never)
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
 })
 
 it.each(["requester", "service", "external-event", "missing"] as const)(

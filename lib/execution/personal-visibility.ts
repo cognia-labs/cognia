@@ -204,41 +204,67 @@ async function prepareHistoryForReaders<T extends PersonalHistoryMessage>(
   // A shared fact applies only to a turn in the original connector session.
   // Owner/plugin/derived projections do not receive this Host authority.
   const conversationKey = consumerSession?.platformBinding?.conversationKey
+  // Re-read canonical messages, receipts and delivery status on each projection.
+  if (
+    !ownerReaders &&
+    options.executionRunId &&
+    sessionId &&
+    conversationKey &&
+    !contextMarks &&
+    messages.length
+  ) {
+    const stored = await db.messages.bulkGet(messages.map((message) => message.id))
+    const candidates: PersonalHistoryDisclosure[] = []
+    for (const [index, row] of stored.entries()) {
+      const entries = row?.metadata?.personalDisclosures
+      if (row?.sessionId !== sessionId || !Array.isArray(entries) || !entries.length) continue
+      const message = messages[index]
+      const [storedHash, inputHash] = await Promise.all([
+        personalDisclosureMessageHash(row),
+        personalDisclosureMessageHash(message),
+      ])
+      if (storedHash !== inputHash) continue
+      for (const entry of entries as (PersonalHistoryDisclosure & { messageHash: string })[]) {
+        if (
+          entry.sessionId === sessionId &&
+          entry.messageId === message.id &&
+          entry.target.conversationKey === conversationKey &&
+          entry.messageHash === storedHash
+        )
+          candidates.push(entry)
+      }
+    }
+    if (candidates.length) {
+      const receipts = await db.actionReviewReceipts.bulkGet(
+        candidates.map((entry) => entry.receiptId)
+      )
+      const jobs = await db.outboundQueue.bulkGet(
+        receipts.flatMap((receipt) => {
+          const id = receipt?.personal?.disclosure?.jobId
+          return id ? [id] : []
+        })
+      )
+      const sent = new Set(jobs.flatMap((job) => (job?.status === "sent" ? [job.id] : [])))
+      for (const [index, entry] of candidates.entries()) {
+        const pending = receipts[index]?.personalDisclosurePending
+        const grant = receipts[index]?.personal?.disclosure
+        if (
+          pending &&
+          grant?.jobId &&
+          sent.has(grant.jobId) &&
+          pending.messageId === entry.messageId &&
+          pending.sessionId === sessionId &&
+          stableJson(entry.target) === stableJson(grant.target) &&
+          stableJson(entry.persons) === stableJson(pending.persons) &&
+          entry.contentHash === grant.contentHash
+        )
+          disclosures.push(entry)
+      }
+    }
+  }
   const explicitById = new Map<string, PersonalMarkV1[]>()
   for (const message of messages) {
     const metadata = message.metadata as Record<string, unknown> | undefined
-    if (!ownerReaders && options.executionRunId && sessionId && conversationKey && !contextMarks) {
-      const stored = await db.messages.get(message.id)
-      const entries = stored?.metadata?.personalDisclosures
-      if (
-        stored?.sessionId === sessionId &&
-        Array.isArray(entries) &&
-        (await personalDisclosureMessageHash(stored)) ===
-          (await personalDisclosureMessageHash(message))
-      ) {
-        for (const entry of entries as (PersonalHistoryDisclosure & { messageHash: string })[]) {
-          const receipt = await db.actionReviewReceipts.get(entry.receiptId)
-          const pending = receipt?.personalDisclosurePending,
-            grant = receipt?.personal?.disclosure
-          const job = grant?.jobId ? await db.outboundQueue.get(grant.jobId) : undefined
-          if (
-            pending &&
-            grant &&
-            job?.status === "sent" &&
-            entry.sessionId === sessionId &&
-            entry.messageId === message.id &&
-            entry.target.conversationKey === conversationKey &&
-            entry.messageHash === (await personalDisclosureMessageHash(stored)) &&
-            pending.messageId === message.id &&
-            pending.sessionId === sessionId &&
-            stableJson(entry.target) === stableJson(grant.target) &&
-            stableJson(entry.persons) === stableJson(pending.persons) &&
-            entry.contentHash === grant.contentHash
-          )
-            disclosures.push(entry)
-        }
-      }
-    }
     const sourceSessionId =
       typeof (message as T & { sessionId?: unknown }).sessionId === "string"
         ? (message as T & { sessionId: string }).sessionId

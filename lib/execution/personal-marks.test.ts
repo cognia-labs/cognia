@@ -6,7 +6,7 @@ import {
   clearTeamMemory,
 } from "@/lib/squads/memory/shared-memory-orchestrator"
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   commitMessageDelta,
   listMessages,
@@ -24,7 +24,7 @@ import {
   addPersonalMarksToRun,
 } from "./personal-marks"
 
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)

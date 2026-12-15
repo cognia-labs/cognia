@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { ExecutionRun } from "@/types/execution/run"
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getExecutionRun, listExecutionRunEvents } from "@/lib/db/execution-runs"
 import { startToolExecutionRun } from "./acting-authority"
 import {
@@ -176,18 +176,13 @@ describe("reconcileOrphanedChildRuns", () => {
   })
 
   describe("against executionRuns", () => {
-    let disableDbRuntime: (() => void) | undefined
+    const restoreDb = setupDbTestFixture({ seeded: false })
     beforeEach(async () => {
-      disableDbRuntime = __enableDbRuntimeForTesting()
-      await getDb().delete()
-      __resetDbForTesting()
+      await restoreDb()
       // A restarted single-process host: nothing it holds survived.
       __resetChildRunOwnershipForTesting(inProcessOwnership())
     })
-    afterEach(async () => {
-      await getDb().delete()
-      __resetDbForTesting()
-      disableDbRuntime?.()
+    afterEach(() => {
       __resetChildRunOwnershipForTesting()
     })
 

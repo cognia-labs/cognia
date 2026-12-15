@@ -4,9 +4,9 @@ import "fake-indexeddb/auto"
 it("protects cold dynamic imports with Dexie.waitFor when startJobExecutionRun runs inside an active transaction", async () => {
   jest.resetModules()
   const { default: Dexie } = await import("dexie")
-  const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+  const { createRecreatedDbTestFixture } = await import("@/lib/db/test-fixture")
   const { getDb } = await import("@/lib/db/schema")
-  const fixture = createDbTestFixture({ seeded: false })
+  const fixture = createRecreatedDbTestFixture({ seeded: false })
   await fixture.initialize()
   const waitForSpy = jest.spyOn(Dexie, "waitFor")
   try {
@@ -44,9 +44,9 @@ it("protects cold dynamic imports with Dexie.waitFor when startJobExecutionRun r
 it("avoids dynamic imports inside the transaction once preloadJobExecutionRunModules has run", async () => {
   jest.resetModules()
   const { default: Dexie } = await import("dexie")
-  const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+  const { createRecreatedDbTestFixture } = await import("@/lib/db/test-fixture")
   const { getDb } = await import("@/lib/db/schema")
-  const fixture = createDbTestFixture({ seeded: false })
+  const fixture = createRecreatedDbTestFixture({ seeded: false })
   await fixture.initialize()
   try {
     const authority = await import("./acting-authority")
@@ -85,9 +85,9 @@ it("avoids dynamic imports inside the transaction once preloadJobExecutionRunMod
 
 it("holds a real fake-indexeddb transaction open across a macrotask delay when waitFor wraps an async import", async () => {
   const { default: Dexie } = await import("dexie")
-  const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+  const { createRecreatedDbTestFixture } = await import("@/lib/db/test-fixture")
   const { getDb } = await import("@/lib/db/schema")
-  const fixture = createDbTestFixture({ seeded: false })
+  const fixture = createRecreatedDbTestFixture({ seeded: false })
   await fixture.initialize()
   try {
     const db = getDb()

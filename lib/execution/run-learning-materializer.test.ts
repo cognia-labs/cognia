@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { putRunRetrospectiveBundle } from "@/lib/db/run-retrospectives"
 import {
   createProjectEnvironmentVersion,
@@ -46,10 +46,8 @@ async function seed(proposalId: string) {
 }
 
 describe("run learning materializer", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("records content-free approval governance and an idempotent effect", async () => {
     await seed("proposal-apply")

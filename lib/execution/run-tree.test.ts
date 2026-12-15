@@ -1,7 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
-import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import {
   MAX_RUN_TREE_DEPTH,
@@ -191,19 +190,8 @@ describe("readRunSubtree", () => {
 })
 
 describe("against executionRuns", () => {
-  let disableDbRuntime: (() => void) | undefined
-
-  beforeEach(async () => {
-    disableDbRuntime = __enableDbRuntimeForTesting()
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    disableDbRuntime?.()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("reads ancestors and the subtree through the parentRunId index", async () => {
     await createExecutionRun(run("team", undefined, 1))

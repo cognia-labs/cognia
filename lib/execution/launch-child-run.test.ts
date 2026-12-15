@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const executeAgentMock = jest.fn()
 jest.mock("@/lib/ai/agent/agent-executor", () => ({
@@ -59,7 +59,7 @@ import {
   setAgentTraceWriter,
 } from "@cognia/agent-trace/emitter"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
   getExecutionRun,
@@ -119,9 +119,9 @@ const grant = (fields: Partial<AgentCapabilityGrantV1>): AgentCapabilityGrantV1 
 
 let spans: AgentTraceSpan[]
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   executeAgentMock.mockReset()
   externalExecuteMock.mockReset()
   placeDispatchedAgentMock.mockReset()

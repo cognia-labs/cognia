@@ -307,7 +307,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
           const outcome = await resumeCrashedAgentRun(runId)
           // Work parked behind the run continues where its owner runs (the
           // connector runtime resumes its durable inbound jobs).
-          if (outcome.resumed) await notifyAgentRunResumed(runId)
+          if (outcome.resumed) await notifyAgentRunResumed(runId, outcome.inboundJobId)
           return outcome
         })
       const outcome = await resume(command.runId)

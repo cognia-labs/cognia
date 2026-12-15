@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import type { ExecutionRun, RunControlCommand } from "@/types/execution/run"
 import {
@@ -19,10 +19,8 @@ import { __resetRunRetryHandlersForTesting, registerRunRetryHandler } from "./ru
 import { registerRunStop } from "./run-stops"
 
 describe("execution run controls", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   async function seed(): Promise<void> {
     await createExecutionRun({
@@ -328,10 +326,8 @@ describe("execution run controls", () => {
 })
 
 describe("tree stop (ADR-0252 §3)", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   function row(id: string, patch: Partial<ExecutionRun> = {}): ExecutionRun {
     return {
@@ -504,10 +500,8 @@ describe("tree stop (ADR-0252 §3)", () => {
 })
 
 describe("stop against a handler that settles the journal itself", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("answers accepted when the stop handler journals the terminal event before the gate", async () => {
     await createExecutionRun({
@@ -595,9 +589,9 @@ describe("stop against a handler that settles the journal itself", () => {
 })
 
 describe("execution run retry", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetRunRetryHandlersForTesting()
   })
 
@@ -770,9 +764,9 @@ describe("execution run retry", () => {
 })
 
 describe("WP4 interrupt authority", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await createExecutionRun({
       id: "wp4",
       kind: "agent-turn",

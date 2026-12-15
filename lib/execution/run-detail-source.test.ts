@@ -1,14 +1,12 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { completeBotRunStep } from "@/lib/db/bot-run-steps"
 import { recordBotInvocationCost } from "@/lib/bot/runtime/run-cost"
 import { readExecutionRunDetailSources } from "./run-detail-source"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 it("reads exact Bot approval and result from their existing run-scoped records", async () => {
   await getDb().executionRuns.put({
     id: "bot",
