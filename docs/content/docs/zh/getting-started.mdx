@@ -5,15 +5,15 @@ description: 从源码安装 Cognia，分别在 Web 与桌面模式下运行，�
 
 # 快速开始
 
-本指南介绍从首次克隆仓库到启动 Web 开发服务器和 Tauri 桌面应用的完整流程。首次构建约需 15 分钟，后续构建只需几秒。
+本指南介绍从首次克隆仓库到启动 Web 开发服务器和 Tauri 桌面应用的完整流程。首次桌面构建需要下载和编译原生依赖，请给共享 Cargo 构建目录留出时间和磁盘空间。
 
 ## 前置要求
 
 | 工具             | 版本       | 用途                                                                |
 | ---------------- | ---------- | ------------------------------------------------------------------- |
-| **Node.js**      | ≥ 20.x     | Next.js 16 / React 19 运行时                                        |
-| **pnpm**         | 10.x       | 整个 monorepo 单一 lockfile                                         |
-| **Rust**         | ≥ 1.84.1   | Tauri 2.11 + 传递依赖（`ocr-paddle` 抬高 MSRV）                     |
+| **Node.js**      | ≥ 26.x     | Next.js 16 / React 19 运行时                                        |
+| **pnpm**         | 11.18.0       | 整个 monorepo 单一 lockfile                                         |
+| **Rust**         | 1.99   | 桌面构建使用 `rust-toolchain.toml` 指定的工具链                     |
 | **C/C++ 工具链** | 因平台而异 | 编译原生依赖（sqlite-vec、webrtc-rs、wasmtime 等）                  |
 
 平台特定说明：
@@ -29,7 +29,7 @@ description: 从源码安装 Cognia，分别在 Web 与桌面模式下运行，�
     xcode-select --install
     ```
 
-    Apple Silicon 与 Intel 都无需额外设置。
+    在 Apple Silicon 上启动桌面应用或使用 macOS 的 LLDB 配置前，请先在仓库根目录运行一次 `pnpm dev:sign:setup`，创建本地开发签名身份。
 
   </Tab>
   <Tab value="Linux">
@@ -48,9 +48,9 @@ description: 从源码安装 Cognia，分别在 Web 与桌面模式下运行，�
 验证：
 
 ```bash
-node --version    # v20.x 或更新
-pnpm --version    # 10.x
-rustc --version   # 1.84.1 或更新
+node --version    # v26.x 或更新
+pnpm --version    # 11.18.0
+rustc --version   # 仓库 rust-toolchain.toml 指定的 1.99
 cargo --version
 ```
 
@@ -79,7 +79,7 @@ cargo --version
   <Step>
     ### 隐式步骤
 
-    `prepare` 接上 Husky 钩子（commitlint + lint-staged）；`predev` / `prebuild` 把 Monaco 资源拷到 `public/`，并构建 VS Code sidecar。
+    `prepare` 接上 Husky 钩子（commitlint + lint-staged）；`predev` / `prebuild` 把 Monaco 资源拷到 `public/`。桌面构建入口负责准备原生辅助程序与 sidecar。
 
   </Step>
   <Step>
@@ -97,9 +97,9 @@ cargo --version
 ## 在 Web 模式下运行
 
 ```bash
-pnpm dev          # 默认：完整 eager 启动
-pnpm dev:main     # 主流程启动；可选能力在首次使用时加载
-pnpm dev:cached   # 完整启动，并启用 Turbopack 持久化缓存
+pnpm dev          # 默认使用 Rspack，按需加载可选能力
+pnpm dev:eager    # 启动时加载可选能力
+pnpm dev:cached   # 启用 Webpack 持久化缓存
 ```
 
 在 [http://localhost:3000](http://localhost:3000) 启动 Next.js 开发服务器。适合：
@@ -110,18 +110,18 @@ pnpm dev:cached   # 完整启动，并启用 Turbopack 持久化缓存
 
 Web 模式下，`invoke()` 调用都被 `isTauri()`（`lib/tauri.ts`）守护，在浏览器中变 no-op。Twin 设置中的原生向量库选项也会被隐藏（仅保留云端后端）。
 
-`main` 仅在开发环境生效。生产静态导出始终使用完整 `eager` profile，并继续输出全部可选动态 chunk。默认的 cache-off 命令只会在启动前清理 `.next/dev/cache/turbopack`；如果更看重 warm compile 速度，可以显式使用 `:cached` 命令。
+`main` 仅在开发环境生效。生产静态导出始终使用完整 `eager` profile，并继续输出全部可选动态 chunk。Web 与桌面开发默认使用实验性的 Next.js Rspack 集成，编译器缓存保留在内存中。运行 `pnpm dev:webpack` 或在启动桌面应用前设置 `COGNIA_DEV_BUNDLER=webpack` 可切回 Webpack。`:cached` 命令启用 Webpack 磁盘缓存。运行 `pnpm dev:analyze` 查看磁盘占用。
 
 ## 在桌面模式下运行
 
 ```bash
-pnpm tauri:dev          # 默认：完整 eager 启动
+pnpm tauri:dev          # 默认使用 Rspack，按需加载可选能力
 pnpm tauri:dev:main     # 主流程启动
-pnpm tauri:dev:cached   # 完整启动，并启用 Turbopack 持久化缓存
+pnpm tauri:dev:cached   # 启用 Webpack 持久化缓存
 pnpm tauri:dev:full     # 完整 Rust 调试符号；与功能启动 profile 无关
 ```
 
-并行运行 `beforeDevCommand: pnpm dev`，然后编译并启动 Tauri 窗口。首次编译需要几分钟（下载并编译约 300 个 Rust crate）；之后只需几秒。
+请先停止自己在 3000 端口启动的独立 Web 会话。Tauri 会准备桌面依赖并在这个端口启动前端。`dev-full` 会在独立目录编译带完整符号的主程序，辅助程序仍复用 `debug` 目录。
 
 窗口弹出即表明安装无误。从这里你可以：
 
@@ -167,26 +167,30 @@ pnpm tauri info
     <Tabs groupId="os" persist items={["Windows", "macOS / Linux"]}>
       <Tab value="Windows">
         ```powershell
-        netstat -ano | findstr :3000
-        taskkill /PID <PID> /F
+        Get-NetTCPConnection -LocalPort 3000 -State Listen |
+          ForEach-Object { Get-Process -Id $_.OwningProcess }
         ```
       </Tab>
       <Tab value="macOS / Linux">
         ```bash
-        lsof -ti:3000 | xargs kill -9
+        lsof -nP -iTCP:3000 -sTCP:LISTEN
         ```
       </Tab>
     </Tabs>
 
-    也可以改成 `PORT=3010 pnpm dev`，并相应修改 `tauri.conf.json` → `build.devUrl`。
+    在原终端用 `Ctrl+C` 停止自己启动的服务。VS Code 会在多次调试之间保留 `ui:dev` 任务，需要关闭时选择 **Tasks → Terminate Task → ui:dev**。
+    如果端口属于其他会话，请保留它。仅做 Web 开发时，可用 `pnpm dev --port 3010` 指定空闲端口。脚本已显式传入 `--port 3000`，单独设置 `PORT` 不会生效。Tauri 的 `devUrl` 仍指向 3000。
 
   </Accordion>
   <Accordion title="Rust 编译错误" id="rust-errors">
+    在仓库根目录核对工具链，按报错的包和 profile 复现首个错误。
+
     ```bash
-    rustup update stable
-    cd src-tauri && cargo clean && cd ..
-    pnpm tauri:dev
+    rustup show active-toolchain
+    cargo check -p cognia-next --profile dev
     ```
+
+    工作区共享根目录的 `target/`。如果错误指向过期产物，先用 `cargo clean -p cognia-next --profile dev --dry-run` 预览清理范围，核对路径和正在运行的构建再决定是否清理。包名和 profile 应替换为实际出错的组合，例如调试局部变量时使用 `dev-full`。
 
     <Callout type="warn" title="sqlite-vec 编译失败">
       若看到 `error: failed to run custom build command for sqlite-vec ...`，说明缺少 C 编译器 —— 按上文 "前置要求" 安装平台工具链。

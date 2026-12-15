@@ -111,8 +111,16 @@ Enable the consumer after installing the provider. Cognia enables installed
 required dependencies first; it does not download missing dependencies. Missing
 providers, semver conflicts, or dependency cycles prevent activation. There is
 one installed version per plugin ID. Contracts version with the provider;
-breaking changes require a major version. Optional and transitive dependencies
-do not authorize library access.
+breaking changes require a major version. Transitive dependencies grant no access.
+
+Declare a compatible provider in `optionalDependencies` for an optional feature.
+Use `ctx.libraries.tryCall` or `tryImportModule` for this path. An absent provider
+returns `{ available: false }` or `undefined`, respectively. Handle a rejected
+call separately. Direct `call`, `callStream` and `importModule` require a direct
+required dependency. To select a provider by service ID, declare
+`requiresServices` or `optionalServices` and use `ctx.services`. A listener
+registered with `onOptionalServiceChange` receives a fresh lifecycle for each
+selection. Release its resources on abort or return a disposer.
 
 ```ts
 import { definePluginManifest, type PluginDefinition } from "@cognia/plugin-sdk"
@@ -168,7 +176,7 @@ and includes the entry in browser integrity assets and native packages. External
 authors must likewise bundle dependencies into each module entry. Do not rely on
 static cross-plugin imports or native ESM cache-busting for isolation.
 
-The host evaluates and instantiates the module once per consumer activation.
+With the default `"scope": "per-consumer"`, the host creates one instance per consumer activation.
 Concurrent imports of the same provider/module share initialization. Another
 consumer gets separate top-level and factory state. Exports are real JS values;
 calling them is not RPC. `ctx` belongs to the consumer, never to the provider.
@@ -181,6 +189,13 @@ checks. Host access through old contexts rejects after teardown, including after
 the same consumer ID is enabled again. Plain retained JS values cannot be
 revoked. The runtime isolates bundle-local state, not global objects or shared
 host modules; this is the existing trusted JS runtime, not a new sandbox.
+
+## Sharing a module
+
+Set `"scope": "shared"` on a module declaration only when authorized consumers
+should see the same state. The provider owns the factory context, initialization
+and disposal. Disabling one consumer leaves that instance alive. A new provider
+activation starts with fresh state. Keep consumer-specific data in per-consumer modules.
 
 ## Permissions and consent
 

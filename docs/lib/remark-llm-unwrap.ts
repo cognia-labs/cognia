@@ -1,6 +1,7 @@
 type MdastNode = {
   type: string
   name?: string | null
+  attributes?: Array<{ name?: string }>
   data?: Record<string, unknown>
   children?: MdastNode[]
 }
@@ -39,24 +40,18 @@ function walk(node: MdastNode, visitor: (node: MdastNode) => void): void {
   for (const child of node.children ?? []) walk(child, visitor)
 }
 
-/**
- * Tags presentational MDX wrappers so fumadocs' stringifier emits their
- * children only, in the `/llms.txt` + `/md/**.md` output.
- *
- * `data._stringify` is the supported lever here. The obvious one —
- * `postprocess.includeProcessedMarkdown.filterElement` — is silently dropped:
- * `remarkLLMs` spreads caller options and *then* hardcodes its own
- * `filterElement` over them (fumadocs-core 16.8.5,
- * `dist/mdx-plugins/remark-llms.js`). `data._stringify` is read afterwards and
- * wins regardless.
- *
- * Rendering is unaffected — nothing outside that stringifier reads the field.
- */
+/** Fumadocs 16.19 calls this for each node during processed Markdown export. */
+export function filterMarkdownElement(node: unknown): true | "children-only" {
+  return (node as MdastNode).data?._stringify === "children-only" ? "children-only" : true
+}
+
 export function remarkLlmUnwrap() {
   return (tree: unknown) => {
     walk(tree as MdastNode, (node) => {
       if (!isJsxElement(node)) return
       if (!node.name || !PRESENTATIONAL_COMPONENTS.has(node.name)) return
+      // A self-closing chord has no children. Retain its source in Markdown.
+      if (node.name === "Kbd" && node.attributes?.some((attr) => attr.name === "keys")) return
 
       node.data = { ...node.data, _stringify: "children-only" }
     })

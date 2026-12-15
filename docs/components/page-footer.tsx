@@ -1,3 +1,6 @@
+"use client"
+
+import { useTranslations } from "next-intl"
 // Relative rather than `@/`: the repo's Jest runner maps that alias to the app
 // root, not to `docs/`, and this component has tests.
 import { formatDocsDate } from "../lib/time-zone"
@@ -7,6 +10,7 @@ const BRANCH = "master"
 
 type Props = {
   /** Page slug, e.g. ["en", "getting-started"]. May be empty for the index. */
+  alternateHref?: string
   slug: string[]
   /**
    * Repo-relative path of the page's source file. Comes from fumadocs'
@@ -28,14 +32,6 @@ export function buildEditPath(sourcePath: string): string {
   return `https://github.com/${REPO}/edit/${BRANCH}/${sourcePath}`
 }
 
-function buildAlternateHref(slug: string[]): string | null {
-  const locale = detectLocale(slug)
-  if (!locale) return null
-  const target = locale === "en" ? "zh" : "en"
-  const rest = slug.slice(1).join("/")
-  return rest ? `/docs/${target}/${rest}` : `/docs/${target}`
-}
-
 export function buildFeedbackHref(slug: string[], sourcePath: string, helpful: boolean): string {
   const path = slug.length > 0 ? slug.join("/") : "index"
   const sentiment = helpful ? "Helpful" : "Needs improvement"
@@ -49,11 +45,10 @@ export function buildFeedbackHref(slug: string[], sourcePath: string, helpful: b
   return `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}&labels=documentation`
 }
 
-export function PageFooter({ slug, sourcePath, lastModified }: Props) {
+export function PageFooter({ slug, sourcePath, lastModified, alternateHref }: Props) {
   const editHref = buildEditPath(sourcePath)
-  const altHref = buildAlternateHref(slug)
+  const t = useTranslations("docsSite.footer")
   const locale = detectLocale(slug)
-  const altLabel = locale === "en" ? "中文版本" : locale === "zh" ? "English version" : null
   const lastModifiedLabel = lastModified ? formatDocsDate(lastModified, locale) : null
 
   return (
@@ -79,12 +74,12 @@ export function PageFooter({ slug, sourcePath, lastModified }: Props) {
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
               <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" />
             </svg>
-            Edit this page on GitHub
+            {t("edit")}
           </a>
 
-          {altHref && altLabel ? (
+          {alternateHref && locale ? (
             <a
-              href={altHref}
+              href={alternateHref}
               className="inline-flex items-center gap-1.5 rounded-md border border-fd-border bg-fd-card px-3 py-1.5 transition-colors hover:bg-fd-accent hover:text-fd-accent-foreground"
             >
               <svg
@@ -101,28 +96,26 @@ export function PageFooter({ slug, sourcePath, lastModified }: Props) {
                 <path d="M2 12h20" />
                 <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
               </svg>
-              {altLabel}
+              {t("alternate")}
             </a>
           ) : null}
         </div>
 
         {lastModified && lastModifiedLabel ? (
           <span className="text-xs">
-            Last updated: <time dateTime={lastModified}>{lastModifiedLabel}</time>
+            {t("updated")} <time dateTime={lastModified}>{lastModifiedLabel}</time>
           </span>
         ) : null}
       </div>
 
       <div className="flex items-center justify-between gap-3 rounded-lg border border-fd-border bg-fd-card/50 px-4 py-3">
-        <span className="text-sm">
-          {locale === "zh" ? "这页有用吗？" : "Was this page helpful?"}
-        </span>
+        <span className="text-sm">{t("question")}</span>
         <div className="flex gap-2">
           <a
             href={buildFeedbackHref(slug, sourcePath, true)}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={locale === "zh" ? "有帮助" : "Helpful"}
+            aria-label={t("yes")}
             className="flex h-8 w-8 items-center justify-center rounded-md border border-fd-border transition-colors hover:bg-fd-accent hover:text-fd-accent-foreground"
           >
             👍
@@ -131,7 +124,7 @@ export function PageFooter({ slug, sourcePath, lastModified }: Props) {
             href={buildFeedbackHref(slug, sourcePath, false)}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={locale === "zh" ? "没有帮助" : "Not helpful"}
+            aria-label={t("no")}
             className="flex h-8 w-8 items-center justify-center rounded-md border border-fd-border transition-colors hover:bg-fd-accent hover:text-fd-accent-foreground"
           >
             👎

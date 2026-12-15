@@ -80,7 +80,8 @@ flowchart LR
 3. **Runtime** — effects of kind `runtime` route through `runtime/index.ts` to one of 20 controllers.
    Controllers are thin: they read `~/.cognia` state, call the shared libs, and dispatch `TuiAction`s
    back into the reducer. Most desktop subsystems have a read-or-act CLI controller here; a few
-   actions are deliberately desktop-only (e.g. `/team run`, semantic memory recall) and say so.
+   actions need the running desktop app (`/team run`) or stop at a preview (`/team auto`) and say
+   so. See [Relationship to the desktop app](#relationship-to-the-desktop-app).
 4. **Input** — `input/keymap.interpretKey` is a pure function from a raw Ink key event to a high-level
    editor *intent*; `input/buffer.ts` applies intents to an immutable multiline buffer. Both unit-test
    without rendering Ink. The composer adds a `/`-palette, `@`-mentions, history, and large-paste
@@ -119,8 +120,12 @@ in ADR-0052.
 prefix-sum block index. Only the visible cells plus two viewport heights of
 overscan are mounted. The viewport is anchored by cell id and intra-cell row, so
 resize correction and streamed appends do not move a reader who has scrolled up;
-`End` or `G` resumes follow-tail. `COGNIA_TUI_RENDERER=legacy` retains the former
-whole-transcript renderer for one compatibility release. `/transcript` opens the
+`End` or `G` resumes follow-tail. Find (Ctrl+F), backtrack-to-edit and
+click-to-expand stay on this renderer: they position from the block index, give
+every cell its own block while active, draw the focused cell behind an accent bar
+and show the current match's collapsed tool output expanded.
+`COGNIA_TUI_RENDERER=legacy` retains the former whole-transcript renderer for one
+compatibility release. `/transcript` opens the
 complete searchable/copyable transcript in either layout.
 
 Terminal chrome is measured in four tiers: full (100+ columns), abbreviated
@@ -149,17 +154,19 @@ prompts, paths, or payloads.
 
 ## Streaming reliability — multi-turn context & idle timeout
 
-Two failure modes specific to non-Anthropic providers (any OpenAI-compatible relay, including
-OpenCode-style endpoints) are handled here:
-
-- **Multi-turn context retention.** The Anthropic path rebuilds context every turn via the SDK's
-  `resume` (server-side session store), so the host can discard its in-memory session after each turn.
-  The generic (`ai-sdk`) path has no `resume` — the conversation lives **only** in the dispatcher's
-  in-process `conversation[]`. The sidecar therefore keeps that dispatcher alive across turns: its
-  session is tagged `multiTurn` and is retired **only** on an explicit close (`session_closed`), never
-  on a per-turn `session_ended` (`sidecar/claude-host.mjs` `makeWrappedEmit`, `sidecar/dispatch/ai-sdk.mjs`).
-  An interrupt ends the current turn but keeps the session, so the next message continues the
-  conversation. Without this, every turn on a non-Anthropic provider started from an empty history.
+- **Live conversation.** The native SDK resumes using its session ID. The AI SDK
+  dispatcher keeps its conversation between turns until the session closes.
+- **Restart and rewind.** The CLI stores a full AI SDK checkpoint (v1) on the first
+  saved reply. If the same provider appends to an identical conversation, the next
+  reply stores the added messages and a reference to its predecessor (v2).
+  Edits, compaction and provider changes start a new full checkpoint. Resume
+  reconstructs the latest conversation, including saved interrupted tool calls,
+  before dispatch. A missing or inconsistent predecessor stops resume. The
+  transcript remains readable. Earlier CLI versions cannot resume v2 records
+  directly. Use `/export jsonl` for portable, expanded checkpoints.
+- **Native input cursor.** Set `COGNIA_TUI_CURSOR=native` before starting the TUI
+  for terminals that anchor IME composition to the hardware cursor. This mode
+  reserves one terminal row. The default keeps the inline caret.
 - **Agentic step budget (manual agent loop).** The Anthropic path runs an unbounded agentic loop
   inside the Claude Agent SDK. The `ai-sdk` path drives `streamText` directly, which stops after the
   `stopWhen` step cap — historically a single 16-step leg, so any task needing more tool calls
@@ -270,21 +277,20 @@ Representative surface: `/goal`, `/workflow`, `/agents`, `/team`, `/memory`, `/p
 
 ### Agent modes (`/agent-mode`)
 
-Parity with the desktop's mode dropdown. `/agent-mode` opens a picker of the
-tool-less built-in modes (`general`, `plan`, `build`, `writing`) plus any custom
-modes discovered from `.cognia/modes/*.json` (file stem = mode id; project root
-wins over `~/.cognia` on a collision). `/agent-mode <id>` switches directly;
-`/agent-mode none` returns to plain chat. The resolved mode is threaded into the
-**shared** `resolveSendOptions` as `BuildOptionsContext.agentMode`
-(`config/agent-mode.ts` → `to-build-context.ts`), so its system-prompt append,
-tool allow-list, model override, and permission ruleset apply exactly as on the
-desktop — no CLI-specific option assembly. A mode's `permissionMode` (e.g. `plan`
-⇒ read-only) folds onto the session only when the user hasn't explicitly chosen
-one via `/mode`. A custom-mode JSON accepts `{ name, description?, systemPrompt?,
-tools?, permissionMode?, model?, … }`; tool-bearing **built-in** desktop modes
-(code-gen, research, …) are intentionally withheld because their tools
-(`execute_code`, `academic_search`, …) don't exist in the CLI and would
-whitelist phantom tools.
+`/agent-mode` lists built-ins such as `plan`, `code-gen`, `writing` and `research`, together
+with custom modes from `.cognia/modes/*.json`. The filename stem is the mode ID.
+Built-in names are reserved. Project files take precedence over the home directory.
+The picker reports invalid files and desktop-only fields that the CLI ignores.
+
+`/agent-mode <id>` checks the selection before switching. If the ID is unavailable,
+the current selection stays active. Use `/agent-mode none` to return to plain chat.
+A missing saved mode stops the next turn and asks you to select an available one.
+
+The shared `resolveSendOptions` applies the mode's instructions and tools according
+to the running backend's capabilities. Plan remains read-only. An explicit provider
+model takes precedence over a mode preference, which takes precedence over the
+provider's catalog default. Custom files accept `name`, `description`, `systemPrompt`,
+`tools`, `permissionMode`, `model`, `temperature`, `maxTokens` and `outputFormat`.
 
 ## Overlays & footer
 
@@ -489,10 +495,20 @@ Tool calls render as compact cards (`components/CellView.tsx`); the substance li
 ## Relationship to the desktop app
 
 The TUI reuses the desktop's option assembly and agent loop verbatim; it diverges only where a feature
-genuinely needs the Tauri runtime. Known desktop-only gaps the CLI surfaces honestly: `/team run`
-(executors need Tauri), semantic memory recall (`/memory list` shows stored memories only), and task
-execution (`/tasks` is CRUD + pause/resume, not run). Everything else — goal runs, workflow
-run/inspect/replay, MCP/plugin/skill management, plan capture, limits, doctor — has a working CLI path.
+genuinely needs the Tauri runtime. What each Cognia command does from the CLI, by where it runs:
+
+- **Local.** `/tasks` lists, shows, pauses and resumes scheduled tasks; it does not create, edit,
+  delete or run one now. `/memory` lists, adds, shows and deletes stored memories, and `/remember`
+  adds one; writes go through the same memory control plane as the desktop, while recall is a list,
+  not a semantic search (the native vector store is desktop-only). `/team list` and `/team show`
+  read team definitions. Goal runs, workflow run/inspect/replay, MCP/plugin/skill management, plan
+  capture, limits and doctor also run locally.
+- **Needs the desktop app running.** `/team run` dispatches the run to the desktop over the CLI
+  bridge and watches its progress; Esc stops watching, not the run. Without the desktop it says so
+  and does nothing.
+- **Preview only.** `/team auto` composes a team for an objective and shows the proposal, and
+  `/orchestrate` previews team-shaped or hand-off plans; both are materialized and run from the
+  desktop app.
 
 ## Testing
 

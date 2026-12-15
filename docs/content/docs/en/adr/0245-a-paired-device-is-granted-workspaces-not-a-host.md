@@ -56,7 +56,7 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
 - **Every pairing starts with nothing.** It matches "pairing grants nothing", but it adds a step to a person's own devices, the dominant case. The restricted invitation covers the other case.
 - **Soft workspace scoping for agents, with a warning.** Rejected: it claims a confinement that a shell defeats.
 
-## Implementation status (2026-11-29)
+## Implementation status (2026-12-13)
 
 - **Storage & enrollment**: `SecurityStore` migration `workspace-grants-adr0245-v1`
   adds `workspace_grants`, `owner_invitations.invitation_kind` (`owner` | `restricted`),
@@ -76,11 +76,26 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
   `GitWorkspaceSource`: the desktop registry or the headless policy), never one
   the requester sent. The upload commands are not on the list: their handles
   are bound to neither a device nor a workspace.
-- **`sessions.read` is dormant**: it is stored and listed but authorizes no
-  command, because a session read names no workspace the Host could check
-  against. The grant UI marks existing grants as not yet in effect and offers
-  no new one, and `sessions_read_is_stored_but_authorizes_no_command_yet` pins
-  it.
+- **Workspace history**. A `sessions.read` grant admits only `session_list`
+  and `message_get_by_session` with a `workspaceId`. Every page checks the
+  current directory grant before and after consulting the connected brain
+  or desktop. The private `workspace_history_read` bridge binds the active
+  local account and registered root. A disconnected or older brain cannot
+  serve a scoped page through the global history or SQLite fallback.
+  The project, primary root or explicit local execution root, and session
+  must match. A headless policy path must select a single project. The
+  member visibility filter applies to titles and text. Archived, shared,
+  connector, handoff and embedded conversations, other execution roots,
+  tools, media, attachments, and message metadata stay out of the response.
+  `pageSize` and `pageToken` use the ordinary companion paging contract.
+  Discovery exposes only the root id, display name and grant names.
+- **Upgrade and revocation**. A Host implementing workspace history marks
+  these grant records with `historyScope: "workspace-text-v1"`. Previously
+  dormant records need a fresh grant. A restricted device reads history
+  in `/devices/granted-workspaces` without persisting it locally. While
+  viewing history the app checks discovery on return and every 30 seconds
+  in the foreground. A withdrawn grant closes the view on refresh. No
+  history grant opens the global event stream, file commands or mutations.
 - **RPC & UI**: Added `host.admin` commands
   `companion_create_restricted_invitation`, `companion_workspace_grants_list`,
   `companion_workspace_grant_set`, and `companion_workspace_grant_revoke`,
@@ -95,7 +110,7 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
   discovery, and `host_feature_manifest`, which reports the device's own
   grants (an empty list). For a restricted device the Host answers discovery
   with no roots and `grantedWorkspaces` (id, name, grants in effect), never a
-  path. The device catalog admits those commands and each workspace file
+  path. The device catalog admits those commands and each workspace file or history
   command whose grant the device holds on some workspace, so the catalog
   still lists exactly what dispatch would run. The event stream stays closed
   to it: its socket ticket needs `host.observe`. A `files.write` grant is the
@@ -119,5 +134,3 @@ The primary scenario is one person's devices (a laptop delegating to a desktop o
   `requires-grant` with the reason `no-host-grants` and leaves the
   navigation; what runs in the client and `/devices` stay, and the
   unavailable page links to `/devices/granted-workspaces`.
-- **Not yet**: session reads (`sessions.read`) wait on the ownership check
-  above; the grant stays dormant.

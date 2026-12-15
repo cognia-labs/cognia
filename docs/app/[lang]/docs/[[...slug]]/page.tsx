@@ -20,6 +20,7 @@ export default async function Page({ params }: Props) {
   if (!page) notFound()
 
   const MDX = page.data.body
+  const alternate = source.getPage(page.slugs, lang === "en" ? "zh" : "en")
   const footerSlug = [lang, ...(slug ?? [])]
   const sourcePath = docsSourcePath(page.path)
   const lastModified = getDocsLastModified(page.path)
@@ -31,7 +32,12 @@ export default async function Page({ params }: Props) {
       <DocsBody>
         <PageActions markdownHref={markdownHref(lang, page.slugs)} />
         <MDX components={getMDXComponents()} />
-        <PageFooter slug={footerSlug} sourcePath={sourcePath} lastModified={lastModified} />
+        <PageFooter
+          alternateHref={alternate?.url}
+          slug={footerSlug}
+          sourcePath={sourcePath}
+          lastModified={lastModified}
+        />
       </DocsBody>
     </DocsPage>
   )

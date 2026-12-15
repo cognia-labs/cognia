@@ -21,6 +21,10 @@ GitHub Comment Bot 需要共享实现代码。ADR-0156 允许将
 
 ## 决策
 
+> **2026-12-12 实现补充** 下文记录最初的必需依赖和消费者独立实例规则。
+> 可选依赖通过 `tryCall` 或 `tryImportModule` 访问。声明 `scope: "shared"` 的模块
+> 使用提供者的上下文和生命周期。详见[库插件指南](../plugin-dev/library-plugins)。
+
 ### 库是一项 contribution，不是新的运行时
 
 插件声明 `library` capability，并提供非空的 `library.rpc` 和／或

@@ -1,6 +1,20 @@
 import { render, screen } from "@testing-library/react"
 import { buildEditPath, buildFeedbackHref, PageFooter } from "./page-footer"
 
+let mockLocale = "en"
+jest.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => {
+    const copy =
+      mockLocale === "zh"
+        ? jest.requireActual("../../i18n/messages/zh-CN/docsSite.json")
+        : jest.requireActual("../../i18n/messages/en/docsSite.json")
+    return copy.footer?.[key] ?? key
+  },
+}))
+afterEach(() => {
+  mockLocale = "en"
+})
+
 const SOURCE = "docs/content/docs/en/getting-started.mdx"
 const SHARED_SOURCE = "docs/content/docs/plugin-dev/api-overview.mdx"
 
@@ -119,4 +133,19 @@ describe("PageFooter", () => {
       expect.stringContaining("/issues/new?")
     )
   })
+})
+
+it("uses resolved alternate URLs for index pages and hides missing translations", () => {
+  const { rerender } = render(
+    <PageFooter slug={["en"]} sourcePath={SOURCE} alternateHref="/zh/docs" />
+  )
+  expect(screen.getByRole("link", { name: "中文版本" })).toHaveAttribute("href", "/zh/docs")
+  rerender(<PageFooter slug={["en", "orphan"]} sourcePath={SOURCE} />)
+  expect(screen.queryByRole("link", { name: "中文版本" })).toBeNull()
+})
+it("translates footer actions and the date label together", () => {
+  mockLocale = "zh"
+  render(<PageFooter slug={["zh"]} sourcePath={SOURCE} lastModified="2026-01-01" />)
+  expect(screen.getByText(/最后更新/)).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: /在 GitHub 上编辑/ })).toBeInTheDocument()
 })

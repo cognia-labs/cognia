@@ -1,7 +1,7 @@
 # Docs static-preview entry point mismatch
 
 Date: 2026-10-20
-Status: Open; recorded separately from the project-instruction cleanup
+Status: The preview entry point changed on 2026-12-14. The original investigation follows.
 Scope: Investigation only; no application code, scripts, or configuration changed
 
 ## Observed configuration
@@ -29,4 +29,9 @@ No matching issue note was found under `docs/reports/`, `docs/research/`, or `do
 4. Preserve the production static-export configuration and docs deployment contract.
 5. Update the script and its documentation together, and record actual verification results.
 
-This issue remains open. The instruction cleanup only removes the misleading startup guidance and links to this record.
+## Follow-up on 2026-12-14
+
+The docs workspace now uses the static export server in `scripts/e2e/serve-out.mjs`
+with its `--docs` option. The server test exercises the default locale redirects
+and extensionless article URL using a fixture. A production export, search and
+Cloudflare-specific redirects still need a deployment check.

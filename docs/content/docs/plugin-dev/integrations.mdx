@@ -8,6 +8,21 @@ GitLab, Linear, ticket systems, CRMs, and internal APIs. They are separate from
 Connectors: Connectors model instant-messaging conversations, while
 Integrations model external resources, normalized events, and audited actions.
 
+## Migrating existing integrations
+
+Hosts built after `7e3125a46a` removed `ctx.integrations.migrateLegacy` and
+`ctx.integrations.rollbackMigration` while still advertising contract 1.7.0.
+Remove both calls from activation and teardown. A 1.7.0 version check alone
+cannot distinguish those builds. Keep the previous plugin and a data backup
+if users need to return to the old workflow.
+
+Ask users to reconnect accounts without an auth-provider owner in Integrations.
+Obtain a connection through `ctx.auth.connections.get` and request an explicit
+grant with `ctx.auth.connections.requestGrant` in a foreground action.
+Scheduled tasks must respect a missing or revoked grant. Feishu Calendar
+starts a full sync when no current checkpoint exists. Replace old workflow
+kind aliases with the action IDs below before enabling saved workflows.
+
 ## Contract
 
 Declare one or more `integrations` in `plugin.json` with:

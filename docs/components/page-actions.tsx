@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useRef, useEffect } from "react"
 import { useTranslations } from "next-intl"
 
 // Relative rather than `@/`: the repo's Jest runner maps that alias to the
@@ -27,14 +27,27 @@ export function PageActions({ markdownHref }: Props) {
   const [state, setState] = useState<CopyResult | "idle">("idle")
   const t = useTranslations("docsSite.pageActions")
 
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const generation = useRef(0)
+  useEffect(
+    () => () => {
+      generation.current++
+      clearTimeout(timer.current)
+    },
+    [markdownHref]
+  )
+
   async function onCopy() {
+    const request = ++generation.current
+    clearTimeout(timer.current)
     const result = await copyMarkdown(markdownHref, {
       fetch: (input) => fetch(input),
       writeText: (value) => navigator.clipboard.writeText(value),
     })
+    if (request !== generation.current) return
     setState(result)
     // Let the reader retry; a permanent "failed" label reads as broken UI.
-    setTimeout(() => setState("idle"), 2000)
+    timer.current = setTimeout(() => setState("idle"), 2000)
   }
 
   return (

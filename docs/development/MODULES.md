@@ -74,6 +74,10 @@ replaces.
 `scripts/build/gen-module-registry.mjs` writes the registries to
 `lib/modules/generated/` and `components/modules/generated/ui.ts`. They are
 gitignored, and every dev, build, Jest and typecheck run regenerates them.
+The database catalog reads the generated `table-owners.ts` data so looking up
+one table does not import the host manifests and their dynamic dependencies.
+After changing `tables` during a running dev session, run
+`node scripts/build/gen-module-registry.mjs` to refresh those claims.
 
 Fields marked (UI) go in `module.ui.ts`; the rest go in `module.ts`. The three
 agent loaders named by bare file name live in

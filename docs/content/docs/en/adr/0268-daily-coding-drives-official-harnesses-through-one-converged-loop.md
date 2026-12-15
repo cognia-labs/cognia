@@ -5,7 +5,7 @@ description: "Cognia's coding agent has most of the features mature coding-agent
 
 # ADR 0268 — Daily coding drives the official harnesses through one converged loop
 
-**Status:** Accepted — partially implemented (2026-12-13): plan phases P0–P3 have landed (see the Implementation record); P4–P6 are not built. Amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): the default pins stay `scheduler`, `plugins`, `squads`, `inbox` (changed in `48bcf8f23a`), and the status grouping of §4 is built as a live band above Pinned (needs you, working) with mark-handled and snooze, not as a grouping axis.
+**Status:** Accepted — partially implemented (2026-12-13): plan phases P0–P3 have landed (see the Implementation record); P4a and P4b are implemented locally. P4c awaits a confirmed replay deployment. P5 and P6 are pending. Amended by [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place): the default pins stay `scheduler`, `plugins`, `squads`, `inbox` (changed in `48bcf8f23a`), and the status grouping of §4 is built as a live band above Pinned (needs you, working) with mark-handled and snooze, not as a grouping axis.
 **Date:** 2026-12-06
 
 **Related:**
@@ -87,10 +87,11 @@ Claude Code through the Agent SDK rail and Codex through `app-server` are the fi
 
 The engine is an explicit choice on the thread, no longer inferred from a provider id. A new thread follows the engine, model and effort last used in that project; the first time, it picks a locally logged-in engine, Claude Code first.
 
-### 2. Each official engine runs enhanced or pure
+### 2. Each engine runs in scoped modes (official engines: enhanced / pure; built-in `ai-sdk`: standard / minimal)
 
 - **Enhanced (default).** Claude Code runs on the `claude_code` preset prompt with Cognia's sections appended, never replaced. Project-level `CLAUDE.md`, skills and agents load natively in trusted workspaces, and Cognia stops injecting its own copy. Tools that duplicate native ones (`git_*`, `file_search`, `content_search`) and the shadowing built-in subagents are not offered. Cognia-only capabilities stay: `ask_user`, A2UI, memory recall, the code graph. Codex runs on its own instructions and `~/.codex` configuration with a short appended section.
-- **Pure.** Nothing of Cognia's is added, and user-level `~/.claude` settings load too, so behaviour matches the CLI.
+- **Pure (official engines).** Nothing of Cognia's is added, and user-level `~/.claude` settings load too, so behaviour matches the CLI.
+- **Minimal (built-in `ai-sdk` engine, amended 2026-12-13, see `docs/plans/2026-12-13-ai-sdk-minimal-mode.md`).** Reuses the same `ChatSession.engineMode` slot by extending `EngineMode` to `"enhanced" | "pure" | "minimal"` with lane-scoped options (`enhanced`/`pure` on official engines; `enhanced`/`minimal` on `ai-sdk`, labelled Standard / Minimal in UI). `minimal` targets frontier reasoning models by stripping auto-retrieved context and workflow prescriptions down to a sandbox-transparent L1 core, zero-prefix L2 deferred discovery, and three model-controlled runtime levers (§12).
 
 The default is set per engine in Settings and can be overridden per thread from the composer's More menu.
 
@@ -154,7 +155,7 @@ ADR-0267's plan to give Best-of-N runs turn records is dropped, because Best-of-
 ### 10. Rewind and compaction
 
 - **Rewind.** Files revert through the task-workspace ledger for every engine (ADR-0267). Conversation rewind uses the engine's native rollback (§6). CLI `/rewind` stays in the CLI.
-- **Compaction.** Official engines use only their native compaction; Cognia passes the threshold and hides strategy settings for them. The ai-sdk loop keeps one compactor with `hybrid` and `sliding-window`.
+- **Compaction.** Official engines use only their native compaction; Cognia passes the threshold and hides strategy settings for them. The ai-sdk loop keeps one compactor with `hybrid` and `sliding-window`; amended 2026-12-13: `ai-sdk` minimal mode (`engineMode: "minimal"`) defaults to `trigger: "overflow-only"` (no fixed-threshold auto-summary; `hybrid` runs only as a last-resort overflow fallback) while letting the model curate its own LLM-view projection via `prune_context`.
 
 ### 11. Three features are deleted, and Router + Fusion is put to work
 
@@ -172,9 +173,18 @@ This section first deleted Fusion, Council and Ensemble too. When the boundary w
 - **Council and Ensemble fold into Panel.** `/council`, the Squad auto-compose option and the workflow nodes start Panel runs, sharing its ledger, aliases and run records; `lib/ai/council/` and `lib/ai/ensemble/` are deleted. The 100-question eval that scored a single model above serial and parallel fusion (`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`) is why Panel stays a choice and Direct stays the default.
 - **Dead parts are deleted, kept parts are reachable.** Whatever never runs (never-selected actions, never-matching rules, unread state) goes; whatever stays gets an entry where the person works and a default that works without setup. Acceptance profiles, which changeset checks, Agent Team checks and delegations read, are approved on the workspace's Environments tab without a Router + Fusion switch.
 
-### 12. The built-in loop gets slim
+### 12. The built-in loop gets slim — plus a minimal mode
 
-The ai-sdk loop's default tool set is about thirteen tools: `read`, `write`, `edit`, `bash` (with background runs and output reads), `grep`, `glob`, `web_fetch`, `web_search`, `ask_user`, `TodoWrite`, `dispatch_agent`, `skill`, and `exit_plan_mode` only in Plan. It gains a base coding system prompt modelled on the CLI's `cli-base`, as an owned Prompt Center slot. Everything else loads on demand through skills, tool search or Settings: `git_*`, the remaining file extras, environment, Monitor, the code-graph tools, scheduler, artifact/canvas and the visual-output section, `create_plan`/`update_plan`, and after-turn memory extraction (recall stays). The CLI shares the same core.
+The ai-sdk loop's standard (`engineMode: "enhanced"`, default) tool set is about thirteen tools: `read`, `write`, `edit`, `bash` (with background runs and output reads), `grep`, `glob`, `web_fetch`, `web_search`, `ask_user`, `TodoWrite`, `dispatch_agent`, `skill`, and `exit_plan_mode` only in Plan. It gains a base coding system prompt modelled on the CLI's `cli-base`, as an owned Prompt Center slot. Everything else loads on demand through skills, tool search or Settings: `git_*`, the remaining file extras, environment, Monitor, the code-graph tools, scheduler, artifact/canvas and the visual-output section, `create_plan`/`update_plan`, and after-turn memory extraction (recall stays). The CLI shares the same core.
+
+**Amendment (2026-12-13, `ai-sdk` minimal mode, plan `docs/plans/2026-12-13-ai-sdk-minimal-mode.md`):** Phase P4 also adds `engineMode: "minimal"` for `ai-sdk` (default stays `enhanced`, configured via `AppSettings.aiSdkRuntime` and per-thread `ChatSession.engineMode`, bundled into contract batch K2 with zero Dexie migration):
+
+- **Sandbox-transparent L1 resident core:** `bash` + `read`/`edit`/`write` (transparently mapped to `cognia-sandboxed-tools`'s `sandbox_*` under `container`/`microvm`/`cua-desktop`/`scratchWorkspace`, and auto-promoting read-only `grep`/`glob` in Plan mode or `workspaceRestricted` so the agent is never blinded) + `ask_user` + `prune_context` (+ `ToolSearch`/`call_deferred_tool` when any L2 tool exists). All sandboxing, approvals, workspace trust, file checkpoints and PII redaction remain intact while removing "prefer dedicated tools over bash" anchoring rules.
+- **Zero-prefix L2 deferred discovery:** User-enabled extra built-in categories (including `bash_output`/`kill_shell`/`list_shells`, `git_*`, `lsp_*`, `codegraph_*`, `web_*`) and configured MCP servers stay reachable behind `toolSearchMode: "on"` with zero Turn-1 schema prefix cost.
+- **Minimal prompt head:** New owned Prompt Center slot `ai-sdk.minimal.runtime` (runtime instructions) + the selected non-default Character's `systemPrompt` + trusted-workspace `AGENTS.md`/`CLAUDE.md` + 1–2 lines of cwd/sandbox facts; skips auto-retrieved `memory`/`continuity`/`retrieval`/`project-goal`, Persona embellishments, A2UI/Canvas visual guidance and `COMPACT_HANDOFF_PROMPT`.
+- **Three model-controlled runtime levers:** (1) per-step facts-only Runtime Meter (one request-local tail rebuilt from canonical history; default on in `minimal`, optional in `enhanced`); (2) widened model-chosen `bash` timeout ceiling (`minimal` default 60 min, configurable up to 24 h, always clamped by `RunBudgetGuard.deadlineAt` and Cancel process-group kill); (3) controlled model-view context pruning via `prune_context` (mutates only the LLM projection without touching Dexie/UI/audit history, restores the last accepted projection and retries once on an eligible pre-output 400/422, paired with `overflow-only` last-resort compaction and a lightweight UI prune notice).
+
+A thread override survives a change to the default. The Host can suspend Minimal with `aiSdkRuntime.minimalDisabled`, which also overrides existing threads on the next send. For the measured prefix and the limits of offline verification, see `docs/evidence/2026-12-13-ai-sdk-minimal-mode-replay.md`.
 
 ### 13. Settings shrink to eight groups
 

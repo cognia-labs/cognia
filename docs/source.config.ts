@@ -1,6 +1,6 @@
 import { defineDocs, defineConfig } from "fumadocs-mdx/config"
 import { remarkMermaid } from "./lib/remark-mermaid"
-import { remarkLlmUnwrap } from "./lib/remark-llm-unwrap"
+import { filterMarkdownElement, remarkLlmUnwrap } from "./lib/remark-llm-unwrap"
 import { docsNavigation } from "./lib/docs-navigation"
 
 export const docs = defineDocs({
@@ -11,9 +11,8 @@ export const docs = defineDocs({
     // reads. Without it that call throws, and the /llms.txt + per-page
     // Markdown routes (app/llms.txt, app/md/) have nothing to serve.
     //
-    // Which JSX survives into that output is controlled by `remarkLlmUnwrap`,
-    // not by the `filterElement` option here — see the note in that module.
-    postprocess: { includeProcessedMarkdown: true },
+    // Pass the wrapper policy to the installed stringifier.
+    postprocess: { includeProcessedMarkdown: { filterElement: filterMarkdownElement } },
   },
 })
 

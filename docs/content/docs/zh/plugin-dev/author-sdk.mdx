@@ -108,6 +108,33 @@ Character pack 头像仅接受 `webDataUrl`。原 `avatarImage.tauriPath` 没有
 
 ## Context 表面
 
+在清单 `permissions` 中声明 `process:spawn`，并把准确的程序名列入
+`shellCommands`（例如 `["git"]`）。仅当 `ctx.capabilities.shellSpawn === true`
+时显示相关操作。旧宿主可能省略此字段。没有进程后端时调用会报
+`NOT_SUPPORTED`。启动仍需获得授权。
+
+`spawn` 立即返回句柄。等待 `child.ready` 获得 PID，同时读取两个 UTF-8
+输出流，写入结束后关闭标准输入。
+
+```ts
+if (ctx.capabilities.shellSpawn === true) {
+  const child = ctx.shell.spawn("git", ["--version"])
+  try {
+    await child.ready
+    await child.stdin.close()
+    const sink = () => new WritableStream<string>({ write: (line) => console.log(line) })
+    await Promise.all([child.stdout.pipeTo(sink()), child.stderr.pipeTo(sink()), child.exited])
+  } finally {
+    await child.dispose()
+  }
+}
+```
+
+每个插件最多同时持有 4 个进程，宿主总计最多 16 个。默认和最长运行时间均为
+10 分钟。退出后未读输出最多保留 60 秒。两个输出流均读完或取消且进程退出后，
+宿主会释放句柄。提前结束时请调用 `dispose()`。`kill()` 只强制终止直接子进程，
+不支持分离运行或自定义信号。
+
 `PluginContext` 是宿主传给 `activate` 与 `deactivate` 的完整表面：每个命名空间都已挂载，所以请写 `ctx.agent.registerTool(…)`，而不是 `ctx.agent?.registerTool?.(…)`——这里的可选链只会掩盖失败。（`ctx.dexie` 是唯一的可选成员，manifest 声明了 `dexie` 块时才存在。）`ctx.config` 每次访问都读取插件当前的设置。实现与 `create*API` 工厂仍然只属于宿主。
 
 manifest 请用 `definePluginManifest({ ...manifestJson, …带类型的贡献 })` 编写，工具用 `definePluginTool(…)`；`as never` 之类的类型断言会抹掉 manifest 类型，拼错的贡献字段也能编译通过，却什么都不会贡献。没有声明 `definition.timeoutMs` 的工具只有 30 秒预算——凡是要等待网络、模型、沙箱或文件对话框的工具都应声明。

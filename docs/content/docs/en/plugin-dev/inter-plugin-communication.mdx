@@ -76,6 +76,26 @@ opens at 50% failure over ≥5 events, 30s cooldown). An open breaker rejects
 synchronously with `CircuitOpenError`. Aborts reject with `AbortError` and do
 **not** charge the breaker.
 
+## Streaming and cancellation
+
+Use `ctx.events.ipc.exposeStream` to register an async iterable. Discovery
+marks streaming descriptors with `streaming: true`. A name can have both
+unary and streaming handlers. Consume a stream with `for await` over
+`ctx.events.ipc.callStream(providerId, method, args, { signal })`.
+For declared libraries, use `ctx.libraries.callStream` and return JSON chunks.
+
+For a declared service, `ctx.services.describeExposedMethods(serviceId)`
+lists visible methods of the selected plugin provider. It returns an empty
+list if no plugin provider is selected. Use `ctx.services.callStream` for
+streaming methods. Python plugins can use `async for` with all three
+`callStream` APIs. Call `await stream.aclose()` in `finally` when leaving early.
+
+A unary handler that needs cancellation can opt into
+`{ withContext: true, handler: (args, context) => ... }`. It receives the
+argument array and `context.signal`. Ordinary handlers still receive positional
+arguments. Pass the signal to work that can stop. Cancellation cannot undo
+completed work.
+
 ## Service discovery
 
 ```ts

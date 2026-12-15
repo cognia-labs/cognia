@@ -6,13 +6,13 @@
     "dev": "next dev -p 3001",
     "dev:portless": "portless run --name docs.cognia next dev",
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=16384 next build --webpack && node ../scripts/build/prepare-docs-pages.mjs",
-    "start": "next start -p 3001",
+    "start": "node ../scripts/e2e/serve-out.mjs --docs --root out --port 3001",
     "typecheck": "fumadocs-mdx && tsc --noEmit"
   },
   "dependencies": {
-    "fumadocs-core": "latest",
-    "fumadocs-mdx": "latest",
-    "fumadocs-ui": "latest",
+    "fumadocs-core": "16.19.11",
+    "fumadocs-mdx": "15.6.6",
+    "fumadocs-ui": "16.19.11",
     "geist": "^1.7.2",
     "mermaid": "12.3.0",
     "next": "^16.4.5",

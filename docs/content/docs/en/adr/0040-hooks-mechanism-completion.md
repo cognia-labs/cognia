@@ -295,9 +295,9 @@ batches; this section records the contract those batches build to.
   `managed`; everything else is `user`. A user-scope handler may set `failClosed: true` to opt into
   fail-closed execution. In project or local scope that key is ignored with a diagnostic.
 - **Per-event additive merge.** Handlers from every trusted scope run in the order managed, user,
-  project, local, plugin, builtin. Identical settings-file handlers are deduplicated on (event,
-  matcher, type, command or URL), the same way Claude Code reads these files; a plugin's copy
-  stays. Lower scopes only add. `builtinHookOverrides` may disable a builtin only from user scope;
+  project, local, plugin, builtin. Settings-file entries run once when the event,
+  matcher, agents, tool kinds and complete handler settings agree. Object key order is immaterial.
+  Header values participate only in this in-memory comparison. A plugin's copy stays. Lower scopes only add. `builtinHookOverrides` may disable a builtin only from user scope;
   project and local scope may enable one, and a builtin the managed scope enabled stays on. Each
   source loads and fails on its own: a malformed file, plugin manifest or event entry drops that
   item with a diagnostic, never its siblings. Every group carries the `source` the merge gave it,

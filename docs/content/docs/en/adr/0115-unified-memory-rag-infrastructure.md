@@ -211,7 +211,9 @@ RAG domain:
      `codegraph_callers`, `codegraph_callees`, `codegraph_impact` and
      `codegraph_files` are dedicated tools, because walking the graph is not
      a ranking question.
-   - **On by default.** Code Graph is enabled on every host.
+   - **Opt in (ADR-0268 P4a, 2026-12-13).** Code Graph tools and
+     automatic learning from chats default to off. Explicit preferences
+     remain in effect. Standard mode keeps memory recall available.
    - **SQLite only.** SQLite is the only store. A corrupt or locked index is
      deleted and rebuilt once. If that also fails, the domain reports itself
      unavailable with the reason; it never switches to another ranking.

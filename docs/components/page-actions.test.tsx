@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { PageActions } from "./page-actions"
 
 jest.mock("next-intl", () => ({
@@ -25,4 +25,27 @@ describe("PageActions", () => {
       "/md/en/getting-started.md"
     )
   })
+})
+
+jest.mock("../lib/copy-markdown", () => ({ copyMarkdown: jest.fn().mockResolvedValue("copied") }))
+it("keeps the latest copy feedback and cancels the timer on unmount", async () => {
+  jest.useFakeTimers()
+  try {
+    const { unmount } = render(<PageActions markdownHref="/md/en/intro.md" />)
+    const button = screen.getByRole("button")
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    act(() => jest.advanceTimersByTime(1000))
+    await act(async () => {
+      fireEvent.click(button)
+    })
+    act(() => jest.advanceTimersByTime(1100))
+    expect(button).toHaveTextContent("Copied")
+    const pending = jest.getTimerCount()
+    unmount()
+    expect(jest.getTimerCount()).toBeLessThan(pending)
+  } finally {
+    jest.useRealTimers()
+  }
 })

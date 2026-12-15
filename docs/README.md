@@ -49,6 +49,16 @@ instead of adding more root Markdown files.
 证据台账放入 `docs/evidence/`。`docs/superpowers/` 是已被 gitignore 的旧设计与计划冻结
 归档，不再新增文件。开发协作指南统一放入 `docs/development/`。
 
+## Preview the docs export / 预览文档站
+
+Run `pnpm docs:build` and then `pnpm docs:start` from the repository root.
+The preview serves `docs/out/` at `http://127.0.0.1:3001`. It redirects the bare
+roots to Chinese. Cloudflare Pages owns the legacy redirects in production.
+
+在仓库根目录先运行 `pnpm docs:build`，再运行 `pnpm docs:start`。
+本地预览从 `docs/out/` 读取内容，地址为 `http://127.0.0.1:3001`。
+根路径默认跳转到中文页面，旧链接的兼容跳转由线上 Cloudflare Pages 提供。
+
 ## Docs workspace dependencies / 文档工作区依赖
 
 The docs site is a member of the root pnpm workspace. Install from the repository

@@ -5,7 +5,7 @@ description: "Cognia 的编码 Agent 已经具备成熟编码 GUI 的大部分�
 
 # ADR 0268 — 日常编码驱动官方 harness，经由一条收敛后的主循环
 
-**状态：** 已接受——部分实现（2026-12-13）：计划阶段 P0–P3 已落地（见「实施记录」），P4–P6 尚未实现；由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 修订：默认置顶保持 `scheduler`、`plugins`、`squads`、`inbox`（在 `48bcf8f23a` 中改动）；§4 的按状态分组做成置顶上方的实时区（需要你、进行中），支持标记已处理和稍后提醒，而不是一种分组方式。
+**状态：** 已接受——部分实现（2026-12-13）：计划阶段 P0–P3 已落地（见「实施记录」），P4a、P4b 已在本地实现，P4c 等待确认回放环境，P5、P6 待实施；由 [ADR-0270](./0270-the-home-starts-a-new-task-and-every-entry-has-one-place) 修订：默认置顶保持 `scheduler`、`plugins`、`squads`、`inbox`（在 `48bcf8f23a` 中改动）；§4 的按状态分组做成置顶上方的实时区（需要你、进行中），支持标记已处理和稍后提醒，而不是一种分组方式。
 **日期：** 2026-12-06
 
 **相关：**
@@ -87,10 +87,11 @@ Claude Code（经 Agent SDK 轨）和 Codex（经 `app-server`）是一等引擎
 
 引擎是线程上的显式选择，不再从 provider id 推断。新线程沿用该项目上次使用的引擎、模型和 effort；第一次则选本机已登录的引擎，优先 Claude Code。
 
-### 2. 每个官方引擎有增强和纯净两种模式
+### 2. 每个引擎按运行模式分档（官方引擎：增强 / 纯净；自研 `ai-sdk`：标准 / 极简）
 
 - **增强（默认）。** Claude Code 使用 `claude_code` 预设提示词，Cognia 的内容只追加、不替换。在受信任的工作区里原生加载项目级 `CLAUDE.md`、skills 和 agents，Cognia 不再注入自己的副本。不再提供与原生工具重复的工具（`git_*`、`file_search`、`content_search`），也不再用同名子 agent 覆盖原生子 agent。保留 Cognia 独有的能力：`ask_user`、A2UI、记忆召回、代码图。Codex 使用自身的指令和 `~/.codex` 配置，外加一小段追加说明。
-- **纯净。** 不加任何 Cognia 的内容，并加载用户级 `~/.claude` 设置，行为与 CLI 一致。
+- **纯净（官方引擎）。** 不加任何 Cognia 的内容，并加载用户级 `~/.claude` 设置，行为与 CLI 一致。
+- **极简（自研 `ai-sdk` 引擎，2026-12-13 修订，见 `docs/plans/2026-12-13-ai-sdk-minimal-mode.md`）。** 复用同一个 `ChatSession.engineMode` 槽位，将 `EngineMode` 扩展为 `"enhanced" | "pure" | "minimal"` 并按引擎约束可选值（官方引擎仅选 `enhanced`/`pure`，`ai-sdk` 仅选 `enhanced`/`minimal`，在 UI 显示为「标准 / 极简」）。`minimal` 面向前沿推理模型，剥离自动上下文检索与流程说教，收敛为沙箱透明映射的 L1 极简常驻核 + L2 零前缀延迟工具发现 + 三根模型自控杠杆（详见 §12）。
 
 默认模式在设置里按引擎设定，可以在 composer 的“更多”菜单里按线程覆盖。
 
@@ -154,7 +155,7 @@ ADR-0267 计划中“为 Best-of-N 运行补写改动记录”一项作废，因
 ### 10. 回退与压缩
 
 - **回退。** 文件回退对所有引擎都走任务工作区账本（ADR-0267）。对话回退用引擎原生的回滚（§6）。CLI `/rewind` 留在 CLI。
-- **压缩。** 官方引擎只用原生压缩，Cognia 只传阈值，并对它们隐藏策略设置。ai-sdk loop 保留一个压缩器，只留 `hybrid` 和 `sliding-window`。
+- **压缩。** 官方引擎只用原生压缩，Cognia 只传阈值，并对它们隐藏策略设置。ai-sdk loop 保留一个压缩器，只留 `hybrid` 和 `sliding-window`；2026-12-13 修订：`ai-sdk` 极简模式（`engineMode: "minimal"`）默认使用 `trigger: "overflow-only"`（关闭固定阈值自动摘要，仅超窗时执行一次 `hybrid` 保底摘要），改由模型通过受控投影工具 `prune_context` 自主整理上下文。
 
 ### 11. 删除三项功能，Router + Fusion 投入使用
 
@@ -172,9 +173,18 @@ Cognia 的使用者确认从不使用以下功能；仓库没有使用遥测，�
 - **Council 和 Ensemble 并入 Panel。** `/council`、Squad 自动编排选项和工作流节点改为发起 Panel 运行，共用它的账本、别名和运行记录；删除 `lib/ai/council/` 和 `lib/ai/ensemble/`。100 题评测中单模型得分高于串行和并行融合（`docs/evidence/2026-11-20-delegation-moa-gap-audit.md`），所以 Panel 只是可选项，默认仍是 Direct。
 - **死代码删除，保留的部分都可用。** 永远不会运行的部分（永不选中的动作、永不匹配的规则、无人读取的状态）删除；保留的部分在使用者实际工作的地方有入口，默认值不需配置就能用。验收配置被变更检查、Agent Team 检查和委派读取，现在在工作区的「环境」页审批，不再需要 Router + Fusion 开关。
 
-### 12. 自研 loop 瘦身
+### 12. 自研 loop 瘦身与极简模式
 
-ai-sdk loop 的默认工具集约 13 个：`read`、`write`、`edit`、`bash`（含后台运行和读取输出）、`grep`、`glob`、`web_fetch`、`web_search`、`ask_user`、`TodoWrite`、`dispatch_agent`、`skill`，以及只在计划档提供的 `exit_plan_mode`。增加一份以 CLI 的 `cli-base` 为蓝本的基础编码系统提示词，作为 Prompt Center 的一个自有槽位。其余都按需加载（skill、tool search 或设置）：`git_*`、其余文件扩展工具、environment、Monitor、代码图工具、scheduler、artifact/canvas 及可视化输出段、`create_plan`/`update_plan`、每轮后的记忆抽取（召回保留）。CLI 共用同一套核心。
+ai-sdk loop 的标准模式（`engineMode: "enhanced"`，默认）工具集约 13 个：`read`、`write`、`edit`、`bash`（含后台运行和读取输出）、`grep`、`glob`、`web_fetch`、`web_search`、`ask_user`、`TodoWrite`、`dispatch_agent`、`skill`，以及只在计划档提供的 `exit_plan_mode`。增加一份以 CLI 的 `cli-base` 为蓝本的基础编码系统提示词，作为 Prompt Center 的一个自有槽位。其余都按需加载（skill、tool search 或设置）：`git_*`、其余文件扩展工具、environment、Monitor、代码图工具、scheduler、artifact/canvas 及可视化输出段、`create_plan`/`update_plan`、每轮后的记忆抽取（召回保留）。CLI 共用同一套核心。
+
+**2026-12-13 修订（`ai-sdk` 极简模式，计划 `docs/plans/2026-12-13-ai-sdk-minimal-mode.md`）：** 在 P4 中同步为 `ai-sdk` 增加 `engineMode: "minimal"`（默认仍为 `enhanced`，经 `AppSettings.aiSdkRuntime` 与单线程 `ChatSession.engineMode` 切换，契约变更并入 K2 批次，零 Dexie 迁移）：
+
+- **L1 沙箱透明极简常驻核**：`bash` + `read`/`edit`/`write`（在 `container`/`microvm`/`cua-desktop`/`scratchWorkspace` 下自动映射为 `cognia-sandboxed-tools` 的 `sandbox_*`；在 `plan` 档或未信任工作区自动提升只读 `grep`/`glob` 防止致盲）+ `ask_user` + `prune_context`（+ 存在 L2 时挂载 `ToolSearch`/`call_deferred_tool`）。完整保留沙箱、权限审批、工作区信任、file-checkpoint 与 PII 闸门，并移除“优先专用工具/禁 bash”锚定规则。
+- **L2 零前缀按需发现**：用户已启用的扩展内置分类（含 `bash_output`/`kill_shell`/`list_shells`、`git_*`、`lsp_*`、`codegraph_*`、`web_*` 等）及自定义 MCP Server 强制进入 `toolSearchMode: "on"` 延迟池，Turn 1 零常驻前缀税。
+- **最小提示词头**：Prompt Center 新自有槽位 `ai-sdk.minimal.runtime`（运行说明）+ 选中非默认 Character 的 `systemPrompt` + 受信任工作区 `AGENTS.md`/`CLAUDE.md` + 1–2 行工作目录/沙箱事实；跳过自动记忆/RAG/目标检索、Persona 修饰段、A2UI/Canvas 视觉提示段与 `COMPACT_HANDOFF_PROMPT`。
+- **三根模型自控杠杆**：1）Per-Step 无说教资源 Meter（每次请求从原始历史重新构造一条临时尾部消息，仅 `minimal` 默认开、`enhanced` 可选）；2）放宽 `bash` 模型自定超时上限（`minimal` 默认 60 分钟、最高可配 24 小时，始终受 `RunBudgetGuard.deadlineAt` 与 Cancel 约束）；3）受控模型投影裁剪 `prune_context`（只改发往 LLM 的内存投影、不篡改 Dexie/UI/审计原文，输出前遇到符合条件的 400/422 时恢复上一次已接受的投影并重试一次，配合 `overflow-only` 兜底摘要与 UI 轻量裁剪提示）。
+
+修改默认档位会保留线程的显式选择。Host 可通过 `aiSdkRuntime.minimalDisabled` 暂停极简模式，下一轮起也会覆盖已有线程的选择。静态前缀测量结果和离线验证范围见 `docs/evidence/2026-12-13-ai-sdk-minimal-mode-replay.md`。
 
 ### 13. 设置收成八组
 

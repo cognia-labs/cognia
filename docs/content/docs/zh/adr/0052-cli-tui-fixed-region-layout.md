@@ -80,4 +80,4 @@ native scrollback resize replay 默认上限为 10,000 个渲染行（`render.te
 
 ## 2026-08 正确性跟进——权威视口与输入所有权
 
-全屏弹层现在使用 Ink/Yoga 在固定底部 chrome 分配后测得的真实区域高度。各 panel 从该 viewport 派生内容行数，动态列表始终使活动行可见，多行输入框真正使用既有行预算，所有依赖宽度的 transcript 渲染都接收根节点的响应式列数。Unicode 编辑以 grapheme 为边界，`useCursor` 将 IME 锚点定位到可见光标。单一 active 输入 provider 按优先级分发并在 handled 后停止，避免 modal 按键泄漏到输入框。Jest 组件测试继续保持快速，同时子进程探针加载真实 Ink/Yoga 与生产 `TuiViewportFrame`，PTY harness 则通过确定性 agent session 挂载生产 `App`。
+全屏弹层现在使用 Ink/Yoga 在固定底部 chrome 分配后测得的真实区域高度。各 panel 从该 viewport 派生内容行数，动态列表始终使活动行可见，多行输入框真正使用既有行预算，所有依赖宽度的 transcript 渲染都接收根节点的响应式列数。Unicode 编辑以字素簇为边界。输入框默认绘制行内光标。开启 `COGNIA_TUI_CURSOR=native` 后，获得焦点的输入框通过 Ink 的 `useCursor` 为输入法定位终端光标。视口预留一行，避免满屏时方向键移动导致光标逐行偏移。单一 active 输入 provider 按优先级分发并在 handled 后停止，避免 modal 按键泄漏到输入框。Jest 组件测试继续保持快速，同时子进程探针加载真实 Ink/Yoga 与生产 `TuiViewportFrame`，PTY harness 则通过确定性 agent session 挂载生产 `App`。

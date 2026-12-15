@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { useTranslations } from "next-intl"
+import { sanitizeMermaidSvg } from "../../packages/mermaid/src/sanitize"
 import { useTheme } from "next-themes"
 import { DynamicCodeBlock } from "fumadocs-ui/components/dynamic-codeblock"
 
@@ -31,7 +33,7 @@ async function renderChart(chart: string, renderId: string, dark: boolean): Prom
   mermaid.initialize({
     startOnLoad: false,
     theme: dark ? "dark" : "default",
-    securityLevel: "loose",
+    securityLevel: "strict",
     themeVariables: {
       fontFamily: "var(--font-geist-sans, system-ui, sans-serif)",
     },
@@ -43,16 +45,19 @@ async function renderChart(chart: string, renderId: string, dark: boolean): Prom
     suppressErrorRendering: true,
   })
   const { svg } = await mermaid.render(renderId, chart)
-  return svg
+  return sanitizeMermaidSvg(svg)
 }
 
-function renderError(err: unknown): string {
-  return `<pre style="color: var(--color-fd-destructive, #ef4444); white-space: pre-wrap; font-size: 0.875rem;">Mermaid render error:\n${
-    err instanceof Error ? err.message : String(err)
-  }</pre>`
+function renderError(container: HTMLElement, label: string, err: unknown) {
+  const pre = document.createElement("pre")
+  pre.className = "text-sm whitespace-pre-wrap text-fd-destructive"
+  pre.textContent = `${label}\n${err instanceof Error ? err.message : String(err)}`
+  container.replaceChildren(pre)
 }
 
 export function Mermaid({ chart }: MermaidProps) {
+  const t = useTranslations("docsSite.diagram")
+  const errorLabel = t("error")
   const id = useId().replace(/:/g, "")
   const inlineRef = useRef<HTMLDivElement>(null)
   const [mounted, setMounted] = useState(false)
@@ -76,14 +81,14 @@ export function Mermaid({ chart }: MermaidProps) {
         const svg = await renderChart(chart, `mermaid-${id}`, dark)
         if (!cancelled && inlineRef.current) inlineRef.current.innerHTML = svg
       } catch (err) {
-        if (!cancelled && inlineRef.current) inlineRef.current.innerHTML = renderError(err)
+        if (!cancelled && inlineRef.current) renderError(inlineRef.current, errorLabel, err)
       }
     })()
 
     return () => {
       cancelled = true
     }
-  }, [chart, id, mounted, dark])
+  }, [chart, id, mounted, dark, errorLabel])
 
   return (
     <>
@@ -94,7 +99,7 @@ export function Mermaid({ chart }: MermaidProps) {
         />
         <div className="pointer-events-none absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <ToolbarButton
-            label="Expand diagram"
+            label={t("expand")}
             onClick={() => setOpen(true)}
             className="pointer-events-auto"
           >
@@ -126,6 +131,10 @@ type LightboxProps = {
 }
 
 function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
+  const t = useTranslations("docsSite.diagram")
+  const errorLabel = t("error")
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const backdropClick = useRef(true)
   const canvasRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
@@ -182,23 +191,29 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
         }
         fit()
       } catch (err) {
-        if (!cancelled && contentRef.current) contentRef.current.innerHTML = renderError(err)
+        if (!cancelled && contentRef.current) renderError(contentRef.current, errorLabel, err)
       }
     })()
 
     return () => {
       cancelled = true
     }
-  }, [chart, renderId, dark, fit])
+  }, [chart, renderId, dark, fit, errorLabel])
 
   // Lock body scroll while open + play the enter transition on the next frame.
   useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const opener = document.activeElement
+    dialog.showModal()
     const prev = document.body.style.overflow
     document.body.style.overflow = "hidden"
     const raf = requestAnimationFrame(() => setEntered(true))
     return () => {
       cancelAnimationFrame(raf)
       document.body.style.overflow = prev
+      dialog.close()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
     }
   }, [])
 
@@ -219,20 +234,19 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
     })
   }, [])
 
-  // Keyboard: Esc closes, +/- zoom, 0 resets to fit.
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose()
-      else if (e.key === "+" || e.key === "=") zoomBy(1.2)
-      else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.2)
-      else if (e.key === "0") fit()
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [fit, onClose, zoomBy])
+  function onKey(e: React.KeyboardEvent<HTMLDialogElement>) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+      return
+    if (e.key === "+" || e.key === "=") zoomBy(1.2)
+    else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.2)
+    else if (e.key === "0") fit()
+    else return
+    e.preventDefault()
+  }
 
   // Wheel zoom anchored to the cursor (Feishu-board feel).
-  const onWheel = useCallback((e: React.WheelEvent) => {
+  const onWheel = useCallback((e: WheelEvent) => {
     e.preventDefault()
     const canvas = canvasRef.current
     if (!canvas) return
@@ -251,8 +265,15 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
     })
   }, [])
 
+  useEffect(() => {
+    const canvas = canvasRef.current
+    canvas?.addEventListener("wheel", onWheel, { passive: false })
+    return () => canvas?.removeEventListener("wheel", onWheel)
+  }, [onWheel])
+
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return
+    backdropClick.current = e.target === e.currentTarget
     e.currentTarget.setPointerCapture(e.pointerId)
     dragRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
     setDragging(true)
@@ -263,6 +284,7 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
     if (!drag || drag.pointerId !== e.pointerId) return
     const dx = e.clientX - drag.x
     const dy = e.clientY - drag.y
+    if (dx || dy) backdropClick.current = false
     drag.x = e.clientX
     drag.y = e.clientY
     setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
@@ -275,22 +297,23 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
   }
 
   return (
-    <div
-      role="dialog"
+    <dialog
+      ref={dialogRef}
+      onCancel={onClose}
+      onKeyDown={onKey}
       aria-modal="true"
-      aria-label="Diagram viewer"
-      className={`fixed inset-0 z-100 flex flex-col bg-black/70 backdrop-blur-sm transition-opacity duration-200 ${
+      aria-label={t("viewer")}
+      className={`fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 p-0 text-inherit z-100 flex flex-col bg-black/70 backdrop-blur-sm transition-opacity duration-200 ${
         entered ? "opacity-100" : "opacity-0"
       }`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
     >
       <div className="flex flex-1 overflow-hidden">
         {/* Pan/zoom canvas */}
         <div
           ref={canvasRef}
-          onWheel={onWheel}
+          onClick={(e) => {
+            if (backdropClick.current && e.target === e.currentTarget) onClose()
+          }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endDrag}
@@ -310,7 +333,7 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
           {/* Close button — pinned to the canvas (left of the code panel) so
               it never overlaps the panel's own controls. */}
           <ToolbarButton
-            label="Close (Esc)"
+            label={t("close")}
             onClick={onClose}
             className="absolute right-4 top-4 h-9 w-9"
           >
@@ -327,7 +350,7 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
           {showCode ? (
             <>
               <div className="flex items-center border-b border-fd-border px-4 py-2.5">
-                <span className="text-sm font-medium text-fd-foreground">Source</span>
+                <span className="text-sm font-medium text-fd-foreground">{t("source")}</span>
               </div>
               <div className="flex-1 overflow-auto p-3 text-sm [&_figure]:my-0">
                 <DynamicCodeBlock lang="mermaid" code={chart} />
@@ -340,7 +363,7 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
       {/* Floating zoom toolbar */}
       <div className="pointer-events-none absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-fd-border bg-fd-card/95 p-1 shadow-lg backdrop-blur">
         <ToolbarButton
-          label="Zoom out"
+          label={t("zoomOut")}
           onClick={() => zoomBy(1 / 1.2)}
           className="pointer-events-auto"
         >
@@ -350,19 +373,23 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
           type="button"
           onClick={fit}
           className="pointer-events-auto min-w-14 rounded-full px-2 py-1 text-center text-xs font-medium tabular-nums text-fd-muted-foreground transition-colors hover:text-fd-foreground"
-          aria-label="Reset zoom to fit"
+          aria-label={t("reset")}
         >
           {Math.round(transform.scale * 100)}%
         </button>
-        <ToolbarButton label="Zoom in" onClick={() => zoomBy(1.2)} className="pointer-events-auto">
+        <ToolbarButton
+          label={t("zoomIn")}
+          onClick={() => zoomBy(1.2)}
+          className="pointer-events-auto"
+        >
           <PlusIcon />
         </ToolbarButton>
         <span className="mx-1 h-5 w-px bg-fd-border" aria-hidden />
-        <ToolbarButton label="Fit to screen" onClick={fit} className="pointer-events-auto">
+        <ToolbarButton label={t("fit")} onClick={fit} className="pointer-events-auto">
           <FitIcon />
         </ToolbarButton>
         <ToolbarButton
-          label={showCode ? "Hide source" : "View source"}
+          label={showCode ? t("hide") : t("view")}
           onClick={() => setShowCode((v) => !v)}
           active={showCode}
           className="pointer-events-auto"
@@ -370,7 +397,7 @@ function Lightbox({ chart, dark, renderId, onClose }: LightboxProps) {
           <CodeIcon />
         </ToolbarButton>
       </div>
-    </div>
+    </dialog>
   )
 }
 

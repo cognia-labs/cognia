@@ -1,8 +1,10 @@
 "use client"
 
+import { useTranslations } from "next-intl"
 import { useEffect, useState } from "react"
 
 export function BackToTop() {
+  const t = useTranslations("docsSite")
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {
@@ -20,7 +22,7 @@ export function BackToTop() {
     <button
       type="button"
       onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-      aria-label="Back to top"
+      aria-label={t("backToTop")}
       className="fixed bottom-6 right-6 z-40 flex h-10 w-10 items-center justify-center rounded-full border border-fd-border bg-fd-card text-fd-foreground shadow-lg transition-all hover:scale-110 hover:bg-fd-accent hover:text-fd-accent-foreground"
     >
       <svg

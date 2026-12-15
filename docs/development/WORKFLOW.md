@@ -39,6 +39,46 @@ real outcome.
 
 ---
 
+## UI verification
+
+At stages 5 and 6, choose by the behavior that changes. Start with the local `shadcn` or
+`ai-elements` composition and [Cognia design system](../../DESIGN.md).
+Skip this table for unrelated work. A simple label correction follows the
+existing localization checks unless it affects layout or accessibility.
+
+| When the task changes…                                                  | Use                                                                                  | Evidence to keep                                                                                         |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| A dialog, keyboard path, form or status message                         | [fixing-accessibility](../../.agents/skills/fixing-accessibility/SKILL.md)           | Localized role/name, keyboard sequence, focus return or error announcement                               |
+| A panel transition, animated indicator or scrolling effect              | [fixing-motion-performance](../../.agents/skills/fixing-motion-performance/SKILL.md) | Normal, interrupted and reduced-motion behavior. Measure improvements with `optimize-cognia-performance` |
+| A breakpoint, resizable pane, navigation or text fit                    | [viewports](../../.agents/skills/viewports/SKILL.md)                                 | Measured sizes, language, theme, scroll owner and reachable primary action                               |
+| How a screen displays extreme values or handles delayed or missing data | [stress](../../.agents/skills/stress/SKILL.md)                                       | Reproducible normal and failing fixtures, recovery and regression check                                  |
+
+Reuse one `cognia-e2e` path for overlapping checks. For example, feed a long
+file name through a fixture, then check the row actions at 375px and the
+affected breakpoint. Backend load tests use `optimize-cognia-performance`.
+At stage 7 report actual checks and untested hosts. Keep stage 8 unchanged.
+
+### Manual audits
+
+Invoke these explicitly with `$name` in Codex or `/name` in Claude Code.
+Both return evidence in chat and prepare plans on request. Keep direct
+implementation tasks in the normal development flow. Preserve the manual
+policy in each audit's `agents/openai.yaml` and the matching `skillOverrides`
+in [Claude project settings](../../.claude/settings.json).
+
+- [improve-react](../../.agents/skills/improve-react/SKILL.md) reviews a
+  supplied React Doctor report or scans selected sources with the pinned
+  local CLI. Check skipped analysis and verify warnings against callers.
+- [improve-ui](../../.agents/skills/improve-ui/SKILL.md) checks one product
+  surface against its governing design decisions and rendered evidence.
+
+Maintain these six skills in `.agents/skills/<name>/` with their upstream
+revision and license in `UPSTREAM_LICENSE`. Link `.claude/skills/<name>` to
+`../../.agents/skills/<name>`. Keep development-only additions out of
+`skills/built-in/` and the product marketplace's `skills-lock.json`.
+
+---
+
 ## Task tiers — what to skip
 
 Not every change earns the full 0–9. Pick the lightest lane that fits:

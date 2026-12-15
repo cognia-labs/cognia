@@ -24,6 +24,11 @@ dependency graph would duplicate existing owners.
 
 ## Decision
 
+> **2026-12-12 implementation update** — The original rules below describe the
+> default required dependency and per-consumer module paths. Optional access
+> uses `tryCall` or `tryImportModule`. A module declaring `scope: "shared"`
+> has the provider's context and lifetime. See the [library guide](../plugin-dev/library-plugins).
+
 ### A library is a contribution, not a new runtime
 
 A plugin declares capability `library` and a nonempty `library.rpc` and/or

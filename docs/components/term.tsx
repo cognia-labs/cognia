@@ -4,7 +4,7 @@ import { useState, useId, type ReactNode } from "react"
 
 type Props = {
   /** Definition shown when the user hovers / focuses the term. */
-  def: string
+  def?: string
   /** Optional anchor link to the canonical definition page. */
   href?: string
   children: ReactNode
@@ -19,15 +19,21 @@ export function Term({ def, href, children }: Props) {
   const [open, setOpen] = useState(false)
   const tipId = useId()
 
-  const content = (
-    <span
+  if (!def?.trim()) return href ? <a href={href}>{children}</a> : <span>{children}</span>
+  const Tag = href ? "a" : "span"
+  return (
+    <Tag
+      href={href}
       className="relative cursor-help border-b border-dotted border-fd-muted-foreground/60 hover:border-fd-foreground"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
       onFocus={() => setOpen(true)}
       onBlur={() => setOpen(false)}
-      tabIndex={0}
-      aria-describedby={tipId}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") setOpen(false)
+      }}
+      tabIndex={href ? undefined : 0}
+      aria-describedby={open ? tipId : undefined}
       title={def}
     >
       {children}
@@ -40,14 +46,6 @@ export function Term({ def, href, children }: Props) {
           {def}
         </span>
       ) : null}
-    </span>
-  )
-
-  if (!href) return content
-
-  return (
-    <a href={href} className="text-fd-foreground no-underline hover:text-fd-accent-foreground">
-      {content}
-    </a>
+    </Tag>
   )
 }

@@ -174,8 +174,11 @@ Fullscreen overlays now consume the region height measured by Ink/Yoga after the
 fixed bottom chrome is allocated. Panel bodies derive content rows from that
 viewport, dynamic lists keep their active row visible, the multiline composer
 uses its existing row budget, and width-dependent transcript rendering receives
-the root's reactive columns. Unicode editing is grapheme-safe and `useCursor`
-anchors IME at the painted caret. A single active input provider dispatches by
+the root's reactive columns. Unicode editing uses grapheme boundaries.
+The default composer draws an inline caret. With `COGNIA_TUI_CURSOR=native`,
+the focused composer uses Ink’s `useCursor` to position the terminal cursor
+for IME input. The viewport reserves one return row so cursor-only moves
+stay aligned when the terminal is full. A single active input provider dispatches by
 priority and stops on handled input, preventing modal keys from leaking into the
 composer. Jest component tests remain fast. A child-process probe imports
 real Ink/Yoga and the production `TuiViewportFrame`. The PTY harness mounts the

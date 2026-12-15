@@ -1,4 +1,4 @@
-import { remarkLlmUnwrap } from "./remark-llm-unwrap"
+import { filterMarkdownElement, remarkLlmUnwrap } from "./remark-llm-unwrap"
 
 type TestNode = {
   type: string
@@ -71,4 +71,15 @@ describe("remarkLlmUnwrap", () => {
       expect(child.data?._stringify).toBeUndefined()
     }
   })
+})
+
+it("preserves keyboard chords supplied through keys", () => {
+  const node = {
+    ...jsx("Kbd"),
+    attributes: [{ type: "mdxJsxAttribute", name: "keys", value: "Ctrl+K" }],
+  }
+  run(node)
+  expect(node.data?._stringify).toBeUndefined()
+  expect(filterMarkdownElement(node)).toBe(true)
+  expect(filterMarkdownElement(run(jsx("TLDR")))).toBe("children-only")
 })

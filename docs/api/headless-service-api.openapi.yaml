@@ -10412,9 +10412,93 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                description: Authoritative installation projection or idempotent removal receipt; no auth-session handles.
-                additionalProperties: true
+                x-cognia-wire-source: lib/bot/control-writes/lifecycle-host.ts mutateBotInstallationOnHost and
+                  lib/sync/desktop-sync-source.ts projectBotInstallationRow
+                description: Authoritative installation projection or idempotent removal receipt.
+                oneOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      removed:
+                        const: true
+                    required:
+                      - id
+                      - removed
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                      definitionId:
+                        type: string
+                      definitionSource:
+                        enum:
+                          - local
+                          - plugin
+                      pinnedVersion:
+                        type: string
+                      scope:
+                        type: object
+                        properties:
+                          kind:
+                            enum:
+                              - account
+                              - workspace
+                              - project
+                          workspaceId:
+                            type: string
+                          projectId:
+                            type: string
+                        required:
+                          - kind
+                        additionalProperties: false
+                      workspaceId:
+                        type: string
+                      projectId:
+                        type: string
+                      status:
+                        enum:
+                          - enabled
+                          - disabled
+                          - needs_setup
+                      triggerInputSlots:
+                        type: object
+                        additionalProperties:
+                          type: string
+                      paused:
+                        type: boolean
+                      triggerOverrides:
+                        type: object
+                        additionalProperties:
+                          type: boolean
+                      owner:
+                        type: object
+                      createdAt:
+                        type: integer
+                      updatedAt:
+                        type: integer
+                      config:
+                        type: object
+                        additionalProperties: false
+                      credentialBindings:
+                        type: object
+                        additionalProperties: false
+                      syncedFromHost:
+                        const: true
+                    required:
+                      - id
+                      - definitionId
+                      - definitionSource
+                      - pinnedVersion
+                      - scope
+                      - status
+                      - createdAt
+                      - updatedAt
+                      - config
+                      - credentialBindings
+                      - syncedFromHost
+                    additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -10989,6 +11073,233 @@ paths:
                   command remains contract-covered at the JSON value boundary until its owning domain publishes a
                   narrower stable wire type.
                 x-cognia-schema-owner: browser
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/browser_act_at:
+    post:
+      operationId: internalRpcBrowserActAt
+      tags:
+        - headless-rpc
+      summary: browser_act_at (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browserSessionId:
+                  type: string
+                  minLength: 1
+                x:
+                  type: number
+                y:
+                  type: number
+                action:
+                  type: string
+                  enum:
+                    - click
+                    - double_click
+                    - hover
+                button:
+                  type: string
+                  enum:
+                    - left
+                    - middle
+                    - right
+                modifiers:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - browserSessionId
+                - x
+                - y
+                - action
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: services/workspace-runtime/src/browser-service.mjs actAtInWindow and runActionWithDialog
+                properties:
+                  ok:
+                    const: true
+                  error:
+                    type: "null"
+                  generation:
+                    type: integer
+                    minimum: 0
+                  dialogPending:
+                    const: true
+                  dialog:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                      message:
+                        type: string
+                      defaultValue:
+                        type: string
+                    required:
+                      - type
+                      - message
+                      - defaultValue
+                    additionalProperties: false
+                required:
+                  - ok
+                  - error
+                  - generation
+                dependentRequired:
+                  dialogPending:
+                    - dialog
+                  dialog:
+                    - dialogPending
+                additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -11901,6 +12212,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
               required:
                 - browserSessionId
               additionalProperties: false
@@ -12260,6 +12575,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
                 pageId:
                   type: string
                   minLength: 1
@@ -14258,6 +14577,396 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/browser_download_delete:
+    post:
+      operationId: internalRpcBrowserDownloadDelete
+      tags:
+        - headless-rpc
+      summary: browser_download_delete (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browserSessionId:
+                  type: string
+                  minLength: 1
+                downloadId:
+                  type: string
+                  minLength: 1
+              required:
+                - browserSessionId
+                - downloadId
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: services/workspace-runtime/src/browser-service.mjs deleteDownload
+                properties:
+                  deleted:
+                    const: true
+                  id:
+                    type: string
+                    minLength: 1
+                required:
+                  - deleted
+                  - id
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/browser_download_save:
+    post:
+      operationId: internalRpcBrowserDownloadSave
+      tags:
+        - headless-rpc
+      summary: browser_download_save (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browserSessionId:
+                  type: string
+                  minLength: 1
+                downloadId:
+                  type: string
+                  minLength: 1
+                targetPath:
+                  type: string
+                  minLength: 1
+              required:
+                - browserSessionId
+                - downloadId
+                - targetPath
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: services/workspace-runtime/src/browser-service.mjs saveDownload with the remote file bridge
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                  sessionId:
+                    type: string
+                    minLength: 1
+                  filename:
+                    type: string
+                  size:
+                    type: integer
+                    minimum: 0
+                  state:
+                    const: saved
+                  savedRelativePath:
+                    type: string
+                    minLength: 1
+                  backend:
+                    const: remote
+                required:
+                  - id
+                  - sessionId
+                  - filename
+                  - size
+                  - state
+                  - savedRelativePath
+                  - backend
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/browser_downloads:
     post:
       operationId: internalRpcBrowserDownloads
@@ -15193,6 +15902,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
               required:
                 - browserSessionId
               additionalProperties: false
@@ -15549,6 +16262,13 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
+                pageId:
+                  type: string
+                  minLength: 1
                 accept:
                   type: boolean
                 promptText:
@@ -15733,6 +16453,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
                 url:
                   type: string
                   minLength: 1
@@ -16643,6 +17367,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                readerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
               required:
                 - browserSessionId
               additionalProperties: false
@@ -16820,6 +17548,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                readerId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
               required:
                 - browserSessionId
               additionalProperties: false
@@ -17379,6 +18111,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
               required:
                 - browserSessionId
               additionalProperties: false
@@ -17753,6 +18489,8 @@ paths:
                         - viewport
                         - fullPage
                         - element
+                    annotate:
+                      type: boolean
                     ref:
                       type: string
                       minLength: 1
@@ -17969,6 +18707,211 @@ paths:
                   command remains contract-covered at the JSON value boundary until its owning domain publishes a
                   narrower stable wire type.
                 x-cognia-schema-owner: browser
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/browser_selection_for_ref:
+    post:
+      operationId: internalRpcBrowserSelectionForRef
+      tags:
+        - headless-rpc
+      summary: browser_selection_for_ref (workspace.read)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: zod-contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                browserSessionId:
+                  type: string
+                  minLength: 1
+                ref:
+                  type: string
+                  minLength: 1
+              required:
+                - browserSessionId
+                - ref
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: services/workspace-runtime/src/element-selection.mjs normalizeSelectionForRef
+                oneOf:
+                  - type: object
+                    properties:
+                      ok:
+                        const: true
+                      error:
+                        type: "null"
+                      selection:
+                        type: object
+                        properties:
+                          paneId:
+                            type: string
+                            minLength: 1
+                        required:
+                          - paneId
+                        additionalProperties: true
+                    required:
+                      - ok
+                      - error
+                      - selection
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      ok:
+                        const: false
+                      error:
+                        type: string
+                      selection:
+                        type: "null"
+                    required:
+                      - ok
+                      - error
+                      - selection
+                    additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -18859,6 +19802,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
                 zoom:
                   type: number
                   exclusiveMinimum: 0
@@ -19045,6 +19992,8 @@ paths:
                   properties:
                     includeText:
                       type: boolean
+                    viewportOnly:
+                      type: boolean
                   additionalProperties: false
               required:
                 - browserSessionId
@@ -19077,6 +20026,22 @@ paths:
                       additionalProperties: true
                       x-cognia-opaque-reason: SnapshotNode is owned by the browser runtime's accessibility projection and changes with it; the
                         snapshot envelope around it is typed above.
+                  truncated:
+                    type: boolean
+                  clipped:
+                    type: object
+                    required:
+                      - above
+                      - below
+                      - total
+                    properties:
+                      above:
+                        type: integer
+                      below:
+                        type: integer
+                      total:
+                        type: integer
+                    additionalProperties: false
                   blockedDomains:
                     type: array
                     items:
@@ -19242,6 +20207,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
               required:
                 - browserSessionId
               additionalProperties: false
@@ -20018,6 +20987,10 @@ paths:
                 browserSessionId:
                   type: string
                   minLength: 1
+                humanEpoch:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
                 pageId:
                   type: string
                   minLength: 1
@@ -37694,6 +38667,10 @@ paths:
                       - "null"
                   expiresAt:
                     type: integer
+                  historyScope:
+                    type: string
+                    enum:
+                      - workspace-text-v1
                   resourceState:
                     type: string
                     enum:
@@ -37901,6 +38878,10 @@ paths:
                     expiresAt:
                       type: integer
                       description: When a temporary grant lapses (unix seconds); absent for a standing grant.
+                    historyScope:
+                      type: string
+                      enum:
+                        - workspace-text-v1
                     resourceState:
                       type: string
                       enum:
@@ -38376,6 +39357,402 @@ paths:
                   messageId:
                     type: string
                   reused:
+                    type: boolean
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/connector_inbound_recovery_get:
+    post:
+      operationId: internalRpcConnectorInboundRecoveryGet
+      tags:
+        - headless-rpc
+      summary: connector_inbound_recovery_get (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+                - required:
+                    - conversationKey
+                - required:
+                    - all
+              properties:
+                all:
+                  type: boolean
+                  const: true
+                conversationKey:
+                  type: string
+                  minLength: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - jobs
+                properties:
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - id
+                        - sourceMessageId
+                        - conversationKey
+                        - updatedAt
+                      properties:
+                        id:
+                          type: string
+                          minLength: 1
+                        sourceMessageId:
+                          type: string
+                          minLength: 1
+                        conversationKey:
+                          type: string
+                          minLength: 1
+                        updatedAt:
+                          type: integer
+                        recoveryReason:
+                          type: string
+                          minLength: 1
+                        executionRunId:
+                          type: string
+                          minLength: 1
+                      additionalProperties: false
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/connector_inbound_recovery_resolve:
+    post:
+      operationId: internalRpcConnectorInboundRecoveryResolve
+      tags:
+        - headless-rpc
+      summary: connector_inbound_recovery_resolve (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+                - conversationKey
+                - updatedAt
+                - action
+              properties:
+                id:
+                  type: string
+                  minLength: 1
+                conversationKey:
+                  type: string
+                  minLength: 1
+                updatedAt:
+                  type: integer
+                action:
+                  type: string
+                  enum:
+                    - continue
+                    - retry
+                    - dismiss
+                confirmed:
+                  type: boolean
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - changed
+                properties:
+                  changed:
                     type: boolean
                 additionalProperties: false
         "202":
@@ -43711,6 +45088,9 @@ paths:
                           action:
                             const: beginCreate
                       then:
+                        properties:
+                          backupInfo: {}
+                          createClaim: {}
                         required:
                           - backupInfo
                           - createClaim
@@ -43719,6 +45099,8 @@ paths:
                           action:
                             const: cancelCreate
                       then:
+                        properties:
+                          createClaim: {}
                         required:
                           - createClaim
                     - if:
@@ -43726,6 +45108,9 @@ paths:
                           action:
                             const: enable
                       then:
+                        properties:
+                          version: {}
+                          backupInfo: {}
                         required:
                           - version
                           - backupInfo
@@ -43734,6 +45119,11 @@ paths:
                           action:
                             const: restore
                       then:
+                        properties:
+                          version: {}
+                          backupInfo: {}
+                          recoveryKey: {}
+                          rooms: {}
                         required:
                           - version
                           - backupInfo
@@ -44217,6 +45607,8 @@ paths:
                           action:
                             const: prepare
                       then:
+                        properties:
+                          serverMasterKey: {}
                         required:
                           - serverMasterKey
                   additionalProperties: false
@@ -57190,9 +58582,7 @@ paths:
                     identity or permissions.
                 placement:
                   type: object
-                  description: "The task's runtime environment placement as the brain resolved it (prepareRunEnvironment). The spec is not
-                    described here: the host re-admits it against its own baseline, catalog and approvals and answers
-                    with a typed refusal code."
+                  description: The task's runtime environment placement as the brain resolved it (prepareRunEnvironment).
                   required:
                     - kind
                     - spec
@@ -57201,6 +58591,9 @@ paths:
                       type: string
                       enum:
                         - container
+                    spec:
+                      description: The Host re-admits the EnvironmentSpec against its own baseline, catalog and approvals and answers with a
+                        typed refusal code.
                 owner:
                   type: string
                   minLength: 1
@@ -60357,6 +61750,15 @@ paths:
               properties:
                 configId:
                   type: string
+                expectedRevision:
+                  type: string
+                activeRuns:
+                  type: string
+                  enum:
+                    - cancel
+                    - drain
+                retryCleanup:
+                  type: boolean
               additionalProperties: false
       responses:
         "200":
@@ -60816,15 +62218,6 @@ paths:
               properties:
                 configId:
                   type: string
-                expectedRevision:
-                  type: string
-                activeRuns:
-                  type: string
-                  enum:
-                    - cancel
-                    - drain
-                retryCleanup:
-                  type: boolean
               additionalProperties: false
       responses:
         "200":
@@ -84012,6 +85405,7 @@ paths:
                             enum:
                               - files.read
                               - files.write
+                              - sessions.read
                       additionalProperties: false
                 additionalProperties: false
         "202":
@@ -113416,6 +114810,196 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/list_pi_sessions:
+    post:
+      operationId: internalRpcListPiSessions
+      tags:
+        - headless-rpc
+      summary: list_pi_sessions (host.observe)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cwd:
+                  type: string
+                agentDir:
+                  type: string
+                agent_dir:
+                  type: string
+                sessionDir:
+                  type: string
+                session_dir:
+                  type: string
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  x-cognia-wire-source: crates/cognia-agents/src/pi_sessions.rs PiSessionRecord
+                  description: Header-only summary of one persisted Pi session on the Host.
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                    cwd:
+                      type: string
+                    name:
+                      type: string
+                    createdAt:
+                      type: string
+                    updatedAt:
+                      type: string
+                  additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/logs_list_files:
     post:
       operationId: internalRpcLogsListFiles
@@ -133559,6 +135143,11 @@ paths:
               properties:
                 session_id:
                   type: string
+                workspaceId:
+                  type: string
+                  minLength: 1
+                  description: Host workspace root id. Required for restricted devices. Requests read-only workspace history with member
+                    visibility and plain text only.
                 pageSize:
                   type: integer
                   minimum: 1
@@ -156922,6 +158511,17 @@ paths:
                   type: string
                 generation:
                   type: string
+                execution:
+                  type: object
+                  required:
+                    - id
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                    cancel:
+                      type: boolean
+                  additionalProperties: false
                 plugin_id:
                   type: string
                 export_name:
@@ -166155,6 +167755,8 @@ paths:
                     type: string
                   actual:
                     type: string
+                  shellGuardPath:
+                    type: string
                 additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -172435,6 +174037,29 @@ paths:
                 taskId:
                   type: string
                   minLength: 1
+                confirmStop:
+                  type: boolean
+                  const: true
+                expectedRunStats:
+                  type: object
+                  properties:
+                    runCount:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    successCount:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    failureCount:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  required:
+                    - runCount
+                    - successCount
+                    - failureCount
+                  additionalProperties: false
               required:
                 - taskId
               additionalProperties: false
@@ -179507,6 +181132,11 @@ paths:
             schema:
               type: object
               properties:
+                workspaceId:
+                  type: string
+                  minLength: 1
+                  description: Host workspace root id. Required for restricted devices. Requests read-only workspace history with member
+                    visibility and plain text only.
                 pageSize:
                   type: integer
                   minimum: 1
@@ -186647,6 +188277,74 @@ paths:
                 type: array
                 items:
                   type: object
+                  x-cognia-wire-source: cognia_terminal::host_ssh_profiles::HostSshProfileRecord
+                  description: Secret-free SSH host profile owned by a headless Host.
+                  properties:
+                    authMethod:
+                      type: string
+                    credentialRef:
+                      type:
+                        - string
+                        - "null"
+                    host:
+                      type: string
+                    id:
+                      type: string
+                    jumpChain:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          authMethod:
+                            type: string
+                          credentialRef:
+                            type:
+                              - string
+                              - "null"
+                          host:
+                            type: string
+                          port:
+                            type: integer
+                            minimum: 0
+                            maximum: 65535
+                          privateKeyPath:
+                            type:
+                              - string
+                              - "null"
+                          username:
+                            type: string
+                        required:
+                          - host
+                          - port
+                          - username
+                          - authMethod
+                    name:
+                      type: string
+                    port:
+                      type: integer
+                      minimum: 0
+                      maximum: 65535
+                    privateKeyPath:
+                      type:
+                        - string
+                        - "null"
+                    proxyCommand:
+                      type:
+                        - string
+                        - "null"
+                    updatedAt:
+                      type: integer
+                      minimum: 0
+                      default: 0
+                    username:
+                      type: string
+                  required:
+                    - id
+                    - name
+                    - host
+                    - port
+                    - username
+                    - authMethod
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -186889,8 +188587,75 @@ paths:
           content:
             application/json:
               schema:
-                description: Created or updated Host-scoped SSH profile record (D1.4).
                 type: object
+                x-cognia-wire-source: cognia_terminal::host_ssh_profiles::HostSshProfileRecord
+                description: Secret-free SSH host profile owned by a headless Host.
+                properties:
+                  authMethod:
+                    type: string
+                  credentialRef:
+                    type:
+                      - string
+                      - "null"
+                  host:
+                    type: string
+                  id:
+                    type: string
+                  jumpChain:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        authMethod:
+                          type: string
+                        credentialRef:
+                          type:
+                            - string
+                            - "null"
+                        host:
+                          type: string
+                        port:
+                          type: integer
+                          minimum: 0
+                          maximum: 65535
+                        privateKeyPath:
+                          type:
+                            - string
+                            - "null"
+                        username:
+                          type: string
+                      required:
+                        - host
+                        - port
+                        - username
+                        - authMethod
+                  name:
+                    type: string
+                  port:
+                    type: integer
+                    minimum: 0
+                    maximum: 65535
+                  privateKeyPath:
+                    type:
+                      - string
+                      - "null"
+                  proxyCommand:
+                    type:
+                      - string
+                      - "null"
+                  updatedAt:
+                    type: integer
+                    minimum: 0
+                    default: 0
+                  username:
+                    type: string
+                required:
+                  - id
+                  - name
+                  - host
+                  - port
+                  - username
+                  - authMethod
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -203446,6 +205211,34 @@ paths:
                         format: uint64
                         minimum: 0
                         type: integer
+                      conflictOperation:
+                        anyOf:
+                          - description: Which direction put a `PatchSet` into `PatchState::Conflict`.
+                            enum:
+                              - apply
+                              - undo
+                            type: string
+                          - type: "null"
+                        default: null
+                        description: Direction of the operation that put `state` into `Conflict`, if any.
+                      conflictSelection:
+                        default: []
+                        description: Exact file/hunk selection that conflicted (empty means the whole run).
+                        items:
+                          additionalProperties: false
+                          properties:
+                            hunkIds:
+                              description: Empty means the whole file. Non-empty IDs select textual hunks.
+                              items:
+                                type: string
+                              type: array
+                            path:
+                              type: string
+                          required:
+                            - hunkIds
+                            - path
+                          type: object
+                        type: array
                       createdAt:
                         format: int64
                         type: integer
@@ -203597,6 +205390,8 @@ paths:
                       - appliedSelection
                       - appliedSelectionKnown
                       - baseRevision
+                      - conflictOperation
+                      - conflictSelection
                       - createdAt
                       - files
                       - irreversibleReason
@@ -217617,6 +219412,14 @@ paths:
                         - workspaceRoot
                       type: object
                     type: array
+                  missingBaselinePaths:
+                    default: []
+                    description: |-
+                      Paths touched by applied runs whose pre-conversation baseline blob was
+                      missing or evicted, so they could not be diffed truthfully.
+                    items:
+                      type: string
+                    type: array
                   unavailableRoots:
                     items:
                       type: string
@@ -217625,6 +219428,7 @@ paths:
                   - appliedRunIds
                   - excludedRunIds
                   - files
+                  - missingBaselinePaths
                   - unavailableRoots
                 type: object
         "202":
@@ -218114,6 +219918,8 @@ paths:
                     - ready
                     - failed
                     - cancelled
+                executorStopUnproven:
+                  type: boolean
               additionalProperties: false
       responses:
         "200":
@@ -218578,6 +220384,12 @@ paths:
               properties:
                 runId:
                   type: string
+                selection:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: {}
+                    example: {}
               additionalProperties: false
       responses:
         "200":
@@ -237844,6 +239656,7 @@ components:
           - bot_run_manual
           - bot_trigger_set_armed
           - browser_act
+          - browser_act_at
           - browser_attachment_upload_abort
           - browser_attachment_upload_chunk
           - browser_attachment_upload_commit
@@ -237857,6 +239670,8 @@ components:
           - browser_context_list
           - browser_context_result
           - browser_context_submit
+          - browser_download_delete
+          - browser_download_save
           - browser_downloads
           - browser_drag
           - browser_evaluate
@@ -237878,6 +239693,7 @@ components:
           - browser_runtime_status
           - browser_screenshot
           - browser_scroll
+          - browser_selection_for_ref
           - browser_session_close
           - browser_session_ensure
           - browser_session_get
@@ -237983,6 +239799,8 @@ components:
           - companion_workspace_grants_list
           - connector_approve_draft
           - connector_enqueue_outbound
+          - connector_inbound_recovery_get
+          - connector_inbound_recovery_resolve
           - connector_reject_draft
           - connector_send
           - connectors_attachment_delete
@@ -238337,6 +240155,7 @@ components:
           - lark_entry_issue
           - lark_metrics_record
           - lark_result_complete
+          - list_pi_sessions
           - logs_list_files
           - logs_query
           - lsp_host_ensure
@@ -239115,10 +240934,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1038
-  generatedRequestSchemaCount: 1038
+  internalCommandCount: 1045
+  generatedRequestSchemaCount: 1045
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1038
+  contractRequestSchemaCount: 1045
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1038
+  generatedResponseSchemaCount: 1045
   loopbackOnly: true

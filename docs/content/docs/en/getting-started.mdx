@@ -6,15 +6,15 @@ description: Install Cognia from source, run it in web mode and desktop mode, an
 # Getting Started
 
 This guide starts with a fresh clone and ends with a working web development server and a Tauri desktop window.
-Allow approximately 15 minutes for the first build. Subsequent runs take seconds.
+The first desktop build downloads and compiles native dependencies. Allow time and disk space for the shared Cargo target directory.
 
 ## Prerequisites
 
 | Tool                | Version           | Why                                                         |
 | ------------------- | ----------------- | ----------------------------------------------------------- |
-| **Node.js**         | ≥ 20.x            | Next.js 16 / React 19 runtime                               |
-| **pnpm**            | 10.x              | Single lockfile across the monorepo                         |
-| **Rust**            | ≥ 1.84.1          | Tauri 2.11 + transitive deps (ocr-paddle raises MSRV)       |
+| **Node.js**         | ≥ 26.x            | Next.js 16 / React 19 runtime                               |
+| **pnpm**            | 11.18.0              | Single lockfile across the monorepo                         |
+| **Rust**            | 1.99          | Pinned by `rust-toolchain.toml` for desktop builds       |
 | **C/C++ toolchain** | platform-specific | Native deps (sqlite-vec, webrtc-rs, wasmtime, …)            |
 
 Platform-specific notes:
@@ -32,7 +32,7 @@ Platform-specific notes:
     xcode-select --install
     ```
 
-    No further setup is needed for Apple Silicon or Intel Macs.
+    Before launching the desktop app on Apple Silicon or using the macOS LLDB configurations, run `pnpm dev:sign:setup` once from the repository root to create the local development signing identity.
 
   </Tab>
   <Tab value="Linux">
@@ -52,9 +52,9 @@ Platform-specific notes:
 Verify:
 
 ```bash
-node --version    # v20.x or newer
-pnpm --version    # 10.x
-rustc --version   # 1.84.1 or newer
+node --version    # v26.x or newer
+pnpm --version    # 11.18.0
+rustc --version   # 1.99 from rust-toolchain.toml
 cargo --version
 ```
 
@@ -85,7 +85,7 @@ cargo --version
     ### Implicit setup
 
     `prepare` installs Husky hooks for commitlint and lint-staged.
-    `predev` / `prebuild` copy Monaco assets into `public/` and build the VS Code sidecar.
+    `predev` / `prebuild` copy Monaco assets into `public/`. The desktop hooks prepare the native helpers and sidecars.
 
   </Step>
   <Step>
@@ -103,9 +103,9 @@ cargo --version
 ## Run in web mode
 
 ```bash
-pnpm dev          # Full eager startup (default)
-pnpm dev:main     # Main-flow startup; optional capabilities load on first use
-pnpm dev:cached   # Full startup with persistent Turbopack cache enabled
+pnpm dev          # Rspack, main-flow startup
+pnpm dev:eager    # Load optional capabilities at startup
+pnpm dev:cached   # Use Webpack with its persistent cache
 ```
 
 These commands start the Next.js development server at [http://localhost:3000](http://localhost:3000). Web mode is suitable for:
@@ -120,21 +120,20 @@ Twin settings hide the native vector store option and offer only cloud backends.
 
 `main` is for development only.
 Production static exports always use the complete `eager` profile and emit every optional dynamic chunk.
-The default commands disable caching and remove only `.next/dev/cache/turbopack` before startup.
-Use a `:cached` command when faster compilation from a warm cache matters more than limiting disk use and native RSS.
+Web and desktop development use the experimental Next.js Rspack integration with an in-memory cache.
+Use `pnpm dev:webpack` or set `COGNIA_DEV_BUNDLER=webpack` before starting the desktop app to switch back to Webpack.
+The `:cached` commands enable Webpack’s disk cache. Run `pnpm dev:analyze` to check disk usage.
 
 ## Run in desktop mode
 
 ```bash
-pnpm tauri:dev          # Full eager startup (default)
+pnpm tauri:dev          # Rspack, main-flow startup
 pnpm tauri:dev:main     # Main-flow startup
-pnpm tauri:dev:cached   # Full startup with persistent Turbopack cache
+pnpm tauri:dev:cached   # Use Webpack with its persistent cache
 pnpm tauri:dev:full     # Full Rust debug symbols; independent of boot profile
 ```
 
-These commands run `beforeDevCommand: pnpm dev` in parallel, then compile and open the Tauri window.
-The first compilation takes minutes because it downloads and compiles approximately 300 Rust crates.
-Subsequent runs take seconds.
+Tauri runs the desktop preparation hooks and starts the UI server on port 3000. Stop any standalone web session on this port first. The `dev-full` profile builds the app with full symbols in a separate directory and reuses helpers from the `debug` directory.
 
 If the window opens, the installation succeeded. You can then:
 
@@ -184,27 +183,30 @@ If any line shows ❌, fix it before continuing.
     <Tabs groupId="os" persist items={["Windows", "macOS / Linux"]}>
       <Tab value="Windows">
         ```powershell
-        netstat -ano | findstr :3000
-        taskkill /PID <PID> /F
+        Get-NetTCPConnection -LocalPort 3000 -State Listen |
+          ForEach-Object { Get-Process -Id $_.OwningProcess }
         ```
       </Tab>
       <Tab value="macOS / Linux">
         ```bash
-        lsof -ti:3000 | xargs kill -9
+        lsof -nP -iTCP:3000 -sTCP:LISTEN
         ```
       </Tab>
     </Tabs>
 
-    Alternatively, run `PORT=3010 pnpm dev`.
-    Update `tauri.conf.json` → `build.devUrl` to use the same port.
+    Stop your own server in the terminal that started it with `Ctrl+C`. VS Code keeps its `ui:dev` task running across debug sessions. Use **Tasks → Terminate Task → ui:dev** to stop it.
+    Leave other sessions running. For web-only work, use a free port with `pnpm dev --port 3010`. The script sets `--port 3000`, so setting `PORT` alone has no effect. Tauri also uses 3000 for its configured `devUrl`.
 
   </Accordion>
   <Accordion title="Rust compile errors" id="rust-errors">
+    From the repository root, check the pinned toolchain and reproduce the first error with the package and profile that failed.
+
     ```bash
-    rustup update stable
-    cd src-tauri && cargo clean && cd ..
-    pnpm tauri:dev
+    rustup show active-toolchain
+    cargo check -p cognia-next --profile dev
     ```
+
+    The workspace shares its root `target/` directory. If the error points to stale artifacts, preview a targeted cleanup with `cargo clean -p cognia-next --profile dev --dry-run`. Check the paths and any active builds before removing those artifacts. Substitute the affected package and profile, for example `dev-full` when debugging locals.
 
     <Callout type="warn" title="sqlite-vec compile fails">
       If you see `error: failed to run custom build command for sqlite-vec ...`,

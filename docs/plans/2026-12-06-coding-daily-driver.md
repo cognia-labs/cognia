@@ -1,12 +1,12 @@
 # Cognia 编码日常主力分阶段实施计划
 
-| 项目     | 内容                                                                                                                                                                                                                                                                                                                 |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态     | 可评审草案，2026-12-06                                                                                                                                                                                                                                                                                               |
-| 决策     | [ADR-0268 日常编码驱动官方 harness，经由一条收敛后的主循环](../content/docs/zh/adr/0268-daily-coding-drives-official-harnesses-through-one-converged-loop.md)                                                                                                                                                        |
-| 相关计划 | [文件工作收敛计划](./2026-12-06-file-work-convergence.md)（ADR-0267），分工见下文；[前端路由入口拆分](./2026-12-03-frontend-route-entry-split.md)（WP0/WP7 与 P5 共用）                                                                                                                                              |
-| 来源     | 2026-12-06 的代码盘点（引擎接入、权限、任务/计划/委派、会话/定义/回退/压缩、设置、性能六组）和开源对照（t3code、Codex app、Claude Code、OpenCode、Cline、Kilo、Pi、Gemini CLI、Zed、Goose、Crush、Aider、OpenHands，链接见 ADR）；既有审计：内置 agent 长任务、工具/技能/MCP、外部 Agent SDK、性能与可观测、前端加载 |
-| 证据基线 | Cognia `2d66f7396c`                                                                                                                                                                                                                                                                                                  |
+| 项目     | 内容                                                                                                                                                                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 状态     | 可评审草案，2026-12-06                                                                                                                                                                                                                                                                                                                           |
+| 决策     | [ADR-0268 日常编码驱动官方 harness，经由一条收敛后的主循环](../content/docs/zh/adr/0268-daily-coding-drives-official-harnesses-through-one-converged-loop.md)                                                                                                                                                                                    |
+| 相关计划 | [文件工作收敛计划](./2026-12-06-file-work-convergence.md)（ADR-0267），分工见下文；[Router+Fusion 投入日常编码循环](./2026-12-07-router-fusion-in-the-daily-loop.md)；[内置 Agent（`ai-sdk`）极简模式方案](./2026-12-13-ai-sdk-minimal-mode.md)（P4 扩展）；[前端路由入口拆分](./2026-12-03-frontend-route-entry-split.md)（WP0/WP7 与 P5 共用） |
+| 来源     | 2026-12-06 的代码盘点（引擎接入、权限、任务/计划/委派、会话/定义/回退/压缩、设置、性能六组）和开源对照（t3code、Codex app、Claude Code、OpenCode、Cline、Kilo、Pi、Gemini CLI、Zed、Goose、Crush、Aider、OpenHands，链接见 ADR）；既有审计：内置 agent 长任务、工具/技能/MCP、外部 Agent SDK、性能与可观测、前端加载                             |
+| 证据基线 | Cognia `2d66f7396c`                                                                                                                                                                                                                                                                                                                              |
 
 Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原因有三个：默认值不是为编码设计的；官方 harness 没有按它们本来的样子运行；同一个概念有多套实现，每条主路径都有分叉。本计划**先做功能，后做界面**：
 
@@ -20,31 +20,31 @@ Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原
 
 完整理由见 ADR-0268。
 
-| 维度           | 决定                                                                                                                                                                                                                                       |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 范围           | 编码主循环：项目 → 线程 → 工具调用 → 审批 → 看改动 → 提交/PR                                                                                                                                                                               |
-| 目标用户       | 开发者本人日常主力编码，替代 Claude Code / Codex CLI                                                                                                                                                                                       |
-| 分档原则       | 主路径打磨到位；非主路径收起（保留、默认关闭、移出默认上下文）；确认无用才删除                                                                                                                                                             |
-| 顺序           | 先功能后界面：P0 测量 → P1 引擎与安全 → P2 审阅交付 → P3 收敛与删除 → P4 自研 loop 瘦身 → P5 性能 → P6 现有界面增强                                                                                                                        |
-| 一等引擎       | Claude Code（Agent SDK 轨）+ Codex（app-server，改为默认预设）；ACP 路径和其他外部 Agent 为第二档；自研 ai-sdk loop 为精简后备                                                                                                             |
-| 选引擎         | 显式选择，不再按 provider id 推断；沿用现有的运行时选择器；新线程跟随该项目上次的引擎、模型、effort，首次优先本机已登录的 Claude Code                                                                                                      |
-| 账号通道       | 本机 Claude Code 登录、Anthropic 兼容端点、Codex 登录或 key、Anthropic API key 全部可用；一等引擎默认共享 `~/.claude`、`~/.codex`，可切换隔离                                                                                              |
-| 增强 / 纯净    | 增强（默认）：`claude_code` 预设提示词 + 追加、原生加载项目设置、去重复工具、不覆盖原生子 agent，保留 `ask_user`/A2UI/记忆召回/代码图。纯净：不加 Cognia 内容，加载用户级设置。设置里按引擎给默认，composer 现有的「更多」菜单里按线程覆盖 |
-| 侧栏           | 本计划不改，保持 `issues`、`inbox`、`workflows`、`squads`；ADR-0267 F8 照常固定 `/files`                                                                                                                                                   |
-| 功能入口       | 一键 PR、CI/评论回灌、项目动作放在现有位置（`CommitBox`、线程消息、命令面板和现有菜单），不新增布局                                                                                                                                        |
-| 审批           | composer 上方内联卡片（`PendingDecisionSurface`），删除桌面模态框和外部 Agent 对话框（随权限收敛在 P3 做）                                                                                                                                 |
-| 工作副本       | 默认本地 checkout；worktree 用现有上下文栏一键切换，创建时跑 setup 脚本，分支可直接开 PR；同一 checkout 多线程运行时提示                                                                                                                   |
-| 权限           | 四档（计划/询问/自动接受编辑/完全放权）+「自动审查」开关 + 一套“记住的批准” + 一个档位 lattice；Codex 主线程传档位；外部 Agent 补工作区信任和外发授权；新线程默认「自动接受编辑 + 自动审查」                                               |
-| 任务/计划/委派 | 一个任务列表一个面板；只有权限档的「计划」；每个引擎一种委派；`create_plan`/`update_plan` 默认关；Codex `plan_update` 进 Tasks、改用原生计划模式                                                                                           |
-| 会话/定义      | Dexie 唯一事实源 + `engineSession`；新线程由引擎、模型、effort、权限决定，可选配置档（Character）预填；引擎/组合选择存会话行                                                                                                               |
-| 回退/压缩      | 文件回退走账本（ADR-0267）；对话回退用引擎原生回滚；官方引擎只用原生压缩；自研 loop 只留 `hybrid` + `sliding-window`                                                                                                                       |
-| 删除           | 光学压缩、插件压缩策略 API、Best-of-N；Council/Ensemble 并入 Panel（Router+Fusion 保留，见 `2026-12-07-router-fusion-in-the-daily-loop.md`）                                                                                               |
-| 自研 loop      | 默认约 13 个核心工具 + 基础编码提示词（Prompt Center 自有槽位）；其余按需；CLI 共用同一核心                                                                                                                                                |
-| 界面增强（P6） | 线程按状态分组 + 完成/稍后；composer 常驻用量和上下文表、其余控件收进「更多」；首启推迟登录、编码示例任务；设置 71 个分区 → 8 组（不改侧栏）；手机核心闭环补全                                                                             |
-| 性能           | 参考预算（热启 ≤1.5 s、冷启 ≤3 s、发送开销 p50 ≤300 ms、切回线程 ≤100 ms / 首开 ≤300 ms、长对话无 >50 ms 长任务），测完基线校准后写入 `budgets.json`                                                                                       |
-| 验收           | 约 10 个历史提交回放 + 同模型 CLI 对照 + 使用者摩擦日志；每阶段结束跑一次；每次运行前和使用者确认端点与模型                                                                                                                                |
-| 执行           | Claude 直接实现；安全和跨层改动交独立审查子代理（Codex 恢复后可做对抗审查）；需要磁盘时只清理 `target/debug/incremental`、`docs/.next`、`docs/out`                                                                                         |
-| 范围外         | 浏览器 standalone 引擎、机器人/IM、squads、工作流、定时任务、目标（保持可用，不打磨）；侧栏入口；不新增遥测                                                                                                                                |
+| 维度           | 决定                                                                                                                                                                                                                                                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 范围           | 编码主循环：项目 → 线程 → 工具调用 → 审批 → 看改动 → 提交/PR                                                                                                                                                                                                                                                           |
+| 目标用户       | 开发者本人日常主力编码，替代 Claude Code / Codex CLI                                                                                                                                                                                                                                                                   |
+| 分档原则       | 主路径打磨到位；非主路径收起（保留、默认关闭、移出默认上下文）；确认无用才删除                                                                                                                                                                                                                                         |
+| 顺序           | 先功能后界面：P0 测量 → P1 引擎与安全 → P2 审阅交付 → P3 收敛与删除 → P4 自研 loop 瘦身 → P5 性能 → P6 现有界面增强                                                                                                                                                                                                    |
+| 一等引擎       | Claude Code（Agent SDK 轨）+ Codex（app-server，改为默认预设）；ACP 路径和其他外部 Agent 为第二档；自研 ai-sdk loop 为精简后备                                                                                                                                                                                         |
+| 选引擎         | 显式选择，不再按 provider id 推断；沿用现有的运行时选择器；新线程跟随该项目上次的引擎、模型、effort，首次优先本机已登录的 Claude Code                                                                                                                                                                                  |
+| 账号通道       | 本机 Claude Code 登录、Anthropic 兼容端点、Codex 登录或 key、Anthropic API key 全部可用；一等引擎默认共享 `~/.claude`、`~/.codex`，可切换隔离                                                                                                                                                                          |
+| 增强 / 纯净    | 增强（默认）：`claude_code` 预设提示词 + 追加、原生加载项目设置、去重复工具、不覆盖原生子 agent，保留 `ask_user`/A2UI/记忆召回/代码图。纯净：不加 Cognia 内容，加载用户级设置。设置里按引擎给默认，composer 现有的「更多」菜单里按线程覆盖                                                                             |
+| 侧栏           | 本计划不改，保持 `issues`、`inbox`、`workflows`、`squads`；ADR-0267 F8 照常固定 `/files`                                                                                                                                                                                                                               |
+| 功能入口       | 一键 PR、CI/评论回灌、项目动作放在现有位置（`CommitBox`、线程消息、命令面板和现有菜单），不新增布局                                                                                                                                                                                                                    |
+| 审批           | composer 上方内联卡片（`PendingDecisionSurface`），删除桌面模态框和外部 Agent 对话框（随权限收敛在 P3 做）                                                                                                                                                                                                             |
+| 工作副本       | 默认本地 checkout；worktree 用现有上下文栏一键切换，创建时跑 setup 脚本，分支可直接开 PR；同一 checkout 多线程运行时提示                                                                                                                                                                                               |
+| 权限           | 四档（计划/询问/自动接受编辑/完全放权）+「自动审查」开关 + 一套“记住的批准” + 一个档位 lattice；Codex 主线程传档位；外部 Agent 补工作区信任和外发授权；新线程默认「自动接受编辑 + 自动审查」                                                                                                                           |
+| 任务/计划/委派 | 一个任务列表一个面板；只有权限档的「计划」；每个引擎一种委派；`create_plan`/`update_plan` 默认关；Codex `plan_update` 进 Tasks、改用原生计划模式                                                                                                                                                                       |
+| 会话/定义      | Dexie 唯一事实源 + `engineSession`；新线程由引擎、模型、effort、权限决定，可选配置档（Character）预填；引擎/组合选择存会话行                                                                                                                                                                                           |
+| 回退/压缩      | 文件回退走账本（ADR-0267）；对话回退用引擎原生回滚；官方引擎只用原生压缩；自研 loop 只留 `hybrid` + `sliding-window`                                                                                                                                                                                                   |
+| 删除           | 光学压缩、插件压缩策略 API、Best-of-N；Council/Ensemble 并入 Panel（Router+Fusion 保留，见 `2026-12-07-router-fusion-in-the-daily-loop.md`）                                                                                                                                                                           |
+| 自研 loop      | 标准档（`enhanced`，默认）约 13 个核心工具 + 基础编码提示词（Prompt Center 自有槽位）；极简档（`minimal`，2026-12-13 增补，见 `2026-12-13-ai-sdk-minimal-mode.md`）：沙箱透明 L1 极简核 + L2 零前缀延迟发现 + 三根自控杠杆（无说教 Meter、放宽 `bash` 超时、`prune_context` + `overflow-only` 兜底）；CLI 共用同一核心 |
+| 界面增强（P6） | 线程按状态分组 + 完成/稍后；composer 常驻用量和上下文表、其余控件收进「更多」；首启推迟登录、编码示例任务；设置 71 个分区 → 8 组（不改侧栏）；手机核心闭环补全                                                                                                                                                         |
+| 性能           | 参考预算（热启 ≤1.5 s、冷启 ≤3 s、发送开销 p50 ≤300 ms、切回线程 ≤100 ms / 首开 ≤300 ms、长对话无 >50 ms 长任务），测完基线校准后写入 `budgets.json`                                                                                                                                                                   |
+| 验收           | 约 10 个历史提交回放 + 同模型 CLI 对照 + 使用者摩擦日志；每阶段结束跑一次；每次运行前和使用者确认端点与模型                                                                                                                                                                                                            |
+| 执行           | Claude 直接实现；安全和跨层改动交独立审查子代理（Codex 恢复后可做对抗审查）；需要磁盘时只清理 `target/debug/incremental`、`docs/.next`、`docs/out`                                                                                                                                                                     |
+| 范围外         | 浏览器 standalone 引擎、机器人/IM、squads、工作流、定时任务、目标（保持可用，不打磨）；侧栏入口；不新增遥测                                                                                                                                                                                                            |
 
 ## 与 ADR-0267 文件工作计划的分工
 
@@ -61,15 +61,15 @@ Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原
 
 ## 阶段总览
 
-| 阶段 | 内容                           | 依赖                    | 退出条件                                                                                                 |
-| ---- | ------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| P0   | 测量先行                       | 无                      | 埋点产出；回放基准能端到端跑通；现状基线写入证据账本                                                     |
-| P1   | 引擎正确性与安全               | P0                      | 两个安全缺口关闭；显式引擎和 `engineSession`；四种账号通道；app-server 默认；增强/纯净模式；回放子集通过 |
-| P2   | 审阅与交付（入口放现有位置）   | P1；ADR-0267 F2/F3 更顺 | Commit & PR、CI/评论回灌、项目动作、worktree 默认本地与一键切换、无损对话回退可用                        |
-| P3   | 收敛与删除                     | P1                      | 权限四档与存储、内联审批、任务/计划/委派、会话定义、压缩收敛完成；四项功能删除                           |
-| P4   | 自研 loop 瘦身                 | P3（任务跟踪先收敛）    | 默认 13 个核心工具 + 基础编码提示词；CLI 同步；工具选择准确率复测                                        |
-| P5   | 性能专项                       | P0 的埋点               | 四项指标达到校准后的预算，写入 `budgets.json`                                                            |
-| P6   | 现有界面增强与补全（不改侧栏） | P1–P3                   | 线程状态分组与完成/稍后、composer 常驻表、首启、设置 8 组、手机核心闭环可用；走查通过                    |
+| 阶段 | 内容                           | 依赖                    | 退出条件                                                                                                                                     |
+| ---- | ------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| P0   | 测量先行                       | 无                      | 埋点产出；回放基准能端到端跑通；现状基线写入证据账本                                                                                         |
+| P1   | 引擎正确性与安全               | P0                      | 两个安全缺口关闭；显式引擎和 `engineSession`；四种账号通道；app-server 默认；增强/纯净模式；回放子集通过                                     |
+| P2   | 审阅与交付（入口放现有位置）   | P1；ADR-0267 F2/F3 更顺 | Commit & PR、CI/评论回灌、项目动作、worktree 默认本地与一键切换、无损对话回退可用                                                            |
+| P3   | 收敛与删除                     | P1                      | 权限四档与存储、内联审批、任务/计划/委派、会话定义、压缩收敛完成；四项功能删除                                                               |
+| P4   | 自研 loop 瘦身与极简模式       | P3（任务跟踪先收敛）    | P4a 标准 13 核 + 基础编码提示词 + CLI 同步；P4b `ai-sdk` `minimal` 极简模式与三杠杆（`2026-12-13-ai-sdk-minimal-mode.md`）；P4c 4 路回放验收 |
+| P5   | 性能专项                       | P0 的埋点               | 四项指标达到校准后的预算，写入 `budgets.json`                                                                                                |
+| P6   | 现有界面增强与补全（不改侧栏） | P1–P3                   | 线程状态分组与完成/稍后、composer 常驻表、首启、设置 8 组、手机核心闭环可用；走查通过                                                        |
 
 每个阶段单独提交。面向用户的阶段（P1–P6）各附一个 changeset（`cognia-next`；P1、P3 含行为变更，按 minor）。每个阶段结束跑一次回放基准，并汇总摩擦日志。阶段内改变行为的部分，同时修订相关 ADR（P1：0090、0217、0065；P3：0045、0137、0063、0188、0230；P4：0115 代码图默认值）。
 
@@ -99,11 +99,11 @@ Cognia 的编码 Agent 功能已经很多，但很难真正每天用起来。原
 
 `packages/plugin-contract` 和 `packages/plugin-sdk` 的改动会使 authoring kit 的 pin 失效，需要按 CLAUDE.md 从干净 checkout 重建、在 cognia-plugins 发布并更新 `authoring-kit.lock.json`。按批次合并，尽量减少次数：
 
-| 批次 | 阶段   | 内容                                                                                                                                                                                                                                                                                         |
-| ---- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| K1   | P1     | `engineSession` 取代 7 个会话字段；档位 lattice 相关类型；`claude-agent-sdk-options` 的预设提示词和 settingSources 选项                                                                                                                                                                      |
-| K2   | P3、P4 | 删除 `alwaysAllowTools`、`agentPermissions.autoApprove`、`commandRules` 等键；`routerFusion` 删除死键并改默认值（Router+Fusion 计划 R1、R7）；`planSettings` 默认值；`subagentNesting` 文档；删除插件压缩策略 API；`DEFAULT_BUILTIN_TOOLS` 默认值。P3 与 P4 相隔不久时合成一次，否则拆成两次 |
-| K3   | P6     | `SettingsSectionId` 联合类型；`openSettings(tab)` 类型。同步发 cognia-plugins 版本，更新插件里的设置深链（config-governance → prompts，playwright-mcp / stagehand-mcp → mcp）                                                                                                                |
+| 批次 | 阶段   | 内容                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| K1   | P1     | `engineSession` 取代 7 个会话字段；档位 lattice 相关类型；`claude-agent-sdk-options` 的预设提示词和 settingSources 选项                                                                                                                                                                                                                                                                                                                                                               |
+| K2   | P3、P4 | 删除 `alwaysAllowTools`、`agentPermissions.autoApprove`、`commandRules` 等键；`routerFusion` 删除死键并改默认值（Router+Fusion 计划 R1、R7）；`planSettings` 默认值；`subagentNesting` 文档；删除插件压缩策略 API；`DEFAULT_BUILTIN_TOOLS` 默认值；**P4b 增补：`EngineMode` 扩展 `"minimal"`、`AppSettings.aiSdkRuntime`、`SendOptions`（`runtimeMeter`/`bashMaxTimeoutMs`/`contextPruneEnabled`/`compaction.trigger: "overflow-only"`）**。P3 与 P4 相隔不久时合成一次，否则拆成两次 |
+| K3   | P6     | `SettingsSectionId` 联合类型；`openSettings(tab)` 类型。同步发 cognia-plugins 版本，更新插件里的设置深链（config-governance → prompts，playwright-mcp / stagehand-mcp → mcp）                                                                                                                                                                                                                                                                                                         |
 
 ## P0　测量先行
 
@@ -240,7 +240,11 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
 
 测试：权限四档映射与自动审查、记住的批准的两种作用域和外部翻译、内联审批、任务/计划/委派各引擎的工具面、删除后的 `pnpm audit:modules` 和 `pnpm audit:colocated-tests`。
 
-## P4　自研 loop 瘦身
+## P4　自研 loop 瘦身与极简模式
+
+P4 拆分为三个子阶段（详细技术契约、沙箱兼容矩阵与验收标准见 [`2026-12-13-ai-sdk-minimal-mode.md`](./2026-12-13-ai-sdk-minimal-mode.md)）：
+
+### P4a　标准模式（`enhanced`）瘦身
 
 1. **默认工具集**改为 `read`、`write`、`edit`、`bash`（含后台运行和读取输出）、`grep`、`glob`、`web_fetch`、`web_search`、`ask_user`、`TodoWrite`、`dispatch_agent`、`skill`、`exit_plan_mode`（只在计划档），修改 `DEFAULT_BUILTIN_TOOLS`（批次 K2）、`sidecar/src/tools/builtin/registry.ts`、`lib/settings/builtin-tools-data.json`。
 2. **改为按需：** `git_*`、其余文件扩展、environment、Monitor、代码图（`builtinTools.codeGraph` 默认值改为关，ADR-0115 修订）、scheduler（交互式聊天里默认不挂）、artifact/canvas 及可视化提示段、`create_plan`/`update_plan`、每轮后的记忆抽取（`learnFromChats` 默认关，召回保留）。按需加载走 skill、tool search 或设置。
@@ -248,7 +252,21 @@ AgentPlan 中心、`/plan`、工作流计划节点、目标子目标、squad 任
 4. **CLI 同步：** `cli/src/tui/commands/builtins.ts` 的固定名单、`cli/src/tui/state/reducer.ts`。
 5. **复测工具选择准确率**（`docs/evidence/2026-11-28-agent-runtime-tools-skills-mcp-audit.md` X3），作为瘦身前后的对比。
 
-测试：工具面、提示词槽位、按需加载、CLI 名单；回放基准在 ai-sdk 轨上跑一次。
+### P4b　`ai-sdk` 极简模式（`engineMode: "minimal"`）与三根自控杠杆
+
+1. **合约与解析（并入批次 K2，0 Dexie 迁移）：** `packages/agent-contracts/src/engine-mode.ts` 扩展 `EngineMode = "enhanced" | "pure" | "minimal"` 及按引擎校验 `supportedEngineModes`；新增 `AppSettings.aiSdkRuntime` 与 `SendOptions` 字段（`runtimeMeter`、`bashMaxTimeoutMs`、`contextPruneEnabled`、`compaction.trigger: "overflow-only"`）；新增 `lib/claude/ai-sdk-engine-mode.ts` 与 Prompt Center 自有槽位 `ai-sdk.minimal.runtime`（保留选中非默认 Character 的 `systemPrompt` 与受信任目录 `AGENTS.md`/`CLAUDE.md`）。
+2. **L1/L2 沙箱感知工具面：** L1 常驻 `bash` + `read`/`edit`/`write`（4 档沙箱与 `scratchWorkspace` 自动映射 `sandbox_*`，Plan/未信任目录自动补只读 `grep`/`glob`）+ `ask_user` + `prune_context`（+ 按需 `ToolSearch`/`call_deferred_tool`）；扩展内置分类（含 `bash_output`/`kill_shell`/`list_shells`）与用户 MCP Server 全部经 `toolSearchMode: "on"` 零前缀按需发现。
+3. **Sidecar 三根杠杆：**
+   - `sidecar/src/shared/runtime-meter.ts`：Per-Step 无说教资源 Meter（每次请求单独构造临时尾部消息，仅 `minimal` 默认开、`enhanced` 可选）；
+   - `sidecar/src/tools/builtin/core-files/bash.ts`：`minimal` 默认超时上限放宽到 60 分钟（最高可配 24h，始终受 `RunBudgetGuard.deadlineAt` 与 Cancel 强杀兜底）并改为表面感知的工具描述；
+   - `sidecar/src/context/projection-prune.ts`：受控 LLM 投影裁剪工具 `prune_context`（不篡改 Dexie/UI/审计原文，仅在符合条件且尚无输出的 400/422 上回滚并重试一次），配合 `overflow-only` 保底摘要与 UI 轻量裁剪提示。
+4. **UI、i18n 与同步：** `useThreadEngineMode` / `EngineModeSelect` 在 `ai-sdk` 主线程显示「标准 / 极简」（浏览器独立端等无 shell 宿主显式禁用并提示）；设置页补充 `ai-sdk` 运行时卡片；中英双语 i18n 与 CLI 同步。
+
+### P4c　4 路真题回放验证
+
+2026-12-13 已实现 P4a、P4b 和四路回放工具。[本地验证记录](../evidence/2026-12-13-ai-sdk-minimal-mode-replay.md)区分了受控前缀与真实项目指令，P4c 的真实模型回放仍待授权。
+
+测试：工具面、7 沙箱环境矩阵、提示词槽位、按需加载、Meter 缓存稳定性、`prune_context` 回滚与 `overflow-only` 兜底、CLI 名单；使用 `scripts/bench/coding-replay` 跑 4 路对照（Claude Code `pure`/`enhanced` vs `ai-sdk` `enhanced`/`minimal`）并产出证据账本。
 
 ## P5　性能专项
 
