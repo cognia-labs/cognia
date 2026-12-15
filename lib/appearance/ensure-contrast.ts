@@ -64,5 +64,23 @@ export function ensureForegroundContrast<T extends ThemeColors>(
     if (!result) result = { ...tokens }
     result[fgKey] = corrected
   }
+  // Chat links appear both on `--background` and inside `--card` panels. If a
+  // card surface sits closer to `link` than `background` does, nudge `link`
+  // further only when the adjusted value keeps `background` readable too.
+  const current = result ?? tokens
+  const card = current.card
+  const background = current.background
+  const link = current.link
+  if (card && link && wcagContrast(link, card) < targetRatio) {
+    const corrected = adjustForegroundLightnessToTarget(link, card, targetRatio)
+    if (
+      corrected &&
+      corrected !== link &&
+      (!background || wcagContrast(corrected, background) >= targetRatio)
+    ) {
+      if (!result) result = { ...tokens }
+      result.link = corrected
+    }
+  }
   return result ?? tokens
 }

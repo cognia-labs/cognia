@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { installBot } from "@/lib/db/bot-installations"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 const enqueue = jest.fn(
   async (input: { command: string; idempotencyKey: string; payload: Record<string, unknown> }) =>
@@ -113,9 +113,9 @@ it("carries optional labels, input and trigger on the same durable receipts", as
 })
 
 describe("setBotTriggerArmedRemotely", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     enqueue.mockClear()
   })
 

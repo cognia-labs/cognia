@@ -13,9 +13,22 @@ import {
   subscribeMobileBoot,
 } from "./mobile-boot-stages"
 
+import { markMobileShellSettled } from "@/lib/perf/app-timing"
+
+jest.mock("@/lib/perf/app-timing", () => ({
+  ...jest.requireActual("@/lib/perf/app-timing"),
+  markMobileShellSettled: jest.fn(),
+}))
+
 describe("mobile-boot-stages", () => {
   beforeEach(() => {
     __resetMobileBootForTesting()
+  })
+
+  it("marks shell settlement once so the timing owner can wait for interactivity", () => {
+    markMobileBootSettled()
+    markMobileBootSettled()
+    expect(markMobileShellSettled).toHaveBeenCalledTimes(1)
   })
 
   it("starts pristine, and the server snapshot is the pristine one", () => {

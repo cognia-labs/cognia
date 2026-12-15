@@ -34,6 +34,7 @@ import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon, KeyRoundIcon, ShieldCheckIcon, ShieldXIcon, XIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
@@ -95,7 +96,7 @@ export function InvitationCard({
   const Icon = tone === "ready" ? ShieldCheckIcon : tone === "spent" ? KeyRoundIcon : ShieldXIcon
 
   return (
-    <div
+    <Surface
       className={cn(
         "rounded-xl border border-transparent bg-muted/50 p-4",
         TONE_CLASS[tone],
@@ -155,6 +156,6 @@ export function InvitationCard({
           </div>
         </CollapsibleContent>
       </Collapsible>
-    </div>
+    </Surface>
   )
 }

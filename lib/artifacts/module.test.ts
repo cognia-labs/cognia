@@ -50,6 +50,10 @@ describe("the artifact manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(artifactModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["nonIm"],
+    })
     const { toolFamily } = await artifactModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
   })

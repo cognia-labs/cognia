@@ -1,5 +1,4 @@
-import { HOST_MODULES } from "@/lib/modules/generated/host"
-import type { HostModuleManifest } from "@/lib/modules/manifest-types"
+import { MODULE_TABLE_OWNERS } from "@/lib/modules/generated/table-owners"
 import type { StorageCategory } from "@/lib/storage/types"
 
 export type DataTableRole = "authoritative" | "projection" | "cache" | "audit" | "queue"
@@ -1652,16 +1651,11 @@ function storageCategoryFor(name: CoreTableName): StorageCategory {
 }
 
 /**
- * Table → module, from the `tables` every module manifest claims. Read from
- * the generated registry itself: this catalog is data-layer plumbing, below
- * the kernel's `lib/modules/registry.ts`, and the registry is plain data plus
- * lazy entries. The module gate guarantees one claimant per table.
+ * Read only the generated table claims. Importing the host registry here
+ * would pull every manifest's dynamic imports into the DB dependency graph.
+ * The module gate guarantees one claimant per table.
  */
-const MANIFEST_TABLE_OWNERS: ReadonlyMap<string, string> = new Map(
-  (HOST_MODULES as readonly HostModuleManifest[]).flatMap((manifest) =>
-    (manifest.tables ?? []).map((table) => [table, manifest.id] as const)
-  )
-)
+const MANIFEST_TABLE_OWNERS: ReadonlyMap<string, string> = new Map(MODULE_TABLE_OWNERS)
 
 /** The module that claims `name` in its manifest, if one does. */
 export function manifestTableOwner(name: string): string | undefined {

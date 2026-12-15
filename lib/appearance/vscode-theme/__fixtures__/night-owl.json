@@ -32,6 +32,17 @@
     "tab.inactiveBackground": "#01111d",
     "tab.inactiveForeground": "#5f7e97",
     "panel.background": "#011627",
-    "panel.border": "#5f7e97"
+    "panel.border": "#5f7e97",
+    "panelTitle.activeForeground": "#ffffffcc",
+    "descriptionForeground": "#d6deeb",
+    "textLink.foreground": "#82aaff",
+    "gitDecoration.addedResourceForeground": "#addb67",
+    "editorWarning.foreground": "#ecc48d",
+    "editorInfo.foreground": "#7fdbca",
+    "charts.blue": "#82aaff",
+    "charts.green": "#addb67",
+    "charts.orange": "#f78c6c",
+    "charts.purple": "#c792ea",
+    "charts.red": "#ef5350"
   }
 }

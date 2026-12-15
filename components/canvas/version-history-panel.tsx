@@ -25,6 +25,7 @@ import {
   GitCompare,
   Check,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Badge } from "@/components/ui/badge"
@@ -420,7 +421,7 @@ function VersionItem({
   onSelect,
 }: VersionItemProps) {
   return (
-    <div
+    <Surface
       data-testid={`canvas-version-item-${version.id}`}
       className={cn(
         "rounded-lg border border-transparent bg-muted/50 p-3 transition-colors",
@@ -528,6 +529,6 @@ function VersionItem({
           </Tooltip>
         </div>
       )}
-    </div>
+    </Surface>
   )
 }

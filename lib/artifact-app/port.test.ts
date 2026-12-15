@@ -78,7 +78,16 @@ describe("installMatches", () => {
   })
 })
 
+jest.mock("@/lib/db/project-scope", () => ({ workspaceAppInstalls: jest.fn() }))
+
 describe("the artifact-installs port", () => {
+  it("uses cascade ownership for a workspace preview even if a stale label matches", async () => {
+    const { workspaceAppInstalls } = jest.requireMock("@/lib/db/project-scope")
+    workspaceAppInstalls.mockResolvedValue([])
+    jest.mocked(listInstalls).mockResolvedValue([install()])
+    expect(await port.findInstalls({ projectId: "p1", sessionIds: [] })).toEqual([])
+    expect(workspaceAppInstalls).toHaveBeenCalledWith("p1", [])
+  })
   it("starts following the database when it loads", () => {
     expect(startedOnLoad).toBe(1)
     expect(port.protectedArtifactIds()).toEqual(new Set(["a1"]))

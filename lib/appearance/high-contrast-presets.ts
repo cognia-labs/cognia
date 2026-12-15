@@ -1,17 +1,18 @@
 // High-contrast theme presets targeting WCAG AAA (≥ 7:1) for normal text on
-// every critical surface pair. Light = near-pure white background with
-// near-black text; dark = inverted. A single deep-blue accent provides the
-// only chroma — every other token is grayscale so contrast is unambiguous.
+// every critical surface pair — covering all 58 catalog tokens (base + status,
+// prose, charts, workflow categories/states, brand, and effort accent) so
+// nothing silently falls back to standard-contrast defaults while High
+// Contrast is enabled.
 //
 // Designed as a static override, not a generated palette: regenerated
 // presets would risk drift below the AAA threshold. The token shape mirrors
-// `ThemeColors` exactly so the result can be merged into the normal apply
-// path with no special-casing in `CustomThemeApplier`.
+// `ResolvedThemeColors` / `ThemeColors` exactly so the result can be merged
+// into the normal apply path with no special-casing in `CustomThemeApplier`.
 
-import type { ThemeColors } from "@/types/plugin/plugin"
+import type { ResolvedThemeColors, ThemeColors } from "@/types/plugin/plugin"
 import type { HighContrastMode } from "@/types/appearance"
 
-export const HIGH_CONTRAST_LIGHT: ThemeColors = {
+export const HIGH_CONTRAST_LIGHT: ResolvedThemeColors = {
   background: "oklch(1 0 0)",
   foreground: "oklch(0.05 0 0)",
   card: "oklch(1 0 0)",
@@ -39,9 +40,42 @@ export const HIGH_CONTRAST_LIGHT: ThemeColors = {
   sidebarAccentForeground: "oklch(0.05 0 0)",
   sidebarBorder: "oklch(0.55 0 0)",
   sidebarRing: "oklch(0.25 0.13 264)",
+  // Advanced tokens — tuned for WCAG AAA (≥ 7:1) against pure white and with
+  // pure-white foregrounds on status fills.
+  brandAction: "oklch(0.37 0.11 215)",
+  brandApproval: "oklch(0.42 0.12 72)",
+  brandWash: "oklch(0.95 0.015 215)",
+  link: "oklch(0.34 0.17 262)",
+  mark: "oklch(0.88 0.18 95)",
+  success: "oklch(0.39 0.13 145)",
+  successForeground: "oklch(1 0 0)",
+  warning: "oklch(0.42 0.12 75)",
+  warningForeground: "oklch(1 0 0)",
+  info: "oklch(0.36 0.13 235)",
+  infoForeground: "oklch(1 0 0)",
+  chart1: "oklch(0.34 0.17 262)",
+  chart2: "oklch(0.39 0.13 145)",
+  chart3: "oklch(0.42 0.13 55)",
+  chart4: "oklch(0.36 0.18 305)",
+  chart5: "oklch(0.4 0.2 25)",
+  workflowTrigger: "oklch(0.39 0.13 145)",
+  workflowAction: "oklch(0.36 0.13 235)",
+  workflowAi: "oklch(0.36 0.18 300)",
+  workflowFlow: "oklch(0.42 0.12 72)",
+  workflowData: "oklch(0.4 0.2 20)",
+  workflowIo: "oklch(0.37 0.11 200)",
+  workflowAnnotation: "oklch(0.3 0.01 270)",
+  workflowStatusIdle: "oklch(0.3 0.01 270)",
+  workflowStatusRunning: "oklch(0.42 0.12 75)",
+  workflowStatusSucceeded: "oklch(0.39 0.13 145)",
+  workflowStatusFailed: "oklch(0.4 0.22 27)",
+  workflowStatusSkipped: "oklch(0.35 0.01 270)",
+  workflowStatusWaiting: "oklch(0.36 0.13 235)",
+  effortUltra: "oklch(0.35 0.19 296)",
+  effortUltraMuted: "oklch(0.35 0.19 296 / 22%)",
 }
 
-export const HIGH_CONTRAST_DARK: ThemeColors = {
+export const HIGH_CONTRAST_DARK: ResolvedThemeColors = {
   background: "oklch(0 0 0)",
   foreground: "oklch(1 0 0)",
   card: "oklch(0.1 0 0)",
@@ -69,6 +103,39 @@ export const HIGH_CONTRAST_DARK: ThemeColors = {
   sidebarAccentForeground: "oklch(1 0 0)",
   sidebarBorder: "oklch(0.5 0 0)",
   sidebarRing: "oklch(0.85 0.18 264)",
+  // Advanced tokens — luminous AAA (≥ 7:1) tones against pure black and with
+  // near-black foregrounds on status fills.
+  brandAction: "oklch(0.86 0.12 205)",
+  brandApproval: "oklch(0.86 0.15 80)",
+  brandWash: "oklch(0.14 0.03 205)",
+  link: "oklch(0.85 0.14 252)",
+  mark: "oklch(0.78 0.16 92)",
+  success: "oklch(0.82 0.17 148)",
+  successForeground: "oklch(0.05 0 0)",
+  warning: "oklch(0.88 0.17 85)",
+  warningForeground: "oklch(0.05 0 0)",
+  info: "oklch(0.83 0.14 225)",
+  infoForeground: "oklch(0.05 0 0)",
+  chart1: "oklch(0.82 0.15 255)",
+  chart2: "oklch(0.82 0.17 152)",
+  chart3: "oklch(0.86 0.16 75)",
+  chart4: "oklch(0.8 0.19 305)",
+  chart5: "oklch(0.78 0.2 22)",
+  workflowTrigger: "oklch(0.82 0.17 148)",
+  workflowAction: "oklch(0.83 0.14 225)",
+  workflowAi: "oklch(0.8 0.19 300)",
+  workflowFlow: "oklch(0.86 0.16 75)",
+  workflowData: "oklch(0.78 0.2 20)",
+  workflowIo: "oklch(0.85 0.13 195)",
+  workflowAnnotation: "oklch(0.82 0.01 270)",
+  workflowStatusIdle: "oklch(0.82 0.01 270)",
+  workflowStatusRunning: "oklch(0.88 0.17 85)",
+  workflowStatusSucceeded: "oklch(0.82 0.17 148)",
+  workflowStatusFailed: "oklch(0.7 0.22 27)",
+  workflowStatusSkipped: "oklch(0.76 0.01 270)",
+  workflowStatusWaiting: "oklch(0.83 0.14 225)",
+  effortUltra: "oklch(0.8 0.19 296)",
+  effortUltraMuted: "oklch(0.8 0.19 296 / 28%)",
 }
 
 /**

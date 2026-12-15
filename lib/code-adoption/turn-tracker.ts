@@ -429,6 +429,23 @@ async function settleTurn(sessionId: string, runId: number, status: ChatStatus):
  * keeps holding for a third mount rather than for one particular pair.
  */
 let subscription: { stop: () => void; holders: number } | null = null
+const settling = new Map<string, Promise<void>>()
+
+/** The verifier observes the same idle edge as this tracker. Join that write
+ * before reading the turn's immutable patch references, even when it is slow. */
+export async function readSettledTurnChanges(
+  sessionId: string,
+  runId: number,
+  assistantMessageId: string
+) {
+  const scope = captureCodeAdoptionDatabaseScope()
+  const id = turnRecordId(sessionId, runId)
+  await settling.get(id)
+  const record = await getCodeAdoptionTurn(id, scope)
+  // Closing and reopening a pane can reset its counter in the same page.
+  // A matching id alone does not prove these patches belong to this reply.
+  return record?.assistantMessageId === assistantMessageId ? record : undefined
+}
 
 /**
  * Subscribe to chat-store status edges, settle each ended turn's managed
@@ -462,12 +479,17 @@ function subscribeToSettleEdges(): () => void {
       const slice = state.sessions[sessionId]
       const before = prev.sessions[sessionId]?.status
       if (!isSettleEdge(before, slice.status)) continue
-      void settleTurn(sessionId, slice.runId, slice.status).catch((error: unknown) => {
+      const id = turnRecordId(sessionId, slice.runId)
+      const write = settleTurn(sessionId, slice.runId, slice.status).catch((error: unknown) => {
         // The only subscriber to this edge, so a throw here is the last chance
         // anything hears that a turn did not close out. Swallowed silently, its
         // one downstream symptom was the session's next send being refused for
         // a reason that named neither this turn nor this failure.
         console.error("code adoption turn settle failed", { sessionId, runId: slice.runId }, error)
+      })
+      settling.set(id, write)
+      void write.finally(() => {
+        if (settling.get(id) === write) settling.delete(id)
       })
     }
   })

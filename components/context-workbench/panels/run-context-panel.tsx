@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import type { WorkingSetEntryKind } from "@cognia/agent-config-types/working-set"
 
+import { Surface } from "@/components/surface/surface"
 import { RunRetrospectiveView } from "@/components/context-workbench/run-retrospective-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -157,7 +158,7 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
               <h3 className="text-sm font-medium">{t("workingSet.title")}</h3>
               <p className="text-xs text-muted-foreground">{t("workingSet.description")}</p>
             </div>
-            <div className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
               <Textarea
                 value={summary}
                 maxLength={512}
@@ -190,7 +191,7 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
                   {t("workingSet.add")}
                 </Button>
               </div>
-            </div>
+            </Surface>
 
             {workingSet.entries.length === 0 ? (
               <Empty className="min-h-48 border">
@@ -202,7 +203,8 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
               </Empty>
             ) : (
               workingSet.entries.map((entry) => (
-                <article
+                <Surface
+                  as="article"
                   key={entry.id}
                   className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3"
                 >
@@ -233,11 +235,14 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
                       {t("workingSet.remove")}
                     </Button>
                   </div>
-                </article>
+                </Surface>
               ))
             )}
 
-            <section className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface
+              as="section"
+              className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-3"
+            >
               <h4 className="text-sm font-medium">{t("workingSet.projectionTitle")}</h4>
               <p className="text-xs text-muted-foreground">
                 {t("workingSet.projectionDescription")}
@@ -274,7 +279,7 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
                   </Badge>
                 ))}
               </div>
-            </section>
+            </Surface>
           </div>
         </ScrollArea>
       </TabsContent>

@@ -2,14 +2,14 @@
  * The one table that says what a theme color token *is*.
  *
  * Before this module the answer was spread across four places that disagreed:
- * `THEME_COLOR_KEYS` listed 27 of the 56 tokens the app actually paints with,
+ * `THEME_COLOR_KEYS` listed 27 of the 58 tokens the app actually paints with,
  * `themeKeyToCssVar` guessed the CSS variable name by camel→kebab, the light and
  * dark defaults lived only in `app/globals.css`, and the VSCode import map was a
- * separate exhaustive record. The other 29 tokens — status, charts, workflow
- * nodes and statuses, the effort accent, the brand triple — were fully wired
- * into Tailwind via `@theme inline` and consumed all over the app, yet no theme
- * could touch them: a custom theme could recolour the entire shell and the
- * charts stayed factory orange.
+ * separate exhaustive record. The other 31 tokens — status, reading prose,
+ * charts, workflow nodes and statuses, the effort accent, the brand triple —
+ * were fully wired into Tailwind via `@theme inline` and consumed all over the
+ * app, yet no theme could touch them: a custom theme could recolour the entire
+ * shell and the charts stayed factory orange.
  *
  * Each entry declares, for exactly one token:
  *   - the `ThemeColors` key,
@@ -261,7 +261,7 @@ export const THEME_TOKEN_CATALOG: readonly ThemeTokenDef[] = [
     group: "brand",
     base: true,
     default: lit("oklch(0.205 0 0)", "oklch(0.985 0 0)"),
-    vscode: ["panel.border", "tab.inactiveForeground", "foreground"],
+    vscode: ["panelTitle.activeForeground", "tab.inactiveForeground", "foreground"],
   },
   {
     key: "accent",
@@ -640,7 +640,7 @@ export const BASE_THEME_COLOR_KEYS: readonly ThemeTokenKey[] = THEME_TOKEN_CATAL
 ).map((d) => d.key)
 
 /**
- * The 29 optional keys. Saved sparsely: a theme records one only when the user
+ * The 31 optional keys. Saved sparsely: a theme records one only when the user
  * set it, which is what lets an untouched derived token keep tracking its
  * source across edits.
  */

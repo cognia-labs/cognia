@@ -956,4 +956,55 @@ describe("reliable delivery and manual recovery (A03)", () => {
     p.disconnect()
     crdt.closeSession(session.id)
   })
+
+  it("preserves failed and remaining queued edits and triggers reconnect when flush fails (F03)", async () => {
+    const crdt = new CanvasCRDTStore()
+    const session = crdt.createSession("doc-flush-fail", "")
+    let attempt = 0
+    const factory = jest.fn(async (handlers: Parameters<typeof openSocket>[0]) => {
+      attempt += 1
+      const sock = (await openSocket(handlers)) as FakeSocket
+      if (attempt === 2) {
+        // Presence join succeeds, then the first queued operation fails to send.
+        sock.send.mockImplementation(async (raw: string) => {
+          const parsed = JSON.parse(raw) as { type: string }
+          if (parsed.type === "operation") {
+            throw new Error("broken pipe during flush")
+          }
+        })
+      }
+      return sock
+    })
+
+    const p = new CanvasWebSocketProvider(crdt, {
+      openSocket: factory,
+      reconnectAttempts: 3,
+      reconnectInterval: 50,
+      heartbeatInterval: 60_000,
+    })
+
+    await p.connect(session.id, PARTICIPANT)
+    last().handlers.onClose?.({ code: 1006, reason: "drop" })
+
+    p.broadcastOperation({ id: "op-1", update: "AQ==", origin: "p1", timestamp: 1 })
+    p.broadcastOperation({ id: "op-2", update: "Ag==", origin: "p1", timestamp: 2 })
+    expect(p.getPendingOperationCount()).toBe(2)
+
+    // First reconnect attempt opens socket-2; op-1 fails during flush.
+    // Both op-1 and op-2 must remain queued and provider must enter reconnecting (not connected).
+    await jest.advanceTimersByTimeAsync(50)
+    expect(p.getConnectionState()).toBe("reconnecting")
+    expect(p.getPendingOperationCount()).toBe(2)
+
+    // Second reconnect attempt opens socket-3 and delivers both edits in FIFO order.
+    await jest.advanceTimersByTimeAsync(50)
+    expect(p.getConnectionState()).toBe("connected")
+    const replayedIds = sentFrames(last())
+      .filter((frame) => frame.type === "operation")
+      .map((frame) => (frame.data as { id: string }).id)
+    expect(replayedIds).toEqual(["op-1", "op-2"])
+
+    p.disconnect()
+    crdt.closeSession(session.id)
+  })
 })

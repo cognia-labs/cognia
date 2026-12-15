@@ -7,7 +7,7 @@ const generateTextMock = jest.fn()
 const streamTextMock = jest.fn()
 jest.mock("ai", () => ({
   generateText: (args: unknown) => generateTextMock(args),
-  streamText: (args: unknown) => streamTextMock(args),
+  experimental_streamTextLowMemory: (args: unknown) => streamTextMock(args),
 }))
 
 // `@/lib/ai/generation/canvas-actions` is deliberately NOT mocked: it is the
@@ -160,6 +160,7 @@ describe("useCanvasActions", () => {
 
   it("stream() accumulates deltas and resolves with full text", async () => {
     streamTextMock.mockReturnValueOnce({
+      finishReason: "stop",
       textStream: (async function* () {
         yield "hel"
         yield "lo"
@@ -177,6 +178,7 @@ describe("useCanvasActions", () => {
 
   it("stream() rethrows and stores partial output", async () => {
     streamTextMock.mockReturnValueOnce({
+      finishReason: "stop",
       textStream: (async function* () {
         yield "p"
         throw new Error("net")
@@ -220,6 +222,7 @@ describe("useCanvasActions", () => {
     // Settings, Canvas, AI, "Stream responses" had no runtime consumer at all.
     canvasSettingsRef.current = { ai: { streamingResponses: true } }
     streamTextMock.mockReturnValueOnce({
+      finishReason: "stop",
       textStream: (async function* () {
         yield "a"
         yield "b"
@@ -416,4 +419,39 @@ describe("useCanvasActions", () => {
     expect(result.current.output).toBe("fixed-two")
     expect(result.current.error).toBeNull()
   })
+})
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it("propagates the configured Canvas provider to the ledger and refuses before dispatch", async () => {
+  mockReserve.mockResolvedValue({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+  const { result } = renderHook(() => useCanvasActions())
+  await act(async () => {
+    await expect(
+      result.current.run({
+        actionType: "improve",
+        content: "test",
+        promptContext: { workspaceId: "ws" },
+      })
+    ).rejects.toThrow("BUDGET_EXHAUSTED")
+  })
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({
+      featureId: "canvas-action",
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-5",
+      workspaceId: "ws",
+    })
+  )
+  expect(generateTextMock).not.toHaveBeenCalled()
+  expect(result.current.retryable).toBe(false)
 })

@@ -1,10 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { BotDefinitionRow } from "@/lib/db/bot-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import { syncBotDefinitions } from "./bot-definitions"
@@ -34,10 +34,8 @@ function definition(id: string, over: Partial<BotDefinitionRow> = {}): BotDefini
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("syncBotDefinitions", () => {
   it("mirrors the whole row, because none of it is a secret", () => {

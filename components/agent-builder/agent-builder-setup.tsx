@@ -133,7 +133,7 @@ function SetupFields({
         <Label>{t("model")}</Label>
         <ModelPicker
           session={session}
-          className="h-9 w-full rounded-md border-input bg-background px-3 text-sm text-foreground shadow-xs hover:border-input hover:bg-accent/40 [&>span[title]]:flex-1 [&>span[title]]:text-left"
+          className="h-9 w-full rounded-md border-input bg-background px-3 text-sm text-foreground shadow-(--elevation-1) hover:border-input hover:bg-accent/40 [&>span[title]]:flex-1 [&>span[title]]:text-left"
         />
       </div>
       {toolSupport === "unsupported" ? (

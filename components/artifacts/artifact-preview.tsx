@@ -25,6 +25,7 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 import { AlertCircle, RefreshCw, Loader2, PlayIcon, XIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { cn } from "@/lib/utils"
@@ -208,7 +209,7 @@ function RuntimeHealthBadge({ state }: { state: ArtifactRuntimeHealth }) {
       data-state={state}
       role="status"
       className={cn(
-        "pointer-events-none absolute right-2 top-2 z-20 inline-flex items-center gap-1 rounded-pill border bg-background/90 px-2 py-0.5 text-[11px] font-medium shadow-xs backdrop-blur-sm",
+        "pointer-events-none absolute right-2 top-2 z-20 inline-flex items-center gap-1 rounded-pill border bg-background/90 px-2 py-0.5 text-[11px] font-medium shadow-(--elevation-1) backdrop-blur-sm",
         RUNTIME_HEALTH_BADGE_TONE[state]
       )}
     >
@@ -1225,9 +1226,11 @@ export function ArtifactPreview({
             </div>
           )}
           {!error && runtimeError && (
-            <div
+            <Surface
+              layer="overlay"
+              elevation={1}
               data-testid="artifact-runtime-error"
-              className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md border border-destructive/30 bg-background/95 p-2.5 text-destructive text-xs shadow-sm backdrop-blur-sm"
+              className="absolute top-2 left-2 right-2 z-10 flex items-center gap-2 rounded-md border border-destructive/30 bg-background/95 p-2.5 text-destructive text-xs backdrop-blur-sm"
               role="alert"
               aria-live="assertive"
             >
@@ -1255,7 +1258,7 @@ export function ArtifactPreview({
               >
                 <XIcon className="h-3.5 w-3.5" />
               </Button>
-            </div>
+            </Surface>
           )}
           <iframe
             ref={iframeRef}

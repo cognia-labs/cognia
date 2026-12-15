@@ -8,7 +8,7 @@
 const getCharacterMock = jest.fn()
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
-  getCharacter: (...args: unknown[]) => getCharacterMock(...args),
+  resolveCharacterById: (...args: unknown[]) => getCharacterMock(...args),
 }))
 
 const tryBuildRetrievalVectorDepsMock = jest.fn()

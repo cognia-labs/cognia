@@ -32,6 +32,10 @@ jest.mock("@/lib/companion/desktop-write-source", () => ({
   dispatchCommand: (...args: unknown[]) => desktopWriteDispatchMock(...args),
 }))
 
+const uninstallMock = jest.fn()
+jest.mock("@/hooks/plugins/use-plugin-uninstall", () => ({
+  uninstallPluginForHost: (...args: unknown[]) => uninstallMock(...args),
+}))
 const pluginDevReloadMock = jest.fn()
 jest.mock("./handlers/plugin-dev-reload", () => ({
   pluginDevReload: (...args: unknown[]) => pluginDevReloadMock(...args),
@@ -92,6 +96,25 @@ beforeEach(() => {
 })
 
 describe("dispatchCommand", () => {
+  it("acknowledges a CLI purge only after host uninstall, and propagates failed cleanup", async () => {
+    const request = { pluginId: "demo", purgeData: true, packagePresent: true }
+    uninstallMock.mockRejectedValueOnce(new Error("Dexie blocked"))
+    await expect(dispatchCommand("plugin_cli_uninstall", request)).rejects.toThrow("Dexie blocked")
+    expect(uninstallMock).toHaveBeenCalledWith("demo", {
+      cascade: true,
+      fromCli: true,
+      packagePresent: true,
+    })
+    await expect(dispatchCommand("plugin_cli_uninstall", request)).resolves.toEqual({
+      pluginId: "demo",
+      dataPurged: true,
+    })
+    await expect(
+      dispatchCommand("plugin_cli_uninstall", { ...request, purgeData: "true" })
+    ).rejects.toThrow(/invalid/i)
+    expect(uninstallMock).toHaveBeenCalledTimes(2)
+  })
+
   it("acknowledges handoff only after import and returns the actual persisted id", async () => {
     let resolve!: (value: { id: string }) => void
     importHandoffMock.mockReturnValue(

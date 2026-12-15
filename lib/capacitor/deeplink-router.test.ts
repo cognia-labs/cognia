@@ -71,6 +71,17 @@ describe("dispatchRoute", () => {
     expect(navs.pushSession).not.toHaveBeenCalled()
   })
 
+  it("keeps the system subject through the mobile share route", () => {
+    const push = jest.fn()
+    dispatchRoute(
+      { kind: "share_target", title: "a & b", text: "hello", raw: "cognia://share" },
+      makeRouterNavigators({ push })
+    )
+    const params = new URL(push.mock.calls[0][0], "https://example.com").searchParams
+    expect(params.get("title")).toBe("a & b")
+    expect(params.get("text")).toBe("hello")
+  })
+
   it("routes share_target with text+url to openShareTarget", () => {
     const navs = makeNavigators()
     dispatchRoute(

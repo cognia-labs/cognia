@@ -165,6 +165,7 @@ export function buildArtifactManifestEntries(): ModuleToolEntry[] {
         properties: {
           artifactId: { type: "string", minLength: 1 },
           query: { type: "string", maxLength: 200 },
+          offset: { type: "integer", minimum: 0, description: "Continue listing from nextOffset." },
         },
       },
     },
@@ -424,6 +425,7 @@ export async function runArtifactBuiltinTool(
         const artifact = store.createArtifact({
           sessionId,
           messageId,
+          projectId,
           type,
           title,
           content,
@@ -458,6 +460,8 @@ export async function runArtifactBuiltinTool(
         // be the one way to bypass the user's own setting.
         if (reviewBeforeApply()) {
           const proposal = store.proposeArtifactUpdate(artifactId, content, {
+            proposedTitle: str(args, "title") ?? undefined,
+            changeDescription: str(args, "changeDescription") ?? undefined,
             requestId: context.messageId ?? `tool:${artifactId}`,
           })
           if (proposal) {
@@ -495,14 +499,19 @@ export async function runArtifactBuiltinTool(
           }
         }
         const query = str(args, "query")?.toLowerCase()
+        const offset = args.offset ?? 0
+        if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
+          return invalidArguments("offset must be a nonnegative integer")
         const rows = store
-          .getArtifactsForWorkspace({
-            sessionId: sessionId || null,
-            projectId,
-            limit: READ_LIST_MAX_ITEMS,
-          })
+          .getSessionArtifacts(sessionId, projectId)
           .filter((a) => !query || a.title.toLowerCase().includes(query))
-        return { ok: true as const, artifacts: rows.map(artifactSummary) }
+          .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        const end = offset + READ_LIST_MAX_ITEMS
+        return {
+          ok: true as const,
+          artifacts: rows.slice(offset, end).map(artifactSummary),
+          nextOffset: end < rows.length ? end : null,
+        }
       }
 
       case ARTIFACT_DELETE_TOOL_NAME: {
@@ -555,6 +564,7 @@ export async function runArtifactBuiltinTool(
         const language = str(args, "language") as ArtifactLanguage | null
         if (!title || !language) return invalidArguments("title and language are required")
         const documentId = store.createCanvasDocument({
+          projectId,
           sessionId,
           title,
           content: typeof args.content === "string" ? args.content : "",
@@ -562,7 +572,7 @@ export async function runArtifactBuiltinTool(
           type: args.type === "text" ? "text" : "code",
           createdBy: "agent",
         })
-        const doc = store.canvasDocuments[documentId]
+        const doc = store.getCanvasDocumentForWorkspace(documentId, projectId)
         return {
           ok: true as const,
           ...(doc ? canvasSummary(doc) : { documentId, title, language }),
@@ -580,6 +590,8 @@ export async function runArtifactBuiltinTool(
 
         if (reviewBeforeApply()) {
           const proposal = store.proposeCanvasReview(documentId, content, {
+            proposedTitle: str(args, "title") ?? undefined,
+            changeDescription: str(args, "changeDescription") ?? undefined,
             requestId: context.messageId ?? `tool:${documentId}`,
           })
           if (proposal) {
@@ -592,12 +604,13 @@ export async function runArtifactBuiltinTool(
           }
         }
         const title = str(args, "title")
+        store.saveCanvasVersion(documentId, str(args, "changeDescription") ?? undefined)
         store.updateCanvasDocument(documentId, {
           content,
           updatedAt: new Date(),
           ...(title ? { title } : {}),
         })
-        const updated = store.canvasDocuments[documentId] ?? doc
+        const updated = store.getCanvasDocumentForWorkspace(documentId, projectId) ?? doc
         return { ok: true as const, ...canvasSummary(updated), staged: "applied" as const }
       }
 

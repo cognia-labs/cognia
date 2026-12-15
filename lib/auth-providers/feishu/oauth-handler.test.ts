@@ -183,7 +183,16 @@ describe("handleLarkOAuth — happy path", () => {
     mockHttp.mockResolvedValueOnce(tokenV2Response()).mockResolvedValueOnce(userInfoResponse())
     const conflict = new ConnectionIdentityConflict()
     jest.mocked(reconcileLarkConnection).mockRejectedValueOnce(conflict)
+    mockGetAdapter.mockImplementationOnce(async () => ({
+      ...makeAdapterRow(),
+      ...mockUpdateAdapter.mock.calls[0][1],
+    }))
     await expect(handleLarkOAuth("code", { state })).rejects.toBe(conflict)
+    expect(mockUpdateAdapter).toHaveBeenCalledTimes(2)
+    expect(mockUpdateAdapter.mock.calls[1][1]).toEqual({
+      settings: { appId: "cli_test123", authorizedUsers: {} },
+      credentialsRef: makeAdapterRow().credentialsRef,
+    })
     expect(connectorsLarkUserAuth).toHaveBeenCalledWith({
       action: "disconnect",
       adapterId: "lk-1",

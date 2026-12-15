@@ -23,6 +23,7 @@ export default defineHostModule({
   // agent makes something that outlives the conversation, so it asks: the
   // approval the builder protocol promises. No runner honours a cancel signal.
   tools: {
+    when: { requires: ["session"] },
     declare: {
       agent_builder_get_draft: { consent: "allow", effect: "read", cancellable: false },
       agent_builder_list_catalog: { consent: "allow", effect: "read", cancellable: false },

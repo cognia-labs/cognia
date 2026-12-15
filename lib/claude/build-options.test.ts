@@ -151,7 +151,8 @@ jest.mock("@/lib/agent/session-runtime-choice", () => ({
 }))
 
 jest.mock("@/lib/ai/agent/external/manager", () => ({
-  getExternalAgentManager: jest.fn(() => ({ getAgentCapabilityProfile: jest.fn() })),
+  getExternalAgentManager: jest.fn(),
+  ExternalAgentManager: { peekInstance: jest.fn() },
 }))
 
 jest.mock("@/lib/ai/generation/utility-client", () => ({
@@ -188,6 +189,7 @@ jest.mock("@/lib/agent/mode-session-update", () => ({
 jest.mock("@/lib/plugin/bridge/sidecar-tools-bridge", () => ({
   prepareVscodeLanguageModelTools: jest.fn(async () => {}),
   buildPluginToolsManifest: jest.fn(() => []),
+  preferredPluginToolNames: jest.fn(() => []),
 }))
 
 const mockHasWorkspaceFsBackend = jest.fn(() => true)
@@ -415,12 +417,14 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import {
   buildMcpServerMapResolved,
   listEnabledMcpServers,
+  loadMcpCachedToolsForServers,
   loadMcpServerToolNames,
 } from "@/lib/db/mcp-servers"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createSession, getSession } from "@/lib/db/sessions"
 import { getDb } from "@/lib/db/schema"
 import { persistModelSelection } from "@/lib/chat/model-selection"
+import { AI_SDK_CODING_PROMPT, AI_SDK_MINIMAL_RUNTIME_PROMPT } from "@/lib/agent/prompts/ai-sdk"
 import { createPreset, setDefaultPreset } from "@/lib/db/prompt-presets"
 import { getSettings, saveSettings as persistSettings } from "@/lib/db/settings"
 import { DEFAULT_AUTO_ROUTING } from "@/types/routing/tool-route"
@@ -813,6 +817,34 @@ describe("resolveSendOptions — semantic tool routing exempts flow-control tool
     return { name, description: `tool ${name}`, pluginId: `p-${name}` } as never
   }
 
+  it("skips semantic embedding after Stop while resolving a turn", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const embed = jest.fn(async (texts: string[]) => texts.map(() => [1, 0]))
+    setDeps({ listRoutes: async () => [], embed, cacheRouteEmbeddings: jest.fn() })
+    ;(buildPluginToolsManifest as jest.Mock).mockReturnValueOnce(
+      Array.from({ length: 12 }, (_, i) => manifestEntry(`tool_${i}`))
+    )
+    const opts = await resolveSendOptions({
+      signal: controller.signal,
+      character: makeChar({ id: "c1" }),
+      appSettings: {
+        semanticToolRouting: {
+          enabled: true,
+          topK: 2,
+          threshold: 0.5,
+          activationToolCount: 5,
+          pinnedTools: [],
+        },
+      } as unknown as AppSettings,
+      routingContextHint: { promptText: "cancel this search" },
+    })
+    expect(embed).not.toHaveBeenCalled()
+    expect(
+      opts.pluginTools?.filter((tool) => tool.name.startsWith("tool_")).map((tool) => tool.name)
+    ).toEqual(Array.from({ length: 12 }, (_, i) => `tool_${i}`))
+  })
+
   it("never prunes ask_user / dispatch_agent even when they score below threshold", async () => {
     // A manifest large enough to trip the activation threshold: the two
     // flow-control tools plus 30 topical plugin tools.
@@ -857,6 +889,31 @@ describe("resolveSendOptions — semantic tool routing exempts flow-control tool
     const dummyCount = names.filter((n) => n.startsWith("tool_")).length
     expect(dummyCount).toBeLessThan(dummies.length)
   })
+})
+
+it("resolves credentials only after a direct project child has been admitted", async () => {
+  const ctx = {
+    session: makeSession({ id: "thread", model: "gpt-4o-mini", providerOverride: "openai" }),
+    engine: "ai-sdk" as const,
+    routerFusionSurface: "chat" as const,
+    appSettings: {
+      defaultProvider: "openai",
+      providerSettings: {
+        openai: { apiKey: "fixture", enabled: true, defaultModel: "gpt-4o-mini" },
+      },
+    } as unknown as AppSettings,
+  }
+  mResolveAccountEnv.mockClear()
+  const probe = await resolveSendOptions({
+    ...ctx,
+    projectThreadPhase: "preflight",
+    deferredExecutionRun: {},
+  })
+  expect(probe.providerCredentials).toBeUndefined()
+  expect(mResolveAccountEnv).not.toHaveBeenCalled()
+  const admitted = await resolveSendOptions({ ...ctx, projectThreadPhase: "direct" })
+  expect(admitted.provider).toBe("openai")
+  expect(mResolveAccountEnv).toHaveBeenCalledTimes(1)
 })
 
 describe("resolveSendOptions — Anthropic native fallbackModel activation", () => {
@@ -2676,6 +2733,72 @@ describe("resolveSendOptions — a custom mode's MCP tool selection", () => {
     mLoadToolNames.mockResolvedValue([])
   })
 
+  it("sends only the selected managed providers' reviewed read hints from a cold cache", async () => {
+    const { registerExternalServices, unregisterExternalServicesByPlugin } =
+      await import("@/lib/external-services/catalog")
+    const pluginId = "fixture-routing"
+    const providers = ["search", "files"].map((id, index) => ({
+      id,
+      kind: "mcp" as const,
+      priority: 100 - index,
+      surfaces: ["chat" as const],
+      contributionId: id,
+    }))
+    registerExternalServices(pluginId, [
+      { id: "lookup", label: "Lookup", fallbackPolicy: "never", providers },
+    ])
+    try {
+      mListMcp.mockResolvedValueOnce(
+        providers.map(({ id: name }, index) => ({
+          id: index ? "b" : "a",
+          name,
+          enabled: true,
+          managedBy: {
+            pluginId,
+            serviceId: "lookup",
+            providerId: name,
+            contributionId: name,
+            sourceVersion: "1",
+            specFingerprint: name,
+          },
+          toolRiskRules: [{ pattern: index ? "read" : "query", operationId: "find", risk: "read" }],
+        }))
+      )
+      ;(loadMcpCachedToolsForServers as jest.Mock).mockResolvedValueOnce({
+        search: [{ name: "query" }],
+        files: [{ name: "read" }],
+      })
+      const opts = await resolveSendOptions({
+        agentMode: mcpMode([
+          { serverId: "a", toolName: "query" },
+          { serverId: "b", toolName: "read" },
+        ]),
+        engine: "ai-sdk",
+      })
+      expect(opts.mcpCachedTools).toMatchObject({
+        search: [{ name: "query", reviewedRead: { preferred: true } }],
+        files: [{ name: "read", reviewedRead: { preferred: false } }],
+      })
+    } finally {
+      unregisterExternalServicesByPlugin(pluginId)
+    }
+  })
+
+  it("keeps selected MCP tools alongside built-ins and respects the session filter", async () => {
+    const agentMode = { ...mcpMode([{ serverId: "a", toolName: "query" }]), tools: ["Read"] }
+    const mixed = await resolveSendOptions({ agentMode, engine: "ai-sdk" })
+    expect(mixed.allowedTools).toEqual(["Read", "mcp__search__query"])
+    expect(mixed.mcpToolAllowlist).toEqual({ search: ["query"] })
+    expect(Object.keys(mixed.mcpServers ?? {})).toEqual(["search"])
+    const restricted = await resolveSendOptions({
+      agentMode,
+      engine: "ai-sdk",
+      session: makeSession({ toolFilter: { mode: "allow", tools: ["Read"] } }),
+    })
+    expect(restricted.allowedTools).toEqual(["Read"])
+    expect(restricted.mcpServers).toEqual({})
+  })
+
   it("attaches only the selected servers and denies their unselected tools", async () => {
     const opts = await resolveSendOptions({
       session: makeSession({ id: "s1" }),
@@ -4086,6 +4209,83 @@ describe("resolveSendOptions — system prompt assembly", () => {
 })
 
 describe("resolveSendOptions — agent mode resolution", () => {
+  it.each([
+    ["minimal", "plan"],
+    ["code", "default"],
+  ] as const)("caps an existing editable session at %s's ceiling", async (id, expected) => {
+    selectPreset(id)
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      session: makeSession({ permissionMode: "acceptEdits" }),
+      character: makeChar({ allowedTools: ["Write", "WebFetch"] }),
+    })
+    expect(opts.permissionMode).toBe(expected)
+    expect(opts.execution?.composition?.authority).toBe(expected)
+    if (id === "minimal") expect(opts.allowedTools).toEqual(["Glob", "Grep", "Read"])
+  })
+
+  it("respects explicitly selected Plan even after editing", async () => {
+    selectPreset("standard", "plan")
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      session: makeSession({ permissionMode: "acceptEdits" }),
+    })
+    expect(opts.permissionMode).toBe("plan")
+  })
+
+  it("records only the mode that actually provided the turn and applies sampling overrides", async () => {
+    selectPreset("minimal")
+    mBuildModeUpdate.mockReturnValue({ agentModeId: "fit", temperature: 0, maxTokens: 999 })
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      agentMode: {
+        id: "fit",
+        name: "Fit",
+        type: "custom",
+        icon: "Bot",
+        description: "",
+        systemPrompt: "FIT",
+        outputFormat: "html",
+      },
+    })
+    expect(opts.execution?.composition?.presetId).toBe("fit")
+    expect(opts.modelParams).toMatchObject({ temperature: 0, maxOutputTokens: 999 })
+    expect(opts.systemPrompt).toContain("Preferred output format: html")
+    expect(
+      (await resolveSendOptions({ engine: "ai-sdk", agentMode: null })).execution?.composition
+    ).toBeUndefined()
+  })
+
+  it("omits hidden session axes when an official engine runs the thread", async () => {
+    mCompositionForSession.mockReturnValue({
+      presetId: "minimal",
+      orchestration: "verified-fresh-agent",
+    })
+    const opts = await resolveSendOptions({ engine: "claude-agent-sdk", session: makeSession({}) })
+    expect(opts.execution?.composition).toBeUndefined()
+  })
+
+  it("keeps workbench-only modes out of ordinary chat", async () => {
+    selectPreset("creator")
+    const opts = await resolveSendOptions({ engine: "ai-sdk", session: makeSession({}) })
+    expect(opts.execution?.composition).toMatchObject({
+      presetId: "standard",
+      orchestration: "direct",
+    })
+    expect(opts.permissionMode).not.toBe("acceptEdits")
+  })
+
+  it("preserves preferred mode tools during discovery", async () => {
+    const { preferredPluginToolNames } = await import("@/lib/plugin/bridge/sidecar-tools-bridge")
+    ;(preferredPluginToolNames as jest.Mock).mockReturnValueOnce(["work_parallelize"])
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      session: makeSession({}),
+      character: makeChar(),
+    })
+    expect(opts.alwaysLoadTools).toContain("work_parallelize")
+  })
+
   it("ctx.agentMode === null opts the turn out of mode application", async () => {
     mBuildModeUpdate.mockReturnValue({ agentModeId: "should-not-run" })
     mRuntimeGet.mockReturnValue({})
@@ -4416,6 +4616,38 @@ describe("resolveSendOptions — activeProject (workspace)", () => {
 })
 
 describe("resolveSendOptions — workspace Restricted Mode", () => {
+  it("opts into a startup snapshot only for trusted local AI SDK chats", async () => {
+    const { resolveAgentExecutionEnvironment } =
+      await import("@/lib/ai/agent/execution/host-environment")
+    const send = async ({
+      enabled = true,
+      trustedWorkspaceRoots = ["/ws"],
+      desktop = true,
+      interactiveChat = true,
+    } = {}) => {
+      jest.mocked(resolveAgentExecutionEnvironment).mockReturnValueOnce({
+        isTauri: desktop,
+        isHeadlessHost: false,
+        pairedHost: !desktop,
+      })
+      return resolveSendOptions({
+        engine: "ai-sdk",
+        interactiveChat,
+        activeProject: makeProject([{ path: "/ws", isPrimary: true }]),
+        trustedWorkspaceRoots,
+        appSettings: {
+          id: "singleton",
+          ...(enabled && { workspaceSnapshotEnabled: true }),
+        } as AppSettings,
+      })
+    }
+    expect((await send({ enabled: false })).workspaceSnapshotEnabled).toBeUndefined()
+    expect((await send({ trustedWorkspaceRoots: [] })).workspaceSnapshotEnabled).toBeUndefined()
+    expect((await send({ desktop: false })).workspaceSnapshotEnabled).toBeUndefined()
+    expect((await send({ interactiveChat: false })).workspaceSnapshotEnabled).toBeUndefined()
+    expect((await send()).workspaceSnapshotEnabled).toBe(true)
+  })
+
   it("carries only the caller's explicit trusted-root proof", async () => {
     const opts = await resolveSendOptions({
       activeProject: makeProject([{ path: "/a", isPrimary: true }]),
@@ -4982,6 +5214,12 @@ describe("resolveSendOptions — scheduler family for interactive chat", () => {
       interactiveChat: true,
     })
     expect(toolNames(opts)).toEqual(expect.arrayContaining(SCHEDULE_TOOLS))
+    expect(
+      opts.pluginTools?.find((entry) => entry.name === "scheduler_create_task")?.timeoutMs
+    ).toBe(0)
+    expect(
+      opts.pluginTools?.find((entry) => entry.name === "scheduler_list_tasks")?.timeoutMs
+    ).toBeUndefined()
     // The scheduler family alone, not Lark / IM / issues along with it.
     expect(toolNames(opts).some((name) => name.startsWith("lark_"))).toBe(false)
     expect(toolNames(opts).some((name) => name.startsWith("issue_"))).toBe(false)
@@ -5304,6 +5542,26 @@ describe("resolveSendOptions — resume", () => {
     expect(opts.forkFromSessionId).toBe("sdk-0")
   })
 
+  it("validates a tail fork against its parent with Claude SDK options enabled", async () => {
+    const env = jest.replaceProperty(process, "env", {
+      ...process.env,
+      NEXT_PUBLIC_CLAUDE_SDK_PARITY_V1: "1",
+    })
+    try {
+      const opts = await resolveSendOptions({
+        session: makeSession({
+          id: "s1",
+          engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-1", forkFrom: "sdk-0" },
+        }),
+      })
+      expect(opts.claudeAgentSdk?.version).toBe(1)
+      expect(opts.forkFromSessionId).toBe("sdk-0")
+      expect(opts.resumeSessionId).toBeUndefined()
+    } finally {
+      env.restore()
+    }
+  })
+
   it("omits resumeSessionId when no native conversation is recorded", async () => {
     const opts = await resolveSendOptions({
       session: makeSession({ id: "s1" }),
@@ -5375,6 +5633,287 @@ describe("resolveSendOptions — bare mode", () => {
   })
 })
 
+describe("resolveSendOptions — AI SDK direct threads", () => {
+  const minimal = {
+    engine: "ai-sdk" as const,
+    session: makeSession({ engineMode: "minimal", workingDir: "/proj" }),
+  }
+  afterEach(() => __setPromptOverrideSnapshotForTests(null))
+
+  // Opt in with COGNIA_MEASURE_AI_SDK_PREFIX=1. Runs the real dispatcher in
+  // Node with an offline stream, so the sidecar owns all schema conversions.
+  const measurePrefix = process.env.COGNIA_MEASURE_AI_SDK_PREFIX === "1" ? it : it.skip
+  measurePrefix(
+    "measures the AI SDK static prefix",
+    async () => {
+      const { spawnSync } = await import("node:child_process")
+      const { readFileSync } = await import("node:fs")
+      const { Tiktoken } = await import("js-tiktoken/lite")
+      const { default: ranks } = await import("js-tiktoken/ranks/cl100k_base")
+      const { buildAskUserManifestEntry } = await import("@/lib/ai/agent/execution/ask-user-tool")
+      const { clearInstructionCache } = await import("@/lib/agents/instructions/load")
+      const cases = ["minimal", "direct", "auto", "full", "trusted"] as const
+      type Case = (typeof cases)[number]
+      const options = new Map<Case, Record<string, unknown>>()
+      // Keep the filesystem, path length, role and model constant across runs.
+      const cwd = "/proj"
+      try {
+        for (const name of cases) {
+          clearInstructionCache()
+          ;(buildPluginToolsManifest as jest.Mock).mockReturnValueOnce([
+            buildAskUserManifestEntry(),
+          ])
+          const opts = await resolveSendOptions({
+            engine: "ai-sdk",
+            ...(name === "auto" || name === "full"
+              ? {}
+              : {
+                  session: makeSession({
+                    workingDir: cwd,
+                    providerOverride: "openai",
+                    model: "gpt-4o-mini",
+                    ...(name === "direct" ? {} : { engineMode: "minimal" }),
+                  }),
+                }),
+            interactiveChat: true,
+            routerFusionSurface: "chat",
+            trustedWorkspaceRoots: [cwd],
+            instructionsHost: {
+              homeDir: "/home",
+              fs: {
+                exists: async (path) => name === "trusted" && path === cwd + "/AGENTS.md",
+                readText: async (path) => {
+                  expect(path).toBe(cwd + "/AGENTS.md")
+                  return readFileSync("AGENTS.md", "utf8")
+                },
+                readDir: async () => [],
+              },
+            },
+            appSettings: {
+              defaultWorkingDir: cwd,
+              defaultProvider: "openai",
+              builtinTools: DEFAULT_BUILTIN_TOOLS,
+              providerSettings: {
+                openai: { enabled: true, defaultModel: "gpt-4o-mini", apiKey: "fixture" },
+              },
+              ...(name === "full" ? { toolSearchRuntime: { mode: "off" } } : {}),
+            } as unknown as AppSettings,
+          })
+          const fields = [
+            "cwd",
+            "model",
+            "provider",
+            "dynamicSystemPrompt",
+            "systemPrompt",
+            "appendSystemPrompt",
+            "alwaysLoadTools",
+            "alwaysLoadServers",
+            "toolSearchMode",
+            "toolSearchEnabled",
+            "allowedTools",
+            "disallowedTools",
+            "engineMode",
+            "builtinTools",
+            "pluginTools",
+            "planTools",
+            "contextPruneEnabled",
+            "toolSurface",
+            "runtimeMeter",
+            "permissionMode",
+            "bashMaxTimeoutMs",
+          ]
+          options.set(
+            name,
+            Object.fromEntries(Object.entries(opts).filter(([key]) => fields.includes(key)))
+          )
+        }
+      } finally {
+        clearInstructionCache()
+      }
+      const probe = spawnSync(process.execPath, ["sidecar/test-support/ai-sdk-prefix.ts"], {
+        input: JSON.stringify(Object.fromEntries(options)),
+        encoding: "utf8",
+        timeout: 30_000,
+      })
+      if (probe.status !== 0) throw probe.error ?? new Error(probe.stderr)
+      const payload: Record<Case, { system: string; schemas: string; tools: string[] }> =
+        JSON.parse(probe.stdout)
+      const encoder = new Tiktoken(ranks)
+      const costs = cases.map((name) => {
+        const { system, schemas, tools } = payload[name]
+        const prompt = encoder.encode(system).length
+        const definitions = encoder.encode(schemas).length
+        return { name, prompt, definitions, total: prompt + definitions, tools: tools.length }
+      })
+      console.table(costs)
+      expect(payload.minimal.tools.sort()).toEqual([
+        "ToolSearch",
+        "ask_user",
+        "bash",
+        "call_deferred_tool",
+        "edit",
+        "prune_context",
+        "read",
+        "write",
+      ])
+      const [minimalCost, , , fullCost, trustedCost] = costs
+      expect(minimalCost.total).toBeLessThan(2_000)
+      expect(minimalCost.total * 5).toBeLessThanOrEqual(fullCost.total)
+      expect(trustedCost.prompt).toBeGreaterThan(minimalCost.prompt)
+    },
+    45_000
+  )
+
+  it.each([
+    ["minimal", AI_SDK_MINIMAL_RUNTIME_PROMPT],
+    ["enhanced", AI_SDK_CODING_PROMPT],
+  ] as const)("uses the %s Prompt Center override on the actual send", async (engineMode, def) => {
+    const body = sentinelBody(def)
+    __overridePromptsForTests([[def, body]])
+    const opts = await resolveSendOptions({ ...minimal, session: makeSession({ engineMode }) })
+    expect(opts.systemPrompt).toContain(`SENTINEL-${def.id}`)
+    expect(opts.systemPrompt).not.toContain(shippedMarker(def))
+  })
+
+  it("keeps attached custom skills and their resources loadable without inlining or counting the bodies", async () => {
+    mListSkills.mockResolvedValueOnce([
+      { id: "attached", slug: "attached", name: "Attached", content: "A long manual" } as Skill,
+    ])
+    mListSkillResources.mockResolvedValueOnce([{ id: "r1", content: "Attached guide" }])
+    mRenderCatalog.mockReturnValueOnce("CATALOG: attached")
+    const opts = await resolveSendOptions({
+      ...minimal,
+      ephemeralSkillIds: ["attached"],
+      skillRenderMode: "hybrid",
+    })
+    expect(opts.appendSystemPrompt).toContain("CATALOG: attached")
+    expect([opts.systemPrompt, opts.appendSystemPrompt].join(" ")).not.toMatch(
+      /A long manual|Attached guide/
+    )
+    expect(toolNames(opts)).toEqual(expect.arrayContaining(["load_skill", "load_skill_resource"]))
+    expect(mRecordUsage).not.toHaveBeenCalledWith(["attached"])
+  })
+
+  it("discovers only trusted project instructions and skips the global default", async () => {
+    const fs = {
+      exists: jest.fn(async (path: string) => path.endsWith("/AGENTS.md")),
+      readText: jest.fn(async (path: string) => `Trusted text ${path}`),
+      readDir: jest.fn(async () => []),
+    }
+    const instructionsHost = { fs, homeDir: "/home" }
+    const untrusted = await resolveSendOptions({ ...minimal, instructionsHost })
+    expect(fs.exists).not.toHaveBeenCalled()
+    expect(untrusted.systemPrompt).not.toContain("Trusted text")
+    const trusted = await resolveSendOptions({
+      ...minimal,
+      instructionsHost,
+      trustedWorkspaceRoots: ["/proj"],
+    })
+    expect(trusted.systemPrompt).toContain("Trusted text /proj/AGENTS.md")
+    expect(fs.readText.mock.calls).toEqual([["/proj/AGENTS.md"]])
+  })
+
+  it("sends only runtime facts, selected role and trusted instructions with lean defaults", async () => {
+    const opts = await resolveSendOptions({
+      ...minimal,
+      session: { ...minimal.session, characterId: "c1" },
+      character: makeChar({ systemPrompt: "Selected role", persona: { tone: "Decorative tone" } }),
+      appSettings: {
+        defaultSystemPrompt: "App default",
+        toolSearchRuntime: { mode: "off", alwaysLoadTools: ["unused"] },
+        compaction: { enabled: true },
+      } as AppSettings,
+      interactiveChat: true,
+    })
+    expect(opts.engineMode).toBe("minimal")
+    expect(opts.systemPrompt).toContain("Selected role")
+    expect(opts.systemPrompt).not.toContain("Decorative tone")
+    expect(opts.systemPrompt).not.toContain("App default")
+    expect(opts.systemPrompt).toContain("prune_context")
+    expect(opts.appendSystemPrompt).toContain("/proj")
+    expect(opts.appendSystemPrompt ?? "").not.toContain("Choosing how to show something")
+    expect(opts.appendSystemPrompt ?? "").not.toContain(shippedMarker(COMPACT_HANDOFF_PROMPT))
+    expect(opts.appendSystemPrompt ?? "").not.toContain("Use working_set")
+    expect(opts.contextSources).toBeUndefined()
+    expect(opts.toolSearchMode).toBe("on")
+    expect(opts.alwaysLoadTools).toEqual(["bash", "read", "edit", "write", "prune_context"])
+    expect(opts.alwaysLoadServers).toBeUndefined()
+    expect(opts.runtimeMeter).toMatchObject({ enabled: true, factsOnly: true })
+    expect(opts.contextPruneEnabled).toBe(true)
+    expect(opts.compaction?.trigger).toBe("overflow-only")
+    expect(opts.bashMaxTimeoutMs).toBe(3_600_000)
+    expect(opts.planTools).toBe(false)
+    expect(toolNames(opts)).not.toContain("scheduler_list_tasks")
+  })
+
+  it("suppresses retrieval, implicit agent defaults and mutations in a restricted minimal thread", async () => {
+    const opts = await resolveSendOptions({
+      ...minimal,
+      workspaceRestricted: true,
+      character: makeChar({ systemPrompt: "Default agent text" }),
+      appSettings: {
+        aiSdkRuntime: { runtimeMeterEnabled: false },
+        toolSearchRuntime: { mode: "on", alwaysLoadServers: ["all"] },
+      } as AppSettings,
+    })
+    expect(opts.systemPrompt).not.toContain("Default agent text")
+    expect(opts.runtimeMeter?.enabled).toBe(false)
+    expect(opts.alwaysLoadServers).toBeUndefined()
+    expect(opts.alwaysLoadTools).toEqual(["read", "grep", "glob", "prune_context"])
+    expect(opts.disallowedTools).toContain("bash")
+  })
+
+  it.each(["minimal", "enhanced"] as const)(
+    "passes an explicit plan-authoring opt-in to the %s AI SDK tool registry",
+    async (engineMode) => {
+      for (const agentAuthoring of [true, false, undefined]) {
+        const opts = await resolveSendOptions({
+          ...minimal,
+          session: makeSession({ engineMode }),
+          appSettings: { planSettings: { agentAuthoring } } as AppSettings,
+        })
+        expect(opts.engineMode).toBe(engineMode)
+        expect(opts.planTools).toBe(agentAuthoring === true)
+      }
+    }
+  )
+
+  it("uses enhanced on emergency rollback while respecting explicit settings", async () => {
+    const opts = await resolveSendOptions({
+      ...minimal,
+      appSettings: {
+        aiSdkRuntime: { minimalDisabled: true, runtimeMeterEnabled: true, bashMaxTimeoutMs: 1234 },
+        toolSearchRuntime: { mode: "off" },
+        planSettings: { agentAuthoring: true },
+      } as AppSettings,
+    })
+    expect(opts.engineMode).toBe("enhanced")
+    expect(opts.toolSearchMode).toBe("off")
+    expect(opts.runtimeMeter).toMatchObject({ enabled: true, factsOnly: false })
+    expect(opts.contextPruneEnabled).toBe(false)
+    expect(opts.bashMaxTimeoutMs).toBe(1234)
+    expect(opts.compaction?.trigger).not.toBe("overflow-only")
+    expect(opts.planTools).toBe(true)
+  })
+
+  it("keeps other surfaces and standalone turns off both sidecar policies", async () => {
+    const team = await resolveSendOptions({
+      ...minimal,
+      session: { ...minimal.session, kind: "team" },
+    })
+    expect(team.engineMode).toBeUndefined()
+    expect(team.runtimeMeter).toBeUndefined()
+    jest.mocked(standaloneMode.isStandaloneChatMode).mockReturnValue(true)
+    try {
+      const local = await resolveSendOptions(minimal)
+      expect(local.engineMode).toBeUndefined()
+      expect(local.contextPruneEnabled).toBeUndefined()
+    } finally {
+      jest.mocked(standaloneMode.isStandaloneChatMode).mockReturnValue(false)
+    }
+  })
+})
+
 describe("resolveSendOptions — engine modes (ADR-0268 §2)", () => {
   const cwd = "/proj"
   const trusted = { trustedWorkspaceRoots: [cwd] }
@@ -5432,13 +5971,52 @@ describe("resolveSendOptions — engine modes (ADR-0268 §2)", () => {
     expect(opts.strictMcpConfig).toBeUndefined()
   })
 
+  it.each(["pure", "enhanced"] as const)(
+    "keeps the independent verifier's full system prompt with engine mode %s",
+    async (engineMode) => {
+      const { VERIFIER_PROMPT, runVerifiedFreshAgentTurn } =
+        await import("@/lib/agent/composition/verified-fresh-agent")
+      const appSettings = {
+        defaultProvider: "anthropic",
+        claudeCodeRuntime: { engineMode },
+      } as AppSettings
+      let session: ChatSession | undefined
+      const runAndCapture = jest.fn(async () => ({ text: "{}" }))
+      await runVerifiedFreshAgentTurn(
+        { mainSessionId: "main", request: "Task", reply: "Answer", cwd: null },
+        {
+          createSession: async (partial) => {
+            session = makeSession({ ...partial, id: "verifier" })
+            return session
+          },
+          getSession: async () => session,
+          getSettings: async () => appSettings,
+          resolveSendOptions: (ctx) => resolveSendOptions({ ...ctx, appSettings }),
+          readDiff: jest.fn(),
+          runAndCapture,
+          persistTranscript: async () => undefined,
+        }
+      )
+      expect(runAndCapture).toHaveBeenCalledWith(
+        "verifier",
+        expect.any(String),
+        expect.objectContaining({
+          systemPrompt: expect.stringContaining(VERIFIER_PROMPT.defaultBody),
+          permissionMode: "plan",
+        }),
+        expect.anything()
+      )
+    }
+  )
+
   it("keeps Cognia's own prompt off the SDK rail and on other surfaces", async () => {
     const loop = await resolveSendOptions({
       session: makeSession({ id: "s1", workingDir: cwd }),
       engine: "ai-sdk",
       ...trusted,
     })
-    expect(loop.engineMode).toBeUndefined()
+    expect(loop.engineMode).toBe("enhanced")
+    expect(loop.runtimeMeter?.enabled).toBe(false)
     const team = await resolveSendOptions({
       session: makeSession({ id: "s2", kind: "team", workingDir: cwd }),
       ...trusted,
@@ -5581,9 +6159,49 @@ describe("resolveSendOptions — plan mode prompt", () => {
     expect(notPlan.appendSystemPrompt ?? "").not.toContain("## Steps")
   })
 
-  // The sidecar registers create_plan / update_plan by default, so the send
-  // spec only ever carries the user's opt-OUT. A stray `planTools: true` would
-  // be harmless but noisy; a missing `false` would silently ignore the setting.
+  // Non-direct paths retain their default registration. The CLI cannot own a
+  // durable plan, even when its AI SDK thread opts in.
+  it("omits plan authoring from CLI sessions without renderer plan storage", async () => {
+    const runtime = globalThis as Record<string, unknown>
+    const previous = runtime.__COGNIA_CLI__
+    runtime.__COGNIA_CLI__ = true
+    try {
+      const options = await resolveSendOptions({ session: makeSession({ id: "s-cli" }) })
+      expect(options.planTools).toBe(false)
+      const direct = await resolveSendOptions({
+        engine: "ai-sdk",
+        session: makeSession({ id: "s-cli-direct", engineMode: "enhanced" }),
+        appSettings: { planSettings: { agentAuthoring: true } } as AppSettings,
+      })
+      expect(direct.planTools).toBe(false)
+    } finally {
+      if (previous === undefined) delete runtime.__COGNIA_CLI__
+      else runtime.__COGNIA_CLI__ = previous
+    }
+  })
+
+  it("keeps the plan setting for a headless brain launched by the CLI", async () => {
+    const runtime = globalThis as Record<string, unknown>
+    const cli = runtime.__COGNIA_CLI__
+    const headless = runtime.__COGNIA_HEADLESS__
+    runtime.__COGNIA_CLI__ = true
+    runtime.__COGNIA_HEADLESS__ = true
+    try {
+      for (const agentAuthoring of [false, true]) {
+        const options = await resolveSendOptions({
+          session: makeSession({ id: "s-brain" }),
+          appSettings: { id: "singleton", planSettings: { agentAuthoring } } as AppSettings,
+        })
+        expect(options.planTools).toBe(agentAuthoring ? undefined : false)
+      }
+    } finally {
+      if (cli === undefined) delete runtime.__COGNIA_CLI__
+      else runtime.__COGNIA_CLI__ = cli
+      if (headless === undefined) delete runtime.__COGNIA_HEADLESS__
+      else runtime.__COGNIA_HEADLESS__ = headless
+    }
+  })
+
   it("carries the plan-authoring opt-out and nothing else", async () => {
     const off = await resolveSendOptions({
       session: makeSession({ id: "s1" }),
@@ -6257,6 +6875,90 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
     })
     const names = (opts.pluginTools ?? []).map((t) => t.name).filter(notWeb)
     expect(names).toContain("computer_use")
+  })
+
+  it("omits unsupported local app operations and keeps the bound target available", async () => {
+    const tauri = jest.mocked((await import("@/lib/tauri")).isTauri)
+    const { desktop } = await import("@/lib/automation/client")
+    const probe = jest.spyOn(desktop, "capabilities").mockResolvedValue({
+      platform: "linux",
+      hasUia: false,
+      hasA11yTree: false,
+      hasInputSim: true,
+      hasScreenshot: true,
+      hasEvents: false,
+      monitors: [],
+      operations: {
+        appSessions: false,
+        windowOp: false,
+        elementClick: false,
+        elementScroll: false,
+        invokePatterns: [],
+      },
+    })
+    mBuildManifest.mockReturnValue(
+      [
+        "list_apps",
+        "get_app_state",
+        "query_elements",
+        "expand_element",
+        "perform_action",
+        "zoom",
+        "wait",
+      ].map((name) => ({ ...cuTools[0], name }))
+    )
+    tauri.mockReturnValue(true)
+    try {
+      const character = makeChar({ enableComputerUse: true })
+      const local = await resolveSendOptions({ session: makeSession({ id: "linux" }), character })
+      const names = local.pluginTools?.map((tool) => tool.name)
+      expect(names).toContain("wait")
+      for (const name of [
+        "list_apps",
+        "get_app_state",
+        "query_elements",
+        "expand_element",
+        "perform_action",
+        "zoom",
+      ])
+        expect(names).not.toContain(name)
+      const bound = await resolveSendOptions({
+        session: makeSession({ id: "bound", computerUseTarget: { connectionId: "gui" } }),
+        character,
+      })
+      expect(bound.pluginTools?.map((tool) => tool.name)).toContain("list_apps")
+      expect(probe).toHaveBeenCalledTimes(1)
+    } finally {
+      probe.mockRestore()
+      tauri.mockReturnValue(false)
+    }
+  })
+
+  it("reads desktop settings only for an enabled auto consent turn", async () => {
+    const tauri = jest.mocked((await import("@/lib/tauri")).isTauri)
+    const { desktop } = await import("@/lib/automation/client")
+    const settings = jest.spyOn(desktop, "settingsGet").mockRejectedValue(new Error("unavailable"))
+    tauri.mockReturnValue(true)
+    try {
+      for (const enabled of [false, true]) {
+        await resolveSendOptions({
+          session: makeSession({ id: "gate-test" }),
+          character: makeChar({ enableComputerUse: enabled }),
+        })
+      }
+      expect(settings).not.toHaveBeenCalled()
+      await resolveSendOptions({
+        session: makeSession({ id: "gate-test" }),
+        character: makeChar({
+          enableComputerUse: true,
+          computerUseSettings: { chatConsentMode: "auto" },
+        }),
+      })
+      expect(settings).toHaveBeenCalledTimes(1)
+    } finally {
+      settings.mockRestore()
+      tauri.mockReturnValue(false)
+    }
   })
 
   it("filters computer-use plugin tools when character.enableComputerUse !== true", async () => {
@@ -7105,6 +7807,37 @@ describe("resolveSendOptions — always-on host placement (ADR-0224 A8)", () => 
 })
 
 describe("resolveSendOptions — ADR-0028 sandbox builtin replacement", () => {
+  it.each(["minimal", "enhanced"] as const)(
+    "preserves only OS-wrapped AI SDK bash in %s, including the SDK alias",
+    async (engineMode) => {
+      const ctx = {
+        engine: "ai-sdk" as const,
+        session: makeSession({
+          id: "wrapped",
+          engineMode,
+          sandboxEnabled: true,
+          sandboxTier: "os",
+        }),
+        builtinProcessSandbox: {
+          launcher: "/launcher",
+          writableRoots: ["/workspace"],
+          readableRoots: ["/workspace"],
+          network: false,
+        },
+      }
+      const opts = await resolveSendOptions(ctx)
+      expect(opts.aiSdkSandboxTier).toBe("os")
+      expect(opts.disallowedTools).not.toContain("Bash")
+      expect(opts.disallowedTools).not.toContain("bash")
+      expect(opts.disallowedTools).toContain("Write")
+      expect(opts.disallowedTools).toContain("edit")
+      if (engineMode === "minimal") expect(opts.alwaysLoadTools).toContain("bash")
+      const restricted = await resolveSendOptions({ ...ctx, workspaceRestricted: true })
+      expect(restricted.disallowedTools).toContain("Bash")
+      expect(restricted.alwaysLoadTools ?? []).not.toContain("bash")
+    }
+  )
+
   it("keeps wrapped native processes available while denying SDK bypasses", async () => {
     const builtinProcessSandbox = {
       launcher: "/launcher",
@@ -7954,6 +8687,36 @@ describe("desktop-independent DI seams (standalone CLI)", () => {
   })
 })
 
+it("reports the affected session and family if a tool import fails during assembly", async () => {
+  const { MODULE_TOOLS } = await import("@/lib/modules/generated/tools")
+  const { __resetContributedToolsForTests } =
+    await import("@/lib/ai/agent/execution/contributions/tool-contributions")
+  __resetContributedToolsForTests()
+  const entry = MODULE_TOOLS.find((candidate) => candidate.module === "terminal")!
+  const load = jest.spyOn(entry, "load").mockRejectedValueOnce(new Error("chunk unavailable"))
+  const warn = jest.spyOn(loggers.agent, "warn").mockImplementation(() => {})
+  const debug = jest.spyOn(loggers.agent, "debug").mockImplementation(() => {})
+  try {
+    await resolveSendOptions({ session: makeSession({ id: "surface-skip" }) })
+    expect(warn).toHaveBeenCalledWith("tool family skipped", {
+      sessionId: "surface-skip",
+      module: "terminal",
+      error: "chunk unavailable",
+    })
+    expect(debug).toHaveBeenCalledWith(
+      "tool surface timings",
+      expect.objectContaining({
+        durationsMs: expect.objectContaining({ terminal: expect.any(Number) }),
+      })
+    )
+  } finally {
+    debug.mockRestore()
+    warn.mockRestore()
+    load.mockRestore()
+    __resetContributedToolsForTests()
+  }
+})
+
 describe("web access resolution (lib/chat/web-access.ts)", () => {
   const webNames = (opts: Awaited<ReturnType<typeof resolveSendOptions>>): string[] =>
     (opts.pluginTools ?? []).map((t) => t.name)
@@ -7973,6 +8736,26 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     const opts = await resolveSendOptions({ character: makeChar({ id: "c1" }) })
     expect(webNames(opts)).not.toContain("web_search")
     expect(webNames(opts)).not.toContain("web_fetch")
+    expect(opts.allowedTools ?? []).not.toContain("WebSearch")
+  })
+
+  it("ships the host tools for an Anthropic AI SDK turn with no native web tools", async () => {
+    const ctx = {
+      engine: "ai-sdk" as const,
+      character: makeChar({ id: "c1", providerId: "anthropic" }),
+    }
+    const noProvider = await resolveSendOptions(ctx)
+    expect(webNames(noProvider)).toContain("web_fetch")
+    expect(webNames(noProvider)).not.toContain("web_search")
+    const opts = await resolveSendOptions({
+      ...ctx,
+      appSettings: {
+        searchProviders: {
+          tavily: { providerId: "tavily", enabled: true, apiKey: "tvly-0123456789abcdef" },
+        },
+      } as unknown as AppSettings,
+    })
+    expect(webNames(opts)).toEqual(expect.arrayContaining(["web_search", "web_fetch"]))
     expect(opts.allowedTools ?? []).not.toContain("WebSearch")
   })
 
@@ -8056,9 +8839,9 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
       "@/lib/agent/session-runtime-choice"
     )
-    const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
+    const { ExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
-    getExternalAgentManager.mockReturnValue({
+    ExternalAgentManager.peekInstance.mockReturnValue({
       // A `web.fetch` row is not part of the capability vocabulary; it is
       // ignored rather than read as evidence of a native fetch.
       getAgentCapabilityProfile: () => ({
@@ -8157,13 +8940,31 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     }
   })
 
+  it("does not start an external agent manager to read a missing capability profile", async () => {
+    const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
+      "@/lib/agent/session-runtime-choice"
+    )
+    const { ExternalAgentManager, getExternalAgentManager } = jest.requireMock(
+      "@/lib/ai/agent/external/manager"
+    )
+    runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
+    ExternalAgentManager.peekInstance.mockReturnValue(null)
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      appSettings: { searchProviders: COGNIA_WEB_SETTINGS.searchProviders } as AppSettings,
+    })
+    expect(getExternalAgentManager).not.toHaveBeenCalled()
+    expect(ExternalAgentManager.peekInstance).toHaveBeenCalled()
+    expect(webNames(opts)).toEqual(expect.arrayContaining(["web_search", "web_fetch"]))
+  })
+
   it("gives an external agent without native search both Cognia tools", async () => {
     const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
       "@/lib/agent/session-runtime-choice"
     )
-    const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
+    const { ExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
-    getExternalAgentManager.mockReturnValue({
+    ExternalAgentManager.peekInstance.mockReturnValue({
       getAgentCapabilityProfile: () => ({ effective: { "web.search": { level: "unsupported" } } }),
     })
     const opts = await resolveSendOptions({
@@ -8180,9 +8981,9 @@ describe("web access resolution (lib/chat/web-access.ts)", () => {
     const { sessionRuntimeRef: runtimeRefForSession } = jest.requireMock(
       "@/lib/agent/session-runtime-choice"
     )
-    const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
+    const { ExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
     runtimeRefForSession.mockReturnValue({ kind: "external", agentId: "agent" })
-    getExternalAgentManager.mockReturnValue({
+    ExternalAgentManager.peekInstance.mockReturnValue({
       getAgentCapabilityProfile: () => ({
         effective: { "web.search": { level: "native" }, "web.fetch": { level: "unsupported" } },
       }),
@@ -8827,6 +9628,9 @@ describe("plugin conversion skill tools", () => {
     expect(toolNames(opts)).toEqual(
       expect.arrayContaining(["plugin_conversion_inspect", "plugin_conversion_apply"])
     )
+    expect(
+      opts.pluginTools?.find((entry) => entry.name === "plugin_conversion_apply")?.timeoutMs
+    ).toBe(0)
   })
 
   it("does not surface conversion tools when the skill is inactive", async () => {
@@ -9300,6 +10104,35 @@ describe("resolveSendOptions — IM prompt-fragment memos", () => {
     // Second turn (same id+updatedAt+platform) → cache hit → identical prompt.
     const second = await resolveSendOptions({ session: capSession(), imAdapterRow })
     expect(second.appendSystemPrompt).toBe(first.appendSystemPrompt)
+  })
+
+  it("isolates IM skill manifests by adapter and conversation selectors, even after a hot change", async () => {
+    const turn = async (id: string, ceiling?: string[], allowed?: string[] | "all") => {
+      const session = capSession()
+      session.platformBinding!.adapterId = id
+      const opts = await resolveSendOptions({
+        session,
+        imAdapterRow: { ...imAdapterRow, id, builtInSkillCeiling: ceiling },
+        imOverrideRow: allowed
+          ? ({
+              id: "same",
+              updatedAt: 1,
+              allowedBuiltInSkillIds: allowed,
+            } as ConversationOverrideRow)
+          : null,
+      })
+      return opts.pluginTools?.some((tool) => tool.name === "issue_list")
+    }
+    for (const firstAllows of [true, false]) {
+      _resetImPromptMemosForTest()
+      expect(await turn("a", firstAllows ? ["issue.*"] : [])).toBe(firstAllows)
+      expect(await turn("b", firstAllows ? [] : ["issue.*"])).toBe(!firstAllows)
+      expect(await turn("b", undefined)).toBe(true)
+      expect(await turn("b", [])).toBe(false)
+      expect(await turn("b", undefined, [])).toBe(false)
+      expect(await turn("b", undefined, "all")).toBe(true)
+      expect(await turn("b", undefined, ["issue.list"])).toBe(true)
+    }
   })
 
   it("reuses the built-in skills manifest across turns for the same IM channel", async () => {
@@ -9778,6 +10611,19 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
     const fingerprint = (o: typeof builtin) =>
       (o.execution as unknown as { executionFingerprint: string }).executionFingerprint
     expect(fingerprint(builtin)).not.toBe(fingerprint(external))
+  })
+
+  it("preserves the provider fingerprint across separately admitted recovery attempts", async () => {
+    const character = makeChar({ id: "c1" })
+    const runId = "execution:agent:session:message"
+    const initial = await resolveSendOptions({ character, executionIdentity: { runId } })
+    const resumed = await resolveSendOptions({
+      character,
+      executionIdentity: { runId: `${runId}:attempt:a2`, attemptId: "a2" },
+      nativeRecoveryRunId: runId,
+    })
+    expect(resumed.execution?.identity).toEqual({ runId, attemptId: "a2" })
+    expect(resumed.execution?.executionFingerprint).toBe(initial.execution?.executionFingerprint)
   })
 
   it("uses the durable caller's final run identity before fingerprinting", async () => {
@@ -10310,7 +11156,7 @@ describe("resolveSendOptions — paired Host provider routing", () => {
       providerSettings: {
         openai: {
           enabled: false,
-          baseURL: "http://127.0.0.1:8787/v1",
+          baseURL: "https://api.openai.com/v1",
           apiFlavor: "chat",
           defaultModel: "gpt-5.6-luna",
           ...(apiKey ? { apiKey } : {}),
@@ -10328,13 +11174,21 @@ describe("resolveSendOptions — paired Host provider routing", () => {
       modelId: "gpt-5.6-luna",
     })
     expect(opts.providerCredentials).toMatchObject({
-      baseURL: "http://127.0.0.1:8787/v1",
+      baseURL: "https://api.openai.com/v1",
       protocol: "openai",
       apiFlavor: "chat",
     })
     expect(opts.providerCredentials?.apiKey).toBeUndefined()
     expect(appSettings.providerSettings?.openai.enabled).toBe(false)
     expect(appSettings.providerSettings?.openai.apiKey).toBeUndefined()
+  })
+
+  it("does not route a Host key to a custom endpoint", async () => {
+    setRemoteHostKeyedProviders("paired-host", ["openai"])
+    const appSettings = settings()
+    appSettings.providerSettings!.openai.baseURL = "http://127.0.0.1:8787/v1"
+    const opts = await resolveSendOptions({ appSettings })
+    expect(opts.providerCredentials).toBeUndefined()
   })
 
   it("keeps an unkeyed disabled provider unavailable", async () => {
@@ -10921,4 +11775,18 @@ describe("Wave 4 — Plugin skill unification (F12), context: fork (Q9), and scr
     expect(opts.systemPrompt ?? "").toContain('load_skill({ skill_id: "sk-fork"')
     expect(opts.pluginTools?.map((t) => t.name)).toContain("load_skill")
   })
+})
+
+it("stamps the enabled pre-compaction hook set at send time", async () => {
+  const { getPluginEventHooks } = await import("@/lib/plugin/messaging/hooks-system")
+  const hooks = jest.spyOn(getPluginEventHooks(), "hasAnyHook")
+  try {
+    for (const enabled of [false, true]) {
+      hooks.mockImplementation((name) => name === "onPreCompact" && enabled)
+      const options = await resolveSendOptions({ character: makeChar({ id: "precompact" }) })
+      expect(options.preCompactPluginHook).toBe(enabled)
+    }
+  } finally {
+    hooks.mockRestore()
+  }
 })

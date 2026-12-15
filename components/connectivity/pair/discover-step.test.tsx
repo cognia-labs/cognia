@@ -9,6 +9,8 @@ import { openAppSettings } from "@/lib/capacitor/app-settings"
 import type { DiscoveredServer } from "@/lib/connectivity/lan-scanner"
 import type { HealthzResult } from "@/lib/connectivity/healthz"
 
+jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => "mobile" }))
+
 jest.mock("@/lib/capacitor/haptics", () => ({
   impact: jest.fn(async () => ({ kind: "unsupported" })),
   notify: jest.fn(async () => ({ kind: "unsupported" })),
@@ -120,6 +122,7 @@ describe("<DiscoverStep />", () => {
     await waitFor(() => expect(scan).toHaveBeenCalledTimes(1))
     expect(await screen.findByTestId("pair-server-card")).toBeInTheDocument()
     expect(screen.getByText("cognia-AB12.local")).toBeInTheDocument()
+    expect(screen.getByText("connectionRequirements")).toBeInTheDocument()
   })
 
   it("orders mDNS hits ahead of probe hits in the nearby group", async () => {

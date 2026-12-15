@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { getBot, registerBot, __resetBotsForTesting } from "@/lib/plugin/registries/bot-registry"
 import {
   registerIntegrationDefinitions,
@@ -24,9 +24,9 @@ const input = {
   version: "1.0.0",
   scope: { kind: "account" },
 }
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetBotsForTesting()
   __resetIntegrationRegistryForTesting()
   restore = __setBotWriteRouteDepsForTests({

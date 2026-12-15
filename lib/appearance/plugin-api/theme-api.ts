@@ -34,6 +34,17 @@ import type {
  * column on the Dexie `customThemes` table).
  */
 const ownedByPlugin = new Map<string, Set<string>>()
+const scopedColorCleanupsByPlugin = new Map<string, Set<() => void>>()
+
+function assertCustomThemeOwnership(pluginId: string, id: string, op: "update" | "delete"): void {
+  if (ownedByPlugin.get(pluginId)?.has(id)) return
+  const store = useSettingsStore.getState()
+  const existing = store.customThemes.find((theme) => theme.id === id)
+  if (existing?.ownerPluginId === pluginId) return
+  throw new Error(
+    `Plugin "${pluginId}" cannot ${op} custom theme "${id}" — theme is not owned by this plugin`
+  )
+}
 
 /**
  * Get resolved theme mode (handles 'system' -> 'light' | 'dark')
@@ -100,18 +111,22 @@ function getThemeState(): ThemeState {
   }
 }
 
-function createThemeChangeKey(): string {
-  const state = useSettingsStore.getState()
+function createThemeChangeKey(state = useSettingsStore.getState()): string {
   const activeCustomTheme = state.activeCustomThemeId
     ? state.customThemes.find((theme) => theme.id === state.activeCustomThemeId)
     : null
+  const applied = readAppliedThemeTokens()
 
   return JSON.stringify({
     mode: state.theme,
     colorTheme: state.colorTheme,
+    accentColor: state.accentColor,
     customThemeId: state.activeCustomThemeId,
     activePluginThemeId: state.activePluginThemeId,
     activeCustomTheme,
+    density: applied.density,
+    motion: applied.motion,
+    radius: applied.radius,
   })
 }
 
@@ -176,6 +191,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
     },
 
     updateCustomTheme: (id: string, updates: Partial<CustomTheme>) => {
+      assertCustomThemeOwnership(pluginId, id, "update")
       const store = useSettingsStore.getState()
       // Convert to store format
       const storeUpdates: Record<string, unknown> = {}
@@ -189,6 +205,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
     },
 
     deleteCustomTheme: (id: string) => {
+      assertCustomThemeOwnership(pluginId, id, "delete")
       const store = useSettingsStore.getState()
       store.deleteCustomTheme(id)
       const owned = ownedByPlugin.get(pluginId)
@@ -219,15 +236,7 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
       let lastState = createThemeChangeKey()
 
       const unsubscribe = useSettingsStore.subscribe((state) => {
-        const currentState = JSON.stringify({
-          mode: state.theme,
-          colorTheme: state.colorTheme,
-          customThemeId: state.activeCustomThemeId,
-          activePluginThemeId: state.activePluginThemeId,
-          activeCustomTheme: state.activeCustomThemeId
-            ? state.customThemes.find((theme) => theme.id === state.activeCustomThemeId)
-            : null,
-        })
+        const currentState = createThemeChangeKey(state)
 
         if (currentState !== lastState) {
           lastState = currentState
@@ -249,8 +258,11 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
         }
       })
 
-      // Return cleanup function
-      return () => {
+      let cleaned = false
+      const cleanup = () => {
+        if (cleaned) return
+        cleaned = true
+        scopedColorCleanupsByPlugin.get(pluginId)?.delete(cleanup)
         Object.entries(originalStyles).forEach(([cssVarName, value]) => {
           if (value) {
             element.style.setProperty(cssVarName, value)
@@ -259,6 +271,12 @@ export function createThemeAPI(pluginId: string): PluginThemeAPI {
           }
         })
       }
+
+      const tracked = scopedColorCleanupsByPlugin.get(pluginId) ?? new Set<() => void>()
+      tracked.add(cleanup)
+      scopedColorCleanupsByPlugin.set(pluginId, tracked)
+
+      return cleanup
     },
   }
 
@@ -330,6 +348,18 @@ export function clearCustomThemesForPluginContext(pluginId: string): void {
   }
   ownedByPlugin.delete(pluginId)
 
+  const scopedCleanups = scopedColorCleanupsByPlugin.get(pluginId)
+  if (scopedCleanups) {
+    for (const cleanup of [...scopedCleanups]) {
+      try {
+        cleanup()
+      } catch {
+        // Ignore detached DOM errors during teardown.
+      }
+    }
+    scopedColorCleanupsByPlugin.delete(pluginId)
+  }
+
   // If this plugin's directly-activated theme is live, clear it so the UI
   // falls back to the preset instead of holding a dangling registry id.
   const active = store.activePluginThemeId
@@ -341,4 +371,5 @@ export function clearCustomThemesForPluginContext(pluginId: string): void {
 /** Test-only. */
 export function __resetThemeApiOwnershipForTesting(): void {
   ownedByPlugin.clear()
+  scopedColorCleanupsByPlugin.clear()
 }

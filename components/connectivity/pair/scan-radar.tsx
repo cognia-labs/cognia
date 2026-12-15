@@ -1,5 +1,7 @@
 "use client"
 
+import "./scan-radar.css"
+
 import { WifiIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"

@@ -60,7 +60,7 @@ jest.mock("@/hooks/chat/use-sessions", () => ({
 // Live queries: the characters and the per-conversation unread state.
 let mockUnread: { sessionId: string; unreadCount: number }[] = []
 jest.mock("@/lib/db/characters", () => ({ listCharacters: () => ({ kind: "characters" }) }))
-jest.mock("@/lib/db/session-state", () => ({ listSessionStates: () => ({ kind: "states" }) }))
+jest.mock("@/lib/db/session-state", () => ({ listUnreadSessionStates: () => ({ kind: "states" }) }))
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: (query: () => { kind: string }, _deps: unknown, fallback: unknown) =>
     query().kind === "states" ? mockUnread : fallback,
@@ -161,7 +161,11 @@ const render = (query = "") =>
 describe("useConversationManager", () => {
   it("lists every workspace's conversations, one flat list per tab", () => {
     const { result } = render()
-    expect(mockUseSessions).toHaveBeenCalledWith({ crossWorkspace: true, listOnly: true })
+    expect(mockUseSessions).toHaveBeenCalledWith({
+      crossWorkspace: true,
+      listOnly: true,
+      hydrateMessages: false,
+    })
     // The page's own sort (recent), not the sidebar's (title); pinned rows
     // take no section of their own.
     expect(result.current.rows.map((row) => row.id)).toEqual(["alpha", "beta", "gamma"])

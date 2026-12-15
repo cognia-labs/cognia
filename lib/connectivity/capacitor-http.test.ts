@@ -370,14 +370,61 @@ it("serializes URL-encoded forms using the native file decoder without altering 
     new TextDecoder().decode(Uint8Array.from(atob(serialized.data!), (c) => c.charCodeAt(0)))
   ).toBe("value=a%2Bb+%26%E4%BD%A0%E5%A5%BD")
 })
-it("omits body bytes for HEAD and preserves native parsed JSON objects", () => {
+it("omits body bytes for HEAD/101/103/204/205/304 and preserves Android error text under binaryResponse", () => {
   expect(
     decodeCapacitorResponseBody({ status: 200, headers: {}, data: "invalid base64" }, true, "HEAD")
   ).toBeNull()
+  expect(decodeCapacitorResponseBody({ status: 103, headers: {}, data: "early" }, true)).toBeNull()
   expect(
     decodeCapacitorResponseBody(
       { status: 403, headers: { "Content-Type": "application/json" }, data: { error: "denied" } },
       true
     )
   ).toBe('{"error":"denied"}')
+  // Android CapacitorHttp returns plain error text (not base64) with `error: true`
+  // even when `responseType: "blob"` was requested.
+  expect(
+    decodeCapacitorResponseBody(
+      {
+        status: 404,
+        headers: { "Content-Type": "text/html" },
+        data: "<html>Not Found!</html>",
+        error: true,
+      },
+      true
+    )
+  ).toBe("<html>Not Found!</html>")
+  expect(
+    decodeCapacitorResponseBody(
+      {
+        status: 502,
+        headers: { "Content-Type": "text/plain" },
+        data: "Bad Gateway!",
+      },
+      true
+    )
+  ).toBe("Bad Gateway!")
+  // Android checks `"application/json"` case-sensitively, so mixed-case
+  // `Application/JSON` falls through to base64 under `binaryResponse: true`.
+  const mixedCase = decodeCapacitorResponseBody(
+    {
+      status: 200,
+      headers: { "Content-Type": "Application/JSON; charset=utf-8" },
+      data: btoa('{"ok":true}'),
+    },
+    true
+  )
+  expect(mixedCase).toBeInstanceOf(Uint8Array)
+  expect(new TextDecoder().decode(mixedCase as Uint8Array)).toBe('{"ok":true}')
+  // Empty string on lowercase application/json stays empty, not `'""'`.
+  expect(
+    decodeCapacitorResponseBody(
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+        data: "",
+      },
+      true
+    )
+  ).toBe("")
 })

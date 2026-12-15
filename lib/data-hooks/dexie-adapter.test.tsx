@@ -3,7 +3,7 @@
 // fake-indexeddb so we catch wiring bugs (wrong helper, dropped SSR guard,
 // missing dep key) — not just type-shape regressions.
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   configureChatRegistry,
   __resetChatRegistryForTesting,
@@ -27,20 +27,18 @@ import {
 } from "./context"
 import type { DataAdapter } from "./types"
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createCharacter } from "@/lib/db/characters"
 import { createSession } from "@/lib/db/sessions"
 import { createPreset, getPreset } from "@/lib/db/prompt-presets"
 import { createSkill, listSkillsByIds } from "@/lib/db/skills"
 import { listMessages } from "@/lib/db/messages"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   __resetChatRegistryForTesting()
   configureChatRegistry({ declarations: async () => [] })
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   // Wipe seeded built-ins so each test starts from a known-empty surface.
   await getDb().characters.clear()
   await getDb().skills.clear()

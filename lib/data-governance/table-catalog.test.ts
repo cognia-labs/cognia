@@ -789,6 +789,23 @@ describe("table owners", () => {
     (manifest.tables ?? []).map((table) => [table, manifest.id] as const)
   )
 
+  it("resolves exactly the manifest claims without loading the host module graph", () => {
+    jest.doMock("@/lib/modules/generated/host", () => {
+      throw new Error("The data catalog must not pull in every host module")
+    })
+    try {
+      jest.isolateModules(() => {
+        const catalog = jest.requireActual<typeof import("./table-catalog")>("./table-catalog")
+        const owners = new Map<string, string>(claims)
+        for (const table of CORE_TABLE_NAMES) {
+          expect([table, catalog.manifestTableOwner(table)]).toEqual([table, owners.get(table)])
+        }
+      })
+    } finally {
+      jest.dontMock("@/lib/modules/generated/host")
+    }
+  })
+
   it("names the claiming module for every table a manifest claims", () => {
     expect(claims.length).toBeGreaterThan(0)
     for (const [table, module] of claims) {
@@ -805,9 +822,14 @@ describe("table owners", () => {
       expect([table, policyForTable(table)?.owner]).toEqual([table, "eval"])
   })
 
-  it("keeps the transitional owner for a table no manifest claims", () => {
-    expect(manifestTableOwner("petProfile")).toBeUndefined()
+  it("uses the explicit claim even when it agrees with the prefix", () => {
+    expect(manifestTableOwner("petProfile")).toBe("pet")
     expect(policyForTable("petProfile")?.owner).toBe("pet")
+  })
+
+  it("keeps the transitional owner for a table no manifest claims", () => {
+    expect(manifestTableOwner("sessionFolders")).toBeUndefined()
+    expect(policyForTable("sessionFolders")?.owner).toBe("session")
     expect(manifestTableOwner("syncLeases")).toBeUndefined()
     expect(policyForTable("syncLeases")?.owner).toBe("plugin-auth")
     expect(manifestTableOwner("no-such-table")).toBeUndefined()

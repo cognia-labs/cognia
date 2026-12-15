@@ -22,7 +22,7 @@ jest.mock("@/lib/diagnostics/bus", () => ({
 }))
 
 const getSessionMock = jest.fn()
-const getCharacterMock = jest.fn()
+const resolveCharacterByIdMock = jest.fn()
 const codexCredentialMock = jest.fn()
 const opencodeCredentialMock = jest.fn()
 const managedCredentialMock = jest.fn()
@@ -33,7 +33,7 @@ jest.mock("@/lib/db/sessions", () => ({
   getSession: (...args: unknown[]) => getSessionMock(...args),
 }))
 jest.mock("@/lib/db/characters", () => ({
-  getCharacter: (...args: unknown[]) => getCharacterMock(...args),
+  resolveCharacterById: (...args: unknown[]) => resolveCharacterByIdMock(...args),
 }))
 jest.mock("@/lib/subscription/codex/chat-bridge", () => ({
   resolveCodexVaultCredential: (...args: unknown[]) => codexCredentialMock(...args),
@@ -636,12 +636,30 @@ describe("attemptRoutingFallback — error-class routing (P3.3)", () => {
     const timedOut = await attemptRoutingFallback("s1", "Request timed out")
     expect(timedOut).toBe(true)
   })
+
+  it("counts a rate limit and a server failure against separate budgets", async () => {
+    useChatStore.getState().setLastSend("s1", {
+      content: "hello",
+      options: specialOptions({
+        retryPolicy: { "rate-limit": { maxRetries: 1 }, "server-error": { maxRetries: 1 } },
+        fallbackEntries: ["one", "two", "three", "four"].map((modelId) => ({
+          providerId: "openai",
+          modelId,
+        })),
+      }),
+      attemptIndex: 0,
+    })
+    expect(await attemptRoutingFallback("s1", "rate limit", { httpStatus: 429 })).toBe(true)
+    expect(await attemptRoutingFallback("s1", "unavailable", { httpStatus: 503 })).toBe(true)
+    expect(await attemptRoutingFallback("s1", "rate limit", { httpStatus: 429 })).toBe(false)
+    expect(sendPromptMock).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("subscription account identity on routing retry", () => {
   beforeEach(() => {
     getSessionMock.mockReset()
-    getCharacterMock.mockReset()
+    resolveCharacterByIdMock.mockReset()
     codexCredentialMock.mockReset()
     opencodeCredentialMock.mockReset()
     sendPromptMock.mockClear().mockResolvedValue(undefined)
@@ -664,7 +682,7 @@ describe("subscription account identity on routing retry", () => {
       getSessionMock.mockResolvedValue(
         source === "session" ? { id: "s1", accountId: "pinned" } : { id: "s1", characterId: "c1" }
       )
-      getCharacterMock.mockResolvedValue({ accountIdOverride: "pinned" })
+      resolveCharacterByIdMock.mockResolvedValue({ accountIdOverride: "pinned" })
       codexCredentialMock.mockResolvedValue({
         apiKey: "pinned-key",
         baseURL: "https://selected.test",
@@ -884,7 +902,7 @@ describe("subscription billing boundary on automatic routing retry", () => {
       baseURL: "https://target.subscription.example/v1",
     }))
     getSessionMock.mockReset().mockResolvedValue({ id: "s1" })
-    getCharacterMock.mockReset()
+    resolveCharacterByIdMock.mockReset()
     rerouteRouterFusionSendMock.mockReset()
     abortRouterFusionSendMock.mockClear()
     useChatStore.getState().clear()

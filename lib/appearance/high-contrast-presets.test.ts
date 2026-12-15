@@ -1,5 +1,6 @@
 import { highContrastOverride } from "./high-contrast-presets"
 import { wcagContrast } from "./contrast"
+import { THEME_COLOR_KEYS } from "./theme-token-catalog"
 
 describe("highContrastOverride", () => {
   it("returns null for 'off'", () => {
@@ -13,23 +14,63 @@ describe("highContrastOverride", () => {
     expect(a).toEqual(b)
   })
 
-  it.each(["light", "dark"] as const)("%s mode meets WCAG AA on foreground/background", (mode) => {
+  it.each(["light", "dark"] as const)("%s mode defines all 58 catalog tokens", (mode) => {
     const tokens = highContrastOverride(mode)
     expect(tokens).not.toBeNull()
     if (!tokens) return
-    const ratio = wcagContrast(tokens.foreground, tokens.background)
-    expect(ratio).toBeGreaterThanOrEqual(7) // AAA target
+    for (const key of THEME_COLOR_KEYS) {
+      expect(typeof tokens[key]).toBe("string")
+      expect(tokens[key]!.length).toBeGreaterThan(0)
+    }
   })
 
-  it.each(["light", "dark"] as const)("%s mode meets AA on primary surfaces", (mode) => {
-    const tokens = highContrastOverride(mode)
-    if (!tokens) throw new Error("expected tokens")
-    expect(wcagContrast(tokens.primaryForeground, tokens.primary)).toBeGreaterThanOrEqual(4.5)
-    expect(wcagContrast(tokens.cardForeground, tokens.card)).toBeGreaterThanOrEqual(4.5)
-    expect(wcagContrast(tokens.popoverForeground, tokens.popover)).toBeGreaterThanOrEqual(4.5)
-    expect(wcagContrast(tokens.destructiveForeground, tokens.destructive)).toBeGreaterThanOrEqual(
-      4.5
-    )
-    expect(wcagContrast(tokens.sidebarForeground, tokens.sidebar)).toBeGreaterThanOrEqual(4.5)
-  })
+  it.each(["light", "dark"] as const)(
+    "%s mode meets WCAG AAA (7:1) across all text, status, link, and chart surfaces",
+    (mode) => {
+      const tokens = highContrastOverride(mode)
+      expect(tokens).not.toBeNull()
+      if (!tokens) return
+      for (const [fg, bg] of [
+        ["foreground", "background"],
+        ["cardForeground", "card"],
+        ["popoverForeground", "popover"],
+        ["mutedForeground", "muted"],
+        ["secondaryForeground", "secondary"],
+        ["primaryForeground", "primary"],
+        ["accentForeground", "accent"],
+        ["destructiveForeground", "destructive"],
+        ["sidebarForeground", "sidebar"],
+        ["sidebarPrimaryForeground", "sidebarPrimary"],
+        ["sidebarAccentForeground", "sidebarAccent"],
+        ["successForeground", "success"],
+        ["warningForeground", "warning"],
+        ["infoForeground", "info"],
+        ["link", "background"],
+        ["link", "card"],
+      ] as const) {
+        expect(wcagContrast(tokens[fg]!, tokens[bg]!)).toBeGreaterThanOrEqual(7)
+      }
+      for (const accentKey of [
+        "brandAction",
+        "brandApproval",
+        "success",
+        "warning",
+        "info",
+        "chart1",
+        "chart2",
+        "chart3",
+        "chart4",
+        "chart5",
+        "workflowTrigger",
+        "workflowAction",
+        "workflowAi",
+        "workflowFlow",
+        "workflowData",
+        "workflowIo",
+        "effortUltra",
+      ] as const) {
+        expect(wcagContrast(tokens[accentKey]!, tokens.background)).toBeGreaterThanOrEqual(7)
+      }
+    }
+  )
 })

@@ -43,6 +43,7 @@ import {
   persistTaskWorkspaceTurn,
   persistUnavailableTaskWorkspaceTurn,
   startCodeAdoptionTracker,
+  readSettledTurnChanges,
 } from "./turn-tracker"
 
 const mockSettleTaskWorkspace = settleTaskWorkspaceTurn as jest.Mock
@@ -162,6 +163,50 @@ describe("startCodeAdoptionTracker", () => {
       }
     }
   )
+
+  it("pins the coalesced final reply and waits for its ledger after tab release", async () => {
+    const { fn } = wire()
+    let finish!: (resources: unknown[]) => void
+    mockSettleTaskWorkspace.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    mockEnd.mockResolvedValueOnce(null)
+    mockChatState.sessions.s1 = {
+      messages: [
+        { id: "u", role: "user" },
+        { id: "a", role: "assistant" },
+      ],
+    }
+    mockPersist.mockImplementationOnce(async (row) => {
+      mockGet.mockResolvedValueOnce(row)
+    })
+    fn(
+      { sessions: { s1: { status: "idle", runId: 3 } } },
+      { sessions: { s1: { status: "streaming", runId: 3 } } }
+    )
+    delete mockChatState.sessions.s1
+    const read = readSettledTurnChanges("s1", 3, "a")
+    await flush()
+    expect(mockGet).not.toHaveBeenCalled()
+    finish([{ path: "b.ts", runId: "renderer-run", origin: "agent", kind: "modified" }])
+    await expect(read).resolves.toMatchObject({
+      id: "s1:3:epoch",
+      assistantMessageId: "a",
+      taskWorkspaceRunId: "renderer-run",
+      files: [expect.objectContaining({ path: "b.ts" })],
+    })
+    expect(mockListRecent).not.toHaveBeenCalled()
+    expect(mockSettleTaskWorkspace).toHaveBeenCalledTimes(1)
+    expect(mockPersist).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not borrow another reply's changes after a released slice reused a counter", async () => {
+    mockGet.mockResolvedValueOnce({ id: "s1:3:epoch", assistantMessageId: "earlier" })
+    await expect(readSettledTurnChanges("s1", 3, "later")).resolves.toBeUndefined()
+  })
 
   it("ends and persists on a settle edge", async () => {
     const row = { id: "s1:3" }

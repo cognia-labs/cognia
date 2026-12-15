@@ -93,6 +93,24 @@ describe("resolveSendOptions — harness subagents", () => {
     expect(checker?.tools ?? []).toContain("Read")
   })
 
+  it("keeps the active preset ceiling for routed project agents", async () => {
+    loadProjectInstructions.mockResolvedValue({
+      section: "",
+      files: [],
+      warnings: [],
+      markdownAgentFiles: [
+        { id: "checker", content: "---\ndescription: check\ntools: Read, git_status\n---\nbody" },
+      ],
+    })
+    const opts = await resolveSendOptions({
+      engine: "ai-sdk",
+      targetAgentId: "checker",
+      compositionSelection: { presetId: "minimal" },
+    })
+    expect(opts.allowedTools).toEqual(["Glob", "Grep", "Read"])
+    expect(opts.agents?.checker?.tools).toEqual(["Read"])
+  })
+
   it("lets a project markdown agent of the same name win", async () => {
     loadProjectInstructions.mockResolvedValue({
       section: "",

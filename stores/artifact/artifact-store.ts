@@ -476,12 +476,16 @@ function rediffReview(
   }
   return {
     outcome: { kind: "rebased", conflicts: rebased.conflicts },
-    next: buildCanvasReview({
-      requestId: review.requestId,
-      actionType: review.actionType,
-      originalContent: current,
-      proposedContent: rebased.content,
-    }),
+    next: {
+      ...buildCanvasReview({
+        requestId: review.requestId,
+        actionType: review.actionType,
+        originalContent: current,
+        proposedContent: rebased.content,
+      }),
+      proposedTitle: review.proposedTitle,
+      changeDescription: review.changeDescription,
+    },
   }
 }
 
@@ -783,6 +787,7 @@ interface ArtifactState {
 interface ArtifactActions {
   // Artifact actions
   createArtifact: (params: {
+    projectId?: string | null
     sessionId: string
     messageId: string
     type: ArtifactType
@@ -834,7 +839,7 @@ interface ArtifactActions {
   purgeProject: (projectId: string) => void
   getArtifact: (id: string) => Artifact | undefined
   getArtifactForProject: (id: string, projectId: string | null) => Artifact | undefined
-  getSessionArtifacts: (sessionId: string) => Artifact[]
+  getSessionArtifacts: (sessionId: string, projectId?: string | null) => Artifact[]
   /**
    * Park a session on an artifact. The session is derived from the artifact
    * itself, so callers never have to thread one through.
@@ -887,7 +892,12 @@ interface ArtifactActions {
   proposeArtifactUpdate: (
     id: string,
     proposedContent: string,
-    meta?: { requestId?: string; actionType?: CanvasWorkbenchActionType }
+    meta?: {
+      requestId?: string
+      actionType?: CanvasWorkbenchActionType
+      proposedTitle?: string
+      changeDescription?: string
+    }
   ) => CanvasPendingReview | null
   setReviewItemStatus: (id: string, itemId: string, status: CanvasReviewItemStatus) => void
   /**
@@ -937,6 +947,8 @@ interface ArtifactActions {
     meta?: {
       requestId?: string
       actionType?: CanvasWorkbenchActionType
+      proposedTitle?: string
+      changeDescription?: string
       /** Exact document content sent to the model so concurrent edits during flight mark the proposal stale (W02). */
       baselineContent?: string
       /** Originating suggestion id when staged from SuggestionsPanel (A08). */
@@ -967,6 +979,7 @@ interface ArtifactActions {
 
   // Canvas actions
   createCanvasDocument: (params: {
+    projectId?: string | null
     sessionId?: string
     title: string
     content: string
@@ -1126,11 +1139,20 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
       ...initialState,
 
       // Artifact actions
-      createArtifact: ({ sessionId, messageId, type, title, content, language, metadata }) => {
+      createArtifact: ({
+        sessionId,
+        projectId = activeProjectId(),
+        messageId,
+        type,
+        title,
+        content,
+        language,
+        metadata,
+      }) => {
         const artifact: Artifact = {
           id: nanoid(),
           sessionId,
-          projectId: activeProjectId() ?? undefined,
+          projectId: projectId ?? undefined,
           messageId,
           type,
           title,
@@ -1414,9 +1436,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           : undefined
       },
 
-      getSessionArtifacts: (sessionId) =>
+      getSessionArtifacts: (sessionId, projectId = null) =>
         Object.values(get().artifacts)
-          .filter((a) => a.sessionId === sessionId)
+          .filter((a) => a.sessionId === sessionId && isVisibleToProject(a, projectId))
           .map(rehydrateArtifact)
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
 
@@ -1746,12 +1768,16 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         if (!artifact) return null
         if (proposedContent === artifact.content) return null
 
-        const review = buildCanvasReview({
-          requestId: meta?.requestId ?? nanoid(),
-          actionType: meta?.actionType ?? "custom",
-          originalContent: artifact.content,
-          proposedContent,
-        })
+        const review: CanvasPendingReview = {
+          ...buildCanvasReview({
+            requestId: meta?.requestId ?? nanoid(),
+            actionType: meta?.actionType ?? "custom",
+            originalContent: artifact.content,
+            proposedContent,
+          }),
+          proposedTitle: meta?.proposedTitle,
+          changeDescription: meta?.changeDescription,
+        }
         if (review.items.length === 0) return null
 
         useDockTabsStore.getState().setReviewAttention(artifact.sessionId, true)
@@ -1828,9 +1854,14 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
         // Snapshot current content as a version, then merge accepted hunks
         // (against the diff's own baseline) and write through updateArtifact.
-        get().saveArtifactVersion(id, changeDescription)
+        get().saveArtifactVersion(id, review.changeDescription ?? changeDescription)
         const merged = applyAcceptedCanvasReviewItems(review.originalContent, review.items)
-        get().updateArtifact(id, { content: merged })
+        get().updateArtifact(id, {
+          content: merged,
+          ...(review.proposedTitle && review.items.some((item) => item.status === "accepted")
+            ? { title: review.proposedTitle }
+            : {}),
+        })
 
         const accepted = review.items.filter((item) => item.status === "accepted").length
 
@@ -1937,6 +1968,8 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
         const review: CanvasPendingReview = {
           ...baseReview,
+          proposedTitle: meta?.proposedTitle,
+          changeDescription: meta?.changeDescription,
           ...(meta?.sourceSuggestionId ? { sourceSuggestionId: meta.sourceSuggestionId } : {}),
           ...(doc.content !== baseline ? { isStale: true } : {}),
         }
@@ -2013,7 +2046,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         // against the diff's own baseline and write through updateCanvasDocument.
         // Clearing the review first keeps the content write from tripping the
         // staleness guard in updateCanvasDocument.
-        get().saveCanvasVersion(documentId, changeDescription)
+        get().saveCanvasVersion(documentId, review.changeDescription ?? changeDescription)
         const merged = applyAcceptedCanvasReviewItems(review.originalContent, review.items)
         set((s) => {
           const { [documentId]: _applied, ...pendingReviews } = s.pendingReviews
@@ -2047,7 +2080,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             },
           }
         })
-        get().updateCanvasDocument(documentId, { content: merged })
+        get().updateCanvasDocument(documentId, {
+          content: merged,
+          ...(review.proposedTitle && review.items.some((item) => item.status === "accepted")
+            ? { title: review.proposedTitle }
+            : {}),
+        })
         syncCanvasExternalContent(documentId, merged)
 
         loggers.store.info("canvas.review.apply", {
@@ -2237,6 +2275,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
       // Canvas actions
       createCanvasDocument: ({
+        projectId = activeProjectId(),
         sessionId,
         title,
         content,
@@ -2252,7 +2291,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const doc: CanvasDocument = {
           id: documentId,
           sessionId: sessionId || "standalone",
-          projectId: activeProjectId() ?? undefined,
+          projectId: projectId ?? undefined,
           title,
           content,
           language,

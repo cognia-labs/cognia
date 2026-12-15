@@ -41,8 +41,8 @@
 
 import {
   APP_TIMING_MEASURES,
+  markMobileShellSettled,
   measureEpochSpan,
-  reportCrossShellBootMeasured,
 } from "@/lib/perf/app-timing"
 
 export const MOBILE_BOOT_STAGES = ["bridge", "companion", "host", "sync"] as const
@@ -213,7 +213,7 @@ export function skipMobileBootStagesAfter(stage: MobileBootStage, now: number = 
 export function markMobileBootSettled(): void {
   if (snapshot.settled) return
   publish({ ...snapshot, settled: true })
-  reportCrossShellBootMeasured()
+  markMobileShellSettled()
 }
 
 /** Written by the splash overlay while it covers the app. */

@@ -125,56 +125,23 @@ export interface ApplyComputerUseResult {
 export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComputerUseResult {
   const { character } = input
   const opts = { ...input.opts }
-  if (!character?.enableComputerUse) {
-    // Drop any stale cached settings for this session — disabling
-    // Computer Use mid-session must not leave a force-tier zombie
-    // around for the plugin executor to pick up.
+  if (
+    !character?.enableComputerUse ||
+    input.mobileHostBlocked ||
+    (input.imSession && !input.allowImComputerUse)
+  ) {
     if (input.sessionId) clearActiveComputerUseSettings(input.sessionId)
     return { opts, attachedCount: 0 }
   }
-  // ADR-0020 W1 audit-fix — stash the active character's
-  // computerUseSettings so the chat-path plugin executor in
-  // `plugins/computer-use/src/index.ts` can stamp
-  // `ctx.forceTier: "perCall"` on every Tauri dispatch when the
-  // operator chose `requireConsent: true`. Without this the Rust
-  // CallContext.force_tier field was wired but never received a value
-  // from the chat path (the Claude Agent SDK ignores
-  // `opts.anthropicTools` so the field on that surface is dead).
-  if (input.sessionId && character.computerUseSettings) {
-    setActiveComputerUseSettings(input.sessionId, character.computerUseSettings)
-  }
-  // Mobile master switch — same short-circuit as the IM blacklist below, and
-  // checked first because it is a device-wide veto rather than a
-  // per-conversation one.
-  if (input.mobileHostBlocked === true) {
-    if (input.sessionId) clearActiveComputerUseSettings(input.sessionId)
-    return { opts, attachedCount: 0 }
-  }
-  // G6 IM blacklist — short-circuit before the registry walk so even a
-  // character that has Computer Use globally enabled can't fire native
-  // tools through an IM-driven turn unless the operator opted in on
-  // this specific conversation.
-  if (input.imSession === true && input.allowImComputerUse !== true) {
-    return { opts, attachedCount: 0 }
-  }
 
-  const entries = listNativeAnthropicToolEntries()
-  if (entries.length === 0) {
-    return { opts, attachedCount: 0 }
+  // The default MCP plugin reads this policy even when no native tool is registered.
+  if (input.sessionId) {
+    if (character.computerUseSettings) {
+      setActiveComputerUseSettings(input.sessionId, character.computerUseSettings)
+    } else {
+      clearActiveComputerUseSettings(input.sessionId)
+    }
   }
-
-  const allowedIds = character.computerUseSettings?.allowedToolIds
-  const allowedSet = allowedIds && allowedIds.length > 0 ? new Set(allowedIds) : null
-  const filtered = allowedSet ? entries.filter((e) => allowedSet.has(e.id)) : entries
-
-  if (filtered.length === 0) {
-    return { opts, attachedCount: 0 }
-  }
-
-  // ADR-0020 W1 — pull the per-character consent knobs (laid down on
-  // SendOptions so Wave 3 dedup logic can read them after the registry
-  // walk). `requireConsent` forces every tool's `forceTier` to perCall
-  // so the Rust gate upgrades the next dispatch to RequireConsent.
   const settings = character.computerUseSettings
   const forceTier: "perCall" | undefined = settings?.requireConsent === true ? "perCall" : undefined
   const consentMode = settings?.chatConsentMode ?? "always-ask"
@@ -213,6 +180,19 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
     const existing = opts.suppressApprovalForTools ?? []
     const dedup = new Set([...existing, ...grantSuppressions, ...autoSuppressions])
     opts.suppressApprovalForTools = Array.from(dedup)
+  }
+
+  const entries = listNativeAnthropicToolEntries()
+  if (entries.length === 0) {
+    return { opts, attachedCount: 0 }
+  }
+
+  const allowedIds = character.computerUseSettings?.allowedToolIds
+  const allowedSet = allowedIds && allowedIds.length > 0 ? new Set(allowedIds) : null
+  const filtered = allowedSet ? entries.filter((e) => allowedSet.has(e.id)) : entries
+
+  if (filtered.length === 0) {
+    return { opts, attachedCount: 0 }
   }
 
   // Map registry entries → wire shape. The renderer-only `executeIpc.invoke`

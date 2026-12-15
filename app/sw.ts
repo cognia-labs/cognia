@@ -38,7 +38,14 @@
 
 import { defaultCache } from "@serwist/next/worker"
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist"
-import { CacheFirst, ExpirationPlugin, NetworkFirst, Serwist, StaleWhileRevalidate } from "serwist"
+import {
+  CacheFirst,
+  ExpirationPlugin,
+  NetworkFirst,
+  NetworkOnly,
+  Serwist,
+  StaleWhileRevalidate,
+} from "serwist"
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -146,6 +153,12 @@ const serwist = new Serwist({
         cacheName: "images",
         plugins: [new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 7 * 24 * 60 * 60 })],
       }),
+    },
+    {
+      // A replayed status snapshot would reset the freshness clock while offline.
+      matcher: ({ request, url }) =>
+        request.cache === "no-store" && url.pathname.endsWith("/snapshot"),
+      handler: new NetworkOnly(),
     },
     ...defaultCache,
   ],

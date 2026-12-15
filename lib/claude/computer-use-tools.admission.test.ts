@@ -2,6 +2,7 @@
  * Tests for Computer Use tool admission and consent settings.
  */
 
+import { listNativeAnthropicToolEntries } from "@/lib/plugin/registries/native-anthropic-tool-registry"
 import { applyComputerUseTools } from "./computer-use-tools"
 import {
   getActiveComputerUseSettings,
@@ -150,6 +151,24 @@ describe("applyComputerUseTools — auto chatConsentMode (audit fix)", () => {
         "mcp__cognia-plugin-tools__perform_action",
       ])
     )
+  })
+
+  it("applies chat preferences to MCP-only sessions without a native tool registry", () => {
+    resetSessionGrants()
+    recordSessionGrant("no-native", "query_elements")
+    for (const chatConsentMode of ["always-ask", "session-grant", "auto"] as const) {
+      jest.mocked(listNativeAnthropicToolEntries).mockReturnValueOnce([])
+      const { opts, attachedCount } = applyComputerUseTools({
+        character: { ...baseChar, computerUseSettings: { chatConsentMode } } as Character,
+        sessionId: "no-native",
+        opts: emptyOpts(),
+        computerUseGateTier: "perCall",
+      })
+      expect(attachedCount).toBe(0)
+      expect(opts.computerUseConsentMode).toBe(chatConsentMode)
+      if (chatConsentMode === "always-ask") expect(opts.suppressApprovalForTools).toBeUndefined()
+      else expect(opts.suppressApprovalForTools).toContain("query_elements")
+    }
   })
 
   it("session grants suppress app-session tools by bare and bridged names", () => {

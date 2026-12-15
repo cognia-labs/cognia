@@ -25,6 +25,15 @@
     "tab.activeBackground": "#282c34",
     "tab.inactiveBackground": "#21252b",
     "panel.background": "#1d1f23",
-    "panel.border": "#181a1f"
+    "panel.border": "#181a1f",
+    "textLink.foreground": "#61afef",
+    "gitDecoration.addedResourceForeground": "#98c379",
+    "editorWarning.foreground": "#e5c07b",
+    "editorInfo.foreground": "#61afef",
+    "charts.blue": "#61afef",
+    "charts.green": "#98c379",
+    "charts.orange": "#d19a66",
+    "charts.purple": "#c678dd",
+    "charts.red": "#e06c75"
   }
 }

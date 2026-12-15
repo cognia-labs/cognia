@@ -118,6 +118,21 @@ export async function dispatchCommand(
       const { agentTeamRunStatus } = await import("./handlers/agent-team")
       return agentTeamRunStatus(payload)
     }
+    case "plugin_cli_uninstall": {
+      const { isValidPluginId } = await import("@/lib/plugin/core/basic-validation")
+      const { pluginId, purgeData, packagePresent } = payload
+      if (
+        typeof pluginId !== "string" ||
+        !isValidPluginId(pluginId) ||
+        typeof purgeData !== "boolean" ||
+        typeof packagePresent !== "boolean"
+      ) {
+        throw new Error("Invalid CLI plugin uninstall request")
+      }
+      const { uninstallPluginForHost } = await import("@/hooks/plugins/use-plugin-uninstall")
+      await uninstallPluginForHost(pluginId, { cascade: purgeData, fromCli: true, packagePresent })
+      return { pluginId, dataPurged: purgeData }
+    }
     case "plugin_dev_reload": {
       const { pluginDevReload } = await import("./handlers/plugin-dev-reload")
       const request =

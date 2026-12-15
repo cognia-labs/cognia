@@ -86,3 +86,18 @@ it("honors a custom target ratio", () => {
   const fixed = ensureForegroundContrast(pair, 7) // AAA normal text
   expect(wcagContrast(fixed.primaryForeground, fixed.primary)).toBeGreaterThanOrEqual(7)
 })
+
+it("keeps chat links readable on both background and card surfaces", () => {
+  const palette: ThemeColors = {
+    ...READABLE,
+    background: "#282828",
+    card: "#3c3836",
+    link: "#83a598", // 5.4:1 on background, 4.31:1 on card
+  }
+  expect(wcagContrast(palette.link!, palette.background)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT)
+  expect(wcagContrast(palette.link!, palette.card)).toBeLessThan(AA_NORMAL_TEXT)
+
+  const fixed = ensureForegroundContrast(palette)
+  expect(wcagContrast(fixed.link!, fixed.background)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT)
+  expect(wcagContrast(fixed.link!, fixed.card)).toBeGreaterThanOrEqual(AA_NORMAL_TEXT)
+})

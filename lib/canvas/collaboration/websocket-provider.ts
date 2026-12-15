@@ -119,6 +119,14 @@ export class CanvasTransportUnavailableError extends Error {
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error"
 
+/** Internal sentinel distinguishing a send failure where `onClose` already triggered reconnect. */
+class HandshakeFlushError extends Error {
+  constructor(readonly alreadyDisconnected: boolean) {
+    super("Canvas socket closed while flushing initial frames")
+    this.name = "HandshakeFlushError"
+  }
+}
+
 export class CanvasWebSocketProvider {
   private socket: PlatformWebSocket | null = null
   private crdtStore: CanvasCRDTStore
@@ -164,12 +172,13 @@ export class CanvasWebSocketProvider {
     this.participant = participant
     this.connectionState = "connecting"
 
-    let socket: PlatformWebSocket
+    let socket!: PlatformWebSocket
     try {
       socket = await this.config.openSocket({
         onMessage: (data) => this.handleMessage(data),
-        onClose: () => this.handleDisconnect(),
+        onClose: () => this.handleDisconnect(socket),
         onError: (message) => {
+          if (this.socket !== socket) return
           this.connectionState = "error"
           this.emitEvent({ type: "error", timestamp: new Date(), data: message })
         },
@@ -187,21 +196,41 @@ export class CanvasWebSocketProvider {
       return
     }
     this.socket = socket
-    this.reconnectAttempts = 0
 
     // Stay in `"connecting"` while sending presence join and draining queued /
     // unacked frames via `sendNow` so concurrent `broadcastOperation` calls
     // queue behind them instead of overtaking presence join or older edits (A03).
-    await this.sendNow({
-      type: "presence",
-      sessionId: this.outboundSessionId(sessionId),
-      participantId: participant.id,
-      data: { action: "join", participant },
-      timestamp: Date.now(),
-    })
-    await this.flushMessageQueue()
-    if (this.closing || this.socket !== socket) return
+    const joined = await this.sendNow(
+      {
+        type: "presence",
+        sessionId: this.outboundSessionId(sessionId),
+        participantId: participant.id,
+        data: { action: "join", participant },
+        timestamp: Date.now(),
+      },
+      { requeueOnFailure: false, triggerDisconnectOnFailure: false }
+    )
+    const flushed =
+      joined && !this.closing && this.socket === socket
+        ? await this.flushMessageQueue(socket)
+        : false
+    if (this.closing) return
+    if (!joined || !flushed || this.socket !== socket) {
+      const alreadyDisconnected = this.socket !== socket
+      if (!alreadyDisconnected) {
+        this.socket = null
+        void socket.close().catch(() => undefined)
+        this.connectionState = "error"
+        this.emitEvent({
+          type: "error",
+          timestamp: new Date(),
+          data: new Error("Failed to flush queued canvas frames"),
+        })
+      }
+      throw new HandshakeFlushError(alreadyDisconnected)
+    }
 
+    this.reconnectAttempts = 0
     this.connectionState = "connected"
     this.startHeartbeat()
     this.announceLocalAwareness()
@@ -224,8 +253,10 @@ export class CanvasWebSocketProvider {
       await this.connect(this.sessionId, this.participant)
       await this.resume()
       return true
-    } catch {
-      this.handleDisconnect()
+    } catch (error) {
+      if (!(error instanceof HandshakeFlushError && error.alreadyDisconnected)) {
+        this.handleDisconnect()
+      }
       return false
     }
   }
@@ -243,13 +274,16 @@ export class CanvasWebSocketProvider {
     }
 
     if (this.socket && this.sessionId && this.participantId) {
-      void this.sendNow({
-        type: "presence",
-        sessionId: this.outboundSessionId(),
-        participantId: this.participantId,
-        data: { action: "leave" },
-        timestamp: Date.now(),
-      })
+      void this.sendNow(
+        {
+          type: "presence",
+          sessionId: this.outboundSessionId(),
+          participantId: this.participantId,
+          data: { action: "leave" },
+          timestamp: Date.now(),
+        },
+        { requeueOnFailure: false, triggerDisconnectOnFailure: false }
+      )
     }
 
     const socket = this.socket
@@ -392,25 +426,42 @@ export class CanvasWebSocketProvider {
     return this.connectionState
   }
 
-  private async sendNow(message: WebSocketMessage): Promise<boolean> {
+  private async sendNow(
+    message: WebSocketMessage,
+    options: {
+      requeueOnFailure?: boolean
+      preserveUnackedOnFailure?: boolean
+      triggerDisconnectOnFailure?: boolean
+    } = {}
+  ): Promise<boolean> {
+    const {
+      requeueOnFailure = true,
+      preserveUnackedOnFailure = false,
+      triggerDisconnectOnFailure = true,
+    } = options
     const volatile = VOLATILE_FRAMES.has(message.type)
     const opId = message.type === "operation" ? operationIdOf(message.data) : null
-    if (!this.socket) {
-      if (!volatile) this.messageQueue.push(message)
+    const socket = this.socket
+    if (!socket) {
+      if (requeueOnFailure && !volatile && !this.closing) this.messageQueue.push(message)
       return false
     }
     if (opId) {
       this.unackedOperations.set(opId, message)
     }
     try {
-      await this.socket.send(JSON.stringify(message))
+      await socket.send(JSON.stringify(message))
       return true
     } catch (error) {
       // A send that fails means the socket is already gone. Queue the frame so
       // the reconnect delivers it rather than dropping the edit.
-      if (opId) this.unackedOperations.delete(opId)
-      if (!volatile) this.messageQueue.push(message)
+      if (opId && !preserveUnackedOnFailure) this.unackedOperations.delete(opId)
+      if (requeueOnFailure && !volatile && !this.closing) this.messageQueue.push(message)
       log.warn("canvas frame not sent", { error: String(error) })
+      if (triggerDisconnectOnFailure && !this.closing && this.socket === socket) {
+        void socket.close().catch(() => undefined)
+        this.handleDisconnect(socket)
+      }
       return false
     }
   }
@@ -445,27 +496,48 @@ export class CanvasWebSocketProvider {
     if (update) this.broadcastAwareness(update)
   }
 
-  private async flushMessageQueue(): Promise<void> {
+  private async flushMessageQueue(socket: PlatformWebSocket): Promise<boolean> {
     const unacked = [...this.unackedOperations.values()]
     const seenOpIds = new Set<string>(this.unackedOperations.keys())
     for (const message of unacked) {
-      if (this.closing || !this.socket) return
-      const ok = await this.sendNow(message)
-      if (!ok) return
+      if (this.closing || this.socket !== socket) return false
+      const ok = await this.sendNow(message, {
+        requeueOnFailure: false,
+        preserveUnackedOnFailure: true,
+        triggerDisconnectOnFailure: false,
+      })
+      if (!ok) return false
     }
-    while (this.messageQueue.length > 0 && !this.closing && this.socket) {
+    while (this.messageQueue.length > 0) {
+      if (this.closing || this.socket !== socket) return false
       const pending = this.messageQueue
       this.messageQueue = []
-      for (const message of pending) {
+      for (let i = 0; i < pending.length; i += 1) {
+        const message = pending[i]
+        if (this.closing || this.socket !== socket) {
+          const rest = pending.slice(i).filter((item) => !VOLATILE_FRAMES.has(item.type))
+          this.messageQueue = [...rest, ...this.messageQueue]
+          return false
+        }
         if (message.type === "operation") {
           const opId = operationIdOf(message.data)
           if (opId && seenOpIds.has(opId)) continue
           if (opId) seenOpIds.add(opId)
         }
-        const ok = await this.sendNow(message)
-        if (!ok) return
+        const ok = await this.sendNow(message, {
+          requeueOnFailure: false,
+          triggerDisconnectOnFailure: false,
+        })
+        if (!ok) {
+          // Restore the failed frame AND the unsent tail ahead of any frames
+          // queued while awaiting `sendNow` so FIFO order is preserved.
+          const rest = pending.slice(i).filter((item) => !VOLATILE_FRAMES.has(item.type))
+          this.messageQueue = [...rest, ...this.messageQueue]
+          return false
+        }
       }
     }
+    return !this.closing && this.socket === socket
   }
 
   private handleMessage(data: string): void {
@@ -609,8 +681,13 @@ export class CanvasWebSocketProvider {
     }
   }
 
-  private handleDisconnect(): void {
+  private handleDisconnect(closedSocket?: PlatformWebSocket): void {
+    if (closedSocket && this.socket !== closedSocket) return
     this.stopHeartbeat()
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.socket = null
     this.connectionState = "disconnected"
     if (this.closing) return
@@ -629,10 +706,15 @@ export class CanvasWebSocketProvider {
     // every other peer then saw in the roster.
     const participant = this.participant
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       if (!sessionId || !participant) return
       this.connect(sessionId, participant)
         .then(() => this.resume())
-        .catch(() => this.handleDisconnect())
+        .catch((error) => {
+          if (!(error instanceof HandshakeFlushError && error.alreadyDisconnected)) {
+            this.handleDisconnect()
+          }
+        })
     }, this.config.reconnectInterval)
   }
 

@@ -180,7 +180,11 @@ describe("readSharedFile", () => {
   const item = { name: "a.txt", mimeType: "text/plain", size: 5, path: "/cache/item-0" }
 
   function respond(body: string, ok = true) {
-    return jest.fn(async () => ({ ok, status: ok ? 200 : 404, blob: async () => new Blob([body]) }))
+    return jest.fn(async () => ({
+      ok,
+      status: ok ? 200 : 404,
+      arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+    }))
   }
 
   it("reads the copy through the file server, named and typed as the manifest says", async () => {
@@ -197,6 +201,18 @@ describe("readSharedFile", () => {
     expect(contents.mimeType).toBe("text/plain")
     expect(contents.size).toBe(5)
     expect(new TextDecoder().decode(contents.bytes)).toBe("hello")
+  })
+
+  it("does not buffer a file the manifest already says is too large", async () => {
+    const request = respond("hello")
+    await expect(
+      readSharedFile(item, {
+        maxBytes: 4,
+        convertFileSrc: (p) => p,
+        fetch: request as unknown as typeof fetch,
+      })
+    ).rejects.toThrow("too large")
+    expect(request).not.toHaveBeenCalled()
   })
 
   it("refuses skipped, missing, changed and oversized files", async () => {

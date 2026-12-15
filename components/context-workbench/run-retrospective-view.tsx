@@ -3,6 +3,7 @@
 import { HistoryIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -53,7 +54,8 @@ export function RunRetrospectiveView({
         </Empty>
       ) : (
         bundles.map(({ retrospective, proposals }) => (
-          <section
+          <Surface
+            as="section"
             key={retrospective.id}
             className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
           >
@@ -131,7 +133,7 @@ export function RunRetrospectiveView({
                 </article>
               )
             })}
-          </section>
+          </Surface>
         ))
       )}
     </div>

@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { usePlatform } from "@/hooks/use-platform"
 import { useTranslations } from "next-intl"
 import { ArrowRightIcon, QrCodeIcon, RefreshCwIcon, ScanLineIcon, SearchXIcon } from "lucide-react"
 import { motion, useReducedMotion } from "motion/react"
@@ -72,6 +73,7 @@ export function DiscoverStep({
   precheckDelayMs = 600,
 }: DiscoverStepProps) {
   const t = useTranslations("mobile.pair.discover")
+  const platform = usePlatform()
   const tPerm = useTranslations("mobile.pair.permissions")
   const reduce = useReducedMotion()
 
@@ -190,6 +192,10 @@ export function DiscoverStep({
           {t("foundCount", { count: foundCount })}
         </span>
       </div>
+
+      {platform === "mobile" && !permissionDenied && (
+        <p className="text-sm text-muted-foreground">{t("connectionRequirements")}</p>
+      )}
 
       {permissionDenied ? (
         <Alert variant="destructive" data-testid="pair-discover-permission">

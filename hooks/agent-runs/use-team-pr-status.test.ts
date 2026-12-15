@@ -1,22 +1,17 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import { pickNewestPerTeammate, useTeamPrStatusByTeammate } from "./use-team-pr-status"
 import type { TeamPrObservationRow } from "@/lib/db/team-pr-observations"
 import { recordTeamPrObservation } from "@/lib/db/team-pr-observations"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import { unfetchedObservation } from "@/lib/github/pr-observe/types"
 
 jest.setTimeout(30_000)
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 function row(over: Partial<TeamPrObservationRow>): TeamPrObservationRow {
   return {

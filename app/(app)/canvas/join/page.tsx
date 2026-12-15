@@ -102,16 +102,13 @@ function CanvasJoinInner() {
   const target = link.target
   const targetKey = target ? `${target.orgId}:${target.workspaceId}:${target.documentId}` : null
 
-  // Reactively read the store so documents that hydrate asynchronously or live
-  // under the link's workspace (even when another workspace is currently
-  // selected) resolve immediately (W01).
+  // Only treat a local document as already verified when it explicitly belongs
+  // to the link's workspace. Legacy local documents without a `projectId` must
+  // still be validated remotely before adopting workspace ownership (F18).
   const localDoc = useArtifactStore((s) => {
     if (!target) return null
     const direct = s.canvasDocuments?.[target.documentId]
-    if (direct && (!direct.projectId || direct.projectId === target.workspaceId)) {
-      return direct
-    }
-    return s.getCanvasDocumentForWorkspace(target.documentId, target.workspaceId)
+    return direct && direct.projectId === target.workspaceId ? direct : null
   })
 
   const [remoteState, setRemoteState] = useState<RemoteAttemptState | null>(null)
@@ -127,6 +124,23 @@ function CanvasJoinInner() {
     void fetchRemoteCanvasDocument(target).then((result) => {
       if (cancelled) return
       if (result.ok) {
+        if (
+          result.document.workspaceId !== target.workspaceId ||
+          (result.document.orgId && result.document.orgId !== target.orgId)
+        ) {
+          loggers.canvas.info("canvas join: remote document workspace mismatch", {
+            documentId: target.documentId,
+            expectedWorkspaceId: target.workspaceId,
+            actualWorkspaceId: result.document.workspaceId,
+          })
+          setRemoteState({
+            key: targetKey,
+            status: "error",
+            documentId: null,
+            failure: "not-found",
+          })
+          return
+        }
         const upserted = useArtifactStore.getState().upsertRemoteCanvasDocument?.({
           id: result.document.id,
           projectId: result.document.workspaceId,
@@ -182,18 +196,11 @@ function CanvasJoinInner() {
   const openCanvas = useCallback(() => {
     if (target?.workspaceId) {
       useProjectStore.getState().setActiveProject?.(target.workspaceId)
-      // Stamp workspace ownership on legacy local copies that had no projectId
-      // so subsequent collaboration transport resolution can address them (W01).
-      if (localDoc && !localDoc.projectId) {
-        useArtifactStore
-          .getState()
-          .updateCanvasDocument?.(localDoc.id, { projectId: target.workspaceId })
-      }
     }
     if (resolvedId) useArtifactStore.getState().setActiveCanvas(resolvedId)
     setGuild({ kind: "canvas" })
     router.push("/")
-  }, [localDoc, resolvedId, router, setGuild, target])
+  }, [resolvedId, router, setGuild, target])
 
   return (
     <div className="flex min-h-svh items-center justify-center p-6">

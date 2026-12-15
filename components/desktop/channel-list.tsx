@@ -84,7 +84,7 @@ import { useClientLiveQuery } from "@/hooks/data"
 import { useOrderedTeams } from "@/hooks/shell/use-ordered-teams"
 import { applyDragReorder } from "@/lib/shell/sidebar-nav"
 import { listCharacters } from "@/lib/db/characters"
-import { listSessionStates } from "@/lib/db/session-state"
+import { listUnreadSessionStates } from "@/lib/db/session-state"
 import { loggers } from "@cognia/logging"
 import { avatarColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
@@ -1166,7 +1166,7 @@ function ChannelListBodyImpl({
     return map
   }, [characters])
 
-  const sessionStates = useClientLiveQuery(() => listSessionStates(), [], [])
+  const sessionStates = useClientLiveQuery(listUnreadSessionStates, [], [])
   // Two derivations of the same table on purpose: `unreadIds` drives the unread
   // *filter* and *sort*, which must keep working when the user has turned the
   // per-row badges off — hiding a badge is a display choice, not a statement
@@ -4545,7 +4545,7 @@ function ConversationDragOverlay({
       {session && rowProps ? (
         <ul
           data-testid="conversation-drag-overlay"
-          className="cursor-grabbing rounded-lg bg-background/95 shadow-lg ring-1 ring-border/60 supports-[backdrop-filter]:bg-background/80 supports-[backdrop-filter]:backdrop-blur-sm"
+          className="cursor-grabbing rounded-lg bg-background/95 shadow-(--elevation-2) ring-1 ring-border/60 supports-[backdrop-filter]:bg-background/80 supports-[backdrop-filter]:backdrop-blur-sm"
         >
           <SessionRow
             {...rowProps}

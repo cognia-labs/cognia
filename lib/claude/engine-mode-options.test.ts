@@ -24,6 +24,18 @@ describe("claudeCodeEngineMode", () => {
     expect(run()).toBe("enhanced")
   })
 
+  it("applies the Claude default to AI SDK overrides", () => {
+    expect(
+      claudeCodeEngineMode({
+        runtime: "claude-agent-sdk",
+        session: { ...thread, engineMode: "minimal" },
+        settings: { claudeCodeRuntime: { engineMode: "pure" } },
+        otherSurface: false,
+      })
+    ).toBe("pure")
+    expect(sdkPromptIdentity({ engineMode: "minimal" })).toBeUndefined()
+  })
+
   it("treats a thread with no kind as a main thread", () => {
     expect(
       claudeCodeEngineMode({

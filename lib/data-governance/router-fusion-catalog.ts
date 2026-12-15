@@ -260,6 +260,16 @@ export const ROUTER_FUSION_TABLE_CATALOG: readonly DataTableCatalogEntry[] = [
         "A caller's verdict is part of its run's trail and is reaped with it; the comment text is an artifact and expires on the artifact window.",
     },
   }),
+  entry("fusionRoutingCursors", {
+    role: "projection",
+    expectedScale: "small",
+    retentionPolicy: {
+      mode: "permanent",
+      enforcement: "explicit-delete",
+      reason:
+        "Two collection checkpoints, replaced after a complete sweep. Retry ids are pruned when the run leaves the scan window or the input can be read. Deleted with the account database.",
+    },
+  }),
   entry("fusionRoutingSamples", {
     role: "projection",
     expectedScale: "large",

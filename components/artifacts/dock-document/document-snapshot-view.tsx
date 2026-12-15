@@ -3,6 +3,7 @@
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { useEffect, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { FilePartPreview } from "@/components/chat/message-parts/file-part-preview"
 import { DocsProviderNotice } from "@/components/docs-providers/docs-provider-notice"
 import { Badge } from "@/components/ui/badge"
@@ -215,7 +216,7 @@ export function DocumentSnapshotView({
           {t(`snapshot.states.${snapshot.state}`)}
         </p>
         {highlightedAnchor ? (
-          <div
+          <Surface
             role="region"
             aria-label={t("comments.anchorBanner.label")}
             className="space-y-1.5 rounded-md border bg-muted/40 p-2.5 text-xs"
@@ -262,7 +263,7 @@ export function DocumentSnapshotView({
                 {t("comments.anchorBanner.dismiss")}
               </Button>
             </div>
-          </div>
+          </Surface>
         ) : null}
       </header>
       <div className="min-h-0 flex-1 overflow-auto">

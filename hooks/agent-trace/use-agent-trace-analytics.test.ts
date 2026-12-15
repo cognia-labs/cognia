@@ -1,19 +1,16 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, act, waitFor } from "@testing-library/react"
 
 import { useAgentTraceAnalytics } from "./use-agent-trace-analytics"
 import { __clearAgentTracesForTesting, bulkInsertSpans } from "@/lib/db/agent-traces"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __clearAgentTracesForTesting()
 })
 

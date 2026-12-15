@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 
 import {
@@ -28,9 +28,9 @@ function queued(over: Partial<MobileOutboundJobRow> = {}): MobileOutboundJobRow 
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetPendingBotInstallationsForTests()
 })
 

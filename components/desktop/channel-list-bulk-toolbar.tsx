@@ -17,6 +17,7 @@ import {
   PinOffIcon,
   Trash2Icon,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -478,7 +479,7 @@ export function ChannelListBulkToolbar({
   )
 
   return (
-    <div
+    <Surface
       role="toolbar"
       aria-label={empty ? t("selectHint") : t("selectedCount", { count })}
       data-testid="channel-list-bulk-toolbar"
@@ -574,7 +575,7 @@ export function ChannelListBulkToolbar({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Surface>
   )
 }
 

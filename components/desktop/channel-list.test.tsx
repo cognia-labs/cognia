@@ -179,8 +179,11 @@ jest.mock("@/hooks/shell/use-guild-unread", () => ({
   useGuildUnread: () => mockGuildUnread,
   markGuildRead: jest.fn(async () => 0),
 }))
+import { listUnreadSessionStates } from "@/lib/db/session-state"
+const mockLiveQuerySource = jest.fn()
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: <T,>(_q: () => Promise<T> | T, _d: unknown[], _i: T): T | undefined => {
+    mockLiveQuerySource(_q)
     const value = callQueue.shift()
     return value === liveQueryUndefined ? undefined : ((value ?? _i) as T)
   },
@@ -3354,6 +3357,7 @@ describe("filters and sorting", () => {
 
   it("applies the unread filter even when unread badges are switched off", async () => {
     // Hiding a badge is a display choice, not a claim that nothing is unread.
+    mockLiveQuerySource.mockClear()
     conversationSidebar = { showUnreadBadges: false }
     conversationFilters = { unread: true, pinned: false, branched: false, kind: "all" }
     callQueue.push(characters, [{ sessionId: "s-unread", unreadCount: 3 }], undefined)
@@ -3372,6 +3376,7 @@ describe("filters and sorting", () => {
       />
     )
     expect(await screen.findByText("Has unread")).toBeInTheDocument()
+    expect(mockLiveQuerySource).toHaveBeenCalledWith(listUnreadSessionStates)
     expect(screen.queryByText("All read")).toBeNull()
   })
 

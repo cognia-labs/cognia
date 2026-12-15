@@ -20,6 +20,8 @@ export interface CapacitorHttpResponse {
   status: number
   headers: Record<string, string>
   url: string
+  /** Set by Android CapacitorHttp when reading from HttpURLConnection.getErrorStream(). */
+  error?: boolean
 }
 
 export interface CapacitorHttpRequest {
@@ -43,6 +45,12 @@ export interface CapacitorHttpRequest {
   responseType?: "text" | "json" | "blob" | "arraybuffer" | "document"
   /** Disable automatic native HTTP redirects (supported by CapacitorHttp). */
   disableRedirects?: boolean
+  /**
+   * Custom bridge extension: maximum response bytes the native stack may buffer
+   * before aborting the transfer. Stock CapacitorHttp does not enforce this and
+   * must never be assumed to honor it without explicit capability attestation.
+   */
+  maxResponseBytes?: number
 }
 
 /**
@@ -98,10 +106,10 @@ export interface CapacitorHttpPlugin {
   request(req: CapacitorHttpRequest): Promise<CapacitorHttpResponse>
   /**
    * Custom native bridge attestation. Stock CapacitorHttp does not implement
-   * SPKI pinning and must never be treated as if it did merely because it
-   * ignores unknown request fields.
+   * SPKI pinning or native response byte ceilings and must never be treated as
+   * if it did merely because it ignores unknown request fields.
    */
-  getSecurityCapabilities?(): Promise<{ spkiPinning: boolean }>
+  getSecurityCapabilities?(): Promise<{ spkiPinning: boolean; responseByteLimit?: boolean }>
 }
 
 export function getCapacitorHttp(): CapacitorHttpPlugin | null {
@@ -196,23 +204,57 @@ export async function serializeCapacitorRequestBody(request: Request): Promise<{
   return { headers, data: btoa(binary), dataType: "file" }
 }
 
+function decodeBase64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
 /** Native JSON responses are parsed even when blob was requested. */
 export function decodeCapacitorResponseBody(
-  response: Pick<CapacitorHttpResponse, "status" | "headers" | "data">,
+  response: Pick<CapacitorHttpResponse, "status" | "headers" | "data" | "error">,
   binaryResponse = false,
   method = "GET"
 ): string | Uint8Array<ArrayBuffer> | null {
-  if (method === "HEAD" || [204, 205, 304].includes(response.status)) return null
+  if (method === "HEAD" || [101, 103, 204, 205, 304].includes(response.status)) return null
   const contentType =
     Object.entries(response.headers).find(([key]) => key.toLowerCase() === "content-type")?.[1] ??
     ""
   const isNativeJson = contentType.toLowerCase().includes("application/json")
-  if (binaryResponse && typeof response.data === "string" && !isNativeJson) {
-    const binary = atob(response.data)
-    const bytes = new Uint8Array(new ArrayBuffer(binary.length))
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-    return bytes
+  if (binaryResponse && typeof response.data === "string") {
+    // Android CapacitorHttp reads errorStream as plain text (not base64) and
+    // sets `error: true` even when responseType is "blob". Return it verbatim
+    // instead of throwing from atob().
+    if (response.error === true) return response.data
+    if (isNativeJson) {
+      if (response.data === "") return ""
+      // Stock @capacitor/android checks `contentType.contains("application/json")`
+      // case-sensitively, so mixed-case `Application/JSON` falls through to base64
+      // under responseType "blob". Decode it back to raw bytes only when it
+      // decodes to valid JSON text (so iOS native-parsed JSON strings are kept).
+      if (!contentType.includes("application/json")) {
+        try {
+          const bytes = decodeBase64ToBytes(response.data)
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+          JSON.parse(text)
+          return bytes
+        } catch {
+          return JSON.stringify(response.data)
+        }
+      }
+      return JSON.stringify(response.data)
+    }
+    try {
+      return decodeBase64ToBytes(response.data)
+    } catch {
+      if (response.status >= 400) return response.data
+      throw new Error("CapacitorHttp returned invalid base64 for binaryResponse")
+    }
   }
-  if (binaryResponse && isNativeJson) return JSON.stringify(response.data ?? null)
+  if (isNativeJson) {
+    if (typeof response.data === "string") return response.data
+    return JSON.stringify(response.data ?? null)
+  }
   return typeof response.data === "string" ? response.data : JSON.stringify(response.data ?? null)
 }

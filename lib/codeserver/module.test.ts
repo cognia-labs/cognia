@@ -29,6 +29,7 @@ describe("the codeserver manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(codeserverModule.tools?.when).toEqual({ requires: ["project"] })
     const { toolFamily } = await codeserverModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

@@ -8,7 +8,10 @@
  * the tool surface (`sidecar/src/runtimes/claude-agent-sdk/`).
  */
 
-import { resolveEngineMode, type EngineMode } from "@cognia/agent-contracts/engine-mode"
+import {
+  resolveEngineModeForLane,
+  type OfficialEngineMode,
+} from "@cognia/agent-contracts/engine-mode"
 import type {
   AgentSettingSource,
   AppSettings,
@@ -33,10 +36,14 @@ export function claudeCodeEngineMode(input: {
   settings: Pick<AppSettings, "claudeCodeRuntime"> | null | undefined
   /** The turn runs on a surface other than the thread itself (see above). */
   otherSurface: boolean
-}): EngineMode | undefined {
+}): OfficialEngineMode | undefined {
   if (input.runtime !== "claude-agent-sdk" || input.otherSurface) return undefined
   if ((input.session?.kind ?? "direct") !== "direct") return undefined
-  return resolveEngineMode(input.session?.engineMode, input.settings?.claudeCodeRuntime?.engineMode)
+  return resolveEngineModeForLane(
+    "claude-agent-sdk",
+    input.session?.engineMode,
+    input.settings?.claudeCodeRuntime?.engineMode
+  )
 }
 
 /** Whether `cwd` sits inside one of the workspace's trusted roots. */
@@ -51,7 +58,7 @@ export function cwdIsTrusted(cwd: string | undefined, trustedRoots: readonly str
  * hooks and permission rules.
  */
 export function claudeCodeSettingSources(
-  mode: EngineMode,
+  mode: OfficialEngineMode,
   cwdTrusted: boolean
 ): AgentSettingSource[] {
   const project: AgentSettingSource[] = cwdTrusted ? ["project", "local"] : []
@@ -64,7 +71,7 @@ export function claudeCodeSettingSources(
  * and a pure one on the preset alone (`sendSystemPrompt`), so pure sends none
  * of Cognia's prompt, subagents, servers or plugin tools.
  */
-export function applyClaudeCodeEngineMode(opts: SendOptions, mode: EngineMode): void {
+export function applyClaudeCodeEngineMode(opts: SendOptions, mode: OfficialEngineMode): void {
   opts.engineMode = mode
   if (mode !== "pure") return
   delete opts.systemPrompt
@@ -82,7 +89,7 @@ export function applyClaudeCodeEngineMode(opts: SendOptions, mode: EngineMode): 
  */
 export function sdkPromptIdentity(opts: SendOptions): unknown {
   if (opts.claudeAgentSdk?.systemPrompt !== undefined) return opts.claudeAgentSdk.systemPrompt
-  return opts.engineMode
+  return opts.engineMode === "pure" || opts.engineMode === "enhanced"
     ? { type: "preset", preset: "claude_code", engineMode: opts.engineMode }
     : undefined
 }

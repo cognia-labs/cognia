@@ -25,7 +25,13 @@ export interface DeeplinkNavigators {
   /** Navigate to a chat session (`/?session=<id>`). */
   pushSession(sessionId: string): void
   /** Navigate to the share-target page with the captured text/url and its share id. */
-  openShareTarget(opts: { text?: string; url?: string; shareId?: string; files?: true }): void
+  openShareTarget(opts: {
+    title?: string
+    text?: string
+    url?: string
+    shareId?: string
+    files?: true
+  }): void
   /** Hand a pair QR payload to the `/pair` page for redemption. */
   redeemPair(payload: string): void
   /**
@@ -71,6 +77,7 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       return
     case "share_target":
       navigators.openShareTarget({
+        title: route.title,
         text: route.text,
         url: route.url,
         shareId: route.shareId,
@@ -139,8 +146,9 @@ export function makeRouterNavigators(router: NextRouterShape): DeeplinkNavigator
     pushSession: (sessionId) => {
       router.push(`/${buildSessionHref(sessionId)}`)
     },
-    openShareTarget: ({ text, url, shareId, files }) => {
+    openShareTarget: ({ title, text, url, shareId, files }) => {
       const search = new URLSearchParams()
+      if (title) search.set("title", title)
       if (text) search.set("text", text)
       if (url) search.set("url", url)
       if (shareId) search.set("shareId", shareId)

@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 /** The node-only lane suite replaces acceptance; this fixture exercises its real Dexie transaction. */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { webcrypto } from "node:crypto"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ensureDirectChatExecutionRun } from "@/lib/execution/direct-chat-run"
 import { acceptChatTurn } from "@/lib/work-submission/chat-adapter"
 import {
@@ -15,9 +15,9 @@ import { runHostAutomatedTurn, type HostAutomatedTurnDeps } from "./host-deliver
 beforeAll(() => {
   Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true })
 })
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   setActiveRuntimeTargetContext("account", "target")
 }, 30_000)
 afterEach(() => clearActiveRuntimeTargetContext())

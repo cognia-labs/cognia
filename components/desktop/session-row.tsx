@@ -726,7 +726,7 @@ function SessionRowImpl({
                     data-testid="session-row-checkbox"
                     data-checked={selected || undefined}
                     className={cn(
-                      "flex size-4 items-center justify-center rounded-[4px] border transition-colors",
+                      "flex size-4 items-center justify-center rounded-sm border transition-colors",
                       selected
                         ? "border-primary bg-primary text-primary-foreground"
                         : "border-muted-foreground/45 bg-background/70"

@@ -27,6 +27,7 @@ import { z } from "zod"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
+import { withLedgeredGeneration } from "@/lib/ai/ledgered-model-call"
 import { getProviderModel } from "@cognia/provider-core/core/client"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
@@ -208,27 +209,48 @@ export function useCanvasSuggestions() {
   const buildModel = useCallback(() => {
     // Custom endpoint: an OpenAI-compatible gateway the user pointed the canvas at.
     if (ai.suggestionProvider === "custom" && ai.customProviderUrl) {
-      return getProviderModel({
-        provider: "openai",
-        model: "gpt-4o-mini",
-        apiKey: settings?.apiKey ?? undefined,
-        baseURL: ai.customProviderUrl,
-      })
+      const endpoint = ai.customProviderUrl.trim().replace(/\/+$/, "")
+      const matches = settings?.customProviders?.filter(
+        (provider) => provider.baseURL?.trim().replace(/\/+$/, "") === endpoint
+      )
+      const modelId = "gpt-4o-mini"
+      return {
+        // A URL alone cannot choose between tenants of a shared gateway.
+        providerId: matches?.length === 1 ? matches[0].id : "canvas-custom",
+        modelId,
+        model: getProviderModel({
+          provider: "openai",
+          model: modelId,
+          apiKey: settings?.apiKey ?? undefined,
+          baseURL: ai.customProviderUrl,
+        }),
+      }
     }
     // Default: the user's configured app provider (Anthropic/OpenAI/Google/…),
     // mirroring `useCanvasActions`. Falls back to the legacy Anthropic key path.
     const resolution = resolveStandaloneProvider(settings)
     if (resolution.kind === "resolved") {
-      return createFeatureProviderModel(resolution, {
+      const model = createFeatureProviderModel(resolution, {
         fetch: getStreamingFetch(),
         headers: browserDirectHeaders(resolution.protocol),
       })
+      return {
+        model,
+        providerId: resolution.providerId,
+        modelId: resolution.model ?? model.modelId,
+      }
     }
-    return getProviderModel({
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
-      apiKey: settings?.apiKey ?? undefined,
-    })
+    const providerId = "anthropic"
+    const modelId = "claude-sonnet-4-5"
+    return {
+      providerId,
+      modelId,
+      model: getProviderModel({
+        provider: providerId,
+        model: modelId,
+        apiKey: settings?.apiKey ?? undefined,
+      }),
+    }
   }, [ai.suggestionProvider, ai.customProviderUrl, settings])
 
   const generate = useCallback(
@@ -273,13 +295,31 @@ export function useCanvasSuggestions() {
         if (!hasNoLeakingPii(system) || !hasNoLeakingPii(prompt)) {
           throw new Error("Canvas suggestions blocked by PII gate")
         }
-        const { object } = await generateObject({
-          model: buildModel(),
-          schema: SUGGESTION_SCHEMA,
-          system,
-          prompt,
-          abortSignal: opts.abortSignal,
-        })
+        const { model, providerId, modelId } = buildModel()
+        const { object } = await withLedgeredGeneration(
+          {
+            binding: {
+              surface: "utilityLedger",
+              origin: "utility",
+              featureId: "canvas-suggestions",
+              providerId,
+              modelId,
+              workspaceId: opts.promptContext?.workspaceId ?? null,
+            },
+            system,
+            prompt,
+            signal: opts.abortSignal,
+          },
+          (limits) =>
+            generateObject({
+              model,
+              schema: SUGGESTION_SCHEMA,
+              system,
+              prompt,
+              abortSignal: opts.abortSignal,
+              ...limits,
+            })
+        )
         const parsed = toCanvasSuggestions(object, max, {
           fullContent: ctx.content,
           windowStartLine: windowSlice.startLine,

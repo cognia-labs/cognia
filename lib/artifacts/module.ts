@@ -84,6 +84,7 @@ export default defineHostModule({
   // has been iterating on, so it asks. An explicit user rule overrides either
   // way. The runner takes no cancel signal.
   tools: {
+    when: { hosts: ["desktop", "web", "mobile", "brain"], requires: ["nonIm"] },
     declare: {
       artifact_create: { consent: "allow", effect: "write", cancellable: false },
       artifact_update: { consent: "allow", effect: "write", cancellable: false },

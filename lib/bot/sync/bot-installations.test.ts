@@ -1,10 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { BotInstallationRow } from "@/lib/db/bot-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 const pendingIds = jest.fn(async () => new Set<string>())
@@ -45,9 +45,9 @@ function installation(id: string, over: Partial<BotInstallationRow> = {}): BotIn
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   pendingIds.mockClear().mockResolvedValue(new Set<string>())
 })
 

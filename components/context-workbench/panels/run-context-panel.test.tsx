@@ -1,20 +1,20 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createSession } from "@/lib/db/sessions"
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { RunContextPanel } from "./run-context-panel"
 
 describe("RunContextPanel", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     useArtifactStore.setState({ artifacts: {} })
   })
 

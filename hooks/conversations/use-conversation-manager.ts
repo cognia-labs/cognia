@@ -59,7 +59,7 @@ import {
 } from "@/lib/conversations/conversation-manager"
 import { listCharacters } from "@/lib/db/characters"
 import { getSession } from "@/lib/db/sessions"
-import { listSessionStates } from "@/lib/db/session-state"
+import { listUnreadSessionStates } from "@/lib/db/session-state"
 import { useConversationManagerStore } from "@/stores/conversations"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -104,9 +104,9 @@ export function useConversationManager({ query }: { query: string }) {
     bulkUnarchive,
     assignToFolder,
     bulkAssignToFolder,
-  } = useSessions({ crossWorkspace: true, listOnly: true })
+  } = useSessions({ crossWorkspace: true, listOnly: true, hydrateMessages: false })
   const characters = useClientLiveQuery<Character[]>(() => listCharacters(), [], EMPTY_CHARACTERS)
-  const sessionStates = useClientLiveQuery(() => listSessionStates(), [], EMPTY_STATES)
+  const sessionStates = useClientLiveQuery(() => listUnreadSessionStates(), [], EMPTY_STATES)
   const { teams } = useOrderedTeams()
   const projects = useProjectStore((s) => s.projects)
   const runStatusById = useSessionRunStatusMap()

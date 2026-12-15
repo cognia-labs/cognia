@@ -1,3 +1,9 @@
+jest.mock("@/lib/memory/external/home", () => ({ resolveHome: async () => "/home" }))
+jest.mock("@/lib/agent-roots", () => ({
+  resolveVendorRoots: async () => ({ piAgentDir: "/home/.pi/agent" }),
+}))
+jest.mock("@/lib/skills/host-client", () => ({ skillsScanDir: jest.fn() }))
+
 jest.mock("@/lib/mcp/agent-config-sync", () => ({
   previewAgentImport: jest.fn(async () => ({ drafts: [], parseError: undefined })),
   importFromAgent: jest.fn(async () => ({ created: 1, updated: 0, skipped: 0 })),
@@ -10,10 +16,30 @@ jest.mock("@/lib/session-import", () => ({
 
 import { previewAgentImport, importFromAgent } from "@/lib/mcp/agent-config-sync"
 import { importSessions, resolveScanInput } from "@/lib/session-import"
+import { skillsScanDir } from "@/lib/skills/host-client"
 import { applyMigrationArtifact, previewMigrationArtifact } from "./artifacts"
 import type { MigrationPlan, MigrationPreviewCell } from "./types"
 
 describe("migration artifact delegation", () => {
+  it("keeps same-named Pi skills from different roots and deduplicates the same file", async () => {
+    const user = {
+      dirName: "demo",
+      filePath: "/home/.pi/agent/skills/demo/SKILL.md",
+      content: "user",
+      resources: [],
+      mtimeMs: 1,
+    }
+    const project = { ...user, filePath: "/repo/.pi/skills/demo/SKILL.md", content: "project" }
+    jest.mocked(skillsScanDir).mockImplementation(async (dir) => {
+      if (dir === "/home/.pi/agent/skills") return [user]
+      if (dir === "/repo/.pi/skills") return [project, { ...user }]
+      return []
+    })
+
+    const preview = await previewMigrationArtifact("pi", "skills", { cwd: "/repo" })
+    expect(preview.items).toEqual([user, project])
+  })
+
   it("surfaces every session import failure alongside the successful import count", async () => {
     const refs = [
       { sourceId: "codex", originalSessionId: "bad", locator: "bad.jsonl" },
@@ -134,4 +160,45 @@ it("routes Pi MCP preview and import to mcp.json, never settings.json", async ()
   )
   expect(importFromAgent).toHaveBeenCalledWith("pi-mcp-adapter", "overwrite")
   expect(result.imported).toBe(1)
+})
+
+it("applies Pi project MCP (.pi/mcp.json) alongside user MCP and forwards cwd to Pi subagent/skills previews", async () => {
+  const applyMcp = jest.fn(async () => ({ imported: 1, skipped: 0, warnings: [] }))
+  const applyPiProjectMcp = jest.fn(async () => ({ imported: 2, skipped: 0, warnings: [] }))
+  const result = await applyMigrationArtifact(
+    "pi",
+    "mcp",
+    { artifact: "mcp", status: "ready", count: 3, warnings: [], items: [] },
+    { vendor: "pi", cwd: "/repo", strategy: "overwrite" } as MigrationPlan,
+    undefined,
+    {
+      applySettings: jest.fn(),
+      applyCommands: jest.fn(),
+      applySessions: jest.fn(),
+      applyMcp,
+      applyProjectMcp: jest.fn(),
+      applyPiProjectMcp,
+      applySubagents: jest.fn(),
+      applySkills: jest.fn(),
+    } as never
+  )
+  expect(applyMcp).toHaveBeenCalledWith("pi", "overwrite")
+  expect(applyPiProjectMcp).toHaveBeenCalledWith("/repo", "overwrite")
+  expect(result.imported).toBe(3)
+
+  const previewSubagents = jest.fn(async () => ({ drafts: [], warnings: [] }))
+  const previewSkills = jest.fn(async () => [])
+  const deps = {
+    previewSettings: jest.fn(),
+    previewCommands: jest.fn(),
+    previewSessions: jest.fn(),
+    previewMcp: jest.fn(),
+    previewSubagents,
+    previewSkills,
+    previewMemory: jest.fn(),
+  }
+  await previewMigrationArtifact("pi", "subagents", { cwd: "/repo" }, deps as never)
+  await previewMigrationArtifact("pi", "skills", { cwd: "/repo" }, deps as never)
+  expect(previewSubagents).toHaveBeenCalledWith("pi", "/repo")
+  expect(previewSkills).toHaveBeenCalledWith("pi", "/repo")
 })

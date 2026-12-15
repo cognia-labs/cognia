@@ -120,7 +120,7 @@ async function issueRetry(
   sessionId: string,
   cached: LastSendCacheEntry,
   nextEntry: ModelMappingEntry,
-  cacheUpdate: Pick<LastSendCacheEntry, "attemptIndex" | "specialAttempts"> & {
+  cacheUpdate: Pick<LastSendCacheEntry, "attemptIndex" | "specialAttempts" | "retriesByClass"> & {
     fallbackReason?: string
   }
 ): Promise<boolean> {
@@ -159,7 +159,7 @@ async function issueRetry(
         const { getSession } = await import("@/lib/db/sessions")
         const session = await getSession(sessionId)
         const character = session?.characterId
-          ? await (await import("@/lib/db/characters")).getCharacter(session.characterId)
+          ? await (await import("@/lib/db/characters")).resolveCharacterById(session.characterId)
           : undefined
         // After a cross-provider fallback the cache belongs to the new family,
         // while session/character pins still belong to their configured provider.
@@ -376,6 +376,7 @@ async function issueRetry(
     options: dispatchOptions,
     attemptIndex: cacheUpdate.attemptIndex,
     ...(cacheUpdate.specialAttempts ? { specialAttempts: cacheUpdate.specialAttempts } : {}),
+    retriesByClass: cacheUpdate.retriesByClass ?? cached.retriesByClass,
     ...(cached.options.routerFusion
       ? { routerFusionReroutes: (cached.routerFusionReroutes ?? 0) + 1 }
       : {}),
@@ -592,11 +593,15 @@ export async function attemptRoutingFallback(
 
   // Per-error-class retry budget from the mapping (absent = the historical
   // retry-through-the-whole-chain behavior; 0 disables the class).
-  const budget = cached.options.aliasResolution?.retryPolicy?.[errorClass]?.maxRetries
-  if (budget !== undefined && nextIndex > budget) return false
+  const policy =
+    cached.options.aliasResolution?.retryPolicy ?? cached.options.routingPlan?.retryPolicy
+  const budget = policy?.[errorClass]?.maxRetries
+  const used = cached.retriesByClass?.[errorClass] ?? 0
+  if (budget !== undefined && used >= budget) return false
 
   return issueRetry(sessionId, cached, nextEntry, {
     attemptIndex: nextIndex,
+    retriesByClass: { ...cached.retriesByClass, [errorClass]: used + 1 },
     specialAttempts: cached.specialAttempts,
     fallbackReason: `fallback-transient:${errorClass}`,
   })

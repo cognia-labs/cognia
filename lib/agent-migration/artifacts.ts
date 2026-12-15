@@ -16,9 +16,10 @@ export interface ArtifactPreviewDeps {
   previewSessions: (vendor: MigrationVendor) => Promise<SessionSummary[]>
   previewMcp: (vendor: MigrationVendor, cwd?: string) => Promise<PreviewArtifactOutput>
   previewSubagents: (
-    vendor: MigrationVendor
+    vendor: MigrationVendor,
+    cwd?: string
   ) => Promise<{ drafts: SubagentImportDraft[]; warnings: string[] }>
-  previewSkills: (vendor: MigrationVendor) => Promise<NativeSkill[]>
+  previewSkills: (vendor: MigrationVendor, cwd?: string) => Promise<NativeSkill[]>
   previewMemory: (vendor: MigrationVendor, cwd?: string) => Promise<unknown[]>
 }
 
@@ -44,6 +45,10 @@ export interface ArtifactApplyDeps {
     cwd: string,
     strategy: MigrationPlan["strategy"]
   ) => Promise<MigrationArtifactResult>
+  applyPiProjectMcp?: (
+    cwd: string,
+    strategy: MigrationPlan["strategy"]
+  ) => Promise<MigrationArtifactResult>
   applySubagents: (
     items: unknown[],
     strategy: MigrationPlan["strategy"]
@@ -54,8 +59,40 @@ export interface ArtifactApplyDeps {
   ) => Promise<MigrationArtifactResult>
 }
 
+async function previewPiProjectMcp(cwd: string): Promise<{
+  exists: boolean
+  drafts: import("@/lib/db/mcp-servers").McpImportDraft[]
+  parseError?: string
+}> {
+  if (!cwd.trim()) return { exists: false, drafts: [] }
+  const [{ joinPath }, { realSessionFs }, { PI_MCP_ADAPTER_AGENT }] = await Promise.all([
+    import("@/lib/agents/instructions/paths"),
+    import("@/lib/session-import/fs"),
+    import("@/lib/mcp/config-adapters/pi-mcp-adapter"),
+  ])
+  const filePath = joinPath(cwd, ".pi/mcp.json")
+  const fs = realSessionFs()
+  let raw: string
+  try {
+    raw = await fs.readTextFile(filePath)
+  } catch {
+    return { exists: false, drafts: [] }
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""))
+    return { exists: true, drafts: PI_MCP_ADAPTER_AGENT.parse(parsed) }
+  } catch (error) {
+    return {
+      exists: true,
+      drafts: [],
+      parseError: `${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+}
+
 async function scanSubagents(
-  vendor: MigrationVendor
+  vendor: MigrationVendor,
+  cwd?: string
 ): Promise<{ drafts: SubagentImportDraft[]; warnings: string[] }> {
   const [
     { resolveVendorRoots },
@@ -77,10 +114,20 @@ async function scanSubagents(
   // was correct only because OpenCode happened to be the sole remaining case.
   const rootKey = configRootKeyForMigrationVendor(vendor)
   const base = rootKey ? (Object.entries(roots).find(([key]) => key === rootKey)?.[1] ?? "") : ""
-  if (!base) return { drafts: [], warnings: ["Source root is unavailable."] }
-  const dir = joinPath(base, "agents")
+  const dirs: string[] = []
+  if (base) dirs.push(joinPath(base, "agents"))
+  if (vendor === "pi" && cwd?.trim()) dirs.push(joinPath(cwd, ".pi/agents"))
+  if (dirs.length === 0) return { drafts: [], warnings: ["Source root is unavailable."] }
   const fs = realSessionFs()
-  const paths = await walkFiles(fs, dir, (name) => /\.(md|markdown)$/i.test(name))
+  const seen = new Set<string>()
+  const paths: string[] = []
+  for (const dir of dirs) {
+    for (const candidate of await walkFiles(fs, dir, (name) => /\.(md|markdown)$/i.test(name))) {
+      if (seen.has(candidate)) continue
+      seen.add(candidate)
+      paths.push(candidate)
+    }
+  }
   const files = []
   const warnings: string[] = []
   for (const path of paths) {
@@ -103,7 +150,7 @@ async function scanSubagents(
   const adapter = importers.getSubagentAdapter(
     sourceId as Parameters<typeof importers.getSubagentAdapter>[0]
   )
-  const parsed = adapter.parse({ files, rootDir: dir })
+  const parsed = adapter.parse({ files, rootDir: dirs[0] })
   return {
     drafts: parsed.drafts,
     warnings: [...warnings, ...parsed.errors.map((error) => `${error.filename}: ${error.error}`)],
@@ -149,7 +196,11 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
       const sync = await import("@/lib/mcp/agent-config-sync")
       const user = await sync.previewAgentImport(vendor === "pi" ? "pi-mcp-adapter" : vendor)
       const project =
-        vendor === "claude-code" && cwd ? await sync.previewProjectMcpImport(cwd) : undefined
+        vendor === "claude-code" && cwd
+          ? await sync.previewProjectMcpImport(cwd)
+          : vendor === "pi" && cwd
+            ? await previewPiProjectMcp(cwd)
+            : undefined
       return {
         items: [...user.drafts, ...(project?.drafts ?? [])],
         warnings: [user.parseError, project?.parseError].filter(
@@ -159,7 +210,7 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
       }
     },
     previewSubagents: scanSubagents,
-    previewSkills: async (vendor) => {
+    previewSkills: async (vendor, cwd) => {
       const hostSkills = await import("@/lib/skills/host-client")
       switch (vendor) {
         case "claude-code":
@@ -168,10 +219,37 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
           return hostSkills.skillsScanCodex()
         case "opencode":
           return hostSkills.skillsScanOpencode()
-        case "pi":
+        case "pi": {
+          // Pi discovers skills from `<piAgentDir>/skills` (`~/.pi/agent/skills`),
+          // the agent-neutral `~/.agents/skills`, and project `.pi/skills` / `.agents/skills`.
+          const [{ resolveHome }, { resolveVendorRoots }, { joinPath }] = await Promise.all([
+            import("@/lib/memory/external/home"),
+            import("@/lib/agent-roots"),
+            import("@/lib/agents/instructions/paths"),
+          ])
+          const [home, roots] = await Promise.all([resolveHome(), resolveVendorRoots()])
+          const dirs = [
+            ...(roots.piAgentDir ? [joinPath(roots.piAgentDir, "skills")] : []),
+            ...(home ? [joinPath(home, ".agents/skills")] : []),
+            ...(cwd?.trim() ? [joinPath(cwd, ".pi/skills"), joinPath(cwd, ".agents/skills")] : []),
+          ]
+          const seenDirs = new Set<string>()
+          const seenSkills = new Set<string>()
+          const results: NativeSkill[] = []
+          for (const dir of dirs) {
+            if (seenDirs.has(dir)) continue
+            seenDirs.add(dir)
+            const scanned = await hostSkills.skillsScanDir(dir).catch(() => [] as NativeSkill[])
+            for (const skill of scanned) {
+              if (seenSkills.has(skill.filePath)) continue
+              seenSkills.add(skill.filePath)
+              results.push(skill)
+            }
+          }
+          return results
+        }
         case "oh-my-pi": {
-          // Pi and oh-my-pi discover skills from the agent-neutral `.agents/skills`
-          // convention rather than a vendor-specific Tauri command.
+          // oh-my-pi discovers skills from the agent-neutral `.agents/skills` convention.
           const [{ resolveHome }, { joinPath }] = await Promise.all([
             import("@/lib/memory/external/home"),
             import("@/lib/agents/instructions/paths"),
@@ -208,10 +286,11 @@ export async function previewMigrationArtifact(
     return { items: await resolved.previewSessions(vendor), warnings: [] }
   if (artifact === "mcp") return resolved.previewMcp(vendor, context?.cwd)
   if (artifact === "subagents") {
-    const preview = await resolved.previewSubagents(vendor)
+    const preview = await resolved.previewSubagents(vendor, context?.cwd)
     return { items: preview.drafts, warnings: preview.warnings }
   }
-  if (artifact === "skills") return { items: await resolved.previewSkills(vendor), warnings: [] }
+  if (artifact === "skills")
+    return { items: await resolved.previewSkills(vendor, context?.cwd), warnings: [] }
   return { items: await resolved.previewMemory(vendor, context?.cwd), warnings: [] }
 }
 
@@ -285,6 +364,15 @@ async function defaultApplyDeps(): Promise<ArtifactApplyDeps> {
       normalizeMcpResult(
         await (await import("@/lib/mcp/agent-config-sync")).importFromProjectMcp(cwd, strategy)
       ),
+    applyPiProjectMcp: async (cwd, strategy) => {
+      const preview = await previewPiProjectMcp(cwd)
+      if (!preview.exists) return { imported: 0, skipped: 0, warnings: [] }
+      if (preview.parseError) return { imported: 0, skipped: 0, warnings: [preview.parseError] }
+      const { bulkImportMcpServers } = await import("@/lib/db/mcp-servers")
+      return normalizeMcpResult(
+        await bulkImportMcpServers(preview.drafts, strategy, "project-import")
+      )
+    },
     applySubagents: async (items, strategy) => {
       const { applySubagentImport } = await import("@/lib/agents/subagent-importers/apply")
       const result = await applySubagentImport({
@@ -335,8 +423,14 @@ export async function applyMigrationArtifact(
   if (artifact === "skills") return resolved.applySkills(cell.items, plan.strategy)
   if (artifact === "mcp") {
     const user = await resolved.applyMcp(vendor, plan.strategy)
-    if (vendor !== "claude-code" || !plan.cwd) return user
-    const project = await resolved.applyProjectMcp(plan.cwd, plan.strategy)
+    if (!plan.cwd) return user
+    const project =
+      vendor === "claude-code"
+        ? await resolved.applyProjectMcp(plan.cwd, plan.strategy)
+        : vendor === "pi" && resolved.applyPiProjectMcp
+          ? await resolved.applyPiProjectMcp(plan.cwd, plan.strategy)
+          : undefined
+    if (!project) return user
     return {
       imported: user.imported + project.imported,
       updated: (user.updated ?? 0) + (project.updated ?? 0),

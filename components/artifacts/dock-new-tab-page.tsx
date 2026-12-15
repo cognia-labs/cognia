@@ -41,6 +41,7 @@ import {
   SquareTerminalIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { getArtifactTypeIcon } from "@/components/artifacts/artifact-icons"
 import { historyLabel } from "@/components/browser/browser-history-menu"
 import { LocalChromiumInstall } from "@/components/browser/browser-backend-switcher"
@@ -270,14 +271,15 @@ export function DockNewTabPage({
         </form>
 
         {showInstall ? (
-          <section
+          <Surface
+            as="section"
             className="rounded-lg border border-transparent bg-muted/60 p-3"
             aria-label={t("installTitle")}
             data-testid="dock-new-tab-install"
           >
             <p className="mb-2 text-xs font-medium">{t("installTitle")}</p>
             <LocalChromiumInstall local={local} />
-          </section>
+          </Surface>
         ) : null}
 
         <Section title={t("tools")}>

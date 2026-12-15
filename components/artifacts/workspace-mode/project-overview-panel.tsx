@@ -13,6 +13,7 @@ import {
   RefreshCwIcon,
   SparklesIcon,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -226,7 +227,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
           </h3>
           <div className="space-y-1.5">
             {roots.map((root) => (
-              <div
+              <Surface
                 key={root.id}
                 className={cn(
                   "flex items-center gap-2 rounded-lg border border-transparent bg-muted/50 px-3 py-2",
@@ -252,7 +253,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
                     <PortLeaseBadge {...portLeases[root.path]} />
                   </div>
                 </div>
-              </div>
+              </Surface>
             ))}
           </div>
         </section>
@@ -291,7 +292,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
 
           {available ? (
             <>
-              <div className="flex min-w-0 items-center justify-between gap-1 rounded-lg border border-transparent bg-muted/50 px-1.5 py-1">
+              <Surface className="flex min-w-0 items-center justify-between gap-1 rounded-lg border border-transparent bg-muted/50 px-1.5 py-1">
                 <RootSwitcher roots={roots} />
                 <BranchHeader
                   branch={projectStatus?.branch ?? null}
@@ -300,12 +301,12 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
                   branches={branches}
                   actions={actions}
                 />
-              </div>
+              </Surface>
 
               {projectRepoState && !projectRepoState.isRepo ? (
                 <ScmNotice>{t("sourceControl.notRepository")}</ScmNotice>
               ) : projectStatus && changedCount > 0 ? (
-                <div className="h-72 overflow-hidden rounded-lg border border-transparent bg-muted/50">
+                <Surface className="h-72 overflow-hidden rounded-lg border border-transparent bg-muted/50">
                   <ChangesView
                     variant="review"
                     rootDir={rootDir ?? primaryRoot?.path ?? roots[0]!.path}
@@ -318,7 +319,7 @@ export function ProjectOverviewPanel({ projectId, onOpenWorkspace }: ProjectOver
                       router.push(sourceControlHref(sourceControlRoot, { path, staged }))
                     }}
                   />
-                </div>
+                </Surface>
               ) : projectStatus ? (
                 <ScmNotice>{t("sourceControl.clean")}</ScmNotice>
               ) : (
@@ -357,8 +358,8 @@ function Metric({
   testId?: string
 }) {
   return (
-    <div
-      className="rounded-lg border border-transparent bg-card shadow-(--card-shadow) p-3"
+    <Surface
+      className="rounded-lg border border-transparent shadow-(--card-shadow) p-3"
       data-testid={testId}
     >
       <div className="mb-2 flex items-center gap-1.5 text-muted-foreground">
@@ -370,7 +371,7 @@ function Metric({
       ) : (
         <p className="text-xl font-semibold tabular-nums">{value}</p>
       )}
-    </div>
+    </Surface>
   )
 }
 

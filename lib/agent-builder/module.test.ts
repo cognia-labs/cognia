@@ -32,6 +32,7 @@ describe("the agent-builder manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(agentBuilderModule.tools?.when).toEqual({ requires: ["session"] })
     const { toolFamily } = await agentBuilderModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

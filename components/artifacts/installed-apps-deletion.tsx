@@ -14,7 +14,7 @@
  * provider nothing is installed, and the notice stays empty.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -35,35 +35,52 @@ const NONE: readonly InstalledArtifactRef[] = []
 export function useInstalledAppsAffected(
   query: ArtifactInstallsQuery | null
 ): readonly InstalledArtifactRef[] {
+  return useInstalledAppsPreview(query) ?? NONE
+}
+
+/** Undefined while reading, null on failure, or the complete set of installs. */
+export function useInstalledAppsPreview(
+  query: ArtifactInstallsQuery | null
+): readonly InstalledArtifactRef[] | null | undefined {
   const port = usePort("artifact-installs")
   const key = query ? JSON.stringify(query) : null
+  // Reopening the same confirm or replacing its provider starts a new read.
+  const request = useMemo(
+    () => (port && key !== null ? { port, query: JSON.parse(key) as ArtifactInstallsQuery } : null),
+    [port, key]
+  )
   const [found, setFound] = useState<{
-    key: string
-    installs: readonly InstalledArtifactRef[]
+    request: NonNullable<typeof request>
+    installs: readonly InstalledArtifactRef[] | null
   } | null>(null)
 
   useEffect(() => {
-    if (!port || key === null) return
-    const asked = JSON.parse(key) as ArtifactInstallsQuery
-    let cancelled = false
+    if (!request) return
+    let revision = 0
     const read = () => {
-      port
-        .findInstalls(asked)
+      const current = ++revision
+      request.port
+        .findInstalls(request.query)
         .then((installs) => {
-          if (!cancelled) setFound({ key, installs })
+          if (current === revision) setFound({ request, installs })
         })
-        // A locked database answers nothing; the store still keeps the apps.
-        .catch(() => undefined)
+        .catch(() => {
+          if (current === revision) setFound({ request, installs: null })
+        })
     }
     read()
-    const unsubscribe = port.subscribe(read)
+    const unsubscribe = request.port.subscribe(() => {
+      setFound(null)
+      read()
+    })
     return () => {
-      cancelled = true
+      revision++
       unsubscribe()
     }
-  }, [port, key])
+  }, [request])
 
-  return found !== null && found.key === key ? found.installs : NONE
+  if (port === null) return NONE
+  return found?.request === request ? found.installs : undefined
 }
 
 /**

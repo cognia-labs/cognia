@@ -20,6 +20,7 @@ import { toast } from "sonner"
 import {
   InstalledAppsDeletionNotice,
   useInstalledAppsAffected,
+  useInstalledAppsPreview,
   useUninstallAppsBeforeDeletion,
 } from "./installed-apps-deletion"
 
@@ -65,6 +66,48 @@ beforeEach(() => {
 })
 
 describe("useInstalledAppsAffected", () => {
+  it.each(["reopen", "refresh", "replace"])("invalidates the last answer on %s", async (reason) => {
+    const port = fakePort([])
+    portRef.current = port as unknown as ArtifactInstallsPort
+    const { result, rerender } = renderHook(
+      (open) => useInstalledAppsPreview(open ? { projectId: "same", sessionIds: [] } : null),
+      { initialProps: true }
+    )
+    await waitFor(() => expect(result.current).toEqual([]))
+    const next = reason === "replace" ? fakePort([]) : port
+    let resolve!: (installs: InstalledArtifactRef[]) => void
+    next.findInstalls.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        })
+    )
+    if (reason === "refresh") act(() => port.emit())
+    else {
+      if (reason === "reopen") rerender(false)
+      portRef.current = next as unknown as ArtifactInstallsPort
+      rerender(true)
+    }
+    expect(result.current).toBeUndefined()
+    const installs = [ref("new", "New app")]
+    await act(async () => resolve(installs))
+    expect(result.current).toEqual(installs)
+  })
+
+  it("distinguishes pending and failed queries from an empty confirmation", async () => {
+    const port = fakePort([])
+    portRef.current = port as unknown as ArtifactInstallsPort
+    port.findInstalls.mockRejectedValueOnce(new Error("offline"))
+    const { result, rerender } = renderHook(
+      ({ id }) => useInstalledAppsPreview({ projectId: id, sessionIds: [] }),
+      { initialProps: { id: "a" } }
+    )
+    expect(result.current).toBeUndefined()
+    await waitFor(() => expect(result.current).toBeNull())
+    rerender({ id: "b" })
+    await waitFor(() => expect(result.current).toEqual([]))
+  })
+
   it("asks nothing while closed or without a provider", async () => {
     portRef.current = null
     const { result } = renderHook(() => useInstalledAppsAffected({ sessionIds: ["s1"] }))

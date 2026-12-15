@@ -7,9 +7,9 @@
  * optimistic-then-Dexie.
  */
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import * as canvasCommentsDb from "@/lib/db/canvas-comments"
 import { useCommentStore } from "./comment-store"
 
@@ -20,11 +20,12 @@ const createRange = (startLine: number, endLine: number) => ({
   endColumn: 0,
 })
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   localStorage.clear()
   // Reset the live store between tests; module is shared across the suite.
   useCommentStore.setState({

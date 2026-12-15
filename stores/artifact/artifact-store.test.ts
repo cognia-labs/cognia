@@ -3750,3 +3750,44 @@ describe("artifact store write-amplification and version-leak guards", () => {
     ).toBe("completed")
   })
 })
+
+it.each(["artifact", "canvas"])(
+  "applies %s title and description only on accepted revisions",
+  (kind) => {
+    const store = useArtifactStore.getState()
+    const canvas = kind === "canvas"
+    const id = canvas
+      ? store.createCanvasDocument({
+          title: "old",
+          content: "a",
+          language: "plaintext",
+          type: "text",
+          createdBy: "agent",
+        })
+      : store.createArtifact({
+          title: "old",
+          content: "a",
+          sessionId: "s",
+          messageId: "m",
+          type: "html",
+        }).id
+    const propose = canvas ? store.proposeCanvasReview : store.proposeArtifactUpdate
+    const title = () =>
+      canvas ? useArtifactStore.getState().canvasDocuments[id].title : store.getArtifact(id)?.title
+    const meta = { requestId: "r", proposedTitle: "new", changeDescription: "edited" }
+    propose(id, "b", meta)
+    if (canvas) store.rejectCanvasReview(id)
+    else store.rejectArtifactReview(id)
+    expect(title()).toBe("old")
+    const review = propose(id, "b", meta)!
+    review.items.forEach((item) => store.setReviewItemStatus(id, item.id, "accepted"))
+    if (canvas) store.applyCanvasReview(id)
+    else store.applyArtifactReview(id)
+    expect(title()).toBe("new")
+    expect(
+      canvas
+        ? store.getCanvasVersions(id)[0]?.description
+        : store.getArtifactVersions(id)[0]?.changeDescription
+    ).toBe("edited")
+  }
+)

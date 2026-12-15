@@ -1,4 +1,5 @@
 import { BUILT_IN_VSCODE_THEMES } from "./built-in-vscode-themes"
+import { wcagContrast } from "./contrast"
 
 describe("BUILT_IN_VSCODE_THEMES", () => {
   it("contains five presets", () => {
@@ -65,4 +66,28 @@ describe("BUILT_IN_VSCODE_THEMES", () => {
       expect(theme.derivedVariant).toBe(theme.baseVariant === "dark" ? "light" : "dark")
     }
   })
+
+  it.each(BUILT_IN_VSCODE_THEMES.map((t) => [t.name, t] as const))(
+    "%s populates link, status, and chart tokens and keeps base secondaryForeground legible",
+    (_name, theme) => {
+      const base = theme.tokens![theme.baseVariant!]
+      for (const key of [
+        "link",
+        "success",
+        "warning",
+        "info",
+        "chart1",
+        "chart2",
+        "chart3",
+        "chart4",
+        "chart5",
+      ] as const) {
+        expect(base[key]).toBeDefined()
+      }
+      // Regression: `secondaryForeground` used to map to `panel.border` first,
+      // yielding 1.00:1 text on Tokyo Night Dark and 1.05:1 on One Dark Pro.
+      expect(wcagContrast(base.secondaryForeground, base.secondary)).toBeGreaterThanOrEqual(4.5)
+      expect(wcagContrast(base.link!, base.background)).toBeGreaterThanOrEqual(4.5)
+    }
+  )
 })

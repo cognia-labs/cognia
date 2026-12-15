@@ -23,6 +23,7 @@ import {
   streamCanvasAction,
   type CanvasActionType,
 } from "@/lib/ai/generation/canvas-actions"
+import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import { getProviderModel } from "@cognia/provider-core/core/client"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
@@ -109,16 +110,27 @@ export function useCanvasActions(): UseCanvasActionsResult {
     // key isn't in `providerSettings` (e.g. subscription/OAuth on desktop).
     const resolution = resolveStandaloneProvider(settings)
     if (resolution.kind === "resolved") {
-      return createFeatureProviderModel(resolution, {
+      const model = createFeatureProviderModel(resolution, {
         fetch: getStreamingFetch(),
         headers: browserDirectHeaders(resolution.protocol),
       })
+      return {
+        model,
+        providerId: resolution.providerId,
+        modelId: resolution.model ?? model.modelId,
+      }
     }
-    return getProviderModel({
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
-      apiKey: settings?.apiKey ?? undefined,
-    })
+    const providerId = "anthropic"
+    const modelId = "claude-sonnet-4-5"
+    return {
+      providerId,
+      modelId,
+      model: getProviderModel({
+        provider: providerId,
+        model: modelId,
+        apiKey: settings?.apiKey ?? undefined,
+      }),
+    }
   }, [settings])
 
   const execute = useCallback(
@@ -155,10 +167,11 @@ export function useCanvasActions(): UseCanvasActionsResult {
         // Stream whenever the caller wants deltas, or whenever the setting asks
         // for it. A toolbar action still benefits from partial output landing
         // in the panel while a long rewrite is in flight.
+        const { model, ...deployment } = buildModel()
         const shouldStream = onDelta !== null || streamingResponses
         if (shouldStream) {
           accumulated = await streamCanvasAction(
-            buildModel(),
+            model,
             req.actionType,
             req.content,
             (delta) => {
@@ -167,10 +180,13 @@ export function useCanvasActions(): UseCanvasActionsResult {
               onDelta?.(delta)
               setState((prev) => (prev.running ? { ...prev, output: accumulated } : prev))
             },
-            options
+            { ...options, deployment }
           )
         } else {
-          accumulated = await runCanvasAction(buildModel(), req.actionType, req.content, options)
+          accumulated = await runCanvasAction(model, req.actionType, req.content, {
+            ...options,
+            deployment,
+          })
         }
 
         if (controller.signal.aborted || abortRef.current !== controller) {
@@ -215,9 +231,8 @@ export function useCanvasActions(): UseCanvasActionsResult {
           error: message,
           errorKind: kind,
           cancellable: false,
-          // A redaction refusal will refuse identically next time, so offering
-          // a retry there would just be a button that always fails.
-          retryable: kind === "failed",
+          // Redaction and budget refusals require a change before another attempt.
+          retryable: kind === "failed" && !(err instanceof RouterFusionRefusalError),
         })
         throw err
       } finally {

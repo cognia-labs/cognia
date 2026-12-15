@@ -1,13 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/db/seed", () => ({
   seedBuiltIns: jest.fn().mockResolvedValue(undefined),
 }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getBackgroundTaskRecord } from "@/lib/db/background-tasks"
 import {
   __clearRendererBackgroundRunsForTesting,
@@ -45,11 +45,11 @@ function meta(overrides: Partial<Parameters<typeof startRendererBackgroundRun>[1
   }
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().backgroundTasks.clear()
   __clearRendererBackgroundRunsForTesting()
 })

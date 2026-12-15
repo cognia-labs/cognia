@@ -101,6 +101,8 @@ jest.mock("@/lib/agent/mode-session-update", () => ({
 
 jest.mock("@/lib/plugin/bridge/sidecar-tools-bridge", () => ({
   buildPluginToolsManifest: jest.fn(() => []),
+  prepareVscodeLanguageModelTools: jest.fn(async () => {}),
+  preferredPluginToolNames: jest.fn(() => []),
 }))
 
 const mockHasWorkspaceFsBackend = jest.fn(() => true)
@@ -408,6 +410,12 @@ function send(ctx: Partial<BuildOptionsContext>): Promise<SendOptions> {
   } as BuildOptionsContext)
 }
 
+afterAll(async () => {
+  // Resolving an external thread starts the runtime health-check timer.
+  const { ExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+  ExternalAgentManager.resetInstance()
+})
+
 beforeEach(() => {
   jest.clearAllMocks()
   ;(listEnabledSkillsByIds as jest.Mock).mockResolvedValue([])
@@ -505,6 +513,26 @@ describe("resolveSendOptions — Router + Fusion on", () => {
       hints: { workspaceBound: false },
     })
     expect(opts.routerFusionRouting?.estimatedInputTokens).toBeGreaterThan(1)
+  })
+
+  it("seals one fresh deployment only on the admitted direct project child", async () => {
+    const ctx = { appSettings: appSettings(ON), routerFusionSurface: "chat" as const }
+    const preview = await send({
+      ...ctx,
+      projectThreadPhase: "preflight",
+      deferredExecutionRun: {},
+    })
+    expect(preview.ledger).toBeUndefined()
+    expect(preview.routerFusion).toBeUndefined()
+    expect(resolveAccountEnv).not.toHaveBeenCalled()
+    const direct = await send({ ...ctx, projectThreadPhase: "direct" })
+    expect(resolveAccountEnv).toHaveBeenCalledTimes(1)
+    expect(direct.routerFusion?.runId).toBeDefined()
+    expect(direct.ledger).toMatchObject({
+      runId: direct.routerFusion?.runId,
+      deploymentId: "anthropic::claude-opus-4-8",
+    })
+    expect(preparedChatRoute(direct.routerFusion!.runId)?.sessionId).toBe("s1")
   })
 
   it("leaves a turn on a plan's quota unledgered and without a notice", async () => {
@@ -1067,7 +1095,7 @@ describe("resolveSendOptions — the LLM classifier (D18, B5)", () => {
   const autoTiered = (routerFusion: Record<string, unknown>): AppSettings =>
     ({
       ...tieredSettings(routerFusion),
-      autoRouting: { ...DEFAULT_AUTO_ROUTER_SETTINGS, enabled: true },
+      autoRouting: { ...DEFAULT_AUTO_ROUTER_SETTINGS, enabled: true, defaultSelection: "auto" },
     }) as AppSettings
   const classifierOn = (extra: Record<string, unknown> = {}) => ({
     ...ON,

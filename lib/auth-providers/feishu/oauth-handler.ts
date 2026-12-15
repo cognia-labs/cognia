@@ -247,24 +247,49 @@ export async function handleLarkOAuth(
     },
   })
 
-  // Native publication consumed the exact pending state atomically with the
-  // authorization fence. Reload display metadata after its separate DB write.
-  emitCredentialsRotated(adapterId)
-
   try {
     await reconcileLarkConnection(adapterId, principal)
   } catch (error) {
     // A competing provider can win the identity slot after the preflight.
     // Roll back only the authorization this callback actually published.
     const { ConnectionIdentityConflict } = await import("@/lib/plugin/auth/connection-manager")
-    if (error instanceof ConnectionIdentityConflict)
+    if (error instanceof ConnectionIdentityConflict) {
       await connectorsLarkUserAuth({
         action: "disconnect",
         adapterId,
         principal,
         expectedAuthorizationEpoch: authorization.authorizationEpoch,
       })
+      // Re-read the display row: a newer sign-in or another person's scopes
+      // must survive a failed reconciliation for this particular epoch.
+      const current = await getAdapterInstance(adapterId)
+      if (current) {
+        const authorizedUsers = larkAuthorizedUsers(current.settings)
+        if (authorizedUsers[principal]?.authorizationEpoch === authorization.authorizationEpoch) {
+          delete authorizedUsers[principal]
+          const settings: Record<string, unknown> = { ...current.settings, authorizedUsers }
+          const owner = settings.connectedUser as LarkConnectedUser | undefined
+          if (
+            owner?.openId === connectedUser.openId &&
+            owner.authorizationEpoch === authorization.authorizationEpoch
+          ) {
+            delete settings.connectedUser
+            delete settings.connectedScopes
+          }
+          const revoked = new Set(larkUserCredentials(principal))
+          await updateAdapterInstance(adapterId, {
+            settings,
+            credentialsRef: {
+              ...current.credentialsRef,
+              accounts: current.credentialsRef.accounts.filter((key) => !revoked.has(key)),
+            },
+          })
+        }
+      }
+    }
     throw error
+  } finally {
+    emitCredentialsRotated(adapterId)
   }
 
   return connectedUser

@@ -119,6 +119,7 @@ export const SpeechInput = ({
   const isListeningRef = useRef(false)
   const isStartingRef = useRef(false)
   const mountedRef = useRef(true)
+  const detachRecorder = useRef<(() => void) | null>(null)
   /**
    * Whether the caller has disabled the control. Read by the result paths so
    * a recognizer or recording that outlives the disable cannot write into a
@@ -248,9 +249,11 @@ export const SpeechInput = ({
   }, [disabled, mode, setIsListening])
 
   // Cleanup MediaRecorder and stream on unmount
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
       mountedRef.current = false
+      detachRecorder.current?.()
       isStartingRef.current = false
       if (mediaRecorderRef.current?.state === "recording") {
         mediaRecorderRef.current.stop()
@@ -260,9 +263,8 @@ export const SpeechInput = ({
           track.stop()
         }
       }
-    },
-    []
-  )
+    }
+  }, [])
 
   // Start MediaRecorder recording
   const startMediaRecorder = useCallback(async () => {
@@ -278,7 +280,7 @@ export const SpeechInput = ({
         for (const track of stream.getTracks()) {
           track.stop()
         }
-        setIsListening(false)
+        if (mountedRef.current) setIsListening(false)
         return
       }
       streamRef.current = stream
@@ -291,7 +293,15 @@ export const SpeechInput = ({
         }
       }
 
+      const detach = () => {
+        mediaRecorder.removeEventListener("dataavailable", handleDataAvailable)
+        mediaRecorder.removeEventListener("stop", handleStop)
+        mediaRecorder.removeEventListener("error", handleError)
+        if (detachRecorder.current === detach) detachRecorder.current = null
+      }
       const handleStop = async () => {
+        detach()
+        if (!mountedRef.current || mediaRecorderRef.current !== mediaRecorder) return
         for (const track of stream.getTracks()) {
           track.stop()
         }
@@ -309,18 +319,20 @@ export const SpeechInput = ({
           setIsProcessing(true)
           try {
             const transcript = await onAudioRecordedRef.current(audioBlob)
-            if (transcript && !disabledRef.current) {
+            if (transcript && mountedRef.current && !disabledRef.current) {
               onTranscriptionChangeRef.current?.(transcript)
             }
           } catch {
             // Error handling delegated to the onAudioRecorded caller
           } finally {
-            setIsProcessing(false)
+            if (mountedRef.current) setIsProcessing(false)
           }
         }
       }
 
       const handleError = () => {
+        detach()
+        if (!mountedRef.current || mediaRecorderRef.current !== mediaRecorder) return
         setIsListening(false)
         for (const track of stream.getTracks()) {
           track.stop()
@@ -333,10 +345,15 @@ export const SpeechInput = ({
       mediaRecorder.addEventListener("stop", handleStop)
       mediaRecorder.addEventListener("error", handleError)
 
+      detachRecorder.current = detach
       mediaRecorderRef.current = mediaRecorder
       mediaRecorder.start()
       setIsListening(true)
     } catch (caughtError) {
+      if (!mountedRef.current) return
+      detachRecorder.current?.()
+      for (const track of streamRef.current?.getTracks() ?? []) track.stop()
+      streamRef.current = null
       isStartingRef.current = false
       setIsListening(false)
       const name = caughtError instanceof Error ? caughtError.name : ""

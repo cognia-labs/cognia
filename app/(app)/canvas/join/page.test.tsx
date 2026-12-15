@@ -34,6 +34,7 @@ const documents: Record<
   { id: string; projectId?: string; title?: string; content?: string; language?: string }
 > = {}
 const setActiveCanvas = jest.fn()
+const updateCanvasDocument = jest.fn()
 const upsertRemoteCanvasDocument = jest.fn(
   (doc: {
     id: string
@@ -58,6 +59,7 @@ const storeApi = {
     return doc
   },
   setActiveCanvas,
+  updateCanvasDocument,
   upsertRemoteCanvasDocument,
 }
 jest.mock("@/stores/artifact/artifact-store", () => ({
@@ -78,6 +80,7 @@ beforeEach(() => {
   setActiveCanvas.mockClear()
   setActiveProject.mockClear()
   setSelectedGuild.mockClear()
+  updateCanvasDocument.mockClear()
   upsertRemoteCanvasDocument.mockClear()
   mockFetchRemote.mockReset()
   mockFetchRemote.mockResolvedValue({ ok: false, reason: "not-found" })
@@ -203,5 +206,43 @@ describe("CanvasJoinPage", () => {
     )
     const passedDate = upsertRemoteCanvasDocument.mock.calls[0][0].updatedAt as Date
     expect(Number.isNaN(passedDate.getTime())).toBe(false)
+  })
+
+  it("verifies a legacy local document without projectId remotely before modifying workspace ownership (F18)", async () => {
+    documents["doc_legacy"] = { id: "doc_legacy", title: "Local Draft", content: "mine" }
+    mockFetchRemote.mockResolvedValue({ ok: false, reason: "not-found" })
+    renderWith("org=org_1&workspace=ws_evil&document=doc_legacy")
+
+    expect(await screen.findByTestId("canvas-join-error")).toHaveTextContent(/not on this device/i)
+    expect(mockFetchRemote).toHaveBeenCalledWith({
+      orgId: "org_1",
+      workspaceId: "ws_evil",
+      documentId: "doc_legacy",
+    })
+    expect(screen.queryByTestId("canvas-join-open")).not.toBeInTheDocument()
+    expect(updateCanvasDocument).not.toHaveBeenCalled()
+    expect(upsertRemoteCanvasDocument).not.toHaveBeenCalled()
+    expect(documents["doc_legacy"].projectId).toBeUndefined()
+  })
+
+  it("rejects remote documents whose workspace does not match the share link (F18)", async () => {
+    documents["doc_legacy"] = { id: "doc_legacy", title: "Local Draft", content: "mine" }
+    mockFetchRemote.mockResolvedValue({
+      ok: true,
+      document: {
+        id: "doc_legacy",
+        orgId: "org_1",
+        workspaceId: "ws_other",
+        title: "Remote",
+        language: "markdown",
+        content: "remote",
+        updatedAt: 1_700_000_000_000,
+      },
+    })
+    renderWith("org=org_1&workspace=ws_expected&document=doc_legacy")
+
+    expect(await screen.findByTestId("canvas-join-error")).toBeInTheDocument()
+    expect(upsertRemoteCanvasDocument).not.toHaveBeenCalled()
+    expect(documents["doc_legacy"].projectId).toBeUndefined()
   })
 })

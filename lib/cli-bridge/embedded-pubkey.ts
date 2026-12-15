@@ -1,6 +1,6 @@
 /**
- * MIRROR of `crates/cognia-cli/src/release_key.rs` — kept in sync by
- * `scripts/release-sync-keys.mjs`. Do not edit by hand; edit the source
+ * MIRROR of `crates/cognia-cli/src/engine/release_key.rs` — kept in sync by
+ * `scripts/sync/release-sync-keys.mjs`. Do not edit by hand. Edit the source
  * of truth in the cognia-cli crate and re-run the sync script.
  *
  * The renderer uses this only for display (e.g. showing the signer

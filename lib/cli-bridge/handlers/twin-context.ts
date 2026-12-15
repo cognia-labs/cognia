@@ -66,8 +66,8 @@ export async function twinContextGet(
   }
 
   try {
-    const { getCharacter } = await import("@/lib/db/characters")
-    const character = await getCharacter(characterId)
+    const { resolveCharacterById } = await import("@/lib/db/characters")
+    const character = await resolveCharacterById(characterId)
     if (!character) {
       return { ok: false, ...EMPTY, error: `character ${characterId} not found` }
     }

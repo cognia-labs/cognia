@@ -4,6 +4,7 @@ import { AlertTriangleIcon, CircleDashedIcon, HandIcon, LoaderIcon } from "lucid
 import type { LucideIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { cn } from "@/lib/utils"
 
 /** The four states `useSessionOverviewState` collapses a session down to. */
@@ -74,7 +75,7 @@ export function SessionStatusRail({ displayStatus, error, className }: SessionSt
         ? null
         : t(`statusHints.${displayStatus}`)
   return (
-    <div
+    <Surface
       role={displayStatus === "error" ? "alert" : "status"}
       className={cn(
         "flex items-start gap-2 rounded-lg border border-transparent bg-muted/50 px-2 py-1.5",
@@ -99,6 +100,6 @@ export function SessionStatusRail({ displayStatus, error, className }: SessionSt
           </p>
         ) : null}
       </div>
-    </div>
+    </Surface>
   )
 }

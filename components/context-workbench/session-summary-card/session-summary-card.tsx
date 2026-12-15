@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { Surface } from "@/components/surface/surface"
 import { getArtifactTypeIcon } from "@/components/artifacts/artifact-icons"
 import { RoomParticipantsChip } from "@/components/chat/room-participants-chip"
 import { SharedSessionPanel } from "@/components/chat/shared-session-panel"
@@ -154,12 +155,15 @@ export function SessionSummaryCard({
   )
 
   return (
-    <section
+    <Surface
+      as="section"
+      layer="overlay"
+      radius="stage"
       aria-label={t("card", { title: session.title || session.id })}
       data-testid="session-summary-card"
       data-mode={mode}
       style={{ width, maxHeight }}
-      className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-popover p-1.5 text-popover-foreground shadow-(--elevation-2)"
+      className="flex min-h-0 flex-col overflow-hidden border border-border/70 p-1.5 text-popover-foreground shadow-(--elevation-2)"
     >
       <CardHeader
         session={session}
@@ -304,7 +308,7 @@ export function SessionSummaryCard({
 
         {showSharing ? <SharingRow session={session} /> : null}
       </div>
-    </section>
+    </Surface>
   )
 }
 

@@ -57,6 +57,7 @@ export const AGENT_ECOSYSTEMS: readonly AgentEcosystemEntry[] = [
     "muse",
     "amp",
     "zcode",
+    "grok",
   ].map((id): AgentEcosystemEntry => ({
     id,
     runtimeIds: [id],

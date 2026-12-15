@@ -52,6 +52,10 @@ export const port: ArtifactInstallsPort = {
   protectedArtifactIds: () => installedArtifactIds(),
   subscribe: subscribeInstalls,
   async findInstalls(query) {
+    if (query.projectId !== undefined && query.sessionIds) {
+      const { workspaceAppInstalls } = await import("@/lib/db/project-scope")
+      return (await workspaceAppInstalls(query.projectId, query.sessionIds)).map(refOf)
+    }
     return (await listInstalls()).filter((install) => installMatches(install, query)).map(refOf)
   },
   async uninstallForDeletion(installIds) {

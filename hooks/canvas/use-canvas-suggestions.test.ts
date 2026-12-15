@@ -17,7 +17,12 @@ jest.mock("@/stores/artifact/artifact-store", () => ({
     selector({ addSuggestion: addSuggestionMock }),
 }))
 
-const settingsRef = { current: { apiKey: "k" } as { apiKey?: string } | null }
+const settingsRef = {
+  current: { apiKey: "k" } as {
+    apiKey?: string
+    customProviders?: Array<{ id: string; baseURL: string }>
+  } | null,
+}
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T>(selector: (s: { settings: typeof settingsRef.current }) => T): T =>
     selector({ settings: settingsRef.current }),
@@ -546,3 +551,63 @@ describe("toCanvasSuggestions", () => {
     expect(dupRow.range).toEqual({ startLine: 26, endLine: 26 })
   })
 })
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it.each([
+  { customProviders: [], providerId: "canvas-custom" },
+  {
+    customProviders: [{ id: "project-relay", baseURL: "https://gateway.example.test/" }],
+    providerId: "project-relay",
+  },
+  {
+    customProviders: [
+      { id: "a", baseURL: "https://gateway.example.test/" },
+      { id: "b", baseURL: "https://gateway.example.test" },
+    ],
+    providerId: "canvas-custom",
+  },
+])(
+  "meters a custom Canvas endpoint as $providerId without confusing it with the wire protocol",
+  async ({ customProviders, providerId }) => {
+    settingsRef.current = { apiKey: "k", customProviders }
+    mockReserve.mockClear()
+    const succeeded = jest.fn()
+    mockReserve.mockResolvedValue({ kind: "granted", handle: { maxOutputTokens: 77, succeeded } })
+    aiRef.current = {
+      ...aiRef.current,
+      suggestionProvider: "custom",
+      customProviderUrl: "https://gateway.example.test",
+    }
+    const usage = { inputTokens: 11, outputTokens: 9 }
+    generateObjectMock.mockResolvedValueOnce({ object: { suggestions: [] }, usage })
+    const { result } = renderHook(() => useCanvasSuggestions())
+    await act(async () => {
+      await result.current.generate(
+        { documentId: "doc", language: "ts", content: "test" },
+        { promptContext: { workspaceId: "ws" } }
+      )
+    })
+    expect(mockReserve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        featureId: "canvas-suggestions",
+        providerId,
+        modelId: "gpt-4o-mini",
+        workspaceId: "ws",
+      })
+    )
+    expect(generateObjectMock).toHaveBeenCalledWith(
+      expect.objectContaining({ maxOutputTokens: 77, maxRetries: 0 })
+    )
+    expect(succeeded).toHaveBeenCalledWith(usage)
+  }
+)

@@ -336,10 +336,23 @@ describe("Theme API", () => {
       expect(mockCustomThemes[0].name).toBe("My Theme")
     })
 
-    it("should update a custom theme", () => {
+    it("should update an owned custom theme and refuse foreign or user themes", () => {
       mockCustomThemes.push({
         id: "update-theme",
         name: "Original",
+        ownerPluginId: testPluginId,
+        ...bothVariants("light", {
+          primary: "#000",
+          secondary: "#000",
+          accent: "#000",
+          background: "#fff",
+          foreground: "#000",
+          muted: "#ccc",
+        }),
+      })
+      mockCustomThemes.push({
+        id: "user-theme",
+        name: "User Theme",
         ...bothVariants("light", {
           primary: "#000",
           secondary: "#000",
@@ -352,14 +365,30 @@ describe("Theme API", () => {
 
       const api = createThemeAPI(testPluginId)
       api.updateCustomTheme("update-theme", { name: "Updated" })
-
       expect(mockCustomThemes[0].name).toBe("Updated")
+
+      expect(() => api.updateCustomTheme("user-theme", { name: "Hijacked" })).toThrow(/not owned/)
+      expect(mockCustomThemes[1].name).toBe("User Theme")
     })
 
-    it("should delete a custom theme", () => {
+    it("should delete an owned custom theme and refuse deleting foreign or user themes", () => {
       mockCustomThemes.push({
         id: "delete-theme",
         name: "To Delete",
+        ownerPluginId: testPluginId,
+        ...bothVariants("light", {
+          primary: "#000",
+          secondary: "#000",
+          accent: "#000",
+          background: "#fff",
+          foreground: "#000",
+          muted: "#ccc",
+        }),
+      })
+      mockCustomThemes.push({
+        id: "foreign-theme",
+        name: "Other Plugin Theme",
+        ownerPluginId: "other-plugin",
         ...bothVariants("light", {
           primary: "#000",
           secondary: "#000",
@@ -371,9 +400,10 @@ describe("Theme API", () => {
       })
 
       const api = createThemeAPI(testPluginId)
+      expect(() => api.deleteCustomTheme("foreign-theme")).toThrow(/not owned/)
       api.deleteCustomTheme("delete-theme")
 
-      expect(mockCustomThemes.length).toBe(0)
+      expect(mockCustomThemes.map((t) => t.id)).toEqual(["foreign-theme"])
     })
 
     it("should get all custom themes", () => {

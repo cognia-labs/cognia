@@ -884,3 +884,82 @@ describe("failure contract", () => {
     expect(result.ok).toBe(false)
   })
 })
+
+describe("agent authoring round trips", () => {
+  it.each(["artifact", "canvas"])("keeps a background %s in its session project", async (kind) => {
+    useProjectStore.setState({ activeProjectId: "B" })
+    jest.mocked(getSession).mockResolvedValue({ projectId: "A" } as never)
+    const created = (await runArtifactBuiltinTool(
+      kind + "_create",
+      {
+        title: "Draft",
+        content: "body",
+        type: kind === "canvas" ? "text" : "html",
+        language: "plaintext",
+      },
+      deps(),
+      ctx
+    )) as Record<string, string>
+    useProjectStore.setState({ activeProjectId: "C" })
+    const key = kind === "canvas" ? "documentId" : "artifactId"
+    expect(
+      await runArtifactBuiltinTool(kind + "_read", { [key]: created[key] }, deps(), ctx)
+    ).toMatchObject({ ok: true, content: "body" })
+  })
+  it("returns the applied canvas title and records its change description", async () => {
+    setReviewBeforeApply(false)
+    const documentId = deps().store.createCanvasDocument({
+      sessionId: "s1",
+      title: "Draft",
+      type: "text",
+      language: "plaintext",
+      content: "old",
+      createdBy: "agent",
+    })
+    expect(
+      await runArtifactBuiltinTool(
+        "canvas_update",
+        { documentId, title: "Final", content: "new", changeDescription: "rename" },
+        deps(),
+        ctx
+      )
+    ).toMatchObject({ title: "Final", staged: "applied" })
+    expect(deps().store.getCanvasVersions(documentId)[0]).toMatchObject({ description: "rename" })
+  })
+  it("matches a session title before pagination, independently of the UI", async () => {
+    const store = deps().store
+    for (let i = 0; i < 26; i++) {
+      const a = store.createArtifact({
+        sessionId: "s1",
+        messageId: "m",
+        title: i === 0 ? "Needle" : "other",
+        content: "body",
+        type: "html",
+      })
+      store.updateArtifact(a.id, { updatedAt: new Date(i) })
+    }
+    store.createArtifact({
+      sessionId: "foreign",
+      messageId: "m",
+      title: "Needle foreign",
+      content: "body",
+      type: "html",
+    })
+    useArtifactStore.setState({
+      artifactWorkspace: {
+        ...deps().store.artifactWorkspace,
+        scope: "recent",
+        searchQuery: "no match",
+      },
+    })
+    expect(
+      await runArtifactBuiltinTool("artifact_read", { query: "needle" }, deps(), ctx)
+    ).toMatchObject({ artifacts: [{ title: "Needle" }], nextOffset: null })
+    expect(await runArtifactBuiltinTool("artifact_read", {}, deps(), ctx)).toMatchObject({
+      nextOffset: 25,
+    })
+    expect(
+      await runArtifactBuiltinTool("artifact_read", { offset: 25 }, deps(), ctx)
+    ).toMatchObject({ artifacts: [expect.any(Object)], nextOffset: null })
+  })
+})

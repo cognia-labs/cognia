@@ -3,6 +3,7 @@
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import {
   DocumentViewerBrowser,
   type DocumentLiveState,
@@ -59,7 +60,11 @@ export function DocumentLiveView({ sessionId, tab }: { sessionId: string; tab: D
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
       {showBanner ? (
         <div className="pointer-events-none absolute inset-x-2 top-11 z-10 flex justify-center">
-          <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-background/95 px-3 py-2 text-xs shadow-sm">
+          <Surface
+            layer="overlay"
+            elevation={1}
+            className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-background/95 px-3 py-2 text-xs"
+          >
             <span role="status">{t(`live.states.${state}`)}</span>
             <KeptCopySourceBadge status={source.status} />
             {reason ? (
@@ -110,7 +115,7 @@ export function DocumentLiveView({ sessionId, tab }: { sessionId: string; tab: D
             >
               {t("retry")}
             </Button>
-          </div>
+          </Surface>
         </div>
       ) : null}
       {source.canReopen &&

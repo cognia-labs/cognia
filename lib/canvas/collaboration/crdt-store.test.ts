@@ -3,18 +3,11 @@
  * Comprehensive Tests for CRDT Store
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { CanvasCRDTStore, canvasSeedOperationId, crdtStore, encodeSeedUpdate } from "./crdt-store"
 import type { Participant, ContentUpdate } from "@/types/canvas/collaboration"
 import * as canvasSessionsDb from "@/lib/db/canvas-sessions"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
-
-async function freshDb() {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-}
+import { getDb } from "@/lib/db/schema"
 
 async function flushMicrotasks() {
   // Give the fire-and-forget Dexie writes a chance to land.
@@ -490,9 +483,10 @@ describe("CanvasCRDTStore", () => {
 
 describe("CanvasCRDTStore Dexie persistence", () => {
   let store: CanvasCRDTStore
+  const restoreDb = setupDbTestFixture()
 
   beforeEach(async () => {
-    await freshDb()
+    await restoreDb()
     store = new CanvasCRDTStore()
     store.setLocalParticipantId("user-1")
   })

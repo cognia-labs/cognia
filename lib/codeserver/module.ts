@@ -41,6 +41,7 @@ export default defineHostModule({
   // `save_editor_buffers` forces the user's own unsaved edits to disk, so it
   // asks. None of the runners takes a cancel signal.
   tools: {
+    when: { requires: ["project"] },
     declare: {
       read_active_editor: { consent: "default", effect: "read", cancellable: false },
       open_in_editor: { consent: "allow", effect: "write", cancellable: false },

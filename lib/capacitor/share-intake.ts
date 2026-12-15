@@ -5,7 +5,7 @@ import { parseShareId } from "./share-intent"
 
 /**
  * Files a system share carried (F6), through the app-local `CogniaShareIntake` plugin
- * (Android `CogniaShareIntakePlugin.java`; iOS not yet, which reads as `unsupported`).
+ * (Android `CogniaShareIntakePlugin.java`, iOS `CogniaShareIntake.swift`).
  *
  * The shell copies the shared streams into its own cache under the share id the deep link
  * carries (`cognia://share?shareId=…&files=1`) and lists them in a manifest; a file is never
@@ -223,23 +223,16 @@ export async function readSharedFile(
   deps: ReadSharedFileDeps
 ): Promise<SharedFileContents> {
   if (!item.path || item.skipped) throw new Error("shared file was not copied")
+  if (item.size !== undefined && item.size > deps.maxBytes) throw new Error("shared file too large")
   const convert =
     deps.convertFileSrc ?? (globalThis as unknown as CapacitorFiles).Capacitor?.convertFileSrc
   if (!convert) throw new Error("no file server")
   const response = await (deps.fetch ?? fetch)(convert(item.path))
   if (!response.ok) throw new Error(`shared file unreadable (${response.status})`)
-  const blob = await response.blob()
-  if (blob.size > deps.maxBytes) throw new Error("shared file too large")
-  if (item.size !== undefined && blob.size !== item.size) throw new Error("shared file changed")
-  return { name: item.name, mimeType: item.mimeType, size: blob.size, bytes: await blobBytes(blob) }
-}
-
-/** Through `FileReader`, which every WebView and jsdom have (`Blob.arrayBuffer` is not in jsdom). */
-function blobBytes(blob: Blob): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
-    reader.onerror = () => reject(reader.error ?? new Error("shared file unreadable"))
-    reader.readAsArrayBuffer(blob)
-  })
+  // Keep just one buffer per attachment, without a Blob and FileReader copy.
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (bytes.byteLength > deps.maxBytes) throw new Error("shared file too large")
+  if (item.size !== undefined && bytes.byteLength !== item.size)
+    throw new Error("shared file changed")
+  return { name: item.name, mimeType: item.mimeType, size: bytes.byteLength, bytes }
 }

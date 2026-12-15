@@ -1,12 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { listDueBotDeliveries } from "@/lib/db/bot-event-deliveries"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import {
@@ -61,10 +61,8 @@ function delivery(id: string, over: Partial<BotEventDeliveryRow> = {}): BotEvent
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("normalizeMirroredDelivery", () => {
   it("marks the row mirrored whatever the Host sent", () => {
