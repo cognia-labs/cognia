@@ -68,7 +68,31 @@ describe("runGit", () => {
     }
     await runGit(["status"], "/repo", fake)
     await runGit(["interpret-trailers"], "/repo", fake, "feat: x\n")
-    expect(opts).toEqual([{ cwd: "/repo" }, { cwd: "/repo", input: "feat: x\n" }])
+    const env = { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" }
+    expect(opts).toEqual([
+      { cwd: "/repo", env },
+      { cwd: "/repo", input: "feat: x\n", env },
+    ])
+  })
+
+  it("never lets git start an editor it cannot show", async () => {
+    // A git step that wants an editor would otherwise block until the timeout.
+    const res = await runExec(
+      process.execPath,
+      ["-e", "process.stdout.write(process.env.GIT_EDITOR ?? '')"],
+      {
+        env: { GIT_EDITOR: "true" },
+      }
+    )
+    expect(res.stdout).toBe("true")
+    const inherited = await runExec(
+      process.execPath,
+      ["-e", "process.stdout.write(process.env.PATH ?? '')"],
+      {
+        env: { GIT_EDITOR: "true" },
+      }
+    )
+    expect(inherited.stdout).toBe(process.env.PATH)
   })
 })
 

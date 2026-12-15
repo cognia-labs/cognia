@@ -28,6 +28,8 @@ export interface ExecOpts {
   timeoutMs?: number
   /** Written to the child's stdin, which is then closed. */
   input?: string
+  /** Variables set over the inherited environment for this child only. */
+  env?: Record<string, string>
 }
 
 export type ExecFn = (file: string, args: string[], opts?: ExecOpts) => Promise<ExecResult>
@@ -40,6 +42,7 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
       stdio: ["pipe", "pipe", "pipe"]
     } = {
       cwd: opts.cwd,
+      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
       timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxBuffer: MAX_BUFFER,
       windowsHide: true,
@@ -73,6 +76,14 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
     }
   })
 
+/**
+ * No editor can run under piped stdio, yet some steps still start one
+ * (`rebase --continue` opens the continued commit's message) and would block
+ * until the exec timeout. `true` accepts the prepared message or todo as is.
+ * Set in the environment because `GIT_EDITOR` outranks `-c core.editor`.
+ */
+const NO_EDITOR = { GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" }
+
 /** Run `git` with an argv list against `cwd`, optionally feeding `input` on
  * stdin. Injectable exec seam for tests. */
 export function runGit(
@@ -82,5 +93,9 @@ export function runGit(
   input?: string
 ): Promise<ExecResult> {
   const full = ["-c", "core.quotepath=false", "--no-optional-locks", ...args]
-  return exec("git", full, input === undefined ? { cwd } : { cwd, input })
+  return exec(
+    "git",
+    full,
+    input === undefined ? { cwd, env: NO_EDITOR } : { cwd, input, env: NO_EDITOR }
+  )
 }
