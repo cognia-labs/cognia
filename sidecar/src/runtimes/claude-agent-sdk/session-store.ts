@@ -1,5 +1,7 @@
 // The live `SessionStore` object the Claude Agent SDK wants, backed by the
-// Rust host over `host_rpc` (ADR-0090 SDK-parity plan, Stage 4).
+// Rust host over `host_rpc` (ADR-0090 SDK-parity plan, Stage 4), or kept in
+// this process only for a conversation that must leave nothing on disk (the
+// `memory` backend, see `createMemorySessionStore`).
 //
 // The SDK's `sessionStore` option is an object with methods, so it cannot ride
 // the JSON wire from the renderer — `SendOptions.claudeAgentSdk.sessionStore`
@@ -29,7 +31,7 @@ import type {
   SessionSummaryEntry,
 } from "@anthropic-ai/claude-agent-sdk"
 import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
-import { foldSessionSummary } from "@anthropic-ai/claude-agent-sdk"
+import { foldSessionSummary, InMemorySessionStore } from "@anthropic-ai/claude-agent-sdk"
 
 /** How many times a losing CAS re-reads and re-folds before giving up. */
 export const SUMMARY_CAS_ATTEMPTS = 5
@@ -245,6 +247,108 @@ export function createHostSessionStore({
 }
 
 /**
+ * In-memory conversations, one SDK `InMemorySessionStore` per tenant +
+ * workspace scope — the same isolation the host store gets from `storeScope`,
+ * so one tenant's session API can never read another's. `sessions` counts the
+ * main conversations held, so a scope whose last one is deleted is dropped
+ * whole instead of lingering for the process lifetime.
+ */
+const memoryScopes = new Map<string, { store: InMemorySessionStore; sessions: Set<string> }>()
+
+/** How many scopes hold an in-memory conversation right now (tests, diagnostics). */
+export function memorySessionScopeCount() {
+  return memoryScopes.size
+}
+
+/**
+ * A store that keeps the conversation in this process only (`backend: "memory"`).
+ *
+ * Every query and management frame builds its own adapter, so the data lives
+ * in the module-level scope map: turn two of a conversation resumes from what
+ * turn one's adapter appended. It never touches disk and dies with the
+ * process; the owning CLI session deletes its conversations through the
+ * session API (`deleteSession`) when it closes, which empties the scope.
+ *
+ * The SDK still writes its own local transcript before it mirrors here, so a
+ * query using this store must also run on a private config home — see
+ * `private-config-home.ts`. A store-backed resume materializes into the SDK's
+ * own temporary directory, which it removes when the query closes.
+ */
+export function createMemorySessionStore({
+  originalDir,
+  scope,
+}: {
+  /** The stored project, only when the new query executes in a different directory. */
+  originalDir?: string | null
+  scope: { tenant: string; workspace: string }
+}) {
+  const slot = JSON.stringify([scope.tenant, scope.workspace])
+  const original = originalDir === undefined ? undefined : originalProjectKey(originalDir)
+  const scopedKey = async (key: SessionKey) =>
+    original ? { ...key, projectKey: await original } : key
+  const held = () => memoryScopes.get(slot)
+
+  return {
+    async append(key: SessionKey, entries: SessionStoreEntry[] | null) {
+      if (!Array.isArray(entries) || entries.length === 0) return
+      key = await scopedKey(key)
+      let scoped = held()
+      if (!scoped) {
+        scoped = { store: new InMemorySessionStore(), sessions: new Set() }
+        memoryScopes.set(slot, scoped)
+      }
+      // A subagent transcript belongs to its parent conversation: deleting the
+      // parent removes it, so it is counted under the parent's key.
+      scoped.sessions.add(sessionChainKey({ projectKey: key.projectKey, sessionId: key.sessionId }))
+      await scoped.store.append(key, entries)
+    },
+
+    async load(key: SessionKey) {
+      const scoped = held()
+      return scoped ? scoped.store.load(await scopedKey(key)) : null
+    },
+
+    async listSessions(projectKey: string) {
+      const scoped = held()
+      return scoped ? scoped.store.listSessions((await original) ?? projectKey) : []
+    },
+
+    async listSessionSummaries(projectKey: string) {
+      const scoped = held()
+      return scoped ? scoped.store.listSessionSummaries((await original) ?? projectKey) : []
+    },
+
+    /** Same contract as the host store: deleting nothing is `session_not_found`. */
+    async delete(key: SessionKey) {
+      key = await scopedKey(key)
+      const scoped = held()
+      const chainKey = sessionChainKey({ projectKey: key.projectKey, sessionId: key.sessionId })
+      if (!scoped || (!key.subpath && !scoped.sessions.has(chainKey)))
+        throw new Error("session_not_found")
+      await scoped.store.delete(key)
+      if (key.subpath) return
+      scoped.sessions.delete(chainKey)
+      if (scoped.sessions.size === 0 && memoryScopes.get(slot) === scoped) {
+        scoped.store.clear()
+        memoryScopes.delete(slot)
+      }
+    },
+
+    async listSubkeys(key: SessionKey) {
+      const scoped = held()
+      if (!scoped) return []
+      key = await scopedKey(key)
+      return scoped.store.listSubkeys({ projectKey: key.projectKey, sessionId: key.sessionId })
+    },
+  }
+}
+
+/** Whether a send keeps its Claude Agent SDK conversation in memory only. */
+export function usesMemorySessionStore(sendOptions: StoreSendOptions | undefined) {
+  return sendOptions?.claudeAgentSdk?.sessionStore?.backend === "memory"
+}
+
+/**
  * Build a store from `SendOptions.claudeAgentSdk.sessionStore`, or `null` when
  * the send asked for none.
  *
@@ -261,6 +365,10 @@ export function sessionStoreFromSendOptions(
 ) {
   const descriptor = sendOptions?.claudeAgentSdk?.sessionStore
   if (!descriptor) return null
+  const originalDir = descriptor.workspace !== sendOptions?.cwd ? descriptor.workspace : undefined
+  if (descriptor.backend === "memory") {
+    return createMemorySessionStore({ scope: storeScope(sendOptions), originalDir })
+  }
   if (descriptor.backend !== "host-sqlite") {
     log("warn", `sessionStore: unknown backend "${descriptor.backend}" — persistence is off`)
     return null
@@ -272,7 +380,7 @@ export function sessionStoreFromSendOptions(
   return createHostSessionStore({
     hostRpc,
     scope: storeScope(sendOptions),
-    originalDir: descriptor.workspace !== sendOptions?.cwd ? descriptor.workspace : undefined,
+    originalDir,
     log,
   })
 }

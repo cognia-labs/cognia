@@ -603,7 +603,8 @@ export function SdkSessionManager() {
     setBusyId(sdkRowKey(session))
     try {
       const importFile = canImport(session) && !partialList
-      const storage: EngineSessionStorage =
+      // A Settings row is on disk or in the host store, never an in-memory one.
+      const storage: EngineSessionStorage & { backend: "filesystem" | "host-sqlite" } =
         importFile || session.storage === "host-sqlite"
           ? {
               backend: "host-sqlite",

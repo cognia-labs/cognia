@@ -70,7 +70,12 @@ export interface EngineSession {
 export type EngineSessionEngine = import("./runtime-ref").BuiltinEngine | "external"
 
 export interface EngineSessionStorage {
-  backend: "filesystem" | "host-sqlite"
+  /**
+   * `memory` lives only in the sidecar process that ran the conversation (an
+   * incognito CLI session); it can be continued by that process, never resumed
+   * after it exits.
+   */
+  backend: "filesystem" | "host-sqlite" | "memory"
   workspace?: string | null
 }
 

@@ -109,6 +109,7 @@ describe("validateClaudeAgentSdkOptions", () => {
     { sessionStore: { backend: "host-sqlite", flush: "eager" } },
     { sessionStore: { backend: "host-sqlite", workspace: null } },
     { sessionStore: { backend: "host-sqlite", workspace: "/workspace" } },
+    { sessionStore: { backend: "memory" }, persistSession: true },
     {
       toolAliases: { Read: "read" },
       toolConfig: { askUserQuestion: { previewFormat: "markdown" } },
@@ -183,6 +184,17 @@ describe("validateClaudeAgentSdkOptions", () => {
           sessionStore: { backend: "host-sqlite" },
           enableFileCheckpointing: true,
         })
+      ).toMatch(/mutually exclusive/)
+    })
+
+    it("holds the in-memory store to the same session-shape rules as the host store", () => {
+      // The SDK refuses a store with persistence off (it mirrors after the
+      // local write) and cannot mirror checkpoint backups into any store.
+      expect(
+        errorsOf({ ...base, sessionStore: { backend: "memory" }, persistSession: false })
+      ).toMatch(/would be written to and never read back/)
+      expect(
+        errorsOf({ ...base, sessionStore: { backend: "memory" }, enableFileCheckpointing: true })
       ).toMatch(/mutually exclusive/)
     })
 

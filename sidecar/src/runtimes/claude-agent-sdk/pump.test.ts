@@ -769,3 +769,82 @@ test("pump attaches served_by on result from upstream assistant model", async ()
     model_id: "claude-haiku-4-5-20251001",
   })
 })
+
+test("an in-memory conversation's private files are removed after the CLI exits and before the turn settles", async (t) => {
+  const order: string[] = []
+  const events: Record<string, unknown>[] = []
+  const toolSession = createToolSessionContext({ sessionId: "incognito", sendOptions: {} })
+  t.mock.method(toolSession, "disposeProcesses", async () => {})
+  t.mock.method(toolSession, "hasRunningProcesses", async () => false)
+  t.mock.method(toolSession, "hasLiveProcesses", async () => false)
+  startAnthropicPump({
+    sessionId: "incognito",
+    sendOptions: {},
+    emit: (event: Record<string, unknown>) => {
+      events.push(event)
+      if (event.type === "turn_settled") order.push("turn_settled")
+    },
+    log() {},
+    toolSession,
+    pluginToolNameAliases: new Map(),
+    mcpAutoReconnect: { onEvent() {} },
+    mcpStderrSink: { end() {} },
+    state: { pendingPromptIds: new Set(["first"]) },
+    waitForProcessExit: async () => {
+      await flush()
+      order.push("cli_exited")
+    },
+    releaseRuntimeFiles: async () => {
+      order.push("released")
+    },
+    session: { closeInput() {}, drainPending() {} },
+    q: {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "result", subtype: "success" }
+      },
+      interrupt() {},
+      close() {},
+    },
+  } as unknown as Parameters<typeof startAnthropicPump>[0])
+  for (let i = 0; i < 5; i++) await flush()
+  assert.deepEqual(order, ["cli_exited", "released", "turn_settled"])
+})
+
+test("a failed private-file removal is logged and the turn still settles", async (t) => {
+  const logs: string[] = []
+  const events: Record<string, unknown>[] = []
+  const toolSession = createToolSessionContext({ sessionId: "incognito-fail", sendOptions: {} })
+  t.mock.method(toolSession, "disposeProcesses", async () => {})
+  t.mock.method(toolSession, "hasRunningProcesses", async () => false)
+  t.mock.method(toolSession, "hasLiveProcesses", async () => false)
+  startAnthropicPump({
+    sessionId: "incognito-fail",
+    sendOptions: {},
+    emit: (event: Record<string, unknown>) => {
+      events.push(event)
+    },
+    log: (_level: string, message: string) => {
+      logs.push(message)
+    },
+    toolSession,
+    pluginToolNameAliases: new Map(),
+    mcpAutoReconnect: { onEvent() {} },
+    mcpStderrSink: { end() {} },
+    state: { pendingPromptIds: new Set(["first"]) },
+    waitForProcessExit: async () => {},
+    releaseRuntimeFiles: async () => {
+      throw new Error("EBUSY")
+    },
+    session: { closeInput() {}, drainPending() {} },
+    q: {
+      async *[Symbol.asyncIterator]() {
+        yield { type: "result", subtype: "success" }
+      },
+      interrupt() {},
+      close() {},
+    },
+  } as unknown as Parameters<typeof startAnthropicPump>[0])
+  for (let i = 0; i < 5; i++) await flush()
+  assert.ok(logs.some((message) => /runtime files not removed: Error: EBUSY/.test(message)))
+  assert.equal(events.filter((event) => event.type === "turn_settled").length, 1)
+})

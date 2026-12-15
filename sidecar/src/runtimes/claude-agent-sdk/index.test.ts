@@ -6,6 +6,8 @@ import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { RuntimeDeps } from "./runtime-types.ts"
 import { dispatchAnthropic } from "./index.ts"
 import { buildPermissionResult } from "../../host/commands/responses.ts"
+import { existsSync } from "node:fs"
+import { PRIVATE_CONFIG_HOME_PREFIX } from "./private-config-home.ts"
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 const namespace = {
@@ -203,6 +205,59 @@ test("retry policy becomes managed env and abortController, never an SDK option 
   assert.equal(captured.options()!.env!.CLAUDE_CODE_RETRY_WATCHDOG, "1")
   assert.equal("unattendedRetry" in captured.options()!, false)
   assert.ok(captured.options()!.abortController)
+})
+
+test("an in-memory conversation runs its query on a private config home that ends with the turn", async () => {
+  const captured = capture({
+    env: { CLAUDE_CONFIG_DIR: "/accounts/me/.claude" },
+    claudeAgentSdk: {
+      version: 1,
+      persistSession: true,
+      sessionStore: { backend: "memory", workspace: process.cwd() },
+    },
+    cwd: process.cwd(),
+  })
+  await flush()
+  const options = captured.options()!
+  const privateHome = options.env!.CLAUDE_CONFIG_DIR!
+  // The subprocess writes its mandatory local transcript into the private
+  // home, never the account's directory, which keeps only the login.
+  assert.notEqual(privateHome, "/accounts/me/.claude")
+  assert.match(privateHome, new RegExp(PRIVATE_CONFIG_HOME_PREFIX))
+  assert.equal(options.env!.CLAUDE_SECURESTORAGE_CONFIG_DIR, "/accounts/me/.claude")
+  assert.equal(options.persistSession, true)
+  assert.equal(typeof options.sessionStore?.append, "function")
+  // The query ended, its (absent) CLI exited, and the home is gone before
+  // the turn settles.
+  // Settling waits on process-registry reads, so bound it by time, not ticks.
+  const deadline = Date.now() + 5_000
+  while (!captured.frames.some((f) => f.type === "turn_settled") && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.ok(captured.frames.some((frame) => frame.type === "turn_settled"))
+  assert.equal(existsSync(privateHome), false)
+})
+
+test("a send whose store is not in memory keeps the account's config dir", async () => {
+  const captured = capture({ env: { CLAUDE_CONFIG_DIR: "/accounts/me/.claude" } })
+  await flush()
+  assert.equal(captured.options()!.env!.CLAUDE_CONFIG_DIR, "/accounts/me/.claude")
+  assert.equal(captured.options()!.env!.CLAUDE_SECURESTORAGE_CONFIG_DIR, undefined)
+})
+
+test("an in-memory conversation that asks for user settings is told they are not loaded", async () => {
+  const captured = capture({
+    engineMode: "pure",
+    settingSources: ["user"],
+    claudeAgentSdk: { version: 1, persistSession: true, sessionStore: { backend: "memory" } },
+  })
+  await flush()
+  assert.deepEqual(captured.options()!.settingSources, ["user"])
+  assert.ok(
+    captured.frames.some(
+      (frame) =>
+        frame.type === "sdk_option_warning" && /user-level settings/.test(String(frame.message))
+    )
+  )
 })
 
 /**

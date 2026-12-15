@@ -108,27 +108,37 @@ export function sdkSessionStorageFromOptions(
   const store = options.claudeAgentSdk?.sessionStore
   return store
     ? {
-        backend: "host-sqlite",
+        backend: store.backend,
         workspace: store.workspace !== undefined ? store.workspace : (options.cwd ?? null),
       }
     : { backend: "filesystem" }
 }
 
+/**
+ * The SDK options that continue a conversation where `storage` keeps it.
+ *
+ * Any store needs `persistSession` (the SDK mirrors after its local write) and
+ * rules out SDK file checkpointing (backups are never mirrored). The `memory`
+ * store also drops prewarm: a warm spare is spawned on the user's real Claude
+ * config home before the query's private one exists, so it could leave the
+ * very files an in-memory conversation exists to avoid.
+ */
 export function sdkOptionsForStorage(
   storage: EngineSessionStorage,
   current?: ClaudeAgentSdkOptionsV1
 ): ClaudeAgentSdkOptionsV1 {
   const next: ClaudeAgentSdkOptionsV1 = { ...current, version: 1 }
-  if (storage.backend === "host-sqlite") {
-    next.persistSession = true
-    next.sessionStore = {
-      ...next.sessionStore,
-      backend: "host-sqlite",
-      workspace: storage.workspace ?? null,
-    }
-    delete next.enableFileCheckpointing
-  } else {
+  if (storage.backend === "filesystem") {
     delete next.sessionStore
+    return next
   }
+  next.persistSession = true
+  next.sessionStore = {
+    ...next.sessionStore,
+    backend: storage.backend,
+    workspace: storage.workspace ?? null,
+  }
+  delete next.enableFileCheckpointing
+  if (storage.backend === "memory") delete next.prewarm
   return next
 }

@@ -23,6 +23,7 @@ import {
 import { cliWorkspaceCaptureUnavailableReason } from "../agent/runtime/unified-runtime"
 import { mintRunId, mintTurnId } from "../agent/runtime/turn-events"
 import { createTransientTranscriptFs } from "../agent/transcript"
+import { incognitoBackendNotice } from "../tui/runtime/incognito-notice"
 import { createAgentSession, type AgentSession } from "../agent/session-runner"
 import { createExternalAgentSession } from "../agent/external-agent-session"
 import type { ResolvedConfig } from "../config/schema"
@@ -254,8 +255,18 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
   out.write(`cognia-agent — interactive (provider: ${config.provider}). /help for commands.\n`)
 
   const persistSession = !boolFlag(args, "no-session")
+  // Incognito cannot reach inside an external agent: say so before the first
+  // line rather than imply a guarantee the session cannot keep.
+  const externalNotice = incognitoBackendNotice(config, !persistSession)
+  if (externalNotice) out.error(externalNotice)
   let transcriptFs = persistSession ? undefined : createTransientTranscriptFs()
-  const sessionOptions = () => ({ config, ...(transcriptFs ? { transcriptFs } : {}) })
+  // `incognito` also keeps the built-in engine's native session in memory;
+  // the transcript store is passed explicitly so `/clear` gets a fresh one.
+  const sessionOptions = () => ({
+    config,
+    ...(transcriptFs ? { transcriptFs } : {}),
+    ...(persistSession ? {} : { incognito: true }),
+  })
   let session: AgentSession = createSession(sessionOptions())
   const gate = createPermissionGate({ prompt: (req) => confirm(`Allow tool "${req.toolName}"?`) })
 

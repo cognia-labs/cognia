@@ -9,11 +9,13 @@ import assert from "node:assert/strict"
 
 import {
   createHostSessionStore,
+  memorySessionScopeCount,
   sessionChainKey,
   serialize,
   sessionStoreFromSendOptions,
   storeScope,
   SUMMARY_CAS_ATTEMPTS,
+  usesMemorySessionStore,
 } from "./session-store.ts"
 
 test("resuming a stored workspace keeps its namespace after cwd changes", () => {
@@ -434,4 +436,96 @@ test("a summary outage after commit never replays the batch, including across st
   assert.deepEqual(await one.load(KEY), [ENTRY, second])
   assert.equal(peak, 1)
   assert.equal(warnings.length, 2)
+})
+
+// ---- memory backend ---------------------------------------------------------
+
+const memorySend = (overrides: Record<string, unknown> = {}) => ({
+  cwd: "/work",
+  execution: { hostRef: "cli-host" },
+  claudeAgentSdk: {
+    version: 1,
+    sessionStore: { backend: "memory", workspace: "/work" },
+  },
+  ...overrides,
+})
+const userEntry = (text: string) =>
+  ({ type: "user", uuid: text, message: { role: "user", content: text } }) as SessionStoreEntry
+
+test("an in-memory conversation outlives the adapter that wrote it, for the next turn's resume", async () => {
+  // Every query builds its own adapter; turn 2 must load what turn 1 appended.
+  const turn1 = sessionStoreFromSendOptions(memorySend(), {})!
+  const key = { projectKey: "-work", sessionId: "11111111-1111-4111-8111-111111111111" }
+  await turn1.append(key, [userEntry("first")])
+  const turn2 = sessionStoreFromSendOptions(memorySend(), {})!
+  assert.deepEqual(await turn2.load(key), [userEntry("first")])
+  assert.deepEqual(
+    (await turn2.listSessions("-work")).map((row) => row.sessionId),
+    [key.sessionId]
+  )
+  assert.equal(usesMemorySessionStore(memorySend()), true)
+  assert.equal(
+    usesMemorySessionStore({ claudeAgentSdk: { sessionStore: { backend: "host-sqlite" } } }),
+    false
+  )
+  await turn2.delete(key)
+})
+
+test("an in-memory conversation is invisible to another tenant or workspace", async () => {
+  const key = { projectKey: "-work", sessionId: "22222222-2222-4222-8222-222222222222" }
+  const owner = sessionStoreFromSendOptions(memorySend(), {})!
+  await owner.append(key, [userEntry("secret")])
+  const otherTenant = sessionStoreFromSendOptions(
+    memorySend({ execution: { tenantId: "t2" } }),
+    {}
+  )!
+  assert.equal(await otherTenant.load(key), null)
+  assert.deepEqual(await otherTenant.listSessions("-work"), [])
+  const otherWorkspace = sessionStoreFromSendOptions(
+    memorySend({
+      cwd: "/other",
+      claudeAgentSdk: { version: 1, sessionStore: { backend: "memory", workspace: "/other" } },
+    }),
+    {}
+  )!
+  assert.equal(await otherWorkspace.load(key), null)
+  await owner.delete(key)
+})
+
+test("deleting the last in-memory conversation drops its scope, subagent transcripts included", async () => {
+  const before = memorySessionScopeCount()
+  const store = sessionStoreFromSendOptions(memorySend(), {})!
+  const main = { projectKey: "-work", sessionId: "33333333-3333-4333-8333-333333333333" }
+  const fork = { projectKey: "-work", sessionId: "44444444-4444-4444-8444-444444444444" }
+  await store.append(main, [userEntry("main")])
+  await store.append({ ...main, subpath: "subagents/agent-1" }, [userEntry("child")])
+  await store.append(fork, [userEntry("fork")])
+  assert.equal(memorySessionScopeCount(), before + 1)
+  assert.deepEqual(await store.listSubkeys(main), ["subagents/agent-1"])
+
+  await store.delete(main)
+  assert.equal(await store.load(main), null)
+  assert.equal(await store.load({ ...main, subpath: "subagents/agent-1" }), null)
+  assert.equal(memorySessionScopeCount(), before + 1, "the fork still holds the scope")
+  await store.delete(fork)
+  assert.equal(memorySessionScopeCount(), before)
+  // Same contract as the host store: there is nothing left to delete.
+  await assert.rejects(store.delete(fork), /session_not_found/)
+  assert.equal(await store.load(fork), null)
+  assert.deepEqual(await store.listSessionSummaries("-work"), [])
+  assert.deepEqual(await store.listSubkeys(main), [])
+})
+
+test("an in-memory conversation keeps its project key after the cwd moves", async () => {
+  // Turn 1 ran in /work; turn 2 runs in /work/sub with the recorded workspace.
+  const first = sessionStoreFromSendOptions(memorySend(), {})!
+  const moved = sessionStoreFromSendOptions(memorySend({ cwd: "/work/sub" }), {})!
+  const sessionId = "55555555-5555-4555-8555-555555555555"
+  const originalKey = (await moved.listSessions("-work-sub")).length
+  assert.equal(originalKey, 0)
+  await moved.append({ projectKey: "-work-sub", sessionId }, [userEntry("moved")])
+  // The moved adapter writes under the ORIGINAL directory's key, where the
+  // first adapter (no remap) finds it.
+  assert.deepEqual(await first.load({ projectKey: "-work", sessionId }), [userEntry("moved")])
+  await first.delete({ projectKey: "-work", sessionId })
 })

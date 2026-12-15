@@ -107,14 +107,28 @@ export interface ClaudeCodeRuntimePreferences {
 
 /**
  * Descriptor for the SDK `sessionStore`. The store itself is a live object with
- * `append` / `load` methods and is built in the sidecar against the Rust host
- * (ADR-0090: host_rpc, so headless and companion get it for free).
+ * `append` / `load` methods and is built in the sidecar.
+ *
+ * - `host-sqlite` mirrors into the Rust host over host_rpc (ADR-0090, so
+ *   headless and companion get it for free).
+ * - `memory` keeps the conversation in the sidecar process only, for a session
+ *   that must leave nothing on disk (`cognia-agent chat --no-session`). The
+ *   sidecar also points the Claude Code subprocess at a private temporary
+ *   config home for every such query, because the SDK refuses a store with
+ *   `persistSession: false` and always writes its local transcript first.
+ *   Nothing outlives the sidecar process; the owning session deletes its
+ *   conversations through the session API when it closes.
  *
  * `backend` is an enum, not a path: a renderer must not be able to name where
  * session data lands.
  */
+export type ClaudeAgentSdkSessionStoreBackend = "host-sqlite" | "memory"
+
+export const CLAUDE_AGENT_SDK_SESSION_STORE_BACKENDS: readonly ClaudeAgentSdkSessionStoreBackend[] =
+  ["host-sqlite", "memory"]
+
 export interface ClaudeAgentSdkSessionStoreRef {
-  backend: "host-sqlite"
+  backend: ClaudeAgentSdkSessionStoreBackend
   /** Persisted namespace for resume after cwd changes; null selects the default namespace. */
   workspace?: string | null
   /**
@@ -614,7 +628,7 @@ export function validateClaudeAgentSdkOptions(
           "the SDK owns checkpoint storage and cannot mirror it into a custom store"
       )
     }
-    if (opts.sessionStore.backend !== "host-sqlite") {
+    if (!CLAUDE_AGENT_SDK_SESSION_STORE_BACKENDS.includes(opts.sessionStore.backend)) {
       errors.push(`claudeAgentSdk.sessionStore.backend "${opts.sessionStore.backend}" is unknown`)
     }
   }

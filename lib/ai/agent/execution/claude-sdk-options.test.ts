@@ -154,4 +154,26 @@ describe("SDK session storage binding", () => {
       ).sessionStore
     ).toBeUndefined()
   })
+  it("keeps an in-memory conversation in memory and off every disk-backed SDK path", () => {
+    const options = sdkOptionsForStorage(
+      { backend: "memory", workspace: "/work" },
+      {
+        version: 1,
+        enableFileCheckpointing: true,
+        prewarm: { enabled: true },
+        sessionStore: { backend: "host-sqlite", flush: "eager" },
+      }
+    )
+    expect(options).toEqual({
+      version: 1,
+      persistSession: true,
+      sessionStore: { backend: "memory", flush: "eager", workspace: "/work" },
+    })
+    // The transcript records the in-memory backend, never a host store that
+    // would make a rebuild resume from (and write to) SQLite.
+    expect(sdkSessionStorageFromOptions({ cwd: "/elsewhere", claudeAgentSdk: options })).toEqual({
+      backend: "memory",
+      workspace: "/work",
+    })
+  })
 })

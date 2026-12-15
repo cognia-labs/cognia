@@ -3,6 +3,10 @@ import {
   sdkOptionsForStorage,
   sdkSessionStorageFromOptions,
 } from "@/lib/ai/agent/execution/claude-sdk-options"
+import {
+  deleteSdkSession as defaultDeleteSdkSession,
+  type SdkSessionApiOptions,
+} from "@/lib/ai/agent/execution/claude-session-api"
 /**
  * Persistent multi-turn agent session — the core behind the interactive TUI.
  *
@@ -64,6 +68,7 @@ import { approvalKey } from "./command-approval"
 import { readToolApprovals } from "./tool-approvals"
 import {
   appendTranscript,
+  createTransientTranscriptFs,
   readTranscript,
   readTranscriptTail,
   writeTranscript,
@@ -159,6 +164,17 @@ export interface AgentSessionParams {
   resolveSubagentGate?: (actorRef: string) => PermissionResponder
   capture?: typeof runAndCaptureAssistantReply
   transcriptFs?: TranscriptFs
+  /**
+   * Incognito (`cognia-agent chat --no-session`): the conversation leaves
+   * nothing on disk. The transcript defaults to an in-memory store (an
+   * explicit `transcriptFs` still wins, so the TUI can share its own), and a
+   * Claude Agent SDK conversation is kept in the sidecar's memory session
+   * store on a private, temporary Claude config home instead of the SDK's
+   * session files; closing the session deletes it from that store.
+   */
+  incognito?: boolean
+  /** Delete one in-memory SDK conversation on close. Injected in tests. */
+  deleteSdkSession?: (sessionId: string, sendOptions: SdkSessionApiOptions) => Promise<void>
   /** Assemble multimodal content from a typed prompt — encode `@image` refs,
    * inject text/rich-doc content, and resolve `@*.pdf` per the active model.
    * Defaults to {@link buildAttachmentContent}; injected in tests. */
@@ -512,6 +528,29 @@ function checkConversationSnapshot(
   return messages
 }
 
+/** The runtime a send's options select. */
+function sendRuntime(options: SendOptions): string {
+  return (
+    options.execution?.runtimeAdapter ??
+    (options.provider === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
+  )
+}
+
+/**
+ * Keep a Claude Agent SDK conversation in the sidecar's memory store, scoped
+ * to `workspace` for the whole session. Idempotent; re-applied after anything
+ * that rebuilds or restores the options, so no send of an incognito session
+ * can name a disk-backed store or the SDK's default session files. Other
+ * runtimes keep no SDK session.
+ */
+function keepNativeConversationInMemory(options: SendOptions, workspace: string | null): void {
+  if (sendRuntime(options) !== "claude-agent-sdk") return
+  options.claudeAgentSdk = sdkOptionsForStorage(
+    { backend: "memory", workspace },
+    options.claudeAgentSdk
+  )
+}
+
 /** Continue the native SDK conversation where it stands. */
 function continueNativeSession(options: SendOptions, sdkSessionId: string): void {
   options.resumeSessionId = sdkSessionId
@@ -535,7 +574,8 @@ function restoreRuntimeHistory(
   options: SendOptions,
   tail: TranscriptTail,
   history: Awaited<ReturnType<typeof prepareCliPersonalHistory>>,
-  appendSystemPrompt: string | undefined
+  appendSystemPrompt: string | undefined,
+  incognito = false
 ): RuntimeHistoryRestore | undefined {
   if (!tail.hasEntries) return undefined
   function fail(reason: string): never {
@@ -557,9 +597,7 @@ function restoreRuntimeHistory(
         personalVisibilityDigest?: string
       }
     | undefined
-  const runtime =
-    options.execution?.runtimeAdapter ??
-    (options.provider === "anthropic" ? "claude-agent-sdk" : "ai-sdk")
+  const runtime = sendRuntime(options)
   // Only failed requests so far: nothing durable was ever produced, so there is
   // no history to lose by starting the provider conversation empty.
   if (!latest && tail.lastNonSystemRole === "user")
@@ -589,12 +627,21 @@ function restoreRuntimeHistory(
       fail("the native SDK session id is missing")
     if (saved.sdkSessionStorage) {
       if (
-        !["filesystem", "host-sqlite"].includes(saved.sdkSessionStorage.backend) ||
+        !["filesystem", "host-sqlite", "memory"].includes(saved.sdkSessionStorage.backend) ||
         (saved.sdkSessionStorage.workspace != null &&
           typeof saved.sdkSessionStorage.workspace !== "string")
       )
         fail("the SDK storage binding is invalid")
+      // An in-memory conversation exists only in the sidecar of the incognito
+      // session that ran it, and an incognito session must not resume (and
+      // so append to) a conversation kept on disk.
+      if (saved.sdkSessionStorage.backend === "memory" && !incognito)
+        fail("the native SDK conversation was kept in memory by an incognito session")
+      if (saved.sdkSessionStorage.backend !== "memory" && incognito)
+        fail("an incognito session cannot continue a native SDK conversation stored on disk")
       options.claudeAgentSdk = sdkOptionsForStorage(saved.sdkSessionStorage, options.claudeAgentSdk)
+    } else if (incognito) {
+      fail("an incognito session cannot continue a native SDK conversation stored on disk")
     }
     // A rewind cut the transcript right after this reply: fork the native
     // conversation there, so the turns it dropped are gone from it too. The
@@ -619,10 +666,28 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   const now = params.now ?? Date.now
   const sessionId = params.sessionId ?? mintSessionId(now())
   const home = params.home ?? resolveHome(process.env, os.homedir())
-  const storage = params.transcriptFs
+  const incognito = params.incognito === true
+  // Incognito never falls back to the transcript file, even when the caller
+  // passed no store of its own.
+  const transcriptFs =
+    params.transcriptFs ?? (incognito ? createTransientTranscriptFs() : undefined)
+  const storage = transcriptFs
   const turnHistory = storage
     ? { fs: storage, prepare: () => prepareCliPersonalHistory(home, sessionId, storage) }
     : createTurnHistory(home, sessionId)
+  const deleteSdkSession = params.deleteSdkSession ?? defaultDeleteSdkSession
+  // The in-memory store's namespace for this session: fixed at the first send
+  // so a later cwd change cannot strand the conversation in another scope.
+  let memoryWorkspace: string | null | undefined
+  const keepInMemory = (options: SendOptions) => {
+    if (!incognito) return
+    memoryWorkspace ??= options.cwd ?? params.config.cwd ?? null
+    keepNativeConversationInMemory(options, memoryWorkspace)
+  }
+  // Every SDK conversation this session created in the memory store, and the
+  // options that address that store, so `close` can delete them.
+  const memoryConversations = new Set<string>()
+  let memoryStoreTarget: SdkSessionApiOptions | undefined
   const bootstrap = params.bootstrap ?? acquireCliSidecar
   const resolveApprovedTools =
     params.resolveApprovedTools ?? (() => readToolApprovals(home, undefined, params.config.cwd))
@@ -780,7 +845,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       sessionId,
       // A digest upgrade rewrites the file. Use the lossless rows, including
       // all provider checkpoints that the turn projection deliberately omits.
-      readTranscript(home, sessionId, params.transcriptFs, "stored").map((entry, index) =>
+      readTranscript(home, sessionId, transcriptFs, "stored").map((entry, index) =>
         index === latest
           ? {
               ...entry,
@@ -794,7 +859,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
             }
           : entry
       ),
-      params.transcriptFs
+      transcriptFs
     )
   }
 
@@ -843,6 +908,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     if (closed) throw new Error("agent session is closed")
     if (!baseAppendPrompts.has(session.sendOptions))
       baseAppendPrompts.set(session.sendOptions, session.sendOptions.appendSystemPrompt)
+    // Before the spec is published below: the memory store rules out native
+    // file checkpointing, and the published setting must say so.
+    keepInMemory(session.sendOptions)
     if (boot?.isCurrent?.() === false) {
       // The proxy may already target another session's replacement process.
       // Retire only our dead lease, then seed a new one from durable history.
@@ -859,9 +927,10 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       const history = await turnHistory.prepare()
       const restored = restoreRuntimeHistory(
         session.sendOptions,
-        readTranscriptTail(home, sessionId, params.transcriptFs),
+        readTranscriptTail(home, sessionId, transcriptFs),
         history,
-        baseAppendPrompts.get(session.sendOptions)
+        baseAppendPrompts.get(session.sendOptions),
+        incognito
       )
       restoredOptions.add(session.sendOptions)
       recordPersonalVisibility(session.sendOptions, history)
@@ -981,9 +1050,10 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         await (params.closeSession ?? defaultCloseSession)(sessionId)
         restoreRuntimeHistory(
           sendOptions,
-          readTranscriptTail(home, sessionId, params.transcriptFs),
+          readTranscriptTail(home, sessionId, transcriptFs),
           personalHistory,
-          baseAppendPrompts.get(sendOptions)
+          baseAppendPrompts.get(sendOptions),
+          incognito
         )
         restoredOptions.add(sendOptions)
         if (!sendOptions.resumeSessionId && lastSdkSessionId) {
@@ -994,9 +1064,10 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         // history have lost what the restore set on the first ones.
         restoreRuntimeHistory(
           sendOptions,
-          readTranscriptTail(home, sessionId, params.transcriptFs),
+          readTranscriptTail(home, sessionId, transcriptFs),
           personalHistory,
-          baseAppendPrompts.get(sendOptions)
+          baseAppendPrompts.get(sendOptions),
+          incognito
         )
         restoredOptions.add(sendOptions)
       }
@@ -1197,6 +1268,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         ...(snapshot ? { messages: snapshot } : {}),
       })
       const saveInterruptedTurn = (partial: RunAndCapturePartial): void => {
+        noteConversation(partial.sdkSessionId)
         if (partial.sdkSessionId) {
           lastSdkSessionId = partial.sdkSessionId
           continueNativeSession(sendOptions, partial.sdkSessionId)
@@ -1232,12 +1304,28 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           now()
         )
       }
+      // The restore and rebuild paths above can rewrite the store; nothing an
+      // incognito session dispatches may name anything but memory.
+      keepInMemory(sendOptions)
+      const inMemory = sendOptions.claudeAgentSdk?.sessionStore?.backend === "memory"
+      if (inMemory)
+        memoryStoreTarget = {
+          ...(sendOptions.cwd ? { cwd: sendOptions.cwd } : {}),
+          ...(sendOptions.execution ? { execution: sendOptions.execution } : {}),
+          claudeAgentSdk: sendOptions.claudeAgentSdk,
+        }
+      const noteConversation = (sdkSessionId: string | undefined) => {
+        if (inMemory && sdkSessionId) memoryConversations.add(sdkSessionId)
+      }
       try {
         const capture = params.capture ?? captureCliReply.bind(null, home, personalHistory.entries)
         result = await capture(sessionId, turnContent, sendOptions, {
           // This session's history is the JSONL transcript plus the restored
           // provider snapshot above, not an app Dexie row.
           transcriptRuntime: "host-owned",
+          // Known as soon as the stream names it, so a turn that fails later
+          // still has its in-memory conversation deleted on close.
+          ...(inMemory ? { onSdkSessionId: noteConversation } : {}),
           signal: opts.signal,
           timeoutMs: opts.timeoutMs,
           // Idle (read) watchdog: interrupt a turn whose provider stream stalls
@@ -1321,6 +1409,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           })
         }
       }
+      noteConversation(result.sdkSessionId)
       if (result.sdkSessionId) {
         lastSdkSessionId = result.sdkSessionId
         continueNativeSession(sendOptions, result.sdkSessionId)
@@ -1426,12 +1515,25 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         pluginUnsub = null
       }
       if (boot) {
+        const lease = boot
         try {
-          // A shared process can outlive this session. Close its retained
-          // conversation before the TUI can rewind and reuse the same id.
-          if (boot.isCurrent?.()) await (params.closeSession ?? defaultCloseSession)(sessionId)
+          try {
+            // A shared process can outlive this session. Close its retained
+            // conversation before the TUI can rewind and reuse the same id.
+            if (lease.isCurrent?.()) await (params.closeSession ?? defaultCloseSession)(sessionId)
+          } finally {
+            // An incognito conversation lives only in that process's memory
+            // store: delete it now rather than whenever the shared process
+            // exits. A process that is gone took it along.
+            const target = memoryStoreTarget
+            if (lease.isCurrent?.() && target)
+              await Promise.allSettled(
+                [...memoryConversations].map((id) => deleteSdkSession(id, target))
+              )
+            memoryConversations.clear()
+          }
         } finally {
-          await boot.shutdown()
+          await lease.shutdown()
         }
       }
     },

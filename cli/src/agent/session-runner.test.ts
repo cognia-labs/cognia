@@ -3183,3 +3183,173 @@ describe("applyTurnTrace", () => {
     expect(options.model).toBe("m")
   })
 })
+
+describe("incognito sessions (--no-session)", () => {
+  const gate = () => ({ gate: createPermissionGate({ yes: true }) })
+  const claudeOptions = (): SendOptions => ({
+    provider: "anthropic",
+    model: "claude-x",
+    cwd: "/work",
+    execution: {
+      runtimeAdapter: "claude-agent-sdk",
+      hostRef: "cli-host",
+      capabilities: { effective: [] },
+    } as never,
+    claudeAgentSdk: { version: 1, enableFileCheckpointing: true, prewarm: { enabled: true } },
+  })
+  const memoryStore = { backend: "memory", workspace: "/work" }
+
+  it("keeps the Claude Agent SDK conversation in the sidecar's memory store and deletes it on close", async () => {
+    // A real, empty home: the default transcript store must stay in memory.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-incognito-runner-"))
+    try {
+      const dispatched: SendOptions[] = []
+      let turn = 0
+      const deleteSdkSession = jest.fn(async () => undefined)
+      const closeSession = jest.fn(async () => undefined)
+      const onResolvedExecutionSpec = jest.fn()
+      const session = createAgentSession({
+        config: cfg({ provider: "anthropic" }),
+        home,
+        sessionId: "incognito",
+        incognito: true,
+        bootstrap: async () =>
+          ({ transport: {}, isCurrent: () => true, shutdown: async () => {} }) as never,
+        resolveOptions: async (ctx) => {
+          ctx.onResolvedExecutionSpec?.({ runtimeAdapter: "claude-agent-sdk" } as never)
+          return claudeOptions()
+        },
+        onResolvedExecutionSpec,
+        closeSession,
+        deleteSdkSession,
+        capture: (async (_id: string, _content: unknown, opts: SendOptions) => {
+          dispatched.push(structuredClone(opts))
+          turn += 1
+          return { ...result(`A${turn}`), sdkSessionId: "11111111-1111-4111-8111-111111111111" }
+        }) as never,
+      })
+      await session.send("Q1", gate())
+      await session.send("Q2", gate())
+
+      expect(dispatched[0]!.claudeAgentSdk).toEqual({
+        version: 1,
+        persistSession: true,
+        sessionStore: memoryStore,
+      })
+      // Turn 2 resumes the same conversation from the memory store.
+      expect(dispatched[1]!.resumeSessionId).toBe("11111111-1111-4111-8111-111111111111")
+      expect(dispatched[1]!.claudeAgentSdk?.sessionStore).toEqual(memoryStore)
+      // Native file checkpoints are SDK backups the store cannot hold.
+      expect(onResolvedExecutionSpec).toHaveBeenCalledWith(
+        expect.objectContaining({ runtimeAdapter: "claude-agent-sdk" }),
+        false
+      )
+      expect(fs.readdirSync(home)).toEqual([])
+
+      await session.close()
+      expect(deleteSdkSession).toHaveBeenCalledTimes(1)
+      expect(deleteSdkSession).toHaveBeenCalledWith(
+        "11111111-1111-4111-8111-111111111111",
+        expect.objectContaining({
+          cwd: "/work",
+          execution: expect.objectContaining({ hostRef: "cli-host" }),
+          claudeAgentSdk: expect.objectContaining({ sessionStore: memoryStore }),
+        })
+      )
+      expect(fs.readdirSync(home)).toEqual([])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps the memory store when `/mcp` or `/skill` rebuilds the options mid-conversation", async () => {
+    const dispatched: SendOptions[] = []
+    const session = createAgentSession({
+      config: cfg({ provider: "anthropic" }),
+      home: HOME,
+      sessionId: "incognito-rebuild",
+      incognito: true,
+      transcriptFs: memFs().fsx,
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+      resolveOptions: async () => claudeOptions(),
+      deleteSdkSession: async () => undefined,
+      capture: (async (_id: string, _content: unknown, opts: SendOptions) => {
+        dispatched.push(structuredClone(opts))
+        return { ...result("A"), sdkSessionId: "22222222-2222-4222-8222-222222222222" }
+      }) as never,
+    })
+    await session.send("Q1", gate())
+    session.invalidateOptions?.()
+    await session.send("Q2", gate())
+    expect(dispatched[1]!.claudeAgentSdk?.sessionStore).toEqual(memoryStore)
+    expect(dispatched[1]!.resumeSessionId).toBe("22222222-2222-4222-8222-222222222222")
+    await session.close()
+  })
+
+  it("adds no Claude SDK store to a session on Cognia's own loop", async () => {
+    const dispatched: SendOptions[] = []
+    const session = createAgentSession({
+      config: cfg({ provider: "openai" }),
+      home: HOME,
+      sessionId: "incognito-ai-sdk",
+      incognito: true,
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+      resolveOptions: async () => ({ provider: "openai", model: "gpt-x", cwd: "/work" }),
+      capture: (async (_id: string, _content: unknown, opts: SendOptions) => {
+        dispatched.push(structuredClone(opts))
+        return result("A")
+      }) as never,
+    })
+    await session.send("Q1", gate())
+    expect(dispatched[0]!.claudeAgentSdk).toBeUndefined()
+    await session.close()
+  })
+
+  it("never crosses a native conversation between memory and disk on restore", async () => {
+    const capture = (async () => ({
+      ...result("A"),
+      sdkSessionId: "33333333-3333-4333-8333-333333333333",
+    })) as never
+    const base = {
+      config: cfg({ provider: "anthropic" }),
+      home: HOME,
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+      resolveOptions: async () => claudeOptions(),
+      deleteSdkSession: async () => undefined,
+      capture,
+    }
+    // An incognito transcript names the memory store; a normal session that
+    // somehow read it must refuse instead of resuming a conversation that died
+    // with its sidecar.
+    const incognitoFs = memFs().fsx
+    const incognito = createAgentSession({
+      ...base,
+      sessionId: "crossing",
+      incognito: true,
+      transcriptFs: incognitoFs,
+    })
+    await incognito.send("Q1", gate())
+    await incognito.close()
+    const normal = createAgentSession({ ...base, sessionId: "crossing", transcriptFs: incognitoFs })
+    await expect(normal.send("Q2", gate())).rejects.toThrow(
+      /kept in memory by an incognito session/
+    )
+    await normal.close()
+
+    // And an incognito session must not append to a conversation on disk.
+    const diskFs = memFs().fsx
+    const persisted = createAgentSession({ ...base, sessionId: "disk", transcriptFs: diskFs })
+    await persisted.send("Q1", gate())
+    await persisted.close()
+    const reopened = createAgentSession({
+      ...base,
+      sessionId: "disk",
+      incognito: true,
+      transcriptFs: diskFs,
+    })
+    await expect(reopened.send("Q2", gate())).rejects.toThrow(
+      /cannot continue a native SDK conversation stored on disk/
+    )
+    await reopened.close()
+  })
+})

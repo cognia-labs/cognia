@@ -91,6 +91,7 @@ export function startAnthropicPump({
   waitForProcessExit,
   waitForLeaderExit,
   waitForOutput,
+  releaseRuntimeFiles,
 }: PumpContext) {
   const closeInput = session.closeInput
   const executorId = randomUUID()
@@ -296,6 +297,15 @@ export function startAnthropicPump({
         toolSession.disposeProcesses(),
         waitForLeaderExit ? waitForLeaderExit() : proof,
       ])
+      // After the CLI's exit, never before: a live CLI would recreate the
+      // files. The turn settles only once they are gone.
+      if (releaseRuntimeFiles) {
+        try {
+          await releaseRuntimeFiles()
+        } catch (error) {
+          log("error", `Claude runtime files not removed: ${String(error)}`)
+        }
+      }
       // Leader-settled signal: the executor's power and turn lifecycle follow
       // the CLI and the leaders of its jobs, never stop proof (ADR-0244). It
       // releases the wake hold even where proof stays unconfirmed (Windows).

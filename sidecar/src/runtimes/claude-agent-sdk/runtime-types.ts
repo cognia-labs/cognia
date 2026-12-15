@@ -104,4 +104,10 @@ export interface PumpContext extends BaseContext {
   waitForProcessExit(): Promise<void>
   /** Leader lifecycle for turn settlement; falls back to `waitForProcessExit`. */
   waitForLeaderExit?(): Promise<void>
+  /**
+   * Remove what this query's subprocess wrote outside the session store (the
+   * private config home of an in-memory conversation). Run once the CLI has
+   * exited, so it cannot write the files again after their removal.
+   */
+  releaseRuntimeFiles?(): Promise<void>
 }

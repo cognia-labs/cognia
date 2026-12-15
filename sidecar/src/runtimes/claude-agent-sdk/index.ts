@@ -31,6 +31,8 @@ import { warmPool } from "./warm-pool.ts"
 
 import { buildToolSurface } from "./tool-surface.ts"
 import { admitClaudeExtensions, buildAnthropicOptions } from "./options.ts"
+import { usesMemorySessionStore } from "./session-store.ts"
+import { createPrivateConfigHome } from "./private-config-home.ts"
 import { withClaudeHistory } from "./system-prompt.ts"
 import { createAnthropicSession } from "./session.ts"
 import { createClaudeExtensionReloader } from "./sdk-options.ts"
@@ -123,6 +125,19 @@ export function dispatchAnthropic(
     onFenceDenied: (error) => interruptForFence(error),
     surface,
   })
+  // An in-memory conversation (`sessionStore.backend: "memory"`): the SDK
+  // still writes its local transcript before mirroring, so this query runs on
+  // a private config home that the pump removes once the CLI has exited.
+  const privateHome = usesMemorySessionStore(sendOptions)
+    ? createPrivateConfigHome((options.env ??= {}) as NodeJS.ProcessEnv)
+    : undefined
+  if (privateHome && options.settingSources?.includes("user")) {
+    const message =
+      "Incognito: Claude Code runs on a private temporary config home, so its user-level " +
+      "settings, memory and skills are not loaded for this conversation."
+    log("warn", `[claudeAgentSdk] ${message}`)
+    emit({ type: "sdk_option_warning", sessionId, message })
+  }
   // Prewarm (ADR-0090 Stage 4): a warm subprocess has already spawned and run
   // its initialize handshake, which is most of the latency before the first
   // token. Claiming one is safe only when every input the handshake baked in
@@ -228,7 +243,14 @@ export function dispatchAnthropic(
           },
         })
       : undefined
-  const rawQuery = protectedQuery?.q ?? spawnQuery(claim())
+  let rawQuery: RuntimeQuery
+  try {
+    rawQuery = protectedQuery?.q ?? spawnQuery(claim())
+  } catch (error) {
+    // No pump will run to release it: the SDK refused the query outright.
+    void privateHome?.release().catch(() => {})
+    throw error
+  }
   // Warm the NEXT subprocess of this shape. Deliberately after the claim and
   // fire-and-forget: the options are only fully known at send time, so a pool
   // entry can only ever be built from a previous send just like this one.
@@ -348,6 +370,7 @@ export function dispatchAnthropic(
     toolSession,
     waitForProcessExit: () => waitForProcessExit(),
     waitForLeaderExit: () => waitForLeaderExit(),
+    ...(privateHome ? { releaseRuntimeFiles: privateHome.release } : {}),
   })
   return Object.assign(session, {
     reloadExtensions: createClaudeExtensionReloader(q, sendOptions, () => loadedPlugins),

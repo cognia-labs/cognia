@@ -45,12 +45,13 @@ jest.mock("../tui/mount", () => {
   }
 })
 
-function cfg(): ResolvedConfig {
+function cfg(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
   return {
     ...DEFAULT_RESOLVED_CONFIG,
     builtinTools: { ...DEFAULT_BUILTIN_TOOLS },
     providers: {},
     cwd: "/work",
+    ...overrides,
   }
 }
 
@@ -194,11 +195,63 @@ describe("chatCommand", () => {
       expect.anything()
     )
     expect(f.factory.mock.calls[0][0]).toEqual(
-      expect.objectContaining({ transcriptFs: expect.any(Object) })
+      expect.objectContaining({ transcriptFs: expect.any(Object), incognito: true })
     )
     expect(f.factory.mock.calls[1][0].transcriptFs).not.toBe(
       f.factory.mock.calls[0][0].transcriptFs
     )
+    // `/clear` starts another incognito session, never a persistent one.
+    expect(f.factory.mock.calls[1][0].incognito).toBe(true)
+  })
+
+  it("keeps a persistent REPL session off the incognito path", async () => {
+    const f = fakeSessionFactory()
+    await chatCommand(parseArgv(["chat"]), {
+      ...baseDeps(),
+      out: sink().out,
+      createSession: f.factory,
+      readLine: scriptedReader(["/exit"]),
+    })
+    expect(f.factory.mock.calls[0][0]).not.toHaveProperty("incognito")
+    expect(f.factory.mock.calls[0][0]).not.toHaveProperty("transcriptFs")
+  })
+
+  it.each([
+    ["en", /^Incognito: .*Codex CLI saves its own session history on disk/],
+    ["zh-CN", /^无痕模式：.*Codex CLI 会在磁盘上保存它自己的会话记录/],
+  ] as const)(
+    "warns at startup that an external agent keeps its own history (%s)",
+    async (locale, expected) => {
+      const f = fakeSessionFactory()
+      const output = sink()
+      await chatCommand(parseArgv(["chat", "--no-session"]), {
+        ...baseDeps(),
+        loadConfig: () => cfg({ agentBackend: "codex", locale }),
+        out: output.out,
+        externalCreateSession: f.factory,
+        readLine: scriptedReader(["/exit"]),
+      })
+      expect(output.stderr()).toMatch(expected)
+    }
+  )
+
+  it("shows no external-agent warning for the built-in agent or a persistent chat", async () => {
+    for (const [argv, backend] of [
+      [["chat", "--no-session"], "builtin"],
+      [["chat"], "codex"],
+    ] as const) {
+      const f = fakeSessionFactory()
+      const output = sink()
+      await chatCommand(parseArgv([...argv]), {
+        ...baseDeps(),
+        loadConfig: () => cfg({ agentBackend: backend }),
+        out: output.out,
+        createSession: f.factory,
+        externalCreateSession: f.factory,
+        readLine: scriptedReader(["/exit"]),
+      })
+      expect(output.stderr()).not.toMatch(/Incognito|无痕/)
+    }
   })
 
   it("keeps the reply when capture acquisition fails", async () => {
