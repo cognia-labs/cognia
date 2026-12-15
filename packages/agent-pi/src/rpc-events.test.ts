@@ -719,3 +719,49 @@ it("consumes the shell guard's readiness marker too", () => {
     })
   ).toMatchObject([{ update: { kind: "status", key: "mcp", text: "MCP 0/2" } }])
 })
+
+describe("Pi 1.1+ settled abort, post-compaction null context, and session_info_changed", () => {
+  it("maps agent_settled with aborted: true to done with success: false", () => {
+    expect(map({ type: "agent_settled", aborted: true })).toEqual([
+      { sessionId: "sess-1", timestamp: TS, type: "done", success: false },
+    ])
+    expect(map({ type: "agent_settled", aborted: false })).toEqual([
+      { sessionId: "sess-1", timestamp: TS, type: "done", success: true },
+    ])
+  })
+
+  it("drops null post-compaction contextUsage.tokens instead of leaking null as number", () => {
+    const usage = piStatsToTokenUsage({
+      tokens: { input: 50, output: 10, total: 60 },
+      contextUsage: { tokens: null, contextWindow: 200000, percent: null },
+    })
+    expect(usage).toEqual({
+      promptTokens: 50,
+      completionTokens: 10,
+      totalTokens: 60,
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+      contextTokens: undefined,
+      modelContextWindow: 200000,
+    })
+  })
+
+  it("maps session_info_changed to session_info_update", () => {
+    expect(map({ type: "session_info_changed", name: "Refactor RPC" })).toEqual([
+      {
+        sessionId: "sess-1",
+        timestamp: TS,
+        type: "session_info_update",
+        title: "Refactor RPC",
+      },
+    ])
+    expect(map({ type: "session_info_changed" })).toEqual([
+      {
+        sessionId: "sess-1",
+        timestamp: TS,
+        type: "session_info_update",
+        title: null,
+      },
+    ])
+  })
+})

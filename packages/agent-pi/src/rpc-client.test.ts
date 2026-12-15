@@ -4762,4 +4762,473 @@ describe("Pi adversarial turn ownership, serialization, compatibility & host cap
     await adapterA.disconnect()
     await adapterB.disconnect()
   })
+
+  async function connectWith(
+    host: ReturnType<typeof createFakeHost>,
+    overrides: Partial<PiRpcAdapterOptions> = {},
+    cfg: ExternalAgentConfig = config
+  ): Promise<PiRpcClientAdapter> {
+    let seq = 0
+    const adapter = new PiRpcClientAdapter(
+      piDeps(host, {
+        generateSessionId: () => `sess-${++seq}`,
+        ...overrides,
+      })
+    )
+    const connecting = adapter.connect(cfg)
+    await Promise.resolve()
+    host.emitVersion(host.spawns[0].id, PI_CERTIFIED_VERSION)
+    await connecting
+    return adapter
+  }
+
+  it("does not short-circuit auto-approval when managed hookChecks or an inherited permission profile applies", async () => {
+    const host = createFakeHost()
+    const approvalPolicy = jest.fn(() => "approve" as const)
+    const adapter = await connectWith(host, { approvalPolicy }, { ...config, hookChecks: true })
+    const sess = await adapter.createSession({ permissionMode: "bypassPermissions" })
+    const iter = adapter
+      .prompt(sess.id, {
+        id: "m-hook",
+        role: "user",
+        content: [{ type: "text", text: "run bash" }],
+        timestamp: new Date(),
+      })
+      [Symbol.asyncIterator]()
+    const first = iter.next()
+    await new Promise((resolve) => setImmediate(resolve))
+    replyTo(host, "prompt", { disposition: "started" })
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "dlg-hook",
+        method: "confirm",
+        title: encodePiPermissionTitle({
+          tool: "bash",
+          mode: "bypassPermissions",
+          input: { command: "echo hi" },
+        }),
+        message: "bash: echo hi",
+      }) + "\n"
+    )
+    const next = await first
+    expect(next.done).toBe(false)
+    expect(next.value.type).toBe("permission_request")
+    // Must reach ExternalAgentManager instead of auto-answering inside the adapter.
+    expect(host.lastFrame("extension_ui_response")).toBeUndefined()
+    await adapter.respondToPermission(sess.id, { requestId: "dlg-hook", granted: true })
+    expect(host.lastFrame("extension_ui_response")).toMatchObject({
+      id: "dlg-hook",
+      confirmed: true,
+    })
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_settled" }) + "\n")
+    for await (const _e of { [Symbol.asyncIterator]: () => iter }) {
+      // drain
+    }
+    await adapter.disconnect()
+  })
+
+  it("preserves out-of-band session listeners across internal prompt() auto-resume on option change", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const sess = await adapter.createSession({ permissionMode: "default" })
+    const observed: ExternalAgentEvent[] = []
+    adapter.subscribeSessionEvents(sess.id, (event) => observed.push(event))
+
+    // Changing permissionMode inside prompt() transparently restarts the Pi process.
+    const turn = adapter.execute(
+      sess.id,
+      {
+        id: "m-mode",
+        role: "user",
+        content: [{ type: "text", text: "switch to plan" }],
+        timestamp: new Date(),
+      },
+      { permissionMode: "plan" }
+    )
+    while (host.spawns.length < 3 || !host.lastCommand("prompt")) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    const secondProcId = host.spawns.at(-1)!.id
+    expect(secondProcId).toBe("agent-1:sess-1:2")
+    replyTo(host, "prompt", { disposition: "handled" })
+    await turn
+
+    // Out-of-band events on the replacement process must still reach the original listener.
+    host.emitStdout(
+      secondProcId,
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "st-after-resume",
+        method: "setStatus",
+        statusKey: "ctx",
+        statusText: "alive-after-restart",
+      }) + "\n"
+    )
+    expect(
+      observed.some(
+        (e) =>
+          e.type === "extension_ui_update" &&
+          e.update.kind === "status" &&
+          e.update.text === "alive-after-restart"
+      )
+    ).toBe(true)
+    await adapter.disconnect()
+  })
+
+  it("emits deferred session_start for a background run starting during Settling and suppresses done on crash during Settling", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const sess = await adapter.createSession()
+    const outOfBand: ExternalAgentEvent[] = []
+    adapter.subscribeSessionEvents(sess.id, (event) => outOfBand.push(event))
+
+    // Hold get_session_stats so we can inject a background agent_start during Settling.
+    let statsCommandId: string | undefined
+    const origInvoke = host.invoke.bind(host)
+    host.invoke = async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
+      if (name === "send_to_external_agent" && typeof args.message === "string") {
+        const parsed = JSON.parse(args.message)
+        if (parsed.type === "get_session_stats") {
+          statsCommandId = parsed.id
+          host.sent.push({ agentId: String(args.agentId), message: args.message })
+          return undefined as T
+        }
+      }
+      return origInvoke<T>(name, args)
+    }
+
+    const turn = adapter.execute(sess.id, {
+      id: "m-settle",
+      role: "user",
+      content: [{ type: "text", text: "turn 1" }],
+      timestamp: new Date(),
+    })
+    while (!host.lastCommand("prompt")) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    replyTo(host, "prompt", { disposition: "started" })
+    host.emitStdout(
+      "agent-1:sess-1",
+      [
+        JSON.stringify({ type: "agent_start" }),
+        JSON.stringify({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "ok" },
+        }),
+        JSON.stringify({ type: "agent_settled" }),
+      ].join("\n") + "\n"
+    )
+    while (!statsCommandId) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    // Background run begins while Turn 1 is awaiting get_session_stats.
+    host.emitStdout(
+      "agent-1:sess-1",
+      [
+        JSON.stringify({ type: "agent_start" }),
+        JSON.stringify({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "bg" },
+        }),
+      ].join("\n") + "\n"
+    )
+    // Now release Turn 1's stats reply.
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "response",
+        id: statsCommandId,
+        command: "get_session_stats",
+        success: true,
+        data: { tokens: { input: 5, output: 2, total: 7 } },
+      }) + "\n"
+    )
+    await turn
+
+    expect(outOfBand[0]?.type).toBe("session_start")
+    expect(outOfBand.some((e) => e.type === "message_delta")).toBe(true)
+
+    // Crash while settling the background run must NOT emit a false done { success: true }.
+    statsCommandId = undefined
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_settled" }) + "\n")
+    while (!statsCommandId) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    const doneBeforeCrash = outOfBand.filter((e) => e.type === "done").length
+    host.emitExit("agent-1:sess-1", 1)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(outOfBand.filter((e) => e.type === "done").length).toBe(doneBeforeCrash)
+    await adapter.disconnect()
+  })
+
+  it("does not retire an active turn when executeSessionCommand is rejected during an open foreground dialog or when refreshSessionCommands fails", async () => {
+    const host = createFakeHost()
+    let failNextGetCommands = false
+    const origInvoke = host.invoke.bind(host)
+    host.invoke = async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
+      if (name === "send_to_external_agent" && typeof args.message === "string") {
+        const parsed = JSON.parse(args.message) as { id?: string; type?: string }
+        if (parsed.type === "get_commands") {
+          host.sent.push({ agentId: String(args.agentId), message: args.message })
+          queueMicrotask(() => {
+            host.emitStdout(
+              String(args.agentId),
+              JSON.stringify(
+                failNextGetCommands
+                  ? {
+                      type: "response",
+                      id: parsed.id,
+                      command: "get_commands",
+                      success: false,
+                      error: "transient",
+                    }
+                  : {
+                      type: "response",
+                      id: parsed.id,
+                      command: "get_commands",
+                      success: true,
+                      data: {
+                        commands: [{ name: "ping", description: "ping", source: "extension" }],
+                      },
+                    }
+              ) + "\n"
+            )
+          })
+          return undefined as T
+        }
+      }
+      return origInvoke<T>(name, args)
+    }
+
+    const adapter = await connected(host)
+    const sess = await adapter.createSession()
+
+    const iter = adapter
+      .prompt(sess.id, {
+        id: "m-fg",
+        role: "user",
+        content: [{ type: "text", text: "work" }],
+        timestamp: new Date(),
+      })
+      [Symbol.asyncIterator]()
+    const first = iter.next()
+    await new Promise((resolve) => setImmediate(resolve))
+    replyTo(host, "prompt", { disposition: "started" })
+    // Open a foreground tool-approval dialog.
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "fg-dlg",
+        method: "confirm",
+        title: encodePiPermissionTitle({ tool: "bash", mode: "default" }),
+        message: "bash: ls",
+      }) + "\n"
+    )
+    expect((await first).value.type).toBe("permission_request")
+
+    // 1. Cleanly rejected live command while fg-dlg is open must NOT retire/kill the process!
+    const rejectedCmd = adapter.executeSessionCommand(sess.id, "/ping")
+    await Promise.resolve()
+    replyTo(host, "prompt", null, { success: false, error: "busy" })
+    await expect(rejectedCmd).rejects.toThrow("busy")
+    expect(host.killed).not.toContain("agent-1:sess-1")
+
+    // 2. Handled live command followed by get_commands failure must still succeed without retiring!
+    failNextGetCommands = true
+    const okCmd = adapter.executeSessionCommand(sess.id, "/ping")
+    await Promise.resolve()
+    replyTo(host, "prompt", { disposition: "handled" })
+    await expect(okCmd).resolves.toEqual({ disposition: "handled", mode: "steer" })
+    expect(host.killed).not.toContain("agent-1:sess-1")
+
+    await adapter.respondToPermission(sess.id, { requestId: "fg-dlg", granted: true })
+    host.emitStdout("agent-1:sess-1", JSON.stringify({ type: "agent_settled" }) + "\n")
+    for await (const _e of { [Symbol.asyncIterator]: () => iter }) {
+      // drain
+    }
+    await adapter.disconnect()
+  })
+
+  it("auto-approves hookCheck / approvalPolicy requests in executeSessionShell without prompting and frees process slots on abortSessionShell", async () => {
+    const host = createFakeHost()
+    const adapter = await connectWith(
+      host,
+      { approvalPolicy: () => null },
+      { ...config, hookChecks: true }
+    )
+    const sess = await adapter.createSession({ permissionMode: "bypassPermissions" })
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "guard",
+        method: "setStatus",
+        statusKey: "cognia-shell-guard",
+        statusText: "cognia-shell-guard-ready v1",
+      }) + "\n"
+    )
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "main",
+        method: "setStatus",
+        statusKey: "cognia",
+        statusText: "cognia-ready v3",
+      }) + "\n"
+    )
+    const onPermissionRequest = jest.fn(async () => ({ requestId: "x", granted: false }))
+    const shellPromise = adapter.executeSessionShell(sess.id, "echo ok", { onPermissionRequest })
+    await Promise.resolve()
+    host.emitStdout(
+      "agent-1:sess-1",
+      JSON.stringify({
+        type: "extension_ui_request",
+        id: "shell-hook",
+        method: "confirm",
+        title: encodePiPermissionTitle({
+          tool: "bash",
+          mode: "bypassPermissions",
+          input: { command: "echo ok" },
+        }),
+        message: "bash: echo ok",
+      }) + "\n"
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(onPermissionRequest).not.toHaveBeenCalled()
+    expect(host.lastFrame("extension_ui_response")).toMatchObject({
+      id: "shell-hook",
+      confirmed: true,
+    })
+    replyTo(host, "bash", { output: "ok\n", exitCode: 0, cancelled: false, truncated: false })
+    await expect(shellPromise).resolves.toMatchObject({ output: "ok\n", exitCode: 0 })
+
+    // Now start a second shell and abort it; verify the dead process is evicted from slots immediately.
+    const hanging = adapter.executeSessionShell(sess.id, "sleep 60", { onPermissionRequest })
+    await Promise.resolve()
+    await expect(adapter.abortSessionShell(sess.id)).resolves.toEqual({ resumeRequired: true })
+    await expect(hanging).resolves.toMatchObject({ cancelled: true })
+    expect(adapter.needsProcessResume(sess.id)).toBe(true)
+    await adapter.disconnect()
+  })
+
+  it("forwards PI_CODING_AGENT_DIR and PI_CODING_AGENT_SESSION_DIR overrides in listSessions() and deduplicates concurrent cancel()", async () => {
+    const host = createFakeHost()
+    const listSessions = jest.fn(async () => [{ id: "ext-1", cwd: "/w" }])
+    const adapter = await connectWith(
+      host,
+      {
+        hostServices: {
+          resolveExtension: async () => VERIFIED_EXTENSION,
+          listSessions,
+        },
+      },
+      {
+        ...config,
+        process: {
+          ...config.process!,
+          cwd: "/w",
+          env: {
+            PI_CODING_AGENT_DIR: "/custom/agent",
+            PI_CODING_AGENT_SESSION_DIR: "/custom/sessions",
+          },
+        },
+      }
+    )
+    await adapter.listSessions()
+    expect(listSessions).toHaveBeenCalledWith("/w", {
+      agentDir: "/custom/agent",
+      sessionDir: "/custom/sessions",
+    })
+
+    const sess = await adapter.createSession()
+    const origInvoke = host.invoke.bind(host)
+    host.invoke = async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
+      if (name === "send_to_external_agent" && typeof args.message === "string") {
+        const parsed = JSON.parse(args.message) as { type?: string }
+        if (parsed.type === "clear_queue") {
+          host.sent.push({ agentId: String(args.agentId), message: args.message })
+          return undefined as T
+        }
+      }
+      return origInvoke<T>(name, args)
+    }
+    const c1 = adapter.cancel(sess.id)
+    const c2 = adapter.cancel(sess.id)
+    await Promise.resolve()
+    // Only ONE clear_queue + abort pair should have been issued for the deduplicated cancels.
+    expect(
+      host.sent.filter(({ message }) => JSON.parse(message).type === "clear_queue")
+    ).toHaveLength(1)
+    replyTo(host, "clear_queue", { steering: ["keep me"], followUp: [] })
+    replyTo(host, "abort")
+    const [r1, r2] = await Promise.all([c1, c2])
+    expect(r1).toEqual({ steering: [{ text: "keep me" }], followUp: [] })
+    expect(r2).toEqual(r1)
+    await adapter.disconnect()
+  })
+
+  it("supports entry-before forkAt targets and rejects unsupported forkAt boundaries before spawning", async () => {
+    const host = createFakeHost()
+    const adapter = await connected(host)
+    const sess = await adapter.createSession()
+    const spawnsBefore = host.spawns.length
+    await expect(
+      adapter.forkSession(sess.id, {
+        forkAt: { kind: "turn", id: "t-1", boundary: "through" },
+      })
+    ).rejects.toThrow("entry-before")
+    expect(host.spawns.length).toBe(spawnsBefore)
+
+    const origInvoke = host.invoke.bind(host)
+    host.invoke = async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
+      if (name === "send_to_external_agent" && typeof args.message === "string") {
+        const parsed = JSON.parse(args.message) as { id?: string; type?: string; entryId?: string }
+        if (parsed.type === "fork") {
+          host.sent.push({ agentId: String(args.agentId), message: args.message })
+          queueMicrotask(() => {
+            host.emitStdout(
+              String(args.agentId),
+              JSON.stringify({
+                type: "response",
+                id: parsed.id,
+                command: "fork",
+                success: true,
+                data: { cancelled: false, text: "rewound prompt" },
+              }) + "\n"
+            )
+          })
+          return undefined as T
+        }
+        if (parsed.type === "get_state") {
+          host.sent.push({ agentId: String(args.agentId), message: args.message })
+          queueMicrotask(() => {
+            host.emitStdout(
+              String(args.agentId),
+              JSON.stringify({
+                type: "response",
+                id: parsed.id,
+                command: "get_state",
+                success: true,
+                data: { sessionId: "forked-real-id" },
+              }) + "\n"
+            )
+          })
+          return undefined as T
+        }
+      }
+      return origInvoke<T>(name, args)
+    }
+
+    const forked = await adapter.forkSession(sess.id, {
+      forkAt: { kind: "entry", id: "e-42", boundary: "before" },
+    })
+    expect(forked.id).toBe("forked-real-id")
+    expect(forked.metadata?.forkInput).toBe("rewound prompt")
+    expect(host.lastCommand("fork")).toMatchObject({ entryId: "e-42" })
+    await adapter.disconnect()
+  })
 })

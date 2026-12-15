@@ -425,3 +425,123 @@ describe("detectPiSession", () => {
     ).toBe("no")
   })
 })
+
+describe("Pi 1.8+ session entries, system messages and failed bashExecution", () => {
+  it("skips role:system entries, folds type:usage spend, preserves compaction usage, handles context_edit and marks failed bashExecution as ok:false", () => {
+    const transcript = jsonl(
+      header(),
+      {
+        type: "message",
+        id: "sys",
+        parentId: null,
+        timestamp: at(1),
+        message: { role: "system", content: "You are a coding assistant." },
+      },
+      {
+        type: "message",
+        id: "u1",
+        parentId: "sys",
+        timestamp: at(2),
+        message: { role: "user", content: "Run tests" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: at(3),
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          content: [{ type: "text", text: "Running." }],
+          usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } },
+        },
+      },
+      {
+        type: "usage",
+        id: "u-warm",
+        parentId: "a1",
+        timestamp: at(4),
+        kind: "cache_warm",
+        provider: "anthropic",
+        model: "claude-sonnet-4-5",
+        usage: { input: 0, output: 0, cacheRead: 500, cacheWrite: 0, cost: { total: 0.005 } },
+      },
+      {
+        type: "context_edit",
+        id: "ce1",
+        parentId: "u-warm",
+        timestamp: at(5),
+        targetId: "a1",
+        replacement: null,
+      },
+      {
+        type: "message",
+        id: "b1",
+        parentId: "ce1",
+        timestamp: at(6),
+        message: {
+          role: "bashExecution",
+          command: "npm test",
+          output: "FAIL",
+          exitCode: 1,
+          cancelled: false,
+        },
+      },
+      {
+        type: "compaction",
+        id: "c1",
+        parentId: "b1",
+        timestamp: at(7),
+        summary: "Compacted summary",
+        firstKeptEntryId: "b1",
+        usage: { input: 50, output: 10, cost: { total: 0.002 } },
+      }
+    )
+
+    const read = readPiSession(transcript, "pi-1")
+    // System message must NOT become an assistant message.
+    expect(read.session.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+    ])
+    // Usage entry folded onto assistant message.
+    expect(read.session.messages[1]!.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadInputTokens: 500,
+      cacheCreationInputTokens: 0,
+      totalCostUsd: 0.015,
+    })
+    // Failed bashExecution marked ok: false.
+    expect(read.session.messages[2]!.parts[0]).toMatchObject({
+      type: "tool",
+      name: "bash",
+      result: { ok: false, errorText: "FAIL" },
+    })
+    // Compaction keeps its own usage.
+    expect(read.session.messages[3]!.usage).toMatchObject({
+      inputTokens: 50,
+      outputTokens: 10,
+      totalCostUsd: 0.002,
+    })
+    // context_edit reported cleanly, not unknown:context_edit.
+    expect(read.session.losses.map((l) => l.path)).toEqual(["entries.context_edit"])
+
+    // System-only sessions must summarize to null (empty).
+    expect(
+      summarizePiSession(
+        jsonl(header(), {
+          type: "message",
+          id: "sys-only",
+          parentId: null,
+          timestamp: at(1),
+          message: { role: "system", content: "" },
+        }),
+        "/s/empty.jsonl"
+      )
+    ).toBeNull()
+  })
+})

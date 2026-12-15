@@ -88,7 +88,10 @@ export const piManifest: AgentIntegrationManifest = Object.freeze({
       piPackages: true,
       stateRoots: [".pi"],
       isolation: {
-        env: { PI_CODING_AGENT_DIR: "pi" },
+        env: {
+          PI_CODING_AGENT_DIR: "pi",
+          PI_CODING_AGENT_SESSION_DIR: "pi/sessions",
+        },
         denyReadable: [".pi"],
       },
     },
@@ -266,9 +269,8 @@ export const PI_CAPABILITIES: AgentCapabilityContribution = {
           reasonKey: "noProtocolSlot",
         },
         "commands.dynamic": {
-          level: "unsupported",
+          level: "native",
           evidence: "protocol-spec",
-          reasonKey: "noProtocolSlot",
         },
         "sandbox.native": {
           level: "unsupported",

@@ -67,7 +67,11 @@ export interface PiSessionStats {
     total?: number
   }
   cost?: number
-  contextUsage?: { tokens?: number; contextWindow?: number; percent?: number }
+  contextUsage?: {
+    tokens?: number | null
+    contextWindow?: number | null
+    percent?: number | null
+  }
 }
 
 /** Any inbound non-response frame. Fields are per-event; see `docs/rpc.md`. */
@@ -116,6 +120,15 @@ export function piStatsToTokenUsage(
   const t = stats.tokens
   const promptTokens = t.input ?? 0
   const completionTokens = t.output ?? 0
+  const contextTokens =
+    typeof stats.contextUsage?.tokens === "number" && Number.isFinite(stats.contextUsage.tokens)
+      ? stats.contextUsage.tokens
+      : undefined
+  const modelContextWindow =
+    typeof stats.contextUsage?.contextWindow === "number" &&
+    Number.isFinite(stats.contextUsage.contextWindow)
+      ? stats.contextUsage.contextWindow
+      : undefined
   return {
     promptTokens,
     completionTokens,
@@ -124,8 +137,8 @@ export function piStatsToTokenUsage(
     totalTokens: t.total ?? promptTokens + completionTokens,
     cacheReadTokens: t.cacheRead,
     cacheWriteTokens: t.cacheWrite,
-    contextTokens: stats.contextUsage?.tokens,
-    modelContextWindow: stats.contextUsage?.contextWindow,
+    contextTokens,
+    modelContextWindow,
     ...(typeof stats.cost === "number" ? { providerCost: { amount: stats.cost } } : {}),
   }
 }
@@ -316,11 +329,21 @@ export function mapPiEvent(event: PiEvent, ctx: PiEventMapContext): ExternalAgen
     }
 
     // The ONLY completion signal. `agent_end` and `turn_end` both precede
-    // possible retries and queued continuations.
+    // possible retries and queued continuations. Pi 1.1.0+ reports `aborted`
+    // so cancelled runs settle as `success: false` instead of clean completion.
     case "agent_settled":
       ctx.streamState?.toolCallsByIndex.clear()
       ctx.streamState?.startedToolCalls.clear()
-      return [{ ...base, type: "done", success: true }]
+      return [{ ...base, type: "done", success: event.aborted !== true }]
+
+    case "session_info_changed":
+      return [
+        {
+          ...base,
+          type: "session_info_update",
+          title: typeof event.name === "string" ? event.name : null,
+        },
+      ]
 
     case "extension_error":
       return [

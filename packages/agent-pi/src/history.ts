@@ -98,6 +98,9 @@ export interface PiMessage {
   usage?: Record<string, unknown>
   command?: string
   output?: string
+  exitCode?: number | null
+  cancelled?: boolean
+  fullOutputError?: string
 }
 
 export interface PiEntry {
@@ -108,8 +111,11 @@ export interface PiEntry {
   message?: PiMessage
   provider?: string
   modelId?: string
+  model?: string
   thinkingLevel?: string
   summary?: string
+  usage?: Record<string, unknown>
+  kind?: string
   customType?: string
   content?: string | PiContentBlock[]
   name?: string
@@ -352,9 +358,24 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
           break
         }
 
+        if (role === "system") {
+          // Pi persists system prompt sections and tool-loadout deltas as
+          // `role: "system"` message entries; never misclassify as assistant.
+          break
+        }
+
         if (role === "bashExecution") {
           // A direct `!command` the user ran; Pi records it as its own role.
           // The fallback call id counts from 1 at the first message.
+          const failed =
+            message.cancelled === true ||
+            (typeof message.exitCode === "number" && message.exitCode !== 0)
+          const outputText = message.output ?? ""
+          const errorDetail =
+            outputText ||
+            (message.cancelled === true
+              ? "Command cancelled"
+              : `Command exited with code ${message.exitCode}`)
           messages.push({
             role: "assistant",
             parts: [
@@ -362,8 +383,12 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
                 name: "bash",
                 toolCallId: entry.id ?? `bash-${messages.length + 1}`,
                 input: { command: message.command ?? "" },
-                ...(message.output !== undefined
-                  ? { result: { ok: true as const, output: message.output } }
+                ...(message.output !== undefined || failed
+                  ? {
+                      result: failed
+                        ? { ok: false as const, errorText: errorDetail }
+                        : { ok: true as const, output: outputText },
+                    }
                   : {}),
               }),
             ],
@@ -403,8 +428,53 @@ function buildTurns(chain: readonly PiEntry[]): BuiltTurns {
       case "compaction":
       case "branch_summary":
         if (entry.summary) {
-          messages.push({ role: "assistant", parts: [historyText(entry.summary)], createdAt })
+          messages.push({
+            role: "assistant",
+            parts: [historyText(entry.summary)],
+            createdAt,
+            ...(entry.usage ? usageFields({ usage: entry.usage, model: entry.model }) : {}),
+          })
         }
+        break
+
+      case "usage": {
+        // Pi 1.8.0 `pi.appendUsage()` / `cache_warm`: contributes to session
+        // token/cost totals without adding a conversation message. Fold into
+        // the latest assistant message when one exists; otherwise note loss.
+        const added = entry.usage
+          ? usageFields({ usage: entry.usage, model: entry.model }).usage
+          : undefined
+        const target = [...messages].reverse().find((m) => m.role === "assistant")
+        if (added && target) {
+          const prev = target.usage ?? {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadInputTokens: 0,
+            cacheCreationInputTokens: 0,
+          }
+          const totalCostUsd =
+            prev.totalCostUsd !== undefined || added.totalCostUsd !== undefined
+              ? (prev.totalCostUsd ?? 0) + (added.totalCostUsd ?? 0)
+              : undefined
+          target.usage = {
+            inputTokens: prev.inputTokens + added.inputTokens,
+            outputTokens: prev.outputTokens + added.outputTokens,
+            cacheReadInputTokens:
+              (prev.cacheReadInputTokens ?? 0) + (added.cacheReadInputTokens ?? 0),
+            cacheCreationInputTokens:
+              (prev.cacheCreationInputTokens ?? 0) + (added.cacheCreationInputTokens ?? 0),
+            ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+          }
+          if (!target.usageModel && entry.model) target.usageModel = entry.model
+        } else if (added) {
+          note("unattributed_usage")
+        }
+        break
+      }
+
+      case "context_edit":
+        // Append-only context projection override; raw transcript stays intact.
+        note("context_edit")
         break
 
       case "model_change":
@@ -456,6 +526,20 @@ function lossesFromNotes(notes: Readonly<Record<string, number>>): SessionLossEn
         path: "entries.toolResult",
         kind: "approximated",
         detail: `${count} tool result(s) whose call is not on this branch import as assistant text.`,
+      }
+    }
+    if (note === "context_edit") {
+      return {
+        path: "entries.context_edit",
+        kind: "dropped",
+        detail: `${count} Pi context_edit entr(ies) only alter future model context; the original transcript entries are preserved.`,
+      }
+    }
+    if (note === "unattributed_usage") {
+      return {
+        path: "entries.usage",
+        kind: "dropped",
+        detail: `${count} standalone Pi usage entr(ies) occurred with no assistant message to attach imported spend to.`,
       }
     }
     if (note.startsWith("custom:")) {
@@ -679,6 +763,7 @@ export function summarizePiSession(content: string, locator: string): HistorySes
   for (const entry of entries) {
     if (entry.timestamp) lastTimestamp = entry.timestamp
     if (entry.type !== "message") continue
+    if (entry.message?.role === "system") continue
     messageCount++
     if (!firstUserText && entry.message?.role === "user") {
       firstUserText = plainText(blocksToParts(contentBlocks(entry.message.content)))

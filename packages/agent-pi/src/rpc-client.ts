@@ -94,6 +94,7 @@ import {
 import {
   PiRpcCommandNotSentError,
   PiRpcCommandRejectedError,
+  PiRpcCommandTimeoutError,
   PiRpcPeer,
   type PiFrameError,
 } from "./rpc-peer"
@@ -492,6 +493,7 @@ export interface PiRpcAdapterOptions {
 
 interface PiForegroundTurn {
   readonly queue: EventQueue
+  readonly hasPermissionProfile: boolean
   terminalDelivered: boolean
 }
 
@@ -523,7 +525,10 @@ interface PiProcess {
   usageBaseline?: ExternalAgentTokenUsage
   busy: boolean
   starting?: boolean
-  cancelling?: boolean
+  /** True once `disposeSession` starts; never cleared back to false. */
+  disposing?: boolean
+  /** Active turn-cancellation promise; deduplicates concurrent `cancel()`. */
+  cancelPromise?: Promise<void | ExternalAgentSessionInputQueue>
   retiring?: boolean
   reclaimingOrphan?: boolean
   closing?: Promise<void>
@@ -541,7 +546,6 @@ interface PiProcess {
    */
   deferredWhileSettling?: PiDeferredEvent[]
   commandSources?: Map<string, string>
-  listeners: Set<(event: ExternalAgentEvent) => void>
   extensionUi: ExternalAgentUiState
   queuedInputs?: ExternalAgentSessionInputQueue
   shellStopped?: boolean
@@ -641,10 +645,13 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   private readonly newSessionId: () => string
   private readonly resolvePiPackages: PiPackageResolver
   private readonly processes = new Map<string, PiProcess>()
+  /** Session-scoped out-of-band listeners that survive internal process restarts. */
+  private readonly sessionListeners = new Map<string, Set<(event: ExternalAgentEvent) => void>>()
   private readonly sessionProcessSeq = new Map<string, number>()
   private readonly sessionEpoch = new Map<string, number>()
   private readonly startingSessions = new Map<string, Promise<ExternalAgentSession>>()
   private readonly evictedSessions = new Set<string>()
+  private readonly shellAbortedSessions = new Set<string>()
   private probeSeq = 0
   private connectionGeneration = 0
   private reservedSlots = 0
@@ -762,8 +769,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       )
     }
     this.sessionOptions.clear()
+    this.sessionListeners.clear()
     this.unpersistedSessions.clear()
     this.evictedSessions.clear()
+    this.shellAbortedSessions.clear()
     this.syncHostPoolMembership()
   }
 
@@ -896,8 +905,19 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
 
   private isProcessActive(record: PiProcess): boolean {
     return Boolean(
-      record.busy || record.nativeRunning || record.shellRunning || record.deferredWhileSettling
+      record.starting ||
+      record.busy ||
+      record.nativeRunning ||
+      record.shellRunning ||
+      record.deferredWhileSettling
     )
+  }
+
+  /** Whether a cached session needs a fresh process before config/model RPCs can run. */
+  needsProcessResume(sessionId: string): boolean {
+    const record = this.processes.get(sessionId)
+    if (record) return Boolean(record.exited && !record.retiring)
+    return this.evictedSessions.has(sessionId) || this.shellAbortedSessions.has(sessionId)
   }
 
   private sessionListOverrides(): PiSessionListOptions | undefined {
@@ -953,13 +973,25 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         ? session
         : this.resumeSession(sessionId, suppliedOptions)
     }
+    const starting = this.startingSessions.get(sessionId)
+    if (starting) {
+      if (suppliedOptions === undefined) return await starting
+      throw new Error("Cannot replace Pi session configuration while session is starting")
+    }
     if (!this._config || !this.isConnected()) throw new Error("Pi adapter is not connected")
     const generation = this.connectionGeneration
     const startEpoch = this.sessionEpoch.get(sessionId) ?? 0
     const existing = this.processes.get(sessionId)
     const options =
       suppliedOptions ?? existing?.createOptions ?? this.sessionOptions.get(sessionId) ?? {}
-    if (existing && !existing.exited && !existing.cancelling && !existing.retiring) {
+    if (
+      existing &&
+      !existing.exited &&
+      !existing.disposing &&
+      !existing.closing &&
+      !existing.cancelPromise &&
+      !existing.retiring
+    ) {
       if (
         suppliedOptions === undefined ||
         JSON.stringify(existing.createOptions) === JSON.stringify(options)
@@ -970,12 +1002,18 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }
     buildPiSystemPrompt(options, this.outboundGate)
     const allowEmptyUnpersisted = this.unpersistedSessions.has(sessionId)
+    const wasShellAborted = this.shellAbortedSessions.has(sessionId)
     const cwd = options.cwd ?? this._config?.process?.cwd
     const listOverrides = this.sessionListOverrides()
 
     const restart = (async () => {
       this.ensureSessionOpen(sessionId, generation, startEpoch)
-      if (!existing && !allowEmptyUnpersisted && !this.hasHostManagedIsolatedSessionDir()) {
+      if (
+        !existing &&
+        !allowEmptyUnpersisted &&
+        !wasShellAborted &&
+        !this.hasHostManagedIsolatedSessionDir()
+      ) {
         const records = listOverrides
           ? await this.services.listSessions(cwd, listOverrides)
           : await this.services.listSessions(cwd)
@@ -989,12 +1027,13 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         this.ensureSessionOpen(sessionId, generation, startEpoch)
       }
       this.evictedSessions.delete(sessionId)
+      this.shellAbortedSessions.delete(sessionId)
       try {
         const resumed = await this.startSession(sessionId, options, {
           resumed: true,
           startEpoch,
         })
-        if (!allowEmptyUnpersisted) {
+        if (!allowEmptyUnpersisted && !wasShellAborted) {
           let entries: ExternalAgentSessionEntry[] | undefined
           try {
             entries = await this.getSessionEntries(resumed.id)
@@ -1040,6 +1079,16 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     sessionId: string,
     options?: SessionCreateOptions
   ): Promise<ExternalAgentSession> {
+    const targetEntryId =
+      options?.forkAtEntryId ??
+      (options?.forkAt?.kind === "entry" && options.forkAt.boundary === "before"
+        ? options.forkAt.id
+        : undefined)
+    if (options?.forkAt && !targetEntryId) {
+      throw new Error(
+        `Pi fork only supports entry-before targets (received ${options.forkAt.kind}/${options.forkAt.boundary})`
+      )
+    }
     const source = this.processes.get(sessionId)
     const sourcePiId = source?.piSessionId ?? sessionId
     const forked = await this.startSession(
@@ -1049,11 +1098,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         forkFrom: sourcePiId,
       }
     )
-    if (!options?.forkAtEntryId) return forked
+    if (!targetEntryId) return forked
     try {
       const record = this.requireProcess(forked.id)
       const result = await record.peer.sendCommand<{ cancelled: boolean; text: string }>("fork", {
-        entryId: options.forkAtEntryId,
+        entryId: targetEntryId,
       })
       if (result.cancelled) throw new Error("Pi session fork was cancelled")
       const session = await this.refreshSessionIdentity(forked.id)
@@ -1069,7 +1118,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     sessionId: string,
     options?: SessionCreateOptions
   ): Promise<ExternalAgentSession> {
-    const forked = await this.forkSession(sessionId, { ...options, forkAtEntryId: undefined })
+    const forked = await this.forkSession(sessionId, {
+      ...options,
+      forkAtEntryId: undefined,
+      forkAt: undefined,
+    })
     try {
       const result = await this.requireProcess(forked.id).peer.sendCommand<{ cancelled: boolean }>(
         "clone"
@@ -1206,7 +1259,6 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
           unlisten: [],
           framing: "unknown",
           queues: new Set(),
-          listeners: new Set(),
           extensionUi: createExternalAgentUiState(),
           streamState: { toolCallsByIndex: new Map(), startedToolCalls: new Set() },
           usageBaseline:
@@ -1292,7 +1344,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         )
 
         ensureConnected()
-        if (createdRecord.cancelling) throw new Error("Pi session closed during startup")
+        if (createdRecord.disposing) throw new Error("Pi session closed during startup")
         const spawnConfig: { config: AgentProcessSpawnSpec } = {
           config: {
             id: agentId,
@@ -1355,7 +1407,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
         )
         ensureConnected()
         if (createdRecord.exited) throw new PiProcessExitedError(createdRecord.exitCode)
-        if (createdRecord.cancelling) throw new Error("Pi session closed during startup")
+        if (createdRecord.disposing) throw new Error("Pi session closed during startup")
         if (!settled) {
           await this.closeRecord(piSessionId, createdRecord)
           throw new PiExtensionHandshakeError(
@@ -1721,6 +1773,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
 
   async closeSession(sessionId: string): Promise<void> {
     this.evictedSessions.delete(sessionId)
+    this.shellAbortedSessions.delete(sessionId)
+    this.sessionListeners.delete(sessionId)
     const inFlight = this.sessionRestarts.get(sessionId) ?? this.startingSessions.get(sessionId)
     if (this.processes.has(sessionId) || inFlight) {
       this.sessionEpoch.set(sessionId, (this.sessionEpoch.get(sessionId) ?? 0) + 1)
@@ -1730,6 +1784,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       await inFlight.catch(() => undefined)
       await this.closeSessionInternal(sessionId)
     }
+    this._sessions.delete(sessionId)
   }
 
   private async disposeSession(sessionId: string, record: PiProcess): Promise<void> {
@@ -1738,7 +1793,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       session.status = "closed"
       this._sessions.delete(sessionId)
     }
-    record.cancelling = true
+    record.disposing = true
     record.settleHandshake?.()
     // A close can arrive while the host is still materializing the process.
     // Wait for that boundary before killing so no child appears after teardown.
@@ -1816,7 +1871,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (
       (this.processes.get(sessionId)?.exited && !this.processes.get(sessionId)?.retiring) ||
       this.sessionRestarts.has(sessionId) ||
-      (!this.processes.has(sessionId) && this.evictedSessions.has(sessionId))
+      (!this.processes.has(sessionId) &&
+        (this.evictedSessions.has(sessionId) || this.shellAbortedSessions.has(sessionId)))
     ) {
       await this.resumeSession(sessionId)
     }
@@ -1827,7 +1883,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     const prompt = messageToPiPrompt(message)
 
     const queue = new EventQueue()
-    const turn: PiForegroundTurn = { queue, terminalDelivered: false }
+    const hasPermissionProfile = Boolean(
+      (options as { inheritedRunAuthority?: { permissionProfile?: unknown } } | undefined)
+        ?.inheritedRunAuthority?.permissionProfile
+    )
+    const turn: PiForegroundTurn = { queue, hasPermissionProfile, terminalDelivered: false }
     record.queues.add(queue)
     record.activeTurn = turn
     record.busy = true
@@ -1945,30 +2005,48 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     ) {
       record.shellGuardReady = true
     }
+    // Once `deferredWhileSettling` is active, the foreground turn has already
+    // received `agent_settled` and is only waiting for its usage stats; any new
+    // `agent_start` or events belong to the next (out-of-band) run.
     const eventTargetTurn =
-      record.activeTurn && !record.activeTurn.terminalDelivered ? record.activeTurn : undefined
+      !record.deferredWhileSettling && record.activeTurn && !record.activeTurn.terminalDelivered
+        ? record.activeTurn
+        : undefined
     if (event.type === "agent_start") {
       record.nativeRunning = true
       record.nativeRunCount = (record.nativeRunCount ?? 0) + 1
       const session = this._sessions.get(sessionId)
       if (session) session.status = "executing"
-      if (!eventTargetTurn || record.deferredWhileSettling) {
+      if (!eventTargetTurn) {
         const start: ExternalAgentEvent = {
           type: "session_start",
           sessionId,
           timestamp: new Date(),
         }
-        if (!eventTargetTurn) {
-          if (record.deferredWhileSettling) {
-            record.deferredWhileSettling.push({ event: start, targetTurn: undefined })
-          } else {
-            this.publishToTarget(record, undefined, start)
-          }
+        if (record.deferredWhileSettling) {
+          record.deferredWhileSettling.push({ event: start, targetTurn: undefined })
+        } else {
+          this.publishToTarget(record, undefined, start)
         }
       }
     }
     if (event.type === "agent_settled") {
       record.nativeRunning = false
+    }
+    if (event.type === "thinking_level_changed" && typeof event.level === "string") {
+      record.createOptions.metadata = {
+        ...record.createOptions.metadata,
+        reasoningEffort: event.level,
+      }
+    }
+    if (event.type === "session_info_changed") {
+      const session = this._sessions.get(sessionId)
+      if (session) {
+        session.metadata = {
+          ...session.metadata,
+          title: typeof event.name === "string" ? event.name : undefined,
+        }
+      }
     }
     if (isCogniaHandshake(event)) {
       record.shellInterception =
@@ -2028,13 +2106,18 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
             : undefined,
           expiresAt: timeout === undefined ? undefined : Date.now() + timeout,
         })
-        if (record.cancelling || record.exited) {
+        if (record.cancelPromise || record.disposing || record.closing || record.exited) {
           this.cancelPendingDialogs(sessionId, record)
           continue
         }
+        // Never short-circuit auto-approval when managed PreToolUse hooks or
+        // an inherited permission profile must evaluate the request first.
         if (
           canonical.type === "permission_request" &&
-          (Boolean(eventTargetTurn) || record.listeners.size === 0) &&
+          !canonical.request.hookCheck &&
+          !this._config?.hookChecks &&
+          !eventTargetTurn?.hasPermissionProfile &&
+          (Boolean(eventTargetTurn) || this.sessionListenerCount(sessionId) === 0) &&
           this.approvalPolicy(this._config ?? undefined, canonical.request) === "approve"
         ) {
           void this.respondToPermission(sessionId, {
@@ -2073,7 +2156,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     targetTurn: PiForegroundTurn | undefined
   ): Promise<void> {
     const tokenUsage = await this.readSessionUsage(sessionId)
-    if (record.retiring) return
+    if (record.retiring || record.exited || this.processes.get(sessionId) !== record) return
     if (tokenUsage) {
       this.publishToTarget(record, targetTurn, {
         type: "usage_update",
@@ -2191,20 +2274,38 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
 
   async cancel(sessionId: string): Promise<void | ExternalAgentSessionInputQueue> {
     const record = this.processes.get(sessionId)
-    if (!record || record.exited) return
-    record.cancelling = true
+    if (!record || record.exited || record.disposing) return
+    if (record.cancelPromise) return record.cancelPromise
     // Send abort before releasing dialogs so a denied tool cannot start another
     // turn in the gap. Do not await it: Pi waits for the blocked hook to unwind.
     // Pi resumes queued inputs after abort unless clear_queue precedes it.
     // Write both before releasing a blocking dialog; stdin preserves this order.
-    const cleared = this.clearQueueForRecord(sessionId, record)
-    const aborted = record.peer.sendCommand("abort")
-    this.cancelPendingDialogs(sessionId, record)
+    const run = (async () => {
+      const cleared = this.clearQueueForRecord(sessionId, record)
+      const aborted = record.peer.sendCommand("abort")
+      this.cancelPendingDialogs(sessionId, record)
+      try {
+        const [queue] = await Promise.all([cleared, aborted])
+        return queue
+      } catch (error) {
+        if (
+          error instanceof PiRpcCommandTimeoutError &&
+          !record.exited &&
+          (record.busy || record.nativeRunning)
+        ) {
+          record.retiring = true
+          this.evictedSessions.delete(sessionId)
+          this.cancelPendingDialogs(sessionId, record)
+          await this.closeRecord(sessionId, record).catch(() => undefined)
+        }
+        throw error
+      }
+    })()
+    record.cancelPromise = run
     try {
-      const [queue] = await Promise.all([cleared, aborted])
-      return queue
+      return await run
     } finally {
-      record.cancelling = false
+      if (record.cancelPromise === run) record.cancelPromise = undefined
     }
   }
 
@@ -2215,14 +2316,26 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     await record.peer.sendCommand("steer", { message })
   }
 
+  private sessionListenerCount(sessionId: string): number {
+    return this.sessionListeners.get(sessionId)?.size ?? 0
+  }
+
   subscribeSessionEvents(
     sessionId: string,
     listener: (event: ExternalAgentEvent) => void
   ): () => void {
-    const record = this.requireProcess(sessionId)
-    record.listeners.add(listener)
+    this.requireProcess(sessionId)
+    let listeners = this.sessionListeners.get(sessionId)
+    if (!listeners) {
+      listeners = new Set()
+      this.sessionListeners.set(sessionId, listeners)
+    }
+    listeners.add(listener)
     return () => {
-      record.listeners.delete(listener)
+      const current = this.sessionListeners.get(sessionId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.sessionListeners.delete(sessionId)
     }
   }
 
@@ -2234,7 +2347,9 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (targetTurn && !targetTurn.terminalDelivered) {
       targetTurn.queue.push(event)
     } else {
-      for (const listener of record.listeners) listener(event)
+      const listeners = this.sessionListeners.get(record.piSessionId)
+      if (!listeners) return
+      for (const listener of [...listeners]) listener(event)
     }
   }
 
@@ -2278,7 +2393,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     const record = this.requireProcess(sessionId)
     if (
       !(record.busy && !record.terminalDelivered) &&
-      !(record.nativeRunning && record.listeners.size > 0)
+      !(record.nativeRunning && this.sessionListenerCount(sessionId) > 0)
     )
       throw new Error(
         "Pi live commands require an active turn; use the normal prompt flow while idle"
@@ -2288,21 +2403,31 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     // a competing agent run. Templates and skills use the ordinary prompt flow.
     if (!name || record.commandSources?.get(name) !== "extension")
       throw new Error("Pi command must be an advertised extension command")
+    // Snapshot dialogs already open for the active foreground turn so a cleanly
+    // rejected live command does not mistake a foreground tool approval for an
+    // orphaned command preflight dialog.
+    const existingDialogIds = new Set(
+      [...this.pendingDialogs.entries()]
+        .filter(([, dialog]) => dialog.sessionId === sessionId)
+        .map(([id]) => id)
+    )
     try {
-      const result = await record.peer.sendCommand<{ disposition?: string }>("prompt", {
-        message: command,
-      })
+      const result = await record.peer.sendCommand<{ disposition?: string }>(
+        "prompt",
+        {
+          message: command,
+        },
+        60000
+      )
       if (result.disposition !== "handled")
         throw new Error("Pi extension command unexpectedly started an agent run")
-      await this.refreshSessionCommands(sessionId)
-      return { disposition: "handled", mode: "steer" }
     } catch (error) {
       const confirmedNotStarted =
         error instanceof PiRpcCommandRejectedError || error instanceof PiRpcCommandNotSentError
-      if (
-        !confirmedNotStarted ||
-        [...this.pendingDialogs.values()].some((dialog) => dialog.sessionId === sessionId)
-      ) {
+      const openedNewDialog = [...this.pendingDialogs.entries()].some(
+        ([id, dialog]) => dialog.sessionId === sessionId && !existingDialogIds.has(id)
+      )
+      if (!confirmedNotStarted || openedNewDialog) {
         record.retiring = true
         this.evictedSessions.delete(sessionId)
         this.cancelPendingDialogs(sessionId, record)
@@ -2310,6 +2435,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       }
       throw error
     }
+    // Command succeeded; refreshing advertised commands is best-effort and must
+    // never retire the live turn on a transient `get_commands` error/timeout.
+    await this.refreshSessionCommands(sessionId).catch(() => undefined)
+    return { disposition: "handled", mode: "steer" }
   }
 
   async enqueueSessionInput(
@@ -2324,7 +2453,7 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     // Require the existing turn to own all events generated by queued work.
     if (
       !(record.busy && !record.terminalDelivered) &&
-      !(record.nativeRunning && record.listeners.size > 0)
+      !(record.nativeRunning && this.sessionListenerCount(sessionId) > 0)
     )
       throw new Error("Pi queued input requires an active turn")
     const message: ExternalAgentMessage = {
@@ -2346,11 +2475,21 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     const queuedInput = structuredClone(input)
     pending.push(queuedInput)
     // Acceptance can time out after Pi queued the input. Keep its images
-    // until clear_queue confirms what remains, or the owned turn settles.
-    const result = await record.peer.sendCommand<{ disposition?: "queued" | "handled" }>(
-      mode,
-      messageToPiPrompt(message)
-    )
+    // until clear_queue confirms what remains, or the owned turn settles; drop
+    // immediately only when Pi confirms the input was never queued.
+    let result: { disposition?: "queued" | "handled" } | undefined
+    try {
+      result = await record.peer.sendCommand<{ disposition?: "queued" | "handled" }>(
+        mode,
+        messageToPiPrompt(message)
+      )
+    } catch (error) {
+      if (error instanceof PiRpcCommandRejectedError || error instanceof PiRpcCommandNotSentError) {
+        const index = pending.indexOf(queuedInput)
+        if (index >= 0) pending.splice(index, 1)
+      }
+      throw error
+    }
     const disposition = result?.disposition ?? "queued"
     if (disposition === "handled") {
       const index = pending.indexOf(queuedInput)
@@ -2505,6 +2644,20 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     record.shellRunning = true
     const unsubscribe = this.subscribeSessionEvents(sessionId, (event) => {
       if (event.type !== "permission_request") return
+      // ExternalAgentManager already ran managed PreToolUse hooks before
+      // entering `executeSessionShell` (and suppresses its own out-of-band
+      // handler for shell approvals), so hook-check asks and configured
+      // auto-approvals resolve without popping an unexpected manual prompt.
+      if (
+        event.request.hookCheck ||
+        this.approvalPolicy(this._config ?? undefined, event.request) === "approve"
+      ) {
+        void this.respondToPermission(sessionId, {
+          requestId: event.request.id,
+          granted: true,
+        }).catch(() => undefined)
+        return
+      }
       void Promise.resolve()
         .then(() => options.onPermissionRequest(event.request))
         .then((response) =>
@@ -2557,8 +2710,14 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       throw error
     }
     record.exited = true
-    record.peer.rejectAll("Pi shell stopped")
+    record.peer.close("Pi shell stopped")
     this.finishQueues(record)
+    for (const off of record.unlisten.splice(0)) off()
+    if (this.processes.get(sessionId) === record) {
+      this.processes.delete(sessionId)
+    }
+    this.shellAbortedSessions.add(sessionId)
+    this.syncHostPoolMembership()
     const session = this._sessions.get(sessionId)
     if (session) session.status = "idle"
     return { resumeRequired: true }
@@ -2600,10 +2759,20 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
   }
 
   private async refreshSessionIdentity(previousId: string): Promise<ExternalAgentSession> {
+    const generation = this.connectionGeneration
+    const startEpoch = this.sessionEpoch.get(previousId) ?? 0
     const record = this.requireProcess(previousId)
     const state = await record.peer.sendCommand<{ sessionId: string; sessionName?: string }>(
       "get_state"
     )
+    this.ensureSessionOpen(previousId, generation, startEpoch)
+    if (
+      record.disposing ||
+      record.closing ||
+      record.exited ||
+      this.processes.get(previousId) !== record
+    )
+      throw new Error("Pi session closed during fork")
     if (!state.sessionId) throw new Error("Pi did not return the forked session identity")
     const session = this.requireSession(previousId)
     if (state.sessionId !== previousId) {
@@ -2612,6 +2781,11 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       this.processes.delete(previousId)
       this._sessions.delete(previousId)
       this.sessionOptions.delete(previousId)
+      const listeners = this.sessionListeners.get(previousId)
+      if (listeners) {
+        this.sessionListeners.delete(previousId)
+        this.sessionListeners.set(state.sessionId, listeners)
+      }
       record.piSessionId = state.sessionId
       session.id = state.sessionId
       this.processes.set(session.id, record)
@@ -2626,6 +2800,15 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     record.streamState = { toolCallsByIndex: new Map(), startedToolCalls: new Set() }
     await this.readSessionUsage(session.id)
     await this.refreshSessionCommands(session.id)
+    if (
+      generation !== this.connectionGeneration ||
+      record.disposing ||
+      record.closing ||
+      record.exited ||
+      this.processes.get(session.id) !== record
+    ) {
+      throw new Error("Pi session closed during fork")
+    }
     return session
   }
 
@@ -2848,7 +3031,15 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     if (!pending || pending.sessionId !== sessionId) return
     const record = this.processes.get(sessionId)
     this.pendingDialogs.delete(requestId)
-    if (!record || record.exited || record.cancelling || record.retiring) return
+    if (
+      !record ||
+      record.exited ||
+      record.disposing ||
+      record.closing ||
+      record.cancelPromise ||
+      record.retiring
+    )
+      return
     if (pending.expiresAt !== undefined && Date.now() >= pending.expiresAt) return
     const { method } = pending
 
@@ -3111,7 +3302,10 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
     }>
   > {
     const cwd = options?.cwd ?? this._config?.process?.cwd
-    const records = await this.services.listSessions(cwd)
+    const listOverrides = this.sessionListOverrides()
+    const records = listOverrides
+      ? await this.services.listSessions(cwd, listOverrides)
+      : await this.services.listSessions(cwd)
     const list = Array.isArray(records) ? records : []
     return list
       .filter((record) => typeof record?.id === "string" && record.id.length > 0)
@@ -3151,7 +3345,8 @@ export class PiRpcClientAdapter extends BaseProtocolAdapter {
       )
     }
     if (record.exited) throw new Error(`Pi session ${sessionId} is no longer running`)
-    if (record.closing || record.cancelling) throw new Error(`Pi session ${sessionId} is closing`)
+    if (record.closing || record.disposing || record.cancelPromise)
+      throw new Error(`Pi session ${sessionId} is closing`)
     return record
   }
 

@@ -22,3 +22,40 @@ it("prefers RPC model ordering and uses the CLI listing only when discovery is u
     models: [{ id: "p/m", name: "p/m" }],
   })
 })
+
+it("passes effective permission mode at prompt and resumes exited cached sessions before model switches", async () => {
+  expect(piRuntimePolicy.passEffectivePermissionMode).toBe(true)
+
+  const adapter = Object.create(PiRpcClientAdapter.prototype) as PiRpcClientAdapter & {
+    needsProcessResume: jest.Mock
+    resumeSession: jest.Mock
+  }
+  const resumed = {
+    id: "s1",
+    agentId: "pi",
+    status: "active" as const,
+    createdAt: new Date(),
+    lastActivityAt: new Date(),
+  }
+  adapter.needsProcessResume = jest.fn(() => false)
+  adapter.resumeSession = jest.fn(async () => resumed) as never
+
+  expect(
+    await piRuntimePolicy.prepareCachedSession!(
+      adapter as unknown as ProtocolAdapter,
+      { id: "s1", agentId: "pi", status: "active" } as never,
+      { cwd: "/w" }
+    )
+  ).toBeUndefined()
+  expect(adapter.resumeSession).not.toHaveBeenCalled()
+
+  adapter.needsProcessResume.mockReturnValueOnce(true)
+  expect(
+    await piRuntimePolicy.prepareCachedSession!(
+      adapter as unknown as ProtocolAdapter,
+      { id: "s1", agentId: "pi", status: "error" } as never,
+      { cwd: "/w", permissionMode: "plan" }
+    )
+  ).toBe(resumed)
+  expect(adapter.resumeSession).toHaveBeenCalledWith("s1", { cwd: "/w", permissionMode: "plan" })
+})
