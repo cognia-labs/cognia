@@ -73,7 +73,7 @@ tokio = { workspace = true, features = ["test-util"] }
 # The load benches and `tests/arrival_contract.rs`: the machine identity a
 # load report carries (ADR-0035), and validation against protocol/load/*.schema.json.
 sysinfo = { workspace = true, features = ["system"] }
-jsonschema = { version = "0.58.1", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }
 
 [lints]
 workspace = true
