@@ -13,9 +13,9 @@
  * goes back to following it. The choice is stored by the host on this
  * device, and the host enforces it itself.
  *
- * Shown only where the platform has a picker (macOS, Windows). On Linux, the
- * web and mobile it renders nothing: the picker is dormant there (plan D2),
- * as the capability type documents and the tests pin.
+ * Shown only where the desktop host provides a picker (macOS, Windows, and
+ * graphical Linux X11/Wayland sessions). On headless Linux, web, and mobile it
+ * renders nothing (`platformSupported: false`).
  */
 
 import { useState } from "react"
@@ -36,7 +36,11 @@ import {
 /** `data-setting-id` of this card, for `settingsHref("desktop", …)`. */
 export const REGION_PICKER_SETTING_ID = "region-picker"
 
-const PLATFORM_NAMES: Record<string, string> = { macos: "macOS", windows: "Windows" }
+const PLATFORM_NAMES: Record<string, string> = {
+  macos: "macOS",
+  windows: "Windows",
+  linux: "Linux",
+}
 
 export function RegionPickerSwitches() {
   const t = useTranslations("regionPicker.settings")
@@ -65,9 +69,11 @@ export function RegionPickerSwitches() {
     rollout.preferences[key] === undefined
       ? t("followsDefault", { state: state(rollout.defaults[key]) })
       : null
-  const defaultsOff = !rollout.defaults.enabled || !rollout.defaults.elementSnap
+  const defaultsOff = !rollout.defaults.enabled
+  const supportsElementSnap = capabilities.platform !== "linux"
   const chosen =
-    rollout.preferences.enabled !== undefined || rollout.preferences.elementSnap !== undefined
+    rollout.preferences.enabled !== undefined ||
+    (supportsElementSnap && rollout.preferences.elementSnap !== undefined)
   const accessibilityMissing = capabilities.accessibility === "missing"
 
   return (
@@ -104,26 +110,30 @@ export function RegionPickerSwitches() {
         />
       </div>
 
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <Label htmlFor="region-picker-element-snap" className="text-xs">
-            {t("elementSnap")}
-          </Label>
-          <p className="text-xs text-muted-foreground">{t("elementSnapHint")}</p>
-          {caption("elementSnap") ? (
-            <p className="text-xs text-muted-foreground">{caption("elementSnap")}</p>
-          ) : null}
-          {rollout.enabled && rollout.elementSnap && accessibilityMissing ? (
-            <p className="text-xs text-amber-600 dark:text-amber-400">{t("accessibilityNeeded")}</p>
-          ) : null}
+      {supportsElementSnap ? (
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <Label htmlFor="region-picker-element-snap" className="text-xs">
+              {t("elementSnap")}
+            </Label>
+            <p className="text-xs text-muted-foreground">{t("elementSnapHint")}</p>
+            {caption("elementSnap") ? (
+              <p className="text-xs text-muted-foreground">{caption("elementSnap")}</p>
+            ) : null}
+            {rollout.enabled && rollout.elementSnap && accessibilityMissing ? (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t("accessibilityNeeded")}
+              </p>
+            ) : null}
+          </div>
+          <Switch
+            id="region-picker-element-snap"
+            checked={rollout.elementSnap}
+            disabled={saving || !rollout.enabled}
+            onCheckedChange={(next) => void save({ ...rollout.preferences, elementSnap: next })}
+          />
         </div>
-        <Switch
-          id="region-picker-element-snap"
-          checked={rollout.elementSnap}
-          disabled={saving || !rollout.enabled}
-          onCheckedChange={(next) => void save({ ...rollout.preferences, elementSnap: next })}
-        />
-      </div>
+      ) : null}
 
       {chosen ? (
         <div className="flex justify-end">

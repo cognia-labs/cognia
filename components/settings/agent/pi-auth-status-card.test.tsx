@@ -333,6 +333,23 @@ describe("isolated Pi sign-in", () => {
     expect(runInTerminalDock).toHaveBeenCalledWith("pi", "", "", {})
   })
 
+  it("preserves custom process.env when opening sign-in for a shared-state Pi agent", async () => {
+    mockPiAgent = {
+      ...mockPiAgent,
+      stateIsolation: "shared",
+      process: {
+        command: "pi",
+        cwd: "/work",
+        env: { PI_CODING_AGENT_DIR: "/custom/pi-agent", HTTPS_PROXY: "http://127.0.0.1:7890" },
+      },
+    }
+    renderCard()
+    await userEvent.click(screen.getByTestId("pi-auth-sign-in"))
+    expect(runInTerminalDock).toHaveBeenCalledWith("pi", "/work", "", {
+      env: { PI_CODING_AGENT_DIR: "/custom/pi-agent", HTTPS_PROXY: "http://127.0.0.1:7890" },
+    })
+  })
+
   it("ignores a late lookup for an obsolete config", async () => {
     let finish!: (value: unknown) => void
     resolveEnv.mockReturnValueOnce(

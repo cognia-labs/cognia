@@ -3,6 +3,7 @@
  */
 
 import { render, screen, fireEvent } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -10,6 +11,9 @@ jest.mock("next-intl", () => ({
 
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => false,
+}))
+jest.mock("@/hooks/agent/use-preset-catalog", () => ({
+  useStoredModeChoices: () => [{ id: "plugin:work", name: "Work", source: "plugin" }],
 }))
 
 jest.mock("@tauri-apps/plugin-dialog", () => ({
@@ -36,6 +40,14 @@ import { AdvancedSection } from "./advanced-section"
 import { emptyEditorState } from "../preset-editor-state"
 
 describe("AdvancedSection", () => {
+  it("persists an enabled plugin preset id", async () => {
+    const user = userEvent.setup()
+    const onPatch = jest.fn()
+    render(<AdvancedSection state={emptyEditorState()} onPatch={onPatch} defaultOpen />)
+    await user.click(screen.getByRole("combobox"))
+    await user.click(await screen.findByRole("option", { name: "Work" }))
+    expect(onPatch).toHaveBeenCalledWith({ agentModeId: "plugin:work" })
+  })
   it("renders the working dir, agent mode, and flag toggles", () => {
     render(<AdvancedSection state={emptyEditorState()} onPatch={jest.fn()} defaultOpen />)
     expect(screen.getByText("Working directory")).toBeInTheDocument()

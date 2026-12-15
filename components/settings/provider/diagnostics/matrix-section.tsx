@@ -2,6 +2,7 @@
 
 import { ArrowDownUp, CheckCircle2, Gauge, XCircle } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -190,6 +191,7 @@ export function MatrixSection({
                   <TableHead>{t("matrix.ttft")}</TableHead>
                   <TableHead>{t("matrix.total")}</TableHead>
                   <TableHead>{t("matrix.throughput")}</TableHead>
+                  <TableHead>{t("matrix.visibleRate")}</TableHead>
                   <TableHead>{t("matrix.cost")}</TableHead>
                   <TableHead>{t("matrix.samples")}</TableHead>
                 </TableRow>
@@ -212,7 +214,13 @@ export function MatrixSection({
                     </TableCell>
                     <TableCell>{formatMs(summary.ttftMs?.median)}</TableCell>
                     <TableCell>{formatMs(summary.totalDurationMs?.median)}</TableCell>
-                    <TableCell>{formatNumber(summary.outputTokensPerSecond?.median)}</TableCell>
+                    <TableCell>
+                      {summary.outputTokensEstimated ? "≈ " : ""}
+                      {formatNumber(summary.outputTokensPerSecond?.median)}
+                    </TableCell>
+                    <TableCell>
+                      {formatNumber(summary.visibleCharactersPerSecond?.median)}
+                    </TableCell>
                     <TableCell>{formatCostUsd(summary.estimatedCostUsd?.median)}</TableCell>
                     <TableCell>
                       {summary.measuredSamples}
@@ -228,7 +236,8 @@ export function MatrixSection({
 
           <div className="grid gap-3 @3xl/diagnostics:hidden">
             {rows.map(({ targetId, sample, summary }) => (
-              <article
+              <Surface
+                as="article"
                 key={targetId}
                 className="rounded-lg border border-transparent bg-muted/50 p-3"
               >
@@ -252,7 +261,14 @@ export function MatrixSection({
                   </div>
                   <div>
                     <dt className="text-muted-foreground">{t("matrix.throughput")}</dt>
-                    <dd>{formatNumber(summary.outputTokensPerSecond?.median)}</dd>
+                    <dd>
+                      {summary.outputTokensEstimated ? "≈ " : ""}
+                      {formatNumber(summary.outputTokensPerSecond?.median)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t("matrix.visibleRate")}</dt>
+                    <dd>{formatNumber(summary.visibleCharactersPerSecond?.median)}</dd>
                   </div>
                   <div>
                     <dt className="text-muted-foreground">{t("matrix.total")}</dt>
@@ -268,7 +284,7 @@ export function MatrixSection({
                     {sample.failure.message}
                   </p>
                 )}
-              </article>
+              </Surface>
             ))}
           </div>
         </>

@@ -24,6 +24,7 @@ import { ArrowLeft, Plus } from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { ReactNode } from "react"
 
+import { Surface } from "@/components/surface/surface"
 import { useSettingsListDensity } from "@/components/settings/common/settings-master-detail"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -79,7 +80,7 @@ export function ProviderRailHost({
   if (density === "split") {
     return (
       <>
-        <div
+        <Surface
           className="relative flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
           data-testid="provider-rail"
         >
@@ -111,7 +112,7 @@ export function ProviderRailHost({
               )}
             />
           </div>
-        </div>
+        </Surface>
         {detail}
       </>
     )
@@ -121,13 +122,13 @@ export function ProviderRailHost({
     // The list is the whole pane. `row-span-2` because the frame reserves a
     // bar row above the detail row; with no bar, the rail takes both.
     return (
-      <div
+      <Surface
         className="row-span-2 flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
         data-testid="provider-rail"
         data-stacked-view="list"
       >
         {rail}
-      </div>
+      </Surface>
     )
   }
 

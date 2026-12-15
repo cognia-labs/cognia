@@ -25,6 +25,7 @@
 import type { ComponentType } from "react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
+import { asRecord } from "@cognia/hooks-kernel/types"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
   ActivityIcon,
@@ -38,9 +39,11 @@ import {
   WrenchIcon,
   type LucideProps,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useSettingsStore } from "@/stores/settings"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   AlertDialog,
@@ -52,7 +55,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { SettingsEmptyState } from "@/components/settings/common/settings-section"
+import { SettingsEmptyState, SettingsToggle } from "@/components/settings/common/settings-section"
 import { toast } from "@/components/ui/sonner"
 import {
   hookEventPatches,
@@ -78,12 +81,13 @@ import {
   type HookEventCategory,
 } from "@/lib/ai/agent/execution/hooks/event-catalog"
 import { cn } from "@/lib/utils"
-import { HookGroupEditor, validateMatcher } from "./hook-group-editor"
-import { validateHandler } from "./hook-handler-form"
+import { HookGroupEditor, useEditorRowKeys, validateMatcher } from "./hook-group-editor"
+import { hasUnparsedFields, validateHandler } from "./hook-handler-form"
 import { BuiltinHooksCard } from "./builtin-hooks-card"
 import { HookCoverageNote } from "./hook-coverage-note"
 import { hookRuntimeCapability } from "@/lib/ai/agent/execution/hooks/capabilities"
 import { HookEventReach } from "./hook-event-reach"
+import { HookPreviewPanel } from "./hook-preview"
 import { createLogger } from "@cognia/logging"
 import {
   CLAUDE_CODE_RELATED,
@@ -95,11 +99,9 @@ const log = createLogger("settings.hooks")
 type Scope = "user" | "project" | "local"
 
 /** The outcome of the read for one scope and folder. */
-type Loaded = { key: string; status: "ready" } | { key: string; status: "failed"; detail: string }
-
-function loadKeyOf(scope: Scope, cwd: string | undefined): string {
-  return `${scope}\n${cwd ?? ""}`
-}
+type Loaded = { scope: Scope; cwd?: string; nonce: number } & (
+  { status: "ready" } | { status: "failed"; detail: string }
+)
 
 // Per-category icon for the grouped event picker (purely presentational, so it
 // lives here rather than in the pure-data catalog module).
@@ -121,6 +123,66 @@ interface Props {
   runtimeCapabilities?: HookRuntimeCapabilities
 }
 
+// Settings files are hand-editable. Missing text fields can be filled in,
+// but rewriting an event whose shape we cannot display would lose data.
+function editableGroups(value: unknown): value is HookGroup[] {
+  if (!Array.isArray(value)) return false
+  const textFields = (row: Record<string, unknown>, fields: string[]) =>
+    fields.every((key) => row[key] === undefined || typeof row[key] === "string")
+  return value.every((entry: unknown) => {
+    const group = asRecord(entry)
+    if (
+      !group ||
+      !textFields(group, ["matcher", "agents", "toolKinds"]) ||
+      !Array.isArray(group.hooks)
+    )
+      return false
+    return group.hooks.every((item: unknown) => {
+      const handler = asRecord(item)
+      if (!handler || typeof handler.type !== "string") return false
+      switch (handler.type) {
+        case "command":
+          return textFields(handler, ["command"])
+        case "agent":
+        case "prompt":
+          return textFields(handler, ["prompt", "model"])
+        case "mcp_tool":
+          return textFields(handler, ["server", "tool"])
+        case "plugin":
+          return textFields(handler, ["pluginId", "hookId"])
+        case "http":
+        case "webhook": {
+          const headers = asRecord(handler.headers)
+          return (
+            textFields(handler, ["url"]) &&
+            (handler.headers === undefined ||
+              (headers !== undefined &&
+                !Array.isArray(headers) &&
+                Object.values(headers).every((value) => typeof value === "string")))
+          )
+        }
+        default:
+          return false
+      }
+    })
+  })
+}
+
+function readDocument(value: unknown, revision = 0) {
+  const hooks = asRecord(value ?? {})
+  const initialDoc: HooksConfig = {}
+  const invalidEvents = new Set<HookEvent>()
+  for (const event of HOOK_EVENTS) {
+    if (!hooks || Array.isArray(hooks)) invalidEvents.add(event)
+    else if (hooks[event] !== undefined) {
+      const groups = hooks[event]
+      if (editableGroups(groups)) initialDoc[event] = groups
+      else invalidEvents.add(event)
+    }
+  }
+  return { draft: initialDoc, initialDoc, invalidEvents, revision }
+}
+
 const DEFAULT_RUNTIME_CAPABILITIES = knownHookRuntimeCapabilities("claude")
 
 export function HooksSection({
@@ -129,33 +191,62 @@ export function HooksSection({
 }: Props) {
   const { session: activeSession } = useActiveSessionLabel()
   const activeCwd = useEffectiveCwd(activeSession)
-  const cwd = cwdProp ?? activeCwd ?? undefined
+  const activeFolder = cwdProp ?? activeCwd ?? undefined
+  const snapshotEnabled = useSettingsStore((s) => s.settings?.workspaceSnapshotEnabled === true)
+  const saveSettings = useSettingsStore((s) => s.save)
   const t = useTranslations("settings.hooks")
   // Localized event labels / descriptions / category names live in the shared
   // `hooks` namespace (single catalog source), alongside the chat hook-notice.
   const tc = useTranslations("hooks")
   const router = useRouter()
   const searchParams = useSearchParams()
-  const runtimeCapability = hookRuntimeCapability("claude-agent-sdk")
+  const { provider, probed, runtimeVersion, events, handlerTypes } = runtimeCapabilities
+  const version =
+    runtimeVersion ??
+    (provider === "claude" && !probed
+      ? hookRuntimeCapability("claude-agent-sdk").version
+      : undefined)
+  const fires = (event: HookEvent) => !isDormantEvent(event) && events.includes(event)
 
   const [scope, setScope] = useState<Scope>("user")
   // Which scope and folder the draft was read from, or why that read failed.
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadNonce, setLoadNonce] = useState(0)
-  // Live (possibly dirty) hooks block.
-  const [draft, setDraft] = useState<HooksConfig>({})
-  // The hooks as read (or as last written): the dirty baseline, and what each
-  // saved event is expected to still be on disk.
-  const [initialDoc, setInitialDoc] = useState<HooksConfig>({})
+  // Update drafts and the expected on-disk values together, including when
+  // a save finishes after the user has already started another edit.
+  const [{ draft, initialDoc, invalidEvents, revision }, setDocument] = useState(() =>
+    readDocument({})
+  )
   const [saving, setSaving] = useState(false)
   // A save was refused because the file changed elsewhere since the read.
   const [conflict, setConflict] = useState(false)
-  const currentLoad = loaded?.key === loadKeyOf(scope, cwd) ? loaded : null
-  const ready = currentLoad?.status === "ready"
+  // Compare only edited event lists. A malformed rule in a different event
+  // never participates in the patch or prevents an unrelated repair.
+  const changed = useMemo(() => {
+    const events = new Set([...Object.keys(initialDoc), ...Object.keys(draft)] as HookEvent[])
+    return [...events].filter((event) => {
+      const groups = draft[event]
+      return (
+        groups !== initialDoc[event] &&
+        (groups?.some((group) => group.hooks.some(hasUnparsedFields)) ||
+          JSON.stringify(groups) !== JSON.stringify(initialDoc[event]))
+      )
+    })
+  }, [draft, initialDoc])
+  const dirty = changed.length > 0
+  // User settings have no folder. A project or local draft belongs to the
+  // folder it was read from until it is saved or discarded.
+  const cwd =
+    scope !== "user" && (dirty || saving) && loaded?.scope === scope ? loaded.cwd : activeFolder
+  const readCwd = scope === "user" ? undefined : cwd
+  const currentLoad =
+    loaded?.scope === scope && loaded.cwd === readCwd && loaded.nonce === loadNonce ? loaded : null
+  const ready = currentLoad?.status === "ready" && (scope === "user" || Boolean(cwd))
   const loadFailure = currentLoad?.status === "failed" ? currentLoad.detail : null
   // Pending scope tab awaiting confirmation because the draft is dirty.
   const [pendingScope, setPendingScope] = useState<Scope | null>(null)
   // Index of a just-added group in the active event, so its matcher autofocuses.
+  const rows = useEditorRowKeys()
   const [autoFocusIdx, setAutoFocusIdx] = useState<number | null>(null)
 
   const activeEvent = useMemo<HookEvent>(() => {
@@ -178,10 +269,10 @@ export function HooksSection({
   // the `react-hooks/set-state-in-effect` rule happy.
   useEffect(() => {
     let cancelled = false
-    const key = loadKeyOf(scope, cwd)
+    const target = { scope, cwd: readCwd, nonce: loadNonce }
     void (async () => {
       try {
-        const cwdValue = cwd ?? ""
+        const cwdValue = readCwd ?? ""
         const loaded =
           scope === "user"
             ? await readClaudeUserSettings()
@@ -193,44 +284,39 @@ export function HooksSection({
                 ? await readClaudeLocalSettings(cwdValue)
                 : null
         if (cancelled) return
-        const hooks = (loaded?.hooks ?? {}) as HooksConfig
-        setDraft(structuredClone(hooks))
-        setInitialDoc(structuredClone(hooks))
+        setDocument(readDocument(loaded?.hooks))
         setConflict(false)
-        setLoaded({ key, status: "ready" })
+        setLoaded({ ...target, status: "ready" })
       } catch (e) {
         if (cancelled) return
         log.error("load_failed", { scope, error: String(e) })
-        setLoaded({ key, status: "failed", detail: String(e) })
+        setLoaded({ ...target, status: "failed", detail: String(e) })
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [cwd, scope, loadNonce])
+  }, [readCwd, scope, loadNonce])
 
   // Read the file again, dropping unsaved edits (after a conflict, a failed
   // read, or when the user asks).
   const reload = useCallback(() => setLoadNonce((n) => n + 1), [])
 
-  const dirty = useMemo(() => {
-    return JSON.stringify(initialDoc) !== JSON.stringify(draft)
-  }, [draft, initialDoc])
-
   // Group-level validity gate for the Save button: an invalid matcher regex or
   // an un-runnable handler (empty command / bad URL) both block the save.
   const invalid = useMemo(() => {
-    for (const event of Object.keys(draft) as HookEvent[]) {
+    for (const event of changed) {
       const groups = draft[event] ?? []
       for (const g of groups) {
-        if (validateMatcher(g.matcher)) return true
+        if (validateMatcher(g.matcher) || validateMatcher(g.agents) || validateMatcher(g.toolKinds))
+          return true
         for (const h of g.hooks) {
           if (validateHandler(h)) return true
         }
       }
     }
     return false
-  }, [draft])
+  }, [changed, draft])
 
   // Total configured groups across every event in the current scope.
   const totalGroups = useMemo(
@@ -239,14 +325,17 @@ export function HooksSection({
   )
 
   const setEventGroups = (event: HookEvent, groups: HookGroup[]) => {
-    setDraft((prev) => {
-      const next = { ...prev }
+    setDocument((prev) => {
+      const next = { ...prev.draft }
       if (groups.length === 0) {
-        delete next[event]
+        // A stored [] and a missing event both mean no groups, but the
+        // compare-and-swap must still use the exact value from disk.
+        if (prev.initialDoc[event]?.length === 0) next[event] = prev.initialDoc[event]
+        else delete next[event]
       } else {
         next[event] = groups
       }
-      return next
+      return { ...prev, draft: next }
     })
   }
 
@@ -264,14 +353,18 @@ export function HooksSection({
   }
 
   const removeGroup = (event: HookEvent, idx: number) => {
-    const groups = [...(draft[event] ?? [])].filter((_, i) => i !== idx)
-    setEventGroups(event, groups)
+    const groups = draft[event] ?? []
+    rows.removeKey(idx, groups.length)
+    setEventGroups(
+      event,
+      groups.filter((_, i) => i !== idx)
+    )
   }
 
   // Scope switch is guarded when there are unsaved edits — reloading a new
   // scope resets `draft`, so we confirm before discarding.
   const requestScope = (next: Scope) => {
-    if (next === scope) return
+    if (next === scope || saving) return
     if (dirty) {
       setPendingScope(next)
     } else {
@@ -282,21 +375,18 @@ export function HooksSection({
 
   const confirmScopeSwitch = () => {
     if (pendingScope) {
-      setAutoFocusIdx(null)
+      revert()
       setScope(pendingScope)
     }
     setPendingScope(null)
   }
 
   const save = async () => {
-    if (saving || !ready) return
+    if (saving || !ready || invalid) return
     // The project and local tabs are disabled without a folder.
     if (scope !== "user" && !cwd) return
-    const patches = hookEventPatches(initialDoc, draft)
-    if (patches.length === 0) {
-      setInitialDoc(structuredClone(draft))
-      return
-    }
+    const patches = hookEventPatches(initialDoc, structuredClone(draft))
+    if (patches.length === 0) return
     setSaving(true)
     try {
       const result = await patchClaudeSettings({
@@ -306,9 +396,25 @@ export function HooksSection({
       })
       // The file as written: this panel's events plus anything changed
       // elsewhere in the events it did not touch.
-      const hooks = (result.settings.hooks ?? {}) as HooksConfig
-      setDraft(structuredClone(hooks))
-      setInitialDoc(structuredClone(hooks))
+      const written = readDocument(result.settings.hooks, revision + 1)
+      const hooks = written.initialDoc
+      setDocument(({ draft: current }) => {
+        if (current === draft) return written
+        // Preserve any later keystrokes during the write, including unfinished JSON.
+        const next = { ...hooks }
+        const baseline = { ...hooks }
+        const blocked = new Set(written.invalidEvents)
+        for (const event of HOOK_EVENTS) {
+          if (current[event] === draft[event]) continue
+          blocked.delete(event)
+          if (current[event]) next[event] = current[event]
+          else delete next[event]
+          // Only sent events used this write as their baseline. An edit to
+          // another event still expects the value the editor actually saw.
+          if (!changed.includes(event)) baseline[event] = initialDoc[event]
+        }
+        return { draft: next, initialDoc: baseline, invalidEvents: blocked, revision }
+      })
       toast.success(t("saved"))
     } catch (e) {
       log.error("save_failed", { scope, error: String(e) })
@@ -325,7 +431,9 @@ export function HooksSection({
   }
 
   const revert = () => {
-    setDraft(structuredClone(initialDoc))
+    // Restored rows may belong to a different command at the same position.
+    setAutoFocusIdx(null)
+    setDocument({ draft: initialDoc, initialDoc, invalidEvents, revision: revision + 1 })
   }
 
   const groupsForActive = draft[activeEvent] ?? []
@@ -340,13 +448,14 @@ export function HooksSection({
       {/* Header + action bar — always visible above the scrolling body. */}
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 pb-3">
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold">{t("title")}</h2>
             <Badge variant="outline" className="text-[10px]" data-testid="hooks-runtime">
               {t("runtimeSummary", {
-                version: runtimeCapability.version,
-                // The events the capability table says fire on this rail (F08).
-                count: DEFAULT_RUNTIME_CAPABILITIES.events.length,
+                provider: t(`providers.${provider}`),
+                version: version ? ` ${version}` : "",
+                count: events.length,
+                source: t(probed ? "probed" : "declared"),
               })}
             </Badge>
             {totalGroups > 0 ? (
@@ -402,39 +511,59 @@ export function HooksSection({
         </div>
       ) : null}
 
-      {/* Fixed settings region: only the event list below owns vertical scrolling. */}
+      {/* Keep actions visible while long lists and editors scroll independently. */}
       <div
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden pr-0.5 @container/hooks-pane"
         data-testid="hooks-settings-region"
       >
-        <div className="shrink-0 space-y-3">
+        <div className="max-h-[45%] shrink-0 space-y-3 overflow-y-auto">
           <RelatedSectionsStrip current="hooks" targets={CLAUDE_CODE_RELATED} />
 
-          <BuiltinHooksCard />
+          <SettingsToggle
+            id="hooks-workspace-snapshot"
+            label={t("workspaceSnapshot.label")}
+            description={t("workspaceSnapshot.description")}
+            checked={snapshotEnabled}
+            onCheckedChange={(checked) => void saveSettings({ workspaceSnapshotEnabled: checked })}
+          />
+
+          <BuiltinHooksCard cwd={cwd} />
 
           <HookCoverageNote />
 
           <Tabs value={scope} onValueChange={(v) => requestScope(v as Scope)}>
             <TabsList>
-              <TabsTrigger value="user" data-testid="scope-user">
+              <TabsTrigger value="user" data-testid="scope-user" disabled={saving}>
                 {t("scope.user")}
               </TabsTrigger>
-              <TabsTrigger value="project" data-testid="scope-project" disabled={!cwd}>
+              <TabsTrigger
+                value="project"
+                data-testid="scope-project"
+                disabled={!activeFolder || saving}
+              >
                 {t("scope.project")}
               </TabsTrigger>
-              <TabsTrigger value="local" data-testid="scope-local" disabled={!cwd}>
+              <TabsTrigger
+                value="local"
+                data-testid="scope-local"
+                disabled={!activeFolder || saving}
+              >
                 {t("scope.local")}
               </TabsTrigger>
             </TabsList>
           </Tabs>
           <p className="text-xs text-muted-foreground" data-testid="hooks-scope-folder">
-            {cwd ? t("scope.folder", { path: cwd }) : t("scope.noFolder")}
+            {cwd && cwd !== activeFolder
+              ? t("scope.draftFolder", { path: cwd })
+              : cwd
+                ? t("scope.folder", { path: cwd })
+                : t("scope.noFolder")}
           </p>
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden @3xl/hooks-pane:flex-row @3xl/hooks-pane:gap-4">
           {/* Left: category-grouped event list. */}
-          <div
+          <Surface
             aria-label={t("eventListLabel")}
             className={cn(
               "max-h-64 min-h-0 space-y-3 overflow-y-auto rounded-lg border border-transparent bg-muted/50 p-2",
@@ -466,13 +595,13 @@ export function HooksSection({
                           <span
                             className={cn(
                               "truncate",
-                              meta.dormant && "italic text-muted-foreground"
+                              !fires(evt) && "italic text-muted-foreground"
                             )}
                           >
                             {tc(`events.${evt}.label`)}
                           </span>
                           <span className="ml-auto flex shrink-0 items-center gap-1">
-                            {meta.dormant ? (
+                            {!fires(evt) ? (
                               <span
                                 className="size-1.5 rounded-full bg-muted-foreground/40"
                                 title={t("noTriggerBadge")}
@@ -492,11 +621,11 @@ export function HooksSection({
                 </div>
               )
             })}
-          </div>
+          </Surface>
 
           {/* Right: editor for the active event. */}
-          <div className="min-h-0 min-w-0 flex-1 space-y-2 overflow-hidden">
-            {isDormantEvent(activeEvent) ? (
+          <div className="min-h-0 min-w-0 flex-1 space-y-2 overflow-y-auto">
+            {!fires(activeEvent) ? (
               <p
                 className="rounded border border-dashed bg-muted/20 p-2 text-xs text-muted-foreground"
                 data-testid="hooks-no-trigger-note"
@@ -518,7 +647,12 @@ export function HooksSection({
                 size="sm"
                 variant="outline"
                 onClick={() => addGroup(activeEvent)}
-                disabled={!ready}
+                disabled={
+                  !ready ||
+                  invalidEvents.has(activeEvent) ||
+                  !fires(activeEvent) ||
+                  handlerTypes.length === 0
+                }
                 data-testid="hooks-add-group"
               >
                 <PlusIcon className="mr-1 size-3.5" />
@@ -527,6 +661,7 @@ export function HooksSection({
             </div>
 
             <HookEventReach event={activeEvent} />
+            <HookPreviewPanel event={activeEvent} cwd={cwd} />
 
             {loadFailure !== null ? (
               <div
@@ -539,11 +674,17 @@ export function HooksSection({
                   {t("reload")}
                 </Button>
               </div>
+            ) : scope !== "user" && !cwd ? (
+              <p className="text-xs text-muted-foreground">{t("scope.noFolder")}</p>
             ) : !ready ? (
               <div className="space-y-2" data-testid="hooks-loading" aria-label={t("loading")}>
                 <Skeleton className="h-4 w-64" />
                 <Skeleton className="h-24 w-full" />
               </div>
+            ) : invalidEvents.has(activeEvent) ? (
+              <p role="alert" className="text-xs text-destructive">
+                {t("invalidEvent")}
+              </p>
             ) : groupsForActive.length === 0 ? (
               <div data-testid="hooks-empty">
                 <SettingsEmptyState
@@ -554,12 +695,14 @@ export function HooksSection({
             ) : (
               groupsForActive.map((g, i) => (
                 <HookGroupEditor
-                  key={i}
+                  key={`${activeEvent}-${revision}-${rows.keyAt(i)}`}
                   value={g}
+                  event={activeEvent}
+                  userScope={scope === "user"}
                   autoFocus={i === autoFocusIdx}
                   onChange={(next) => updateGroup(activeEvent, i, next)}
                   onRemove={() => removeGroup(activeEvent, i)}
-                  supportedHandlerTypes={runtimeCapabilities.handlerTypes}
+                  supportedHandlerTypes={fires(activeEvent) ? handlerTypes : []}
                 />
               ))
             )}

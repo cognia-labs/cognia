@@ -36,6 +36,7 @@ function row(overrides: Partial<ProviderDiagnosticMatrixRow> = {}): ProviderDiag
       ttftMs: { median: 120, min: 100, max: 150 },
       totalDurationMs: { median: 800, min: 700, max: 900 },
       outputTokensPerSecond: { median: 42.5, min: 40, max: 45 },
+      visibleCharactersPerSecond: { median: 12.5, min: 10, max: 15 },
       estimatedCostUsd: { median: 0.000125, min: 0.0001, max: 0.0002 },
     },
     ...overrides,
@@ -91,6 +92,8 @@ describe("MatrixSection", () => {
     expect(labels.some((node) => node.tagName === "H4")).toBe(true)
     expect(screen.getAllByText("120 ms").length).toBeGreaterThan(0)
     expect(screen.getAllByText("42.50").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("12.50")).toHaveLength(2)
+    expect(screen.getAllByText("matrix.visibleRate")).toHaveLength(2)
   })
 
   it("formats an absent metric as an em dash rather than NaN", () => {

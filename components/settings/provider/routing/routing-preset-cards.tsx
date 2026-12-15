@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl"
 import { PiggyBank, Shield, Undo2, Zap } from "lucide-react"
 
 import { useSettingsStore } from "@/stores/settings"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { BUILT_IN_PRESETS } from "@cognia/provider-routing/built-in-presets"
@@ -37,7 +38,7 @@ export function RoutingPresetCards() {
         {BUILT_IN_PRESETS.map((preset) => {
           const isActive = activeId === preset.id
           return (
-            <div
+            <Surface
               key={preset.id}
               className="flex flex-col gap-2 rounded-lg border border-transparent bg-muted/50 px-3 py-2.5"
               data-testid={`preset-card-${preset.builtInId}`}
@@ -65,7 +66,7 @@ export function RoutingPresetCards() {
               >
                 {t("presetPreview")}
               </Button>
-            </div>
+            </Surface>
           )
         })}
       </div>

@@ -30,6 +30,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Input } from "@/components/ui/input"
@@ -141,7 +142,7 @@ export function CollaborationCard() {
     >
       <p className="text-xs text-muted-foreground">{t("help")}</p>
 
-      <div className="flex items-start justify-between gap-4 rounded-lg border border-transparent bg-muted/50 p-3">
+      <Surface className="flex items-start justify-between gap-4 rounded-lg border border-transparent bg-muted/50 p-3">
         <div className="min-w-0 space-y-1">
           <Label className="text-xs" htmlFor="collab-shared-chat">
             {tShared("switchLabel")}
@@ -169,7 +170,7 @@ export function CollaborationCard() {
           onCheckedChange={toggleSharedChat}
           data-testid="collaboration-shared-chat"
         />
-      </div>
+      </Surface>
 
       <div className="space-y-1.5">
         <Label className="text-xs" htmlFor="collab-base-url">
@@ -217,6 +218,11 @@ export function CollaborationCard() {
           data-testid="collaboration-ok"
         >
           {t("refreshed", { issues: status.issues, workspaces: status.workspaces })}
+        </p>
+      ) : null}
+      {status?.status === "partial" && status.rosters ? (
+        <p className="text-xs text-amber-700 dark:text-amber-400" role="status">
+          {t("partialRefresh", { count: status.rosters.failed.length })}
         </p>
       ) : null}
       {status?.status === "skipped" ? (

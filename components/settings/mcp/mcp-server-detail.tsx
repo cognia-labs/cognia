@@ -30,7 +30,11 @@ import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { discoverMcpServerViaSidecar, type McpDiscoveryResult } from "@/lib/mcp/discovery"
 import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
 import { reviewMcpServer } from "@/lib/db/mcp-servers"
-import { buildMcpInstallCommand, buildMcpTransferJson } from "@/lib/mcp/config-transfer"
+import {
+  buildMcpInstallCommand,
+  buildMcpTransferJson,
+  requiresPortableMcpJson,
+} from "@/lib/mcp/config-transfer"
 import { mcpServerLogsHref, useMcpServerLogs } from "@/hooks/mcp/use-mcp-server-logs"
 import type { AgentStatus } from "@/hooks/agent/use-agent-status"
 import type { McpServer } from "@cognia/agent-config-types"
@@ -82,6 +86,7 @@ export function McpServerDetail({
   onDelete,
 }: Props) {
   const t = useTranslations("mcp.detail")
+  const tExport = useTranslations("mcp.export")
   const tRow = useTranslations("mcp.row")
   const tCard = useTranslations("mcp.card")
   const tTest = useTranslations("mcp.test")
@@ -102,6 +107,7 @@ export function McpServerDetail({
   const label = server.displayName?.trim() || server.name
   const trustState = server.trust?.state ?? "legacy"
   const config = server.config as Record<string, unknown>
+  const portableOnly = requiresPortableMcpJson(server)
 
   const runTest = async () => {
     if (testing) return
@@ -338,6 +344,7 @@ export function McpServerDetail({
                   variant="outline"
                   size="sm"
                   className="h-7 text-[11px]"
+                  disabled={portableOnly}
                   onClick={() =>
                     void copy(
                       buildMcpInstallCommand(
@@ -352,6 +359,9 @@ export function McpServerDetail({
                 </Button>
               </div>
             </div>
+            {portableOnly && (
+              <CardDescription className="text-xs">{tExport("scopeRequiresJson")}</CardDescription>
+            )}
           </CardHeader>
           <CardContent className="space-y-2">
             <pre className="overflow-x-auto rounded-md bg-muted/50 p-2.5 font-mono text-[11px] leading-relaxed">

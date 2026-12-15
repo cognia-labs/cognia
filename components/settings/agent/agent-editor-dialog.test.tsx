@@ -198,9 +198,14 @@ describe("AgentEditorDialog", () => {
       }
     )
   })
-  it.each(["elsewhere/review", "malformed"])(
-    "refuses an explicit OpenCode child model without role overrides: %s",
-    async (model) => {
+  it.each([
+    ["elsewhere/review", true],
+    ["elsewhere/", false],
+    ["/review", false],
+    ["malformed", false],
+  ] as const)(
+    "validates an explicit OpenCode child model without role overrides: %s",
+    async (model, valid) => {
       await withAgent(
         {
           protocol: "acp",
@@ -218,7 +223,7 @@ describe("AgentEditorDialog", () => {
           },
         },
         async () => {
-          const onSave = jest.fn()
+          const onSave = jest.fn().mockResolvedValue(true)
           render(
             <AgentEditorDialog
               open
@@ -228,6 +233,12 @@ describe("AgentEditorDialog", () => {
             />
           )
           await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+          if (valid) {
+            expect(onSave).toHaveBeenCalledTimes(1)
+            const raw = onSave.mock.calls[0][0].process.env.OPENCODE_CONFIG_CONTENT
+            expect(JSON.parse(raw).agent.reviewer.model).toBe(model)
+            return
+          }
           expect(onSave).not.toHaveBeenCalled()
           expect(toastErrorMock).toHaveBeenCalledWith(messages.externalAgent.roleModels.invalid)
         }
@@ -391,6 +402,10 @@ describe("AgentEditorDialog", () => {
             onSave={onSave}
           />
         )
+        await userEvent.click(screen.getByTestId("engine-mode-select"))
+        expect(screen.getByRole("option", { name: "Pure" })).toBeInTheDocument()
+        expect(screen.queryByRole("option", { name: "Minimal" })).not.toBeInTheDocument()
+        await userEvent.keyboard("{Escape}")
         expect(screen.getByRole("switch", { name: "Network access" })).toBeChecked()
         const roots = screen.getByRole("textbox", { name: "Extra writable folders" })
         expect(roots).toHaveValue("/projects/shared")
@@ -1561,3 +1576,133 @@ it.each(["crush", "rovo-dev", "codebuff"])(
     expect(onSave.mock.calls[0][0].network).toBeUndefined()
   }
 )
+
+it("hides unsupported mandatory approval rules and clamps modes for restricted ACP vendors (#15)", async () => {
+  const onSave = jest.fn().mockResolvedValue(true)
+  render(<AgentEditorDialog open onOpenChange={jest.fn()} initialPreset="amp" onSave={onSave} />)
+  // Open Approvals section and verify requireApprovalFor is marked unsupported rather than editable.
+  await act(async () => {
+    await userEvent.click(screen.getByRole("button", { name: /approval rules/i }))
+  })
+  expect(screen.getByTestId("require-approval-unsupported")).toBeInTheDocument()
+  await act(async () => {
+    await userEvent.click(screen.getAllByRole("button", { name: /^add$/i }).at(-1)!)
+  })
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      defaultPermissionMode: "bypassPermissions",
+      requireApprovalFor: [],
+    })
+  )
+})
+
+it.each(["plan", "default"] as const)(
+  "preserves saved Amp %s permission mode and mandatory approval rules on unrelated edits (F01)",
+  async (savedMode) => {
+    await withAgent(
+      {
+        name: "My Amp",
+        protocol: "acp",
+        transport: "stdio",
+        process: { command: "amp-acp", args: [] },
+        metadata: { preset: "amp" },
+        defaultPermissionMode: savedMode,
+        requireApprovalFor: ["Bash(rm *)"],
+      },
+      async () => {
+        const onSave = jest.fn().mockResolvedValue(true)
+        render(
+          <AgentEditorDialog
+            open
+            editingAgentId="agent-1"
+            onOpenChange={jest.fn()}
+            onSave={onSave}
+          />
+        )
+        expect(screen.getByTestId("permission-mode-unsupported")).toBeInTheDocument()
+        fireEvent.change(screen.getByLabelText(/agent name/i), {
+          target: { value: "Renamed Amp" },
+        })
+        await act(async () => {
+          await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+        })
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "Renamed Amp",
+            defaultPermissionMode: savedMode,
+            requireApprovalFor: ["Bash(rm *)"],
+          })
+        )
+      }
+    )
+  }
+)
+
+it("allows explicitly widening Amp permission mode and removing preserved unsupported approval rules (F01)", async () => {
+  await withAgent(
+    {
+      name: "My Amp",
+      protocol: "acp",
+      transport: "stdio",
+      process: { command: "amp-acp", args: [] },
+      metadata: { preset: "amp" },
+      defaultPermissionMode: "plan",
+      requireApprovalFor: ["Bash(rm *)"],
+    },
+    async () => {
+      const onSave = jest.fn().mockResolvedValue(true)
+      render(
+        <AgentEditorDialog open editingAgentId="agent-1" onOpenChange={jest.fn()} onSave={onSave} />
+      )
+      await userEvent.click(screen.getByLabelText(/default permission mode/i))
+      await userEvent.click(screen.getByRole("option", { name: /bypass/i }))
+      expect(screen.queryByTestId("permission-mode-unsupported")).not.toBeInTheDocument()
+      await act(async () => {
+        await userEvent.click(screen.getByRole("button", { name: /approval rules/i }))
+      })
+      expect(screen.getByTestId("require-approval-preserved")).toBeInTheDocument()
+      await act(async () => {
+        await userEvent.click(screen.getByRole("button", { name: "Remove Bash(rm *)" }))
+      })
+      await act(async () => {
+        await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+      })
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultPermissionMode: "bypassPermissions",
+          requireApprovalFor: [],
+        })
+      )
+    }
+  )
+})
+
+it("preserves unsupported autoApprovePatterns on Continue CLI until explicitly removed (F01)", async () => {
+  await withAgent(
+    {
+      name: "My Continue",
+      protocol: "continue-cli",
+      transport: "stdio",
+      process: { command: "cn", args: [] },
+      metadata: { preset: "continue-dev" },
+      defaultPermissionMode: "plan",
+      requireApprovalFor: ["Bash"],
+      autoApprovePatterns: ["Read"],
+    },
+    async () => {
+      const onSave = jest.fn().mockResolvedValue(true)
+      render(
+        <AgentEditorDialog open editingAgentId="agent-1" onOpenChange={jest.fn()} onSave={onSave} />
+      )
+      await act(async () => {
+        await userEvent.click(screen.getByRole("button", { name: /^save$/i }))
+      })
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requireApprovalFor: ["Bash"],
+          autoApprovePatterns: ["Read"],
+        })
+      )
+    }
+  )
+})

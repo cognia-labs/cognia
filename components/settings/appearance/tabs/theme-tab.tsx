@@ -48,6 +48,7 @@ import {
   subscribeThemeRegistry,
   type PluginTheme,
 } from "@/lib/theme/theme-registry"
+import { findOppositePluginTheme } from "@/lib/theme/theme-pack-applier"
 import { cn } from "@/lib/utils"
 import { PresetGrid, type PresetItem } from "./preset-grid"
 import { ActiveThemeAppliedNote } from "../components/active-theme-status"
@@ -389,6 +390,19 @@ export function ThemeTab() {
     // the base side only — folding them into both would overwrite the derived
     // opposite variant with, say, a dark theme's colours under a light app.
     const baseColors = { ...item.colors, ...structuredFromCss }
+    const activePluginRow =
+      item.source === "plugin" && item.pluginThemeId
+        ? pluginThemes.find((pt) => pt.id === item.pluginThemeId)
+        : undefined
+    const counterpart = activePluginRow
+      ? findOppositePluginTheme(activePluginRow, pluginThemes)
+      : undefined
+    const counterpartColors = counterpart?.colors
+      ? {
+          ...counterpart.colors,
+          ...(counterpart.cssVars ? pluginThemeColors({ cssVars: counterpart.cssVars }) : {}),
+        }
+      : undefined
     const tokens = item.tokens
       ? ({
           [baseVariant]: { ...item.tokens[baseVariant], ...structuredFromCss },
@@ -396,13 +410,13 @@ export function ThemeTab() {
         } as { light: ThemeColors; dark: ThemeColors })
       : ({
           [baseVariant]: baseColors,
-          [opposite]: deriveOppositeVariant(baseColors, baseVariant),
+          [opposite]: counterpartColors ?? deriveOppositeVariant(baseColors, baseVariant),
         } as { light: ThemeColors; dark: ThemeColors })
 
     const id = createCustomTheme({
       name: t("customTheme.rail.copySuffix", { name: item.name }),
       baseVariant,
-      derivedVariant: item.tokens ? item.derivedVariant : opposite,
+      derivedVariant: item.tokens ? item.derivedVariant : counterpartColors ? undefined : opposite,
       tokens,
       sourcePluginId: item.source === "plugin" ? item.pluginId : undefined,
       cssVars: extraCssVars && Object.keys(extraCssVars).length > 0 ? extraCssVars : undefined,

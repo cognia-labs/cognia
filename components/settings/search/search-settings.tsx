@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Search } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import {
   Accordion,
   AccordionContent,
@@ -103,12 +104,18 @@ export function SearchSettings() {
                the rail a share of it. */
             <SettingsListDetail listWidth={260}>
               {/* ── Master rail ─────────────────────────────────────────── */}
-              <aside className="min-h-0 overflow-y-auto rounded-lg border border-transparent bg-muted/50 p-2">
+              <Surface
+                as="aside"
+                className="min-h-0 overflow-y-auto rounded-lg border border-transparent bg-muted/50 p-2"
+              >
                 <SearchSettingsNav active={active} onSelect={navigate} />
-              </aside>
+              </Surface>
 
               {/* ── Detail panel ────────────────────────────────────────── */}
-              <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50">
+              <Surface
+                as="section"
+                className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
+              >
                 <header className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                     {activeSection.icon}
@@ -125,7 +132,7 @@ export function SearchSettings() {
                 <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
                   <ActiveComponent />
                 </div>
-              </section>
+              </Surface>
             </SettingsListDetail>
           )}
         </div>

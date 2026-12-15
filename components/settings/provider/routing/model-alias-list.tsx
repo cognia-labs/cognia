@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl"
 import { GitMerge, Pencil, Plus, Trash2 } from "lucide-react"
 
 import { useSettingsStore } from "@/stores/settings"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SettingsEmptyState } from "@/components/settings/common/settings-section"
@@ -43,7 +44,7 @@ export function ModelAliasList() {
       ) : (
         <div className="space-y-2">
           {mappings.map((m) => (
-            <div
+            <Surface
               key={m.id}
               className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 px-3 py-2.5"
               data-testid={`alias-row-${m.alias}`}
@@ -84,7 +85,7 @@ export function ModelAliasList() {
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
-            </div>
+            </Surface>
           ))}
         </div>
       )}

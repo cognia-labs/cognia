@@ -224,6 +224,27 @@ describe("McpServerDetail", () => {
     )
   })
 
+  it("offers JSON only when a command would discard OAuth scopes", async () => {
+    renderDetail({
+      server: server({
+        name: "treg",
+        transport: "http",
+        config: { url: "https://x/mcp", scope: "treg:catalog" },
+      }),
+    })
+    const command = screen.getByRole("button", { name: "copyCommand" })
+    expect(command).toBeDisabled()
+    expect(screen.getByText("scopeRequiresJson")).toBeVisible()
+    fireEvent.click(command)
+    expect(writeClipboardText).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "copyJson" }))
+    await waitFor(() => expect(writeClipboardText).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(writeClipboardText.mock.calls[0][0])).toHaveProperty(
+      "mcpServers.treg.scope",
+      "treg:catalog"
+    )
+  })
+
   it("lists the most recent log lines", () => {
     renderDetail()
     expect(screen.getByText("boom")).toBeInTheDocument()

@@ -35,7 +35,7 @@ import { ManagedDesktopAcceptanceCriteria } from "./managed-desktop-acceptance-c
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createAttachedSession } from "@/lib/chat/attached-session"
-import { getSession, updateSession } from "@/lib/db/sessions"
+import { deleteSession, getSession, updateSession } from "@/lib/db/sessions"
 import { revealSpawnedTask } from "@/lib/tasks/spawn-task-dispatch"
 import {
   managedDesktopConnectionId,
@@ -48,6 +48,19 @@ import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui"
 
 type AcceptanceSession = ChatSession & { managedAcceptance?: { acceptanceId: string } }
+
+function isAlreadyAttachedError(cause: unknown): boolean {
+  if (typeof cause === "string") {
+    return cause.includes("managed_desktop_acceptance_already_attached")
+  }
+  if (!cause || typeof cause !== "object") return false
+  const record = cause as { code?: unknown; message?: unknown }
+  return (
+    record.code === "managed_desktop_acceptance_already_attached" ||
+    (typeof record.message === "string" &&
+      record.message.includes("managed_desktop_acceptance_already_attached"))
+  )
+}
 const activeRun = (run: ManagedDesktopAcceptanceRun) =>
   ["provisioning", "awaitingSession", "running"].includes(run.state)
 
@@ -117,6 +130,10 @@ function HandoffForm({ target, config }: Props) {
   const startIntent = useRef<ManagedDesktopAcceptanceStart | undefined>(undefined)
   const pending = useRef(false)
   const alive = useRef(true)
+  const deliveriesRef = useRef(deliveries)
+  useEffect(() => {
+    deliveriesRef.current = deliveries
+  }, [deliveries])
   useEffect(() => {
     alive.current = true
     return () => {
@@ -155,15 +172,23 @@ function HandoffForm({ target, config }: Props) {
       const currentTarget = stableTarget()
       if (currentTarget.kind !== "local") return
       const identity = managedDesktopIdentityScope(currentTarget)
+      let attached = false
+      let createdChildId: string | null = null
       try {
         if (!(await getSession(run.source.sessionId))) throw new Error("sourceMissing")
         identity.assertActive()
-        if (!alive.current) throw new Error("runFailed")
+        if (!alive.current) return
         if (!run.desktopId || run.desktopGeneration === null) throw new Error("runFailed")
         const branch =
-          deliveries.find((delivery) => delivery.id === run.deliveryId)?.branch ?? run.deliveryId
+          deliveriesRef.current.find((delivery) => delivery.id === run.deliveryId)?.branch ??
+          run.deliveryId
         const request = preparedInput.current
-        const promptCriteria = request?.deliveryId === run.deliveryId ? request.criteria : []
+        const promptCriteria =
+          run.criteria && run.criteria.length > 0
+            ? run.criteria
+            : request?.deliveryId === run.deliveryId
+              ? request.criteria
+              : []
         const child = await createAttachedSession({
           localAuthorization: LOCAL_PERSON_RUN,
           parentSessionId: run.source.sessionId,
@@ -184,13 +209,18 @@ function HandoffForm({ target, config }: Props) {
             managedAcceptance: { acceptanceId: run.acceptanceId },
           } as Partial<AcceptanceSession>,
         })
+        createdChildId = child.id
         identity.assertActive()
-        if (!alive.current) throw new Error("runFailed")
+        if (!alive.current) {
+          void deleteSession(createdChildId).catch(() => undefined)
+          return
+        }
         await managedDesktopHandoffClient.acceptanceAttach(
           currentTarget,
           run.acceptanceId,
           child.id
         )
+        attached = true
         identity.assertActive()
         await reconcileManagedDesktopBindings()
         identity.assertActive()
@@ -200,12 +230,18 @@ function HandoffForm({ target, config }: Props) {
           },
         })
         identity.assertActive()
-        if (!alive.current) throw new Error("runFailed")
+        if (!alive.current) return
         useChatStore.getState().setActiveSession(run.source.sessionId)
         useUIStore.getState().setSelectedGuild({ kind: "dm" })
         revealSpawnedTask(run.source.sessionId, child.id)
         router.push("/")
       } catch (cause) {
+        if (createdChildId) {
+          void deleteSession(createdChildId).catch(() => undefined)
+        }
+        if (!attached && isAlreadyAttachedError(cause)) {
+          return
+        }
         failedAttachments.current.add(run.acceptanceId)
         if (alive.current)
           setRunError(
@@ -223,7 +259,7 @@ function HandoffForm({ target, config }: Props) {
         identity.dispose()
       }
     },
-    [a, deliveries, stableTarget, router]
+    [a, stableTarget, router]
   )
 
   useEffect(() => {

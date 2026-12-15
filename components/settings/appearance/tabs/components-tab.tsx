@@ -12,6 +12,7 @@
 
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -122,7 +123,7 @@ export function ComponentsTab() {
                 const elevation = o.elevation ?? "default"
                 const radius = o.radiusScale ?? 1
                 return (
-                  <div
+                  <Surface
                     key={entry.key}
                     data-component-key={entry.key}
                     className="flex flex-col gap-3 rounded-lg border border-transparent bg-muted/50 p-3 @2xl/appearance-pane:flex-row @2xl/appearance-pane:items-center"
@@ -230,7 +231,7 @@ export function ComponentsTab() {
                         </Select>
                       </div>
                     </div>
-                  </div>
+                  </Surface>
                 )
               })}
             </div>

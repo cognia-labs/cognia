@@ -137,7 +137,7 @@ export function OAuthLoginButton({
         // that login cannot finish here, and its state must not linger for a
         // later callback to match.
         if (storedState.owner !== scope.owner) {
-          clearOAuthState()
+          clearOAuthState(storedState.state)
           throw new Error(t("oauthAccountChanged"))
         }
 
@@ -145,13 +145,16 @@ export function OAuthLoginButton({
           code: oauthCode,
           codeVerifier: storedState.codeVerifier,
         })
+        // A new login supersedes an exchange already in flight. A delayed
+        // result must not save over it or clear its callback state.
+        if (getOAuthState()?.state !== storedState.state) return
         if (!data?.apiKey) {
           throw new Error(t("oauthExchangeFailed"))
         }
         // The code is spent either way; a switch during the exchange leaves
         // nothing this login can still complete.
         if (!scope.isActive()) {
-          clearOAuthState()
+          clearOAuthState(storedState.state)
           throw new Error(t("oauthAccountChanged"))
         }
 
@@ -171,7 +174,7 @@ export function OAuthLoginButton({
           )
         } catch (saveError) {
           if (saveError instanceof DatabaseScopeChangedError || !scope.isActive()) {
-            clearOAuthState()
+            clearOAuthState(storedState.state)
             throw new Error(t("oauthAccountChanged"))
           }
           // Kept: the pending state is only consumed once the credential is
@@ -183,7 +186,7 @@ export function OAuthLoginButton({
           )
         }
 
-        clearOAuthState()
+        clearOAuthState(storedState.state)
       } catch (err) {
         setError(err instanceof Error ? err.message : t("oauthFailed"))
       } finally {
@@ -223,9 +226,11 @@ export function OAuthLoginButton({
     window.history.replaceState({}, "", `${url.pathname}${url.search}`)
 
     if (oauthError) {
+      const pending = getOAuthState()
+      if (pending?.providerId !== providerId || (oauthState && oauthState !== pending.state)) return
       const message = oauthError === "no_code" ? t("oauthNoCode") : oauthError
       setTimeout(() => setError(message), 0)
-      clearOAuthState()
+      if (oauthState) clearOAuthState(oauthState)
       return
     }
 
@@ -246,10 +251,12 @@ export function OAuthLoginButton({
       seen.add(raw)
       const code = parsed.search.get("code")
       const errorParam = parsed.search.get("error")
+      const callbackState = parsed.search.get("state")
+      if (callbackState && getOAuthState()?.state !== callbackState) return
       if (isCapacitor()) void closeCapacitorBrowser()
       if (errorParam) {
         setError(errorParam === "no_code" ? t("oauthNoCode") : errorParam)
-        clearOAuthState()
+        if (callbackState) clearOAuthState(callbackState)
         return
       }
       if (code) void completeWithCodeRef.current(code, parsed.search.get("state"))

@@ -35,7 +35,7 @@ import type {
   OutboundJobRow,
   OutboundJobStatus,
 } from "@/lib/db/connector-types"
-import { deleteOutboundJob, replayDeadlettered } from "@/lib/db/outbound-jobs"
+import { deleteOutboundJob, retryOutboundJob } from "@/lib/db/outbound-jobs"
 import { appendAudit } from "@/lib/connectors/audit"
 import { cn } from "@/lib/utils"
 import {
@@ -69,7 +69,8 @@ const STATUS_VARIANT_MAP: Record<
   deadlettered: "destructive",
 }
 
-function StatusBadge({ status }: { status: OutboundJobStatus }) {
+function StatusBadge({ job }: { job: OutboundJobRow }) {
+  const { status, pendingReceipt } = job
   // Reuse the inbox's already-translated outbound status labels
   // (components/inbox/outbound-status-pill.tsx) instead of the raw enum.
   const tStatus = useTranslations("inbox.outboundStatus")
@@ -81,35 +82,16 @@ function StatusBadge({ status }: { status: OutboundJobStatus }) {
           status === "sending",
       })}
     >
-      {tStatus(`status.${status}`)}
+      {status === "delivery_unknown" && pendingReceipt && pendingReceipt.resolvedAt === undefined
+        ? tStatus("awaitingProvider")
+        : tStatus(`status.${status}`)}
     </Badge>
   )
 }
 
-/**
- * Re-arm a failed or dead-lettered job for immediate retry. Dead-lettered
- * rows go through `replayDeadlettered` (clears the error state, resets
- * attempts, and emits the enqueue wake so the runner re-checks `pickNextDue`
- * right away). Failed rows also reset `attempts` (matching
- * `replayDeadlettered` semantics) — a manual retry is a fresh operator
- * decision, and a job already at max attempts would otherwise instantly
- * re-dead-letter without a single new send. Either way an
- * `outbound.replayed` audit row records the operator action with the
- * original error code so the replay is traceable.
- */
-async function retryJob(id: string) {
+async function retryJob(id: string, expected: "failed" | "deadlettered") {
   const row = await getDb().outboundQueue.get(id)
-  if (!row) return
-  if (row.status === "deadlettered") {
-    await replayDeadlettered(id)
-  } else {
-    await getDb().outboundQueue.update(id, {
-      status: "pending",
-      attempts: 0,
-      nextAttemptAt: Date.now(),
-      updatedAt: Date.now(),
-    })
-  }
+  if (!row || !(await retryOutboundJob(id, expected))) return
   void appendAudit({
     adapterId: row.adapterId,
     kind: "outbound.replayed",
@@ -125,14 +107,14 @@ async function cancelJob(id: string) {
 
 /**
  * Tier 5.2 — bulk re-enqueue every dead-letter row in the current scope.
- * Each row goes through `replayDeadlettered` so the error state is cleared,
+ * Each row goes through `retryOutboundJob` so the error state is cleared,
  * attempts reset, and the runner is woken — and each is audited as
  * `outbound.replayed` with its original error code.
  */
 async function retryAllDeadlettered(ids: string[]) {
   if (ids.length === 0) return
   for (const id of ids) {
-    await retryJob(id)
+    await retryJob(id, "deadlettered")
   }
 }
 
@@ -275,14 +257,17 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
     }
   }
 
-  const scoped = !allJobs
+  const canonical = allJobs?.filter((job) => !job.reroutedToJobId)
+  const scoped = !canonical
     ? []
     : adapterId
-      ? allJobs.filter((j) => j.adapterId === adapterId)
-      : allJobs
+      ? canonical.filter((j) => j.adapterId === adapterId)
+      : canonical
   const jobs = filter === "all" ? scoped : scoped.filter((j) => j.status === filter)
 
-  const deadletteredIds = jobs.filter((j) => j.status === "deadlettered").map((j) => j.id)
+  const deadletteredIds = jobs
+    .filter((j) => j.status === "deadlettered" && !j.pendingReceipt && !j.syncedFromHost)
+    .map((j) => j.id)
   const showBulkRetry = filter === "deadlettered" && deadletteredIds.length > 0
 
   return (
@@ -445,7 +430,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                       <ChevronRightIcon className="h-3.5 w-3.5" />
                     )}
                   </Button>
-                  <StatusBadge status={job.status} />
+                  <StatusBadge job={job} />
                   <DerivedBadge badge={derivedBadge} label={derivedLabel} />
                   <div className="flex-1 min-w-0 space-y-0.5">
                     <p className="truncate font-mono text-xs">{job.conversationKey}</p>
@@ -476,17 +461,21 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {(job.status === "failed" || job.status === "deadlettered") && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => retryJob(job.id)}
-                        aria-label={t("retryAria", { id: job.id })}
-                      >
-                        <RefreshCwIcon className="mr-1.5 h-3.5 w-3.5" />
-                        {t("retry")}
-                      </Button>
-                    )}
+                    {!job.pendingReceipt &&
+                      !job.syncedFromHost &&
+                      (job.status === "failed" || job.status === "deadlettered") && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            retryJob(job.id, job.status === "failed" ? "failed" : "deadlettered")
+                          }
+                          aria-label={t("retryAria", { id: job.id })}
+                        >
+                          <RefreshCwIcon className="mr-1.5 h-3.5 w-3.5" />
+                          {t("retry")}
+                        </Button>
+                      )}
                     {job.status === "pending" && (
                       <Button
                         size="sm"
@@ -509,6 +498,16 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                       <span className="text-muted-foreground">{t("detailIdempotencyKey")}:</span>
                       <code className="break-all">{job.idempotencyKey}</code>
                     </div>
+                    {(job.deliveredParts?.length || job.platformMessageId) && (
+                      <div className="flex flex-wrap gap-2">
+                        <span className="text-muted-foreground">{tStatus("status.sent")}</span>
+                        <code className="break-all">
+                          {job.deliveredParts
+                            ?.map((part, index) => part.id ?? index + 1)
+                            .join(", ") ?? job.platformMessageId}
+                        </code>
+                      </div>
+                    )}
                     {job.lastError && (
                       <div className="flex flex-wrap gap-2">
                         <span className="text-muted-foreground">{t("detailLastError")}:</span>

@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
@@ -489,7 +490,7 @@ export function HostExternalAgentConfigs({ title }: { title?: string } = {}) {
               </div>
             )}
             {pendingCleanups.length > 0 ? (
-              <div
+              <Surface
                 className="mt-4 space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3"
                 data-testid="host-pending-cleanups"
               >
@@ -536,7 +537,7 @@ export function HostExternalAgentConfigs({ title }: { title?: string } = {}) {
                     )
                   })}
                 </ul>
-              </div>
+              </Surface>
             ) : null}
           </SettingsBlock>
         )}

@@ -93,6 +93,7 @@ export function McpPanel({ className }: { className?: string }) {
   const tTabs = useTranslations("mcp.tabs")
   const activeTab = useMcpPanelStore((s) => s.activeTab)
   const setActiveTab = useMcpPanelStore((s) => s.setActiveTab)
+  const resetFilters = useMcpPanelStore((s) => s.resetFilters)
   const openDetail = useMcpPanelStore((s) => s.openDetail)
   const openCreate = useMcpPanelStore((s) => s.openCreate)
   const setTransferOpen = useMcpPanelStore((s) => s.setTransferOpen)
@@ -114,12 +115,13 @@ export function McpPanel({ className }: { className?: string }) {
   const pendingServer = searchParams.get("server")
   useEffect(() => {
     if (pendingServer) {
+      resetFilters()
       setActiveTab("my-servers")
       openDetail(pendingServer)
       return
     }
     if (pendingPreset) setActiveTab("presets")
-  }, [pendingPreset, pendingServer, setActiveTab, openDetail])
+  }, [pendingPreset, pendingServer, setActiveTab, openDetail, resetFilters])
 
   // Lowercased names of the servers already configured, so the Preset Market can
   // flag / disable presets that are already added and warn on duplicates. The
@@ -140,7 +142,7 @@ export function McpPanel({ className }: { className?: string }) {
     }
     try {
       const seed = await blankServerSeed()
-      await createMcpServer({
+      const created = await createMcpServer({
         name: preset.id,
         displayName: preset.name,
         origin: "preset",
@@ -152,6 +154,10 @@ export function McpPanel({ className }: { className?: string }) {
       })
       loggers.mcp.info("settings.serverCreatedFromPreset", { presetId: preset.id })
       toast.success(tGallery("addedToast", { name: preset.name }))
+      if (preset.auth === "oauth") {
+        resetFilters()
+        openDetail(created.id)
+      }
       setActiveTab("my-servers")
     } catch (err) {
       loggers.mcp.error("settings.serverCreateFromPresetFailed", err, { presetId: preset.id })

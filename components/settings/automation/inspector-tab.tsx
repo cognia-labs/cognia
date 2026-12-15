@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { desktop, type CallContext } from "@/lib/automation/client"
 import {
   parseAutomationError,
@@ -98,7 +99,7 @@ export interface InspectorTabProps {
 
 export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
   const t = useTranslations("automation.inspector")
-  const [caps, setCaps] = useState<Capabilities | null>(null)
+  const [caps, setCaps] = useState<Capabilities | null>()
   const [apps, setApps] = useState<ResolvedApplication[]>([])
   const [selectedAppKey, setSelectedAppKey] = useState("")
   const [history, setHistory] = useState<RevisionHistory>({
@@ -159,7 +160,7 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
     []
   )
 
-  const loadApps = useCallback(async () => {
+  const loadApps = useStableCallback(async () => {
     setLoadingApps(true)
     try {
       const next = await desktop.listApps(INSPECTOR_CONTEXT)
@@ -173,23 +174,30 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
     } finally {
       setLoadingApps(false)
     }
-  }, [describeError, t])
+  })
 
   useEffect(() => {
     if (!isTauri()) return
-    desktop
-      .capabilities()
-      .then(setCaps)
-      .catch((error) => toast.error(t("capabilitiesFailed"), { description: describeError(error) }))
-    desktop
-      .listApps(INSPECTOR_CONTEXT)
-      .then((next) => {
-        setApps(next)
-        setSelectedAppKey(next[0] ? appKey(next[0]) : "")
-      })
-      .catch((error) => toast.error(t("appsFailed"), { description: describeError(error) }))
-      .finally(() => setLoadingApps(false))
-  }, [describeError, t])
+    let active = true
+    desktop.capabilities().then(
+      (capabilities) => {
+        if (!active) return
+        setCaps(capabilities)
+        if (
+          capabilities.operations?.appSessions ??
+          (capabilities.hasUia || capabilities.hasA11yTree)
+        ) {
+          void loadApps()
+        }
+      },
+      () => {
+        if (active) setCaps(null)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [loadApps])
 
   const selectedApp = useMemo(
     () => apps.find((app) => appKey(app) === selectedAppKey) ?? null,
@@ -312,9 +320,15 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
 
   if (!isTauri()) return <AutomationUnavailableNotice />
 
-  if (!caps) return <Skeleton className="h-72 w-full" />
+  if (caps === undefined) return <Skeleton className="h-72 w-full" />
+  if (!caps)
+    return (
+      <Alert>
+        <AlertDescription>{t("capabilitiesFailed")}</AlertDescription>
+      </Alert>
+    )
 
-  if (!(caps.hasUia || caps.hasA11yTree)) {
+  if (!(caps.operations?.appSessions ?? (caps.hasUia || caps.hasA11yTree))) {
     return (
       <Alert>
         <AlertDescription>{t("unavailable", { platform: caps.platform })}</AlertDescription>

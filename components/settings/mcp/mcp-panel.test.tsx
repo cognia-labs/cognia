@@ -55,6 +55,13 @@ jest.mock("./mcp-preset-grid", () => ({
     onPresetSelected: (p: unknown, v: Record<string, string>) => void
   }) => (
     <div data-testid="t-presets" data-existing={JSON.stringify(existingNames)}>
+      <button
+        onClick={() =>
+          onPresetSelected({ id: "treg", name: "Treg", transport: "http", auth: "oauth" }, {})
+        }
+      >
+        pick-oauth
+      </button>
       <button onClick={() => onPresetSelected({ id: "custom" }, {})}>pick-custom</button>
       <button
         onClick={() =>
@@ -172,9 +179,16 @@ beforeEach(() => {
   })
 })
 
-describe("McpPanel", () => {
-  it("renders the four tabs and the My Servers tab by default", () => {
+// Synchronous assertions still need the initial live-query snapshot to settle.
+async function renderReadyPanel() {
+  await act(async () => {
     render(<McpPanel />)
+  })
+}
+
+describe("McpPanel", () => {
+  it("renders the four tabs and the My Servers tab by default", async () => {
+    await renderReadyPanel()
     const tabs = screen.getAllByRole("tab")
     expect(tabs.map((tab) => tab.textContent)).toEqual(["myServers", "presets", "agents", "health"])
     expect(screen.getByRole("tablist", { name: "label" })).toBeInTheDocument()
@@ -222,8 +236,8 @@ describe("McpPanel", () => {
     )
   })
 
-  it("opens the paste dialog from the header", () => {
-    render(<McpPanel />)
+  it("opens the paste dialog from the header", async () => {
+    await renderReadyPanel()
     fireEvent.click(screen.getByTestId("mcp-open-transfer"))
     expect(useMcpPanelStore.getState().transferOpen).toBe(true)
   })
@@ -237,20 +251,20 @@ describe("McpPanel", () => {
     expect(useMcpPanelStore.getState().exportTarget).toEqual({ serverIds: [] })
   })
 
-  it("disables the export action while nothing is configured", () => {
-    render(<McpPanel />)
+  it("disables the export action while nothing is configured", async () => {
+    await renderReadyPanel()
     expect(screen.getByTestId("mcp-open-export")).toBeDisabled()
   })
 
-  it("opens the editor sheet when an editor target is set", () => {
+  it("opens the editor sheet when an editor target is set", async () => {
     useMcpPanelStore.setState({ editorTarget: { mode: "create" } })
-    render(<McpPanel />)
+    await renderReadyPanel()
     expect(screen.getByTestId("server-editor")).toBeInTheDocument()
   })
 
-  it("opens the delete dialog when a delete target is set", () => {
+  it("opens the delete dialog when a delete target is set", async () => {
     useMcpPanelStore.setState({ deleteTarget: { serverId: "a", name: "alpha" } })
-    render(<McpPanel />)
+    await renderReadyPanel()
     expect(screen.getByText('body:{"name":"alpha"}')).toBeInTheDocument()
   })
 
@@ -265,6 +279,29 @@ describe("McpPanel", () => {
       disallowedTools: ["dangerous_tool"],
     })
     await waitFor(() => expect(useMcpPanelStore.getState().activeTab).toBe("my-servers"))
+  })
+
+  it("opens the disabled OAuth server for explicit authorization", async () => {
+    useMcpPanelStore.setState({
+      activeTab: "presets",
+      search: "github",
+      statusFilter: "enabled",
+      trustFilter: "trusted",
+      transportFilter: "stdio",
+    })
+    render(<McpPanel />)
+    fireEvent.click(await screen.findByRole("button", { name: "pick-oauth" }))
+    await waitFor(() => expect(useMcpPanelStore.getState().detailServerId).toBe("mcp_new"))
+    expect(useMcpPanelStore.getState()).toMatchObject({
+      activeTab: "my-servers",
+      search: "",
+      statusFilter: "all",
+      trustFilter: "all",
+      transportFilter: "all",
+    })
+    expect(createMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "treg", enabled: false })
+    )
   })
 
   it("feeds the existing server names (lowercased) into the preset grid", async () => {
@@ -311,11 +348,11 @@ describe("McpPanel", () => {
     )
   })
 
-  it("does not mount the editor before the edited row resolves", () => {
+  it("does not mount the editor before the edited row resolves", async () => {
     // Never-resolving load: the editor must stay unmounted instead of seeding blanks.
     ;(getMcpServer as jest.Mock).mockReturnValue(new Promise(() => {}))
     useMcpPanelStore.setState({ editorTarget: { mode: "edit", serverId: "srv1" } })
-    render(<McpPanel />)
+    await renderReadyPanel()
     expect(screen.queryByTestId("server-editor")).not.toBeInTheDocument()
   })
 

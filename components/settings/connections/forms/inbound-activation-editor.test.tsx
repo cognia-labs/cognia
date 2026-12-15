@@ -2,16 +2,14 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { InboundActivationEditor } from "./inbound-activation-editor"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 const baseRow = (overrides: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow => ({
   id: "lark-as",

@@ -7,7 +7,7 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
-let mockServers: unknown[] = []
+let mockServers: unknown[] | undefined = []
 let mockCapabilities: unknown[] = []
 // Run the querier for real so the two live queries in this component stay
 // distinguishable — a blanket `() => mockServers` would feed the server list
@@ -143,6 +143,16 @@ beforeEach(() => {
 })
 
 describe("McpMyServersTab", () => {
+  it("keeps the requested disabled server selected while the first live query resolves", () => {
+    mockServers = undefined
+    useMcpPanelStore.setState({ detailServerId: "treg" })
+    const { rerender } = render(<McpMyServersTab />)
+    mockServers = [server("first"), server("treg", { transport: "http", enabled: false })]
+    rerender(<McpMyServersTab />)
+    expect(screen.getByText("treg")).toBeVisible()
+    expect(useMcpPanelStore.getState().detailServerId).toBe("treg")
+  })
+
   it("shows the empty state with no servers", () => {
     render(<McpMyServersTab />)
     expect(screen.getByText("empty")).toBeInTheDocument()
@@ -238,10 +248,9 @@ describe("McpMyServersTab", () => {
 
   it("shows an active-filter count badge only when a non-default axis is set", () => {
     mockServers = [server("a")]
-    const { rerender } = render(<McpMyServersTab />)
+    render(<McpMyServersTab />)
     expect(screen.queryByText("2")).not.toBeInTheDocument()
-    useMcpPanelStore.setState({ transportFilter: "http", statusFilter: "disabled" })
-    rerender(<McpMyServersTab />)
+    act(() => useMcpPanelStore.setState({ transportFilter: "http", statusFilter: "disabled" }))
     expect(screen.getByText("2")).toBeInTheDocument()
   })
 
@@ -253,12 +262,11 @@ describe("McpMyServersTab", () => {
 
   it("moves the detail pane off a server the filters just hid", async () => {
     mockServers = [server("a"), server("b")]
-    const { rerender } = render(<McpMyServersTab />)
+    render(<McpMyServersTab />)
     fireEvent.click(screen.getByText("open-last"))
     await waitFor(() => expect(screen.getByTestId("server-detail")).toHaveTextContent("b"))
 
-    useMcpPanelStore.setState({ search: "a" })
-    rerender(<McpMyServersTab />)
+    act(() => useMcpPanelStore.setState({ search: "a" }))
     await waitFor(() => expect(screen.getByTestId("server-detail")).toHaveTextContent("a"))
   })
 

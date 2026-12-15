@@ -26,6 +26,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -372,7 +373,7 @@ function CounterCell({
   accent?: "success" | "destructive" | "warning"
 }) {
   return (
-    <div className="rounded-md border border-transparent bg-muted/60 px-3 py-2">
+    <Surface className="rounded-md border border-transparent bg-muted/60 px-3 py-2">
       <p className="text-[11px] text-muted-foreground">{label}</p>
       <p
         className={cn(
@@ -384,7 +385,7 @@ function CounterCell({
       >
         {value}
       </p>
-    </div>
+    </Surface>
   )
 }
 

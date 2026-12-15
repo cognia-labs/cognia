@@ -95,6 +95,8 @@ export interface CloudDeploymentCardDeps {
 export interface CloudDeploymentCardProps {
   /** `block` wraps the card in settings chrome. `plain` renders the body only. */
   frame?: "block" | "plain"
+  /** The embedding identity tab already owns session reads and actions. */
+  manageConnectionOnly?: boolean
   /** Test seam. Production passes nothing. */
   deps?: CloudDeploymentCardDeps
 }
@@ -117,7 +119,11 @@ function defaultReload(): void {
   window.location.reload()
 }
 
-export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploymentCardProps) {
+export function CloudDeploymentCard({
+  frame = "block",
+  manageConnectionOnly = false,
+  deps = {},
+}: CloudDeploymentCardProps) {
   const t = useTranslations("account.cloud.deployment")
   const tCloud = useTranslations("account.cloud")
   const depsRef = useRef(deps)
@@ -139,6 +145,7 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
   const [editing, setEditing] = useState(false)
   const [url, setUrl] = useState("")
   const [fingerprint, setFingerprint] = useState("")
+  const checkId = useRef(0)
   const [checking, setChecking] = useState(false)
   const [checked, setChecked] = useState<{
     source: DeploymentSource
@@ -174,9 +181,9 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
   }, [localAccountId])
 
   useEffect(() => {
-    if (!stored) return
+    if (!stored || manageConnectionOnly) return
     queueMicrotask(() => void reloadSession())
-  }, [stored, reloadSession])
+  }, [stored, reloadSession, manageConnectionOnly])
 
   useEffect(
     () =>
@@ -186,9 +193,16 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
     [localAccountId]
   )
 
-  const check = async () => {
+  const invalidateCheck = () => {
+    checkId.current++
+    setChecking(false)
     setFormError(null)
     setChecked(null)
+  }
+
+  const check = async () => {
+    invalidateCheck()
+    const id = checkId.current
     const source = normalizeDeploymentSource({ baseUrl: url, fingerprint })
     if (!source) {
       setFormError(t("error.invalid"))
@@ -205,11 +219,12 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
             officialFallback: false,
           }))
       )(source)
-      setChecked({ source, result })
+      if (id === checkId.current) setChecked({ source, result })
     } catch (cause) {
-      setFormError(cause instanceof Error ? cause.message : String(cause))
+      if (id === checkId.current)
+        setFormError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setChecking(false)
+      if (id === checkId.current) setChecking(false)
     }
   }
 
@@ -290,7 +305,10 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
         <Input
           id="cloud-deployment-url"
           value={url}
-          onChange={(event) => setUrl(event.target.value)}
+          onChange={(event) => {
+            invalidateCheck()
+            setUrl(event.target.value)
+          }}
           placeholder={t("field.urlPlaceholder")}
           autoComplete="off"
           spellCheck={false}
@@ -302,7 +320,10 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
         <Input
           id="cloud-deployment-fingerprint"
           value={fingerprint}
-          onChange={(event) => setFingerprint(event.target.value)}
+          onChange={(event) => {
+            invalidateCheck()
+            setFingerprint(event.target.value)
+          }}
           placeholder={t("field.fingerprintPlaceholder")}
           autoComplete="off"
           spellCheck={false}
@@ -345,8 +366,7 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
             variant="ghost"
             onClick={() => {
               setEditing(false)
-              setChecked(null)
-              setFormError(null)
+              invalidateCheck()
             }}
             data-testid="cloud-deployment-cancel"
           >
@@ -386,68 +406,78 @@ export function CloudDeploymentCard({ frame = "block", deps = {} }: CloudDeploym
             <dd className="truncate font-mono text-xs">{stored.fingerprint}</dd>
           </>
         ) : null}
-        <dt className="text-muted-foreground">{t("current.session")}</dt>
-        <dd className="text-xs" data-testid="cloud-deployment-session">
-          {sessionError ? (
-            <span className="text-destructive">
-              {t("session.readFailed", { message: sessionError })}
-            </span>
-          ) : session === null ? (
-            <span className="inline-flex items-center gap-2 text-muted-foreground">
-              <Spinner className="size-3" />
-              {t("session.loading")}
-            </span>
-          ) : foreignSession ? (
-            t("session.foreign")
-          ) : session.status === "active" ? (
-            <>
-              <Badge variant="secondary">{t("session.active")}</Badge>{" "}
-              {session.identity.displayName ?? session.identity.email ?? session.identity.userId}
-            </>
-          ) : (
-            t(`session.${session.status}`)
-          )}
-        </dd>
+        {!manageConnectionOnly && (
+          <>
+            <dt className="text-muted-foreground">{t("current.session")}</dt>
+            <dd className="text-xs" data-testid="cloud-deployment-session">
+              {sessionError ? (
+                <span className="text-destructive">
+                  {t("session.readFailed", { message: sessionError })}
+                </span>
+              ) : session === null ? (
+                <span className="inline-flex items-center gap-2 text-muted-foreground">
+                  <Spinner className="size-3" />
+                  {t("session.loading")}
+                </span>
+              ) : foreignSession ? (
+                t("session.foreign")
+              ) : session.status === "active" ? (
+                <>
+                  <Badge variant="secondary">{t("session.active")}</Badge>{" "}
+                  {session.identity.displayName ??
+                    session.identity.email ??
+                    session.identity.userId}
+                </>
+              ) : (
+                t(`session.${session.status}`)
+              )}
+            </dd>
+          </>
+        )}
       </dl>
       <div className="flex flex-wrap gap-2">
-        {sessionError ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => void reloadSession()}
-            data-testid="cloud-deployment-retry-session"
-          >
-            {t("retrySession")}
-          </Button>
-        ) : null}
-        {canSignIn ? (
-          <Button
-            type="button"
-            size="sm"
-            disabled={!isServedProfile}
-            title={!isServedProfile ? t("signInOtherProfile") : undefined}
-            onClick={signIn}
-            data-testid="cloud-deployment-sign-in"
-          >
-            <LogInIcon data-icon="inline-start" />
-            {t("signIn")}
-          </Button>
-        ) : null}
-        {canSignOut ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy || !isServedProfile}
-            title={!isServedProfile ? t("signInOtherProfile") : undefined}
-            onClick={() => void signOut()}
-            data-testid="cloud-deployment-sign-out"
-          >
-            <LogOutIcon data-icon="inline-start" />
-            {t("signOut")}
-          </Button>
-        ) : null}
+        {!manageConnectionOnly && (
+          <>
+            {sessionError ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void reloadSession()}
+                data-testid="cloud-deployment-retry-session"
+              >
+                {t("retrySession")}
+              </Button>
+            ) : null}
+            {canSignIn ? (
+              <Button
+                type="button"
+                size="sm"
+                disabled={!isServedProfile}
+                title={!isServedProfile ? t("signInOtherProfile") : undefined}
+                onClick={signIn}
+                data-testid="cloud-deployment-sign-in"
+              >
+                <LogInIcon data-icon="inline-start" />
+                {t("signIn")}
+              </Button>
+            ) : null}
+            {canSignOut ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || !isServedProfile}
+                title={!isServedProfile ? t("signInOtherProfile") : undefined}
+                onClick={() => void signOut()}
+                data-testid="cloud-deployment-sign-out"
+              >
+                <LogOutIcon data-icon="inline-start" />
+                {t("signOut")}
+              </Button>
+            ) : null}
+          </>
+        )}
         <Button
           type="button"
           size="sm"

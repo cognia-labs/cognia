@@ -180,8 +180,8 @@ describe("DispatchRules — rendering", () => {
     expect(actionType.value).toBe("team")
   })
 
-  it("flags an invalid regex pattern inline", () => {
-    setup([{ ...TEAM_RULE, match: { pattern: "([unclosed" } }])
+  it.each(["([unclosed", "(a+)+"])("flags an invalid regex pattern inline %s", (pattern) => {
+    setup([{ ...TEAM_RULE, match: { pattern } }])
     expect(screen.getByTestId("dispatch-rule-pattern-invalid-r1")).toBeInTheDocument()
   })
 })

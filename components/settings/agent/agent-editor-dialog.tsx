@@ -25,15 +25,20 @@ import { ChipInput } from "@/components/settings/gateway/shared/chip-input"
 import { useState, useCallback, useId } from "react"
 import { useTranslations } from "next-intl"
 import Link from "next/link"
-import { ChevronDown, FolderPlus, Globe, PackageIcon, Terminal } from "lucide-react"
+import { ChevronDown, FolderPlus, Globe, PackageIcon, Terminal, XIcon } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { toast } from "@/components/ui/sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { EngineModeSelect } from "@/components/agent/mode/engine-mode-select"
-import { DEFAULT_ENGINE_MODE, type EngineMode } from "@cognia/agent-contracts/engine-mode"
+import {
+  DEFAULT_ENGINE_MODE,
+  resolveEngineModeForLane,
+  type OfficialEngineMode,
+} from "@cognia/agent-contracts/engine-mode"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -84,8 +89,10 @@ import { getPresetConfig, getRunnablePresets } from "@/lib/ai/agent/external/con
 import { CODEX_PRESET_FAMILY } from "@/lib/ai/agent/external/config/agent-binding"
 import {
   adaptPermissionMode,
+  approvalRuleSupport,
   supportedPermissionModes,
 } from "@/lib/ai/agent/external/policy/permission-modes"
+import { PERMISSION_MODE_RANK } from "@cognia/agent-contracts/permission-lattice"
 import {
   extensionPolicyArgs,
   piPackageRefsFromMetadata,
@@ -202,7 +209,7 @@ interface AgentFormData {
   /** Newline-separated absolute folders registered as extra Codex skill roots */
   codexExtraSkillRoots: string
   /** How chat threads run on this Codex configuration (ADR-0268 §2). */
-  codexEngineMode: EngineMode
+  codexEngineMode: OfficialEngineMode
   // OpenCode options (shown only for protocol === "opencode")
   opencodeAutoSpawn: boolean
   /** Empty string = let the server pick a free port (0) */
@@ -719,7 +726,11 @@ export function AgentEditorDialog({
       codexDefaultEffort: agent.codexOptions?.defaultReasoningEffort ?? "",
       codexReasoningSummary: agent.codexOptions?.reasoningSummary ?? "",
       codexExtraSkillRoots: agent.codexOptions?.extraSkillRoots?.join("\n") ?? "",
-      codexEngineMode: agent.codexOptions?.engineMode ?? DEFAULT_ENGINE_MODE,
+      codexEngineMode: resolveEngineModeForLane(
+        "codex-app-server",
+        undefined,
+        agent.codexOptions?.engineMode
+      ),
       ...opencodeFieldsFromMetadata(agent.metadata),
       piExtensionPolicy: piExtensionPolicyFromMetadata(agent.metadata),
       piPackages: piPackageRefsFromMetadata(agent.metadata),
@@ -769,6 +780,31 @@ export function AgentEditorDialog({
   const environmentLabel = presetEnvironmentLabel(t, selectedPreset, formData.protocol)
   const codexFamily = isCodexFamily(selectedPreset, formData.protocol)
   const siwcMode = formData.protocol === SIWC_APP_SERVER_PROTOCOL
+  const permissionContext = {
+    presetId: selectedPreset && selectedPreset !== "custom" ? selectedPreset : undefined,
+    command: formData.processCommand.trim() || undefined,
+  }
+  const availablePermissionModes = supportedPermissionModes(formData.protocol, permissionContext)
+  const adaptedPermission = adaptPermissionMode(
+    formData.defaultPermissionMode,
+    formData.protocol,
+    permissionContext
+  )
+  // Never silently widen a restrictive permission mode (e.g. Amp only supports
+  // `bypassPermissions`, so saving an existing `plan`/`default` config must
+  // retain the configured restriction until the user explicitly chooses wider
+  // authority).
+  const permissionModeWouldWiden =
+    adaptedPermission.adapted &&
+    PERMISSION_MODE_RANK[adaptedPermission.mode] >
+      PERMISSION_MODE_RANK[formData.defaultPermissionMode]
+  const effectivePermissionMode = permissionModeWouldWiden
+    ? formData.defaultPermissionMode
+    : adaptedPermission.mode
+  const permissionModeOptions = availablePermissionModes.includes(effectivePermissionMode)
+    ? availablePermissionModes
+    : [effectivePermissionMode, ...availablePermissionModes]
+  const approvalSupport = approvalRuleSupport(formData.protocol, permissionContext)
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -841,6 +877,22 @@ export function AgentEditorDialog({
       return
     }
 
+    const savePermissionContext = {
+      presetId: selectedPreset && selectedPreset !== "custom" ? selectedPreset : undefined,
+      command: formData.processCommand.trim() || undefined,
+    }
+    const saveAdaptedPermission = adaptPermissionMode(
+      formData.defaultPermissionMode,
+      formData.protocol,
+      savePermissionContext
+    )
+    const savePermissionMode =
+      saveAdaptedPermission.adapted &&
+      PERMISSION_MODE_RANK[saveAdaptedPermission.mode] >
+        PERMISSION_MODE_RANK[formData.defaultPermissionMode]
+        ? formData.defaultPermissionMode
+        : saveAdaptedPermission.mode
+
     const input: AgentEditorSaveInput = {
       name: formData.name.trim(),
       cogniaModel: siwcMode ? null : (formData.cogniaModel ?? null),
@@ -848,14 +900,16 @@ export function AgentEditorDialog({
       protocol: formData.protocol,
       transport: formData.transport,
       description: formData.description.trim(),
-      defaultPermissionMode: formData.defaultPermissionMode,
+      defaultPermissionMode: savePermissionMode,
       stateIsolation: effectiveStateIsolation,
       ...(usesProcess && formData.sandboxPolicy
         ? {
             sandboxPolicy: { ...formData.sandboxPolicy, allowedHosts },
           }
         : {}),
-      // Complete lists every time: an emptied list is the clear.
+      // Complete lists every time: an emptied list is the clear. Preserve any
+      // saved rules even when the backend cannot enforce them so editing an
+      // unrelated field never silently drops configured restrictions.
       requireApprovalFor: formData.requireApprovalFor,
       autoApprovePatterns: formData.autoApprovePatterns,
       timeout: toNonNegativeInteger(formData.timeoutMs, Number.parseInt(DEFAULT_TIMEOUT_MS, 10)),
@@ -1882,13 +1936,14 @@ export function AgentEditorDialog({
           </>
         )}
 
-        {/* Permission Mode — narrowed to the modes the chosen backend can
-            enforce, and clamped for display so switching protocol never shows
-            a mode the backend would silently downgrade. */}
+        {/* Permission Mode — narrowed to the modes the chosen backend/vendor
+            can enforce. Narrowing clamps to a stricter supported mode; modes
+            more restrictive than anything the backend supports are preserved
+            in the picker until the user explicitly chooses a wider mode. */}
         <div className="grid gap-2">
           <Label htmlFor={fid("permission-mode")}>{t("defaultPermissionMode")}</Label>
           <Select
-            value={adaptPermissionMode(formData.defaultPermissionMode, formData.protocol).mode}
+            value={effectivePermissionMode}
             onValueChange={(v) =>
               setFormData({ ...formData, defaultPermissionMode: v as AcpPermissionMode })
             }
@@ -1897,13 +1952,22 @@ export function AgentEditorDialog({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {supportedPermissionModes(formData.protocol).map((mode) => (
+              {permissionModeOptions.map((mode) => (
                 <SelectItem key={mode} value={mode}>
                   {t(PERMISSION_MODE_LABEL_KEY[mode])}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {permissionModeWouldWiden && (
+            <p
+              role="status"
+              className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
+              data-testid="permission-mode-unsupported"
+            >
+              {tManage("permissionModeUnsupported")}
+            </p>
+          )}
         </div>
 
         {/* Approval rules — enforced on every permission request the agent
@@ -1917,8 +1981,7 @@ export function AgentEditorDialog({
           <p className="text-xs text-muted-foreground" data-testid="approval-syntax">
             {tManage("approvalSyntax")}
           </p>
-          {adaptPermissionMode(formData.defaultPermissionMode, formData.protocol).mode ===
-            "bypassPermissions" && (
+          {effectivePermissionMode === "bypassPermissions" && (
             <p
               role="status"
               className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200"
@@ -1929,33 +1992,121 @@ export function AgentEditorDialog({
           )}
           <div className="grid gap-2" data-testid="require-approval-field">
             <span className="text-sm font-medium">{tManage("requireApprovalFor")}</span>
-            <p className="text-xs text-muted-foreground">{tManage("requireApprovalForHint")}</p>
-            <ChipInput
-              values={formData.requireApprovalFor}
-              onCommit={(requireApprovalFor) =>
-                setFormData((current) => ({ ...current, requireApprovalFor }))
-              }
-              placeholder={tManage("approvalPlaceholder")}
-              ariaLabel={tManage("requireApprovalFor")}
-              addLabel={tManage("approvalAdd")}
-              removeLabel={tManage("approvalRemove")}
-              validate={validateApproval}
-            />
+            {approvalSupport.requireApprovalFor ? (
+              <>
+                <p className="text-xs text-muted-foreground">{tManage("requireApprovalForHint")}</p>
+                <ChipInput
+                  values={formData.requireApprovalFor}
+                  onCommit={(requireApprovalFor) =>
+                    setFormData((current) => ({ ...current, requireApprovalFor }))
+                  }
+                  placeholder={tManage("approvalPlaceholder")}
+                  ariaLabel={tManage("requireApprovalFor")}
+                  addLabel={tManage("approvalAdd")}
+                  removeLabel={tManage("approvalRemove")}
+                  validate={validateApproval}
+                />
+              </>
+            ) : (
+              <>
+                <p
+                  role="status"
+                  className="rounded-md border border-muted bg-muted/40 p-2 text-xs text-muted-foreground"
+                  data-testid="require-approval-unsupported"
+                >
+                  {tManage("requireApprovalUnsupported")}
+                </p>
+                {formData.requireApprovalFor.length > 0 && (
+                  <div className="flex flex-wrap gap-2" data-testid="require-approval-preserved">
+                    {formData.requireApprovalFor.map((entry) => (
+                      <Badge
+                        key={entry}
+                        variant="secondary"
+                        className="max-w-full gap-1 py-1 pl-2 pr-1 font-mono"
+                      >
+                        <span className="truncate">{entry}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-5 rounded-sm text-muted-foreground hover:bg-background hover:text-foreground"
+                          aria-label={`${tManage("approvalRemove")} ${entry}`}
+                          onClick={() =>
+                            setFormData((current) => ({
+                              ...current,
+                              requireApprovalFor: current.requireApprovalFor.filter(
+                                (item) => item !== entry
+                              ),
+                            }))
+                          }
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                        </Button>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
           <div className="grid gap-2" data-testid="auto-approve-field">
             <span className="text-sm font-medium">{tManage("autoApprove")}</span>
-            <p className="text-xs text-muted-foreground">{tManage("autoApproveHint")}</p>
-            <ChipInput
-              values={formData.autoApprovePatterns}
-              onCommit={(autoApprovePatterns) =>
-                setFormData((current) => ({ ...current, autoApprovePatterns }))
-              }
-              placeholder={tManage("approvalPlaceholder")}
-              ariaLabel={tManage("autoApprove")}
-              addLabel={tManage("approvalAdd")}
-              removeLabel={tManage("approvalRemove")}
-              validate={validateApproval}
-            />
+            {approvalSupport.autoApprovePatterns ? (
+              <>
+                <p className="text-xs text-muted-foreground">{tManage("autoApproveHint")}</p>
+                <ChipInput
+                  values={formData.autoApprovePatterns}
+                  onCommit={(autoApprovePatterns) =>
+                    setFormData((current) => ({ ...current, autoApprovePatterns }))
+                  }
+                  placeholder={tManage("approvalPlaceholder")}
+                  ariaLabel={tManage("autoApprove")}
+                  addLabel={tManage("approvalAdd")}
+                  removeLabel={tManage("approvalRemove")}
+                  validate={validateApproval}
+                />
+              </>
+            ) : (
+              <>
+                <p
+                  role="status"
+                  className="rounded-md border border-muted bg-muted/40 p-2 text-xs text-muted-foreground"
+                  data-testid="auto-approve-unsupported"
+                >
+                  {tManage("autoApproveUnsupported")}
+                </p>
+                {formData.autoApprovePatterns.length > 0 && (
+                  <div className="flex flex-wrap gap-2" data-testid="auto-approve-preserved">
+                    {formData.autoApprovePatterns.map((entry) => (
+                      <Badge
+                        key={entry}
+                        variant="secondary"
+                        className="max-w-full gap-1 py-1 pl-2 pr-1 font-mono"
+                      >
+                        <span className="truncate">{entry}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-5 rounded-sm text-muted-foreground hover:bg-background hover:text-foreground"
+                          aria-label={`${tManage("approvalRemove")} ${entry}`}
+                          onClick={() =>
+                            setFormData((current) => ({
+                              ...current,
+                              autoApprovePatterns: current.autoApprovePatterns.filter(
+                                (item) => item !== entry
+                              ),
+                            }))
+                          }
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                        </Button>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </FormSection>
 
@@ -2014,6 +2165,7 @@ export function AgentEditorDialog({
                 {t("codexEngineModeDescription")}
               </p>
               <EngineModeSelect
+                lane="codex-app-server"
                 id={fid("codex-engine-mode")}
                 describedBy={fid("codex-engine-mode-description")}
                 value={formData.codexEngineMode}

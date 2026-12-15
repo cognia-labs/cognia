@@ -9,6 +9,7 @@ import { ReactNode, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDown, Check, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { Surface } from "@/components/surface/surface"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { Switch } from "@/components/ui/switch"
@@ -150,7 +151,7 @@ export function SettingsRow({
   htmlFor,
 }: SettingsRowProps) {
   return (
-    <div
+    <Surface
       className={cn(
         "flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 rounded-lg border border-transparent bg-muted/50 p-2.5 sm:p-3 transition-colors",
         disabled && "opacity-50",
@@ -175,7 +176,7 @@ export function SettingsRow({
         </div>
       </div>
       <div className="shrink-0 self-end sm:self-auto">{children}</div>
-    </div>
+    </Surface>
   )
 }
 

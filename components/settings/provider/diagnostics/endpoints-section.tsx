@@ -2,6 +2,7 @@
 
 import { RotateCcw, Server } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -115,7 +116,7 @@ export function EndpointsSection({
             ? !comparison.probe.capabilityVerified || comparison.probe.authenticated === false
             : false
           return (
-            <div
+            <Surface
               key={candidate.id}
               className="flex items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 p-2"
             >
@@ -141,7 +142,7 @@ export function EndpointsSection({
                   </Button>
                 )}
               </div>
-            </div>
+            </Surface>
           )
         })}
       </div>

@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { useLiveQuery } from "dexie-react-hooks"
 import { ExternalLinkIcon } from "lucide-react"
-import { getCharacter } from "@/lib/db/characters"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { agentHref } from "@/lib/agents/routes"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -24,7 +24,7 @@ export function GoalTrackerConfig() {
   // Map "not found" to `null` so we can distinguish loading (useLiveQuery
   // pre-emission → `undefined`) from a genuine missing-row state (→ `null`).
   const character = useLiveQuery(async () => {
-    const row = await getCharacter(GOAL_TRACKER_ID)
+    const row = await resolveCharacterById(GOAL_TRACKER_ID)
     return row ?? null
   }, [])
 

@@ -117,7 +117,13 @@ function seedFieldValues(preset: McpPreset): Record<string, string> {
  */
 export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId }: Props) {
   const t = useTranslations("mcp.gallery")
-  const catalog = useMemo(() => listMcpPresetCatalog(), [])
+  const catalog = useMemo(
+    () =>
+      listMcpPresetCatalog().map((preset) =>
+        preset.id === "treg" ? { ...preset, description: t("tregDescription") } : preset
+      ),
+    [t]
+  )
 
   // `?preset=` lands on the card, not merely on the tab. Resolved as INITIAL
   // state rather than in an effect: the id is present on the first render (it

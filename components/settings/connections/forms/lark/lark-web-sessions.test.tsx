@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -13,7 +13,7 @@ jest.mock("next-intl", () => ({
   },
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { touchWebSession, revokeWebSession } from "@/lib/db/lark-entry"
 import { LarkWebSessions, larkSessionState } from "./lark-web-sessions"
 
@@ -70,14 +70,8 @@ describe("larkSessionState", () => {
 })
 
 describe("LarkWebSessions", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("shows the empty state when no session has ever been seen", async () => {
     render(<LarkWebSessions adapterId={ADAPTER_ID} />)

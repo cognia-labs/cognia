@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -583,7 +584,7 @@ function ClearBlock() {
               <AlertDialogDescription>{t("clearConfirmBody")}</AlertDialogDescription>
             </AlertDialogHeader>
             {target === "all" && (
-              <div className="space-y-2 rounded-md border bg-muted/40 p-2.5 text-xs">
+              <Surface className="space-y-2 rounded-md border bg-muted/40 p-2.5 text-xs">
                 <p className="text-muted-foreground">{t("clearAllScopeNote")}</p>
                 {isTauri() && (
                   <label className="flex items-start gap-2">
@@ -600,7 +601,7 @@ function ClearBlock() {
                     </span>
                   </label>
                 )}
-              </div>
+              </Surface>
             )}
             <div className="space-y-1">
               <Label className="text-xs">{t("typeToConfirm")}</Label>
@@ -629,7 +630,7 @@ function ClearBlock() {
         </AlertDialog>
       </div>
       {partialFailures.length > 0 && (
-        <div
+        <Surface
           role="alert"
           data-testid="clear-all-partial-failures"
           className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs"
@@ -672,7 +673,7 @@ function ClearBlock() {
               {t("clearAllReloadNow")}
             </Button>
           </div>
-        </div>
+        </Surface>
       )}
     </Card>
   )

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -55,7 +55,7 @@ jest.mock("@/lib/connectors/adapters/lark/surface-removal", () => ({
   removeDisabledLarkSurfaces: jest.fn(async () => ({ removed: 0, failed: 0 })),
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ensureChatSurface, markChatSurfaceError } from "@/lib/db/lark-chat-surfaces"
 import { resyncLarkChatSurfaces } from "@/lib/connectors/adapters/lark/surface-sweep"
 import { LarkEntrySurfaces } from "./lark-entry-surfaces"
@@ -76,6 +76,7 @@ async function seedAdapter(settings: Record<string, unknown> = {}) {
 }
 
 describe("LarkEntrySurfaces", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     mockNeedsTransport.mockReturnValue(false)
     mockListHostSurfaces.mockReset().mockResolvedValue([])
@@ -83,13 +84,10 @@ describe("LarkEntrySurfaces", () => {
       .mockReset()
       .mockResolvedValue({ counts: { synced: 3, errors: 0, skipped: 0 }, surfaces: [] })
     jest.mocked(resyncLarkChatSurfaces).mockClear()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
   })
-  afterEach(async () => {
+  afterEach(() => {
     jest.restoreAllMocks()
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("persists personal/team policy and exposes the configured workbench URL", async () => {

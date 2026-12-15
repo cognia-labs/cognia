@@ -505,7 +505,7 @@ function RailWrapper({
   const density = useSettingsListDensity()
   if (density === "stacked") {
     return (
-      <div className="space-y-2 rounded-lg border border-transparent bg-muted/50">
+      <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50">
         {header}
         <div className="border-t p-2" data-testid="prompts-stacked-picker">
           <Select value={selectedKey} onValueChange={onSelect}>
@@ -521,13 +521,16 @@ function RailWrapper({
             </SelectContent>
           </Select>
         </div>
-      </div>
+      </Surface>
     )
   }
   return (
-    <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50">
+    <Surface
+      as="aside"
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
+    >
       {header}
       {list}
-    </aside>
+    </Surface>
   )
 }

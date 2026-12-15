@@ -12,6 +12,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { AlertTriangleIcon, DownloadIcon, UploadIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -263,13 +264,13 @@ export function AppearanceConfigToolbar() {
               )}
 
               {hasActiveCustomCss && (
-                <div
+                <Surface
                   className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-2 text-[11px]"
                   data-testid="appearance-import-css-warning"
                 >
                   <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
                   <span>{t("confirm.customCssWarning")}</span>
-                </div>
+                </Surface>
               )}
             </div>
           )}

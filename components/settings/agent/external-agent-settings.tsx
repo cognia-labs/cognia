@@ -1,5 +1,6 @@
 "use client"
 
+import { Surface } from "@/components/surface/surface"
 import { TerminalAgentPanel } from "@/components/agent/external-agent/terminal-agent-panel"
 
 /**
@@ -88,6 +89,7 @@ import {
   listDensityForWidth,
   useSettingsListDensity,
 } from "@/components/settings/common/settings-master-detail"
+import { AiSdkRuntimeCard } from "./ai-sdk-runtime-card"
 import { DeepSeekHarnessCard } from "./deepseek-harness-card"
 import { AgentEditorDialog, type AgentEditorSaveInput } from "./agent-editor-dialog"
 import { AddAgentDialog } from "./add-agent-dialog"
@@ -587,7 +589,7 @@ export function ExternalAgentSettings() {
       ) : null}
 
       {onNativeMobile ? (
-        <div
+        <Surface
           className="mt-3 flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-transparent bg-muted/60 px-3 py-2 text-xs"
           data-testid="external-agent-mobile-notice"
         >
@@ -596,7 +598,7 @@ export function ExternalAgentSettings() {
           <Button asChild size="sm" variant="outline" className="touch-target">
             <Link href={EXTERNAL_AGENTS_ROUTE}>{t("mobileHostNoticeAction")}</Link>
           </Button>
-        </div>
+        </Surface>
       ) : null}
 
       {(density === "split" || stackedView === "list") && (
@@ -679,7 +681,7 @@ export function ExternalAgentSettings() {
                 }}
               />
             ) : (
-              <div
+              <Surface
                 data-detail-density={density}
                 className={cn(
                   "@container/agent-detail min-h-0 flex-1 overflow-y-auto",
@@ -720,6 +722,7 @@ export function ExternalAgentSettings() {
                 {view.kind === "runtimes" && (
                   <div className="space-y-4">
                     <RuntimeGovernancePanel title={tRail("runtimesAndInstalls")} />
+                    <AiSdkRuntimeCard />
                     <DeepSeekHarnessCard />
                   </div>
                 )}
@@ -856,7 +859,7 @@ export function ExternalAgentSettings() {
                     </SettingsStack>
                   </section>
                 )}
-              </div>
+              </Surface>
             )}
           </AgentDetailSlot>
         </SettingsListDetail>

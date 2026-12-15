@@ -22,6 +22,11 @@ import {
 } from "@/lib/provider-diagnostics/store"
 import type { ProviderDiagnosticSample } from "@cognia/provider-types"
 import { validateBedrockConnectionSettings } from "@cognia/provider-types"
+import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import {
+  resolveSubscriptionProviderName,
+  useSubscriptionDisplayLocale,
+} from "@/lib/subscription/core/provider-i18n"
 
 import { getBuiltInProviderReadiness, getCustomProviderReadiness } from "./provider-readiness"
 import type {
@@ -171,6 +176,8 @@ export function useProviderRows({
     [sortBy]
   )
 
+  const displayLocale = useSubscriptionDisplayLocale()
+
   const rows = useMemo<ProviderRow[]>(() => {
     const q = search.trim().toLowerCase()
     const builtIn = s.filteredProviders
@@ -178,9 +185,17 @@ export function useProviderRows({
         if (categoryFilter === "custom") return false
         if (categoryFilter !== "all" && !providerMatchesCategory(categoryFilter, id)) return false
         if (!q) return true
-        return id.toLowerCase().includes(q) || cfg.name.toLowerCase().includes(q)
+        const sub = getSubscriptionProvider(id)
+        const displayName = sub ? resolveSubscriptionProviderName(sub, displayLocale) : cfg.name
+        return (
+          id.toLowerCase().includes(q) ||
+          cfg.name.toLowerCase().includes(q) ||
+          displayName.toLowerCase().includes(q)
+        )
       })
       .map(([id, cfg]) => {
+        const sub = getSubscriptionProvider(id)
+        const displayName = sub ? resolveSubscriptionProviderName(sub, displayLocale) : cfg.name
         const providerSettings = (s.readinessProviderSettings ?? s.providerSettings)[id]
         const test = s.testResults[id]
         const effectiveTest = preferLiveHealth(liveProviderHealth[id], test?.success, test?.outcome)
@@ -194,7 +209,7 @@ export function useProviderRows({
         ).verificationStatus
         return {
           id,
-          name: cfg.name,
+          name: displayName,
           subtitle: providerSettings?.defaultModel ?? cfg.defaultModel,
           status: deriveStatus(
             providerSettings?.apiKey,
@@ -265,6 +280,7 @@ export function useProviderRows({
     providerDiagnosticBadges,
     lastUsedByProvider,
     sortBy,
+    displayLocale,
   ])
 
   return { rows, modelDiagnosticBadges }

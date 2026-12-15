@@ -64,7 +64,11 @@ jest.mock("@/lib/automation/managed-desktop-acceptance-request", () => ({
   subscribeAcceptancePanelRequest: jest.fn(() => jest.fn()),
 }))
 jest.mock("@/lib/chat/attached-session", () => ({ createAttachedSession: jest.fn() }))
-jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(), updateSession: jest.fn() }))
+jest.mock("@/lib/db/sessions", () => ({
+  deleteSession: jest.fn().mockResolvedValue(undefined),
+  getSession: jest.fn(),
+  updateSession: jest.fn(),
+}))
 jest.mock("@/lib/tasks/spawn-task-dispatch", () => ({ revealSpawnedTask: jest.fn() }))
 jest.mock("@/lib/sandbox/managed-desktop-binding", () => ({
   managedDesktopConnectionId: (id: string, generation: number) => `managed:${id}:${generation}`,
@@ -82,7 +86,7 @@ jest.mock("@/stores/ui", () => ({
 }))
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createAttachedSession } from "@/lib/chat/attached-session"
-import { getSession, updateSession } from "@/lib/db/sessions"
+import { deleteSession, getSession, updateSession } from "@/lib/db/sessions"
 import { revealSpawnedTask } from "@/lib/tasks/spawn-task-dispatch"
 import { reconcileManagedDesktopBindings } from "@/lib/sandbox/managed-desktop-binding"
 import { consumeAcceptancePanelRequest } from "@/lib/automation/managed-desktop-acceptance-request"
@@ -469,4 +473,46 @@ test("a live run shows its state/deadline and destructive cancellation uses the 
   await waitFor(() =>
     expect(api.acceptanceCancel).toHaveBeenCalledWith({ kind: "local" }, "acceptance")
   )
+})
+
+test("reopened panel preserves Host-persisted criteria in the child prompt", async () => {
+  render(panel({ kind: "local" }))
+  await import("@testing-library/react").then(({ act }) =>
+    act(async () =>
+      notify([
+        run({
+          state: "awaitingSession",
+          criteria: [{ description: "Persisted checkout check", screenshotRequired: true }],
+        }),
+      ])
+    )
+  )
+  await waitFor(() => expect(revealSpawnedTask).toHaveBeenCalledWith("parent", "child"))
+  expect(createAttachedSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      prompt: expect.stringContaining("criterion-0: Persisted checkout check"),
+    })
+  )
+})
+
+test("a losing panel in a dual-attach race cleans up its orphan child and never cancels the live run", async () => {
+  api.acceptanceAttach.mockRejectedValueOnce(
+    Object.assign(new Error("already attached"), {
+      code: "managed_desktop_acceptance_already_attached",
+    })
+  )
+  render(panel({ kind: "local" }))
+  await import("@testing-library/react").then(({ act }) =>
+    act(async () =>
+      notify([
+        run({
+          state: "awaitingSession",
+          criteria: [{ description: "Login works", screenshotRequired: false }],
+        }),
+      ])
+    )
+  )
+  await waitFor(() => expect(deleteSession).toHaveBeenCalledWith("child"))
+  expect(api.acceptanceCancel).not.toHaveBeenCalled()
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 })

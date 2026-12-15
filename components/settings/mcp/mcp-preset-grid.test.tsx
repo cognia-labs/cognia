@@ -42,6 +42,15 @@ function registryPreset(overrides: Partial<McpPreset> = {}): McpPreset {
 }
 
 describe("McpPresetGrid", () => {
+  it("displays and searches the localized Treg authorization description", () => {
+    render(<McpPresetGrid existingNames={[]} onPresetSelected={jest.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText("search"), {
+      target: { value: "tregDescription" },
+    })
+    expect(screen.getByText("Treg")).toBeInTheDocument()
+    expect(screen.getByText("tregDescription")).toBeInTheDocument()
+  })
+
   it("renders preset cards and filters by search", () => {
     render(<McpPresetGrid existingNames={[]} onPresetSelected={jest.fn()} />)
     expect(screen.getByText("Filesystem")).toBeInTheDocument()

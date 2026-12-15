@@ -14,6 +14,7 @@ import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { FilterIcon, PlusIcon, ShieldIcon, SparklesIcon, Trash2Icon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import {
   SettingsBlock,
   SettingsField,
@@ -132,7 +133,7 @@ export function LogsFiltersPanel({ draft }: LogsFiltersPanelProps) {
             {t("settings.sampling.empty")}
           </p>
         ) : (
-          <div className="divide-y divide-border/60 rounded-lg border border-transparent bg-muted/50">
+          <Surface className="divide-y divide-border/60 rounded-lg border border-transparent bg-muted/50">
             {rules.map((rule) => (
               <div
                 key={rule.modulePrefix}
@@ -175,7 +176,7 @@ export function LogsFiltersPanel({ draft }: LogsFiltersPanelProps) {
                 />
               </div>
             ))}
-          </div>
+          </Surface>
         )}
 
         <div className="space-y-3 rounded-lg border border-dashed p-3">

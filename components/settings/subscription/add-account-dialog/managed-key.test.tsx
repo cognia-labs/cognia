@@ -404,3 +404,253 @@ it("omits unknown input and output limits from live metadata", async () => {
   expect(screen.queryByText("Maximum input tokens")).not.toBeInTheDocument()
   expect(screen.queryByText("Maximum output tokens")).not.toBeInTheDocument()
 })
+
+it("captures optional Volcengine usage AK/SK and enterprise seat ID on the credential", async () => {
+  const volcDefinition: SubscriptionProviderDefinition = {
+    ...subscriptionDefinition,
+    id: "cognia-volcengine-subscription:ark-agent-plan-team",
+    name: "Volcengine Ark Agent Plan Team",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    usage: { adapter: "volcengine-ark", product: "agent-plan-team" },
+  }
+  const onOpenChange = jest.fn()
+  render(<ManagedKeyAccountDialog definition={volcDefinition} open onOpenChange={onOpenChange} />)
+  expect(screen.getByText("https://open.volcengineapi.com")).toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText("Subscription key"), { target: { value: "ark-seat-key" } })
+  fireEvent.change(screen.getByLabelText("AccessKey ID (optional)"), { target: { value: "AK-1" } })
+  // Half-filled AK/SK must be rejected before writing.
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect(screen.getByRole("alert")).toHaveTextContent(/AccessKey ID and SecretAccessKey/)
+  expect(persist).not.toHaveBeenCalled()
+
+  fireEvent.change(screen.getByLabelText("SecretAccessKey (optional)"), {
+    target: { value: "SK-1" },
+  })
+  fireEvent.change(screen.getByLabelText("Enterprise seat ID (optional)"), {
+    target: { value: "seat-001" },
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(persist).toHaveBeenCalledTimes(1))
+  expect(persist).toHaveBeenCalledWith(
+    volcDefinition.id,
+    expect.objectContaining({
+      credential: expect.objectContaining({
+        provider: "api-key",
+        providerId: volcDefinition.id,
+        accessToken: "ark-seat-key",
+        baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+        usageCredentials: {
+          accessKeyId: "AK-1",
+          secretAccessKey: "SK-1",
+          seatId: "seat-001",
+        },
+      }),
+    }),
+    OWNER
+  )
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
+it("rejects a lone enterprise seat ID without AK/SK and preserves saved usage credentials when rotating key", async () => {
+  const volcDefinition: SubscriptionProviderDefinition = {
+    ...subscriptionDefinition,
+    id: "cognia-volcengine-subscription:ark-agent-plan-team",
+    name: "Volcengine Ark Agent Plan Team",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    usage: { adapter: "volcengine-ark", product: "agent-plan-team" },
+  }
+  const existingAccount = {
+    id: "acc-volc",
+    provider: volcDefinition.id,
+    variant: "api-key" as const,
+    expiresAtMs: 0,
+    createdAtMs: 0,
+    lastUsedAtMs: 0,
+    authMode: "api_key",
+    credentialSource: "managed",
+    health: "ready" as const,
+    isExternal: false,
+    hasUsageCredentials: true,
+  }
+  jest.mocked(replaceAccountCredential).mockResolvedValueOnce({
+    ...existingAccount,
+    hasUsageCredentials: true,
+  })
+  const onOpenChange = jest.fn()
+  render(
+    <ManagedKeyAccountDialog
+      definition={volcDefinition}
+      existingAccount={existingAccount}
+      open
+      onOpenChange={onOpenChange}
+    />
+  )
+
+  fireEvent.change(screen.getByLabelText("Subscription key"), {
+    target: { value: "ark-rotated-key" },
+  })
+  fireEvent.change(screen.getByLabelText("Enterprise seat ID (optional)"), {
+    target: { value: "seat-only" },
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  expect(screen.getByRole("alert")).toHaveTextContent(/AccessKey ID and SecretAccessKey/)
+  expect(replaceAccountCredential).not.toHaveBeenCalled()
+
+  // Clear seat ID; keep-saved-usage-credentials checkbox stays checked by default.
+  fireEvent.change(screen.getByLabelText("Enterprise seat ID (optional)"), {
+    target: { value: "" },
+  })
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(replaceAccountCredential).toHaveBeenCalledTimes(1))
+  expect(replaceAccountCredential).toHaveBeenCalledWith(
+    volcDefinition.id,
+    "acc-volc",
+    expect.objectContaining({
+      provider: "api-key",
+      accessToken: "ark-rotated-key",
+    }),
+    { ...OWNER, preserveUsageCredentials: true }
+  )
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+})
+
+test("renders declarative credentials.extra schema fields and saves usageSecrets + usageFields", async () => {
+  const schemaDef: SubscriptionProviderDefinition = {
+    id: "plugin:schema-provider",
+    pluginId: "plugin",
+    name: "Schema Plan",
+    authMode: "api-key",
+    source: "plugin",
+    billingMode: "subscription",
+    protocol: "openai",
+    baseUrl: "https://api.schema.example/v1",
+    credentials: {
+      title: "Quota Credentials",
+      hint: "Used strictly for usage endpoints.",
+      extra: [
+        { id: "mgmtKey", kind: "secret", scope: "usage", label: "Management Key", required: true },
+        { id: "orgId", kind: "text", scope: "usage", label: "Org ID", placeholder: "org-123" },
+      ],
+    },
+    usage: {
+      request: { path: "/v1/usage" },
+      extract: { kind: "window", windows: [{ id: "plan", label: "Plan", usedPctPath: "pct" }] },
+    },
+  }
+  const onOpenChange = jest.fn()
+  render(<ManagedKeyAccountDialog definition={schemaDef} open onOpenChange={onOpenChange} />)
+
+  expect(screen.getByText("Quota Credentials")).toBeInTheDocument()
+  expect(screen.getByText("Used strictly for usage endpoints.")).toBeInTheDocument()
+
+  fireEvent.change(screen.getByLabelText("Subscription key"), { target: { value: "sub-key-1" } })
+  fireEvent.change(screen.getByLabelText("Management Key"), { target: { value: "mgmt-secret-1" } })
+  fireEvent.change(screen.getByLabelText("Org ID"), { target: { value: "org-99" } })
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+
+  await waitFor(() => expect(persist).toHaveBeenCalledTimes(1))
+  expect(persist).toHaveBeenCalledWith(
+    schemaDef.id,
+    expect.objectContaining({
+      credential: expect.objectContaining({
+        provider: "api-key",
+        providerId: schemaDef.id,
+        accessToken: "sub-key-1",
+        usageSecrets: { mgmtKey: "mgmt-secret-1" },
+        usageFields: { orgId: "org-99" },
+      }),
+    }),
+    OWNER
+  )
+})
+
+test("supports single-secret rotation via preserveUsageSecretKeys and clearing saved usage credentials with prefilled usageFields", async () => {
+  const volcSchemaDef: SubscriptionProviderDefinition = {
+    id: "cognia-volcengine-subscription:ark-agent-plan-team",
+    pluginId: "cognia-volcengine-subscription",
+    name: "Volcengine Ark Agent Plan Enterprise",
+    authMode: "api-key",
+    source: "plugin",
+    billingMode: "subscription",
+    protocol: "openai",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    usage: { adapter: "volcengine-ark", product: "agent-plan-team" },
+    credentials: {
+      extra: [
+        { id: "accessKeyId", kind: "secret", scope: "usage", label: "IAM AccessKey ID" },
+        { id: "secretAccessKey", kind: "secret", scope: "usage", label: "IAM SecretAccessKey" },
+        { id: "seatId", kind: "text", scope: "usage", label: "Enterprise seat ID (optional)" },
+      ],
+    },
+  }
+  const existingAccount = {
+    id: "acc-team",
+    provider: volcSchemaDef.id,
+    variant: "api-key" as const,
+    expiresAtMs: 0,
+    createdAtMs: 0,
+    lastUsedAtMs: 0,
+    authMode: "api_key",
+    credentialSource: "managed",
+    health: "ready" as const,
+    isExternal: false,
+    hasUsageCredentials: true,
+    storedUsageSecretKeys: ["accessKeyId", "secretAccessKey"],
+    usageFields: { seatId: "seat-001" },
+  }
+  jest.mocked(replaceAccountCredential).mockResolvedValue({
+    ...existingAccount,
+    hasUsageCredentials: true,
+  })
+
+  // 1) Rotate only SecretAccessKey while preserving saved AccessKey ID.
+  const { unmount } = render(
+    <ManagedKeyAccountDialog
+      definition={volcSchemaDef}
+      existingAccount={existingAccount}
+      open
+      onOpenChange={jest.fn()}
+    />
+  )
+  fireEvent.change(screen.getByLabelText("Subscription key"), { target: { value: "sub-key-2" } })
+  fireEvent.change(screen.getByLabelText("IAM SecretAccessKey"), { target: { value: "SK-NEW" } })
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(replaceAccountCredential).toHaveBeenCalledTimes(1))
+  expect(replaceAccountCredential).toHaveBeenCalledWith(
+    volcSchemaDef.id,
+    "acc-team",
+    expect.objectContaining({
+      usageSecrets: { secretAccessKey: "SK-NEW" },
+      usageFields: { seatId: "seat-001" },
+    }),
+    { ...OWNER, preserveUsageSecretKeys: ["accessKeyId"] }
+  )
+  unmount()
+
+  // 2) Uncheck keep-saved-usage-credentials to clear even when seatId was prefilled.
+  jest.mocked(replaceAccountCredential).mockClear()
+  render(
+    <ManagedKeyAccountDialog
+      definition={volcSchemaDef}
+      existingAccount={existingAccount}
+      open
+      onOpenChange={jest.fn()}
+    />
+  )
+  fireEvent.change(screen.getByLabelText("Subscription key"), { target: { value: "sub-key-3" } })
+  await userEvent.click(
+    screen.getByRole("checkbox", { name: /Keep saved usage query credentials/ })
+  )
+  await userEvent.click(screen.getByRole("button", { name: "Save" }))
+  await waitFor(() => expect(replaceAccountCredential).toHaveBeenCalledTimes(1))
+  expect(replaceAccountCredential).toHaveBeenCalledWith(
+    volcSchemaDef.id,
+    "acc-team",
+    expect.not.objectContaining({
+      usageSecrets: expect.anything(),
+      usageFields: expect.anything(),
+    }),
+    OWNER
+  )
+})

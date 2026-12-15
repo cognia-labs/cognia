@@ -22,6 +22,7 @@ import { DownloadIcon, RefreshCwIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { listRecent } from "@/lib/db/inbox-telemetry"
+import { summarizeInboxLatency } from "@/lib/telemetry/inbox-events"
 import { exportInboxTelemetry } from "@/lib/telemetry/inbox-telemetry-export"
 
 const SNAPSHOT_LIMIT = 3000
@@ -29,6 +30,7 @@ const SNAPSHOT_LIMIT = 3000
 export function InboxTelemetryCard() {
   const t = useTranslations("settings.diagnostics.inboxTelemetry")
   const [rowCount, setRowCount] = useState<number | null>(null)
+  const [latency, setLatency] = useState<ReturnType<typeof summarizeInboxLatency>>([])
   const [loading, setLoading] = useState(false)
   const [refreshNonce, setRefreshNonce] = useState(0)
 
@@ -37,9 +39,15 @@ export function InboxTelemetryCard() {
     void (async () => {
       try {
         const rows = await listRecent({ limit: SNAPSHOT_LIMIT })
-        if (!cancelled) setRowCount(rows.length)
+        if (!cancelled) {
+          setRowCount(rows.length)
+          setLatency(summarizeInboxLatency(rows))
+        }
       } catch {
-        if (!cancelled) setRowCount(0)
+        if (!cancelled) {
+          setRowCount(0)
+          setLatency([])
+        }
       }
     })()
     return () => {
@@ -86,6 +94,16 @@ export function InboxTelemetryCard() {
             {t("refresh")}
           </Button>
         </div>
+        {latency.length > 0 && (
+          <dl className="space-y-1 text-sm">
+            {latency.map(({ stage, ...stats }) => (
+              <div key={stage} className="flex flex-wrap justify-between gap-x-3">
+                <dt>{t(stage)}</dt>
+                <dd className="text-muted-foreground tabular-nums">{t("percentiles", stats)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"

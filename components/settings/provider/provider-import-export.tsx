@@ -8,6 +8,7 @@
 import { useState, useRef, useCallback, useMemo } from "react"
 import { Download, Upload, AlertCircle, Check, FileJson, File, X, ShieldAlert } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -1042,7 +1043,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
             {/* File Preview */}
             {importData && !importSuccess && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border">
+                <Surface className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border">
                   <div className="flex items-center gap-2">
                     <FileJson className="h-5 w-5 text-primary" />
                     <span className="text-sm font-medium truncate max-w-[200px]">
@@ -1053,7 +1054,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
                     <Check className="h-3 w-3 mr-1" />
                     {t("valid") || "Valid"}
                   </Badge>
-                </div>
+                </Surface>
 
                 <div className="text-sm text-muted-foreground space-y-1">
                   <p>

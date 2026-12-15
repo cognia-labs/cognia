@@ -1132,16 +1132,25 @@ describe("ExternalAgentSettings — preset onboarding", () => {
     expect(screen.queryByTestId("lifecycle-status-notice")).not.toBeInTheDocument()
   })
 
-  it("keeps runtime governance and DeepSeek Harness together under Runtimes & installs", async () => {
-    const user = userEvent.setup()
-    render(<ExternalAgentSettings />)
-    expect(screen.queryByTestId("deepseek-harness-card")).not.toBeInTheDocument()
-    await user.click(screen.getByTestId("nav-runtimes"))
-    const detail = screen.getByTestId("agent-detail-slot")
-    expect(within(detail).getByTestId("runtime-governance-panel")).toBeInTheDocument()
-    expect(within(detail).getByTestId("deepseek-harness-card")).toBeInTheDocument()
-    expect(within(detail).getByRole("heading", { name: "Engines & installs" })).toBeInTheDocument()
-    expect(screen.queryByTestId("nav-quick-start")).not.toBeInTheDocument()
+  it("keeps AI SDK, runtime governance and DeepSeek Harness together on a desktop", async () => {
+    const desktop = window as typeof window & { __TAURI_INTERNALS__?: unknown }
+    desktop.__TAURI_INTERNALS__ = {}
+    try {
+      const user = userEvent.setup()
+      render(<ExternalAgentSettings />)
+      expect(screen.queryByTestId("deepseek-harness-card")).not.toBeInTheDocument()
+      await user.click(screen.getByTestId("nav-runtimes"))
+      const detail = screen.getByTestId("agent-detail-slot")
+      expect(within(detail).getByTestId("runtime-governance-panel")).toBeInTheDocument()
+      expect(within(detail).getByTestId("deepseek-harness-card")).toBeInTheDocument()
+      expect(within(detail).getByRole("heading", { name: "AI SDK runtime" })).toBeInTheDocument()
+      expect(
+        within(detail).getByRole("heading", { name: "Engines & installs" })
+      ).toBeInTheDocument()
+      expect(screen.queryByTestId("nav-quick-start")).not.toBeInTheDocument()
+    } finally {
+      delete desktop.__TAURI_INTERNALS__
+    }
   })
 
   it("returns to the overview after an agent has been selected", async () => {

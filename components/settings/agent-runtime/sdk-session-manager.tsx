@@ -14,7 +14,7 @@ import {
   TagsIcon,
   Trash2Icon,
 } from "lucide-react"
-import type { ChatSession, SDKMessage } from "@cognia/agent-config-types"
+import type { ChatSession, SDKAssistantMessage, SDKUserMessage } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
 import type { UIMessage } from "ai"
 import { toast } from "sonner"
@@ -62,7 +62,7 @@ import {
   renameSdkSession,
   tagSdkSession,
 } from "@/lib/ai/agent/execution/claude-session-api"
-import { applySdkEvent } from "@/lib/chat/sdk-message-adapter"
+import { applySdkEvent, sdkMediaPart } from "@/lib/chat/sdk-message-adapter"
 import {
   clearSessionSdkLink,
   listSessions as listChatSessions,
@@ -79,6 +79,9 @@ import { useChatStore } from "@/stores/chat"
 import { sdkSessionApiOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
+import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
+import { locateWorkspaceForPath } from "@/lib/workspace/locate-workspace"
+import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
 import { resolveEffectiveCwd } from "@/lib/workspace/effective-cwd"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
@@ -124,53 +127,109 @@ function unwrapSdkItems(
   return { items: [], partial: false }
 }
 
-function historicalUserMessage(event: SDKMessage): UIMessage | null {
-  if (event.type !== "user") return null
-  const record = event as unknown as Record<string, unknown>
-  if (typeof record.uuid !== "string" || !record.message || typeof record.message !== "object") {
-    return null
-  }
-  const content = (record.message as Record<string, unknown>).content
-  const text =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
-            .filter(
-              (block): block is Record<string, unknown> =>
-                Boolean(block) && typeof block === "object" && block.type === "text"
-            )
-            .map((block) => (typeof block.text === "string" ? block.text : ""))
-            .join("\n")
-            .trim()
-        : ""
-  if (!text) return null
-  return {
-    id: record.uuid,
-    role: "user",
-    parts: [{ type: "text", text }],
-  }
-}
-
-export function foldSdkSessionMessages(value: unknown): SdkTranscriptPage {
+/** Keep model and tool IDs intact while folding. Only local row IDs are namespaced. */
+export function foldSdkSessionMessages(
+  value: unknown,
+  unavailableAttachment: string,
+  chatId?: string
+): SdkTranscriptPage {
   const { items, partial } = unwrapSdkItems(value, ["messages"])
-  let messages: UIMessage[] = []
+  const messages: UIMessage[] = []
+  const entries = new Set<string>()
+  const assistants = new Map<string, { index: number; uuid: string }>()
+  const toolOwners = new Map<string, number>()
   for (const item of items) {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      typeof (item as { type?: unknown }).type !== "string"
-    ) {
-      continue
+    if (!item || typeof item !== "object") continue
+    const event = item as SDKAssistantMessage | SDKUserMessage
+    if (!event.message || !event.uuid || entries.has(event.uuid)) continue
+    entries.add(event.uuid)
+    if (event.type === "assistant") {
+      const id = event.message.id ?? event.uuid
+      const owner = assistants.get(id) ?? { index: messages.length, uuid: event.uuid }
+      const { index } = owner
+      const previous = messages[index]
+      // The live adapter copies the input array. Give it only the row that
+      // owns this block, even when earlier tools span several pages.
+      messages[index] = applySdkEvent(previous ? [previous] : [], event, {
+        claudeBlocks: true,
+      }).messages[0]
+      assistants.set(id, owner)
+      for (const block of event.message.content) {
+        if (block.type === "tool_use" && typeof block.id === "string")
+          toolOwners.set(block.id, index)
+      }
+    } else if (event.type === "user") {
+      const parts: UIMessage["parts"] = []
+      const content = event.message.content
+      const blocks =
+        typeof content === "string" ? [{ type: "text" as const, text: content }] : content
+      if (!Array.isArray(blocks)) continue
+      const targets = new Set<number>()
+      for (const block of blocks) {
+        if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
+          const owner = toolOwners.get(block.tool_use_id)
+          if (owner !== undefined) targets.add(owner)
+        } else if (block.type === "text" && typeof block.text === "string" && block.text) {
+          parts.push({ type: "text", text: block.text })
+        } else if (block.type === "image" || block.type === "file" || block.type === "document") {
+          const media = sdkMediaPart(
+            block.type === "document"
+              ? {
+                  ...block,
+                  type: "file",
+                  ...(typeof block.title === "string" ? { filename: block.title } : {}),
+                }
+              : block
+          )
+          parts.push(media ?? { type: "text", text: unavailableAttachment })
+        }
+      }
+      for (const index of targets) {
+        messages[index] = applySdkEvent([messages[index]], event).messages[0]
+      }
+      if (parts.length)
+        messages.push({
+          id: event.uuid,
+          role: "user",
+          parts,
+          // Imported entries identify the transcript, but only a live SDK
+          // checkpoint replay can authorize a file rewind in this chat.
+          metadata: { sdkMessageId: event.uuid, triggerWorkflows: false },
+        })
     }
-    const event = item as SDKMessage
-    const userMessage = historicalUserMessage(event)
-    if (userMessage && !messages.some((message) => message.id === userMessage.id)) {
-      messages = [...messages, userMessage]
+  }
+  // SDK SessionMessage lacks timestamps. The live adapter injects Date.now()
+  // on replies alone, which would reorder them before their prompts in Dexie.
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      const metadata = message.metadata as Record<string, unknown>
+      delete metadata.createdAt
+      metadata.sdkMessageId = message.id
+      message.id = assistants.get(message.id)!.uuid
     }
-    messages = applySdkEvent(messages, event).messages
+    if (chatId) message.id = `sdk:${chatId}:${message.role}:${message.id}`
   }
   return { messages, partial }
+}
+
+const PAGE_SIZE = 500
+async function readTranscript(
+  session: SdkSessionInfo,
+  options: Awaited<ReturnType<typeof sdkSessionApiOptions>>,
+  agentId?: string
+) {
+  const items: unknown[] = []
+  for (;;) {
+    const page = { limit: PAGE_SIZE, offset: items.length }
+    const value = agentId
+      ? await getSdkSubagentMessages(session.sessionId, agentId, options, page)
+      : await getSdkSessionMessages(session.sessionId, options, page)
+    const result = unwrapSdkItems(value, ["messages"])
+    items.push(...result.items)
+    // Offset pagination is the native SDK contract. A cursor-based partial
+    // response can be previewed, but must never seed a local conversation.
+    if (result.partial || result.items.length < PAGE_SIZE) return { items, hasMore: result.partial }
+  }
 }
 
 function readSdkSubagents(value: unknown): { agentIds: string[]; partial: boolean } {
@@ -187,7 +246,7 @@ type SdkSessionErrorKey = "errors.loadFailed"
 function sdkRowKey(session: SdkSessionInfo): string {
   return JSON.stringify([
     session.storage,
-    session.storageWorkspace ?? session.cwd,
+    session.storage === "host-sqlite" ? session.storageWorkspace : session.cwd,
     session.sessionId,
   ])
 }
@@ -208,7 +267,7 @@ function locatorOf(session: SdkSessionInfo): SdkSessionLocator {
   return {
     sessionId: session.sessionId,
     storage: session.storage,
-    storageWorkspace: session.storageWorkspace,
+    storageWorkspace: session.storage === "host-sqlite" ? session.storageWorkspace : session.cwd,
   }
 }
 
@@ -237,6 +296,7 @@ export function SdkSessionManager() {
   const [sessions, setSessions] = useState<SdkSessionInfo[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<SdkSessionErrorKey | null>(null)
+  const [partialList, setPartialList] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<SdkSessionInfo | null>(null)
   const [renameDraft, setRenameDraft] = useState("")
@@ -261,6 +321,14 @@ export function SdkSessionManager() {
     EMPTY_CHATS
   )
   const sortedSessions = useMemo(() => (sessions ? sortSdkSessions(sessions) : null), [sessions])
+  const sessionKeys = useMemo(() => new Set(sessions?.map(sdkRowKey)), [sessions])
+  const canImport = (session: SdkSessionInfo) =>
+    sessionStoreEnabled &&
+    session.storage === "filesystem" &&
+    !!session.cwd &&
+    !sessionKeys.has(
+      sdkRowKey({ ...session, storage: "host-sqlite", storageWorkspace: session.cwd })
+    )
   const untitled = tRow("untitled")
   const placeholder = tRow("placeholderTitle")
   const chatTitle = (chat: Pick<ChatSession, "title">) =>
@@ -279,63 +347,78 @@ export function SdkSessionManager() {
     setLoading(true)
     setError(null)
     try {
-      const filesystem = await listSdkSessions<SdkSessionInfo[]>()
-      const merged = new Map(
-        filesystem.map((row) => [
-          JSON.stringify([row.cwd ?? null, row.sessionId]),
-          { ...row, storage: "filesystem" as const } as SdkSessionInfo,
-        ])
-      )
-      const chats = await listChatSessions()
-      const recordedStoreScopes = chats
-        .map((chat) => sidecarStorage(chat.engineSession))
-        .filter((storage) => storage?.backend === "host-sqlite")
-        .map((storage) => storage?.workspace ?? undefined)
-      if (sessionStoreEnabled || recordedStoreScopes.length > 0) {
+      let partial = false
+      const merged = new Map<string, SdkSessionInfo>()
+      const add = (row: SdkSessionInfo) => merged.set(sdkRowKey(row), row)
+      const filesystem = await listSdkSessions<SdkSessionInfo[]>().catch(() => {
+        partial = true
+        return []
+      })
+      for (const row of filesystem) add({ ...row, storage: "filesystem" })
+      if (merged.size) setSessions([...merged.values()])
+      const chats = await listChatSessions().catch(() => {
+        partial = true
+        return EMPTY_CHATS
+      })
+      const scopes = new Set<string | undefined>()
+      for (const chat of chats) {
+        const storage = sidecarStorage(chat.engineSession)
+        if (storage?.backend === "host-sqlite") scopes.add(storage.workspace ?? undefined)
+      }
+      if (sessionStoreEnabled) {
         const projects = useProjectStore.getState()
         const defaultWorkingDir = useSettingsStore.getState().settings?.defaultWorkingDir
-        const scopes = new Set<string | undefined>(recordedStoreScopes)
-        if (sessionStoreEnabled) {
-          scopes.add(undefined)
-          scopes.add(defaultWorkingDir || undefined)
+        scopes.add(undefined)
+        scopes.add(defaultWorkingDir || undefined)
+        for (const row of filesystem) if (row.cwd) scopes.add(row.cwd)
+        for (const project of projects.projects) {
+          for (const root of project.roots) scopes.add(root.path)
         }
-        for (const row of sessionStoreEnabled ? filesystem : []) if (row.cwd) scopes.add(row.cwd)
-        for (const project of sessionStoreEnabled ? projects.projects : [])
-          scopes.add(resolveEffectiveCwd({ activeProject: project }))
+        const characters = new Set<string>()
         for (const chat of chats) {
-          if (!sidecarNativeId(chat.engineSession, "claude-agent-sdk")) continue
-          if (!sessionStoreEnabled || sidecarStorage(chat.engineSession)?.backend === "host-sqlite")
-            continue
-          const character = chat.characterId ? await resolveCharacterById(chat.characterId) : null
-          scopes.add(
-            resolveEffectiveCwd({
-              sessionWorkingDir: chat.workingDir,
-              executionWorkspaceRoot: chat.executionContext
-                ? resolveSessionWorkspaceRoot(chat.executionContext)
-                : undefined,
-              activeProject: resolveSessionWorkspace(
-                chat,
-                projects.projects,
-                projects.activeProjectId
-              ),
-              characterWorkingDir: character?.workingDir,
-              defaultWorkingDir,
-            })
+          if (
+            !sidecarNativeId(chat.engineSession, "claude-agent-sdk") ||
+            sidecarStorage(chat.engineSession)?.backend === "host-sqlite"
           )
+            continue
+          const cwd = resolveEffectiveCwd({
+            sessionWorkingDir: chat.workingDir,
+            executionWorkspaceRoot: chat.executionContext
+              ? resolveSessionWorkspaceRoot(chat.executionContext)
+              : undefined,
+            activeProject: resolveSessionWorkspace(
+              chat,
+              projects.projects,
+              projects.activeProjectId
+            ),
+          })
+          if (cwd) scopes.add(cwd)
+          else if (chat.characterId) characters.add(chat.characterId)
         }
-        for (const cwd of scopes) {
+        await runWithConcurrency([...characters], 4, async (id) => {
+          try {
+            const character = await resolveCharacterById(id)
+            if (character?.workingDir) scopes.add(character.workingDir)
+          } catch {
+            partial = true
+          }
+        })
+      }
+      await runWithConcurrency([...scopes], 4, async (cwd) => {
+        try {
           const rows = await listSdkSessions<SdkSessionInfo[]>(
             undefined,
             await sdkSessionApiOptions({ cwd, storage: "host-sqlite" })
           )
-          for (const row of rows)
-            merged.set(JSON.stringify([cwd ?? null, row.sessionId]), {
-              ...row,
-              storageWorkspace: cwd,
-              storage: "host-sqlite",
-            })
+          const first = merged.size === 0
+          for (const row of rows) add({ ...row, storageWorkspace: cwd, storage: "host-sqlite" })
+          if (first && merged.size) setSessions([...merged.values()])
+        } catch {
+          partial = true
         }
-      }
+      })
+      setPartialList(partial)
+      if (partial && !merged.size) setError("errors.loadFailed")
       setSessions([...merged.values()])
     } catch {
       setError("errors.loadFailed")
@@ -361,8 +444,8 @@ export function SdkSessionManager() {
 
   const onRename = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (!renameTarget || !renameDraft.trim() || busyId === renameTarget.sessionId) return
-    setBusyId(renameTarget.sessionId)
+    if (!renameTarget || !renameDraft.trim() || busyId === sdkRowKey(renameTarget)) return
+    setBusyId(sdkRowKey(renameTarget))
     try {
       await renameSdkSession(
         renameTarget.sessionId,
@@ -380,7 +463,7 @@ export function SdkSessionManager() {
   }
 
   const onFork = async (session: SdkSessionInfo) => {
-    setBusyId(session.sessionId)
+    setBusyId(sdkRowKey(session))
     try {
       await forkSdkSession(session.sessionId, await optionsFor(session))
       toast.success(t("forked"))
@@ -395,7 +478,7 @@ export function SdkSessionManager() {
   const onDelete = async () => {
     if (!deleteTarget) return
     const target = deleteTarget
-    setBusyId(target.sessionId)
+    setBusyId(sdkRowKey(target))
     try {
       await deleteSdkSession(target.sessionId, await optionsFor(target))
     } catch {
@@ -439,8 +522,8 @@ export function SdkSessionManager() {
 
   const onTag = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (!tagTarget || busyId === tagTarget.sessionId) return
-    setBusyId(tagTarget.sessionId)
+    if (!tagTarget || busyId === sdkRowKey(tagTarget)) return
+    setBusyId(sdkRowKey(tagTarget))
     try {
       await tagSdkSession(tagTarget.sessionId, tagDraft.trim() || null, await optionsFor(tagTarget))
       toast.success(t("tagged"))
@@ -464,16 +547,19 @@ export function SdkSessionManager() {
     setDetailsPartial(false)
     setDetailsError(false)
 
+    const options = optionsFor(session)
     const [infoResult, messagesResult, subagentsResult] = await Promise.allSettled([
-      getSdkSessionInfo<SdkSessionInfo | undefined>(session.sessionId, await optionsFor(session)),
-      getSdkSessionMessages(session.sessionId, await optionsFor(session)),
-      listSdkSubagents(session.sessionId, await optionsFor(session)),
+      options.then((scope) =>
+        getSdkSessionInfo<SdkSessionInfo | undefined>(session.sessionId, scope)
+      ),
+      options.then((scope) => readTranscript(session, scope)),
+      options.then((scope) => listSdkSubagents(session.sessionId, scope)),
     ])
     if (request !== detailsRequestRef.current) return
 
     if (infoResult.status === "fulfilled" && infoResult.value) setDetailsInfo(infoResult.value)
     if (messagesResult.status === "fulfilled") {
-      const transcript = foldSdkSessionMessages(messagesResult.value)
+      const transcript = foldSdkSessionMessages(messagesResult.value, t("attachmentUnavailable"))
       setDetailMessages(transcript.messages)
       setDetailsPartial((current) => current || transcript.partial)
     }
@@ -498,11 +584,8 @@ export function SdkSessionManager() {
     setDetailsError(false)
     try {
       const transcript = foldSdkSessionMessages(
-        await getSdkSubagentMessages(
-          detailsTarget.sessionId,
-          agentId,
-          await optionsFor(detailsTarget)
-        )
+        await readTranscript(detailsTarget, await optionsFor(detailsTarget), agentId),
+        t("attachmentUnavailable")
       )
       if (request !== detailsRequestRef.current) return
       setDetailMessages(transcript.messages)
@@ -517,43 +600,53 @@ export function SdkSessionManager() {
   }
 
   const onContinueInChat = async (session: SdkSessionInfo) => {
-    setBusyId(session.sessionId)
+    setBusyId(sdkRowKey(session))
     try {
-      if (sessionStoreEnabled && session.storage === "filesystem") {
-        await importSdkSessionToStore(
-          session.sessionId,
-          await sdkSessionApiOptions({
-            cwd: session.cwd,
-            sessionId: session.sessionId,
-            storage: "host-sqlite",
-          })
-        )
-      }
+      const importFile = canImport(session) && !partialList
       const storage: EngineSessionStorage =
-        sessionStoreEnabled || session.storage === "host-sqlite"
+        importFile || session.storage === "host-sqlite"
           ? {
               backend: "host-sqlite",
-              workspace:
-                (session.storage === "host-sqlite" ? session.storageWorkspace : session.cwd) ??
-                null,
+              workspace: (importFile ? session.cwd : session.storageWorkspace) ?? null,
             }
           : { backend: "filesystem" }
       const existing = (await listChatSessions()).find((candidate) =>
         chatLinksToSdkSession(candidate, {
           sessionId: session.sessionId,
           storage: storage.backend,
-          ...(storage.workspace ? { storageWorkspace: storage.workspace } : {}),
+          storageWorkspace:
+            storage.backend === "filesystem" ? session.cwd : (storage.workspace ?? undefined),
         })
       )
       let chatSessionId = existing?.id
-
       if (!chatSessionId) {
-        const transcript = foldSdkSessionMessages(
-          await getSdkSessionMessages(session.sessionId, await optionsFor(session))
+        const history = await readTranscript(session, await optionsFor(session))
+        if (history.hasMore) throw new Error("partial_transcript")
+        if (importFile) {
+          await importSdkSessionToStore(
+            session.sessionId,
+            await sdkSessionApiOptions({
+              cwd: session.cwd,
+              sessionId: session.sessionId,
+              storage: "host-sqlite",
+            })
+          )
+        }
+        const workingDir = session.cwd ?? session.storageWorkspace
+        await useProjectStore.getState().load()
+        const owner = locateWorkspaceForPath(
+          session.storageWorkspace ?? workingDir,
+          useProjectStore.getState().projects
         )
+        const project =
+          owner?.project ?? (workingDir ? await openPathAsWorkspace(workingDir) : null)
+        if (workingDir && !project) throw new Error("workspace_unavailable")
         const created = await startNewSession({
           title: session.customTitle || session.summary,
-          workingDir: session.cwd,
+          workingDir,
+          projectId: project?.id,
+          rootId: owner?.root.id,
+          runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
           engineSession: {
             engine: "claude-agent-sdk",
             nativeId: session.sessionId,
@@ -561,6 +654,11 @@ export function SdkSessionManager() {
           },
         })
         chatSessionId = created.id
+        const transcript = foldSdkSessionMessages(
+          history,
+          t("attachmentUnavailable"),
+          chatSessionId
+        )
         await persistMessages(chatSessionId, transcript.messages)
         useChatStore.getState().replaceSessionMessages(chatSessionId, transcript.messages)
       }
@@ -582,7 +680,7 @@ export function SdkSessionManager() {
 
   const onImportStore = async (session: SdkSessionInfo) => {
     if (!session.cwd) return
-    setBusyId(session.sessionId)
+    setBusyId(sdkRowKey(session))
     try {
       await importSdkSessionToStore(
         session.sessionId,
@@ -651,11 +749,17 @@ export function SdkSessionManager() {
               </div>
             }
           >
+            {partialList && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {t("partialList")}
+              </p>
+            )}
             {sortedSessions === null ? null : sortedSessions.length === 0 ? (
               <p className="text-xs text-muted-foreground">{t("empty")}</p>
             ) : (
               <ul className="divide-y rounded-md border">
                 {sortedSessions.map((session) => {
+                  const busy = busyId === sdkRowKey(session)
                   const links = openableLinks(session)
                   const firstLink = links[0]
                   return (
@@ -668,6 +772,9 @@ export function SdkSessionManager() {
                           <p className="truncate text-sm font-medium">
                             {session.customTitle || session.summary}
                           </p>
+                          <Badge variant="outline">
+                            {session.storage === "host-sqlite" ? t("hostSqlite") : t("filesystem")}
+                          </Badge>
                           {session.tag && <Badge variant="outline">{session.tag}</Badge>}
                           {firstLink ? (
                             <Badge asChild variant="secondary" className="gap-1">
@@ -684,7 +791,7 @@ export function SdkSessionManager() {
                           ) : null}
                         </div>
                         <p className="truncate text-xs text-muted-foreground">
-                          {session.cwd || session.sessionId}
+                          {session.storageWorkspace ?? session.cwd ?? session.sessionId}
                         </p>
                         {Number.isFinite(session.lastModified) && session.lastModified > 0 ? (
                           <p className="text-xs text-muted-foreground">
@@ -698,7 +805,7 @@ export function SdkSessionManager() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy}
                           aria-label={t("details")}
                           onClick={() => void onOpenDetails(session)}
                         >
@@ -707,7 +814,7 @@ export function SdkSessionManager() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy || loading}
                           aria-label={t("continueInChat")}
                           onClick={() => void onContinueInChat(session)}
                         >
@@ -716,7 +823,7 @@ export function SdkSessionManager() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy}
                           aria-label={t("rename")}
                           onClick={() => {
                             setRenameTarget(session)
@@ -728,7 +835,7 @@ export function SdkSessionManager() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy}
                           aria-label={t("editTag")}
                           onClick={() => {
                             setTagTarget(session)
@@ -740,30 +847,28 @@ export function SdkSessionManager() {
                         <Button
                           size="icon"
                           variant="ghost"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy}
                           aria-label={t("fork")}
                           onClick={() => void onFork(session)}
                         >
                           <GitBranchIcon className="size-3.5" />
                         </Button>
-                        {sessionStoreEnabled &&
-                          session.storage !== "host-sqlite" &&
-                          session.cwd && (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              disabled={busyId === session.sessionId}
-                              aria-label={t("importStore")}
-                              onClick={() => void onImportStore(session)}
-                            >
-                              <DatabaseIcon className="size-3.5" />
-                            </Button>
-                          )}
+                        {canImport(session) && !partialList && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            disabled={busy || loading}
+                            aria-label={t("importStore")}
+                            onClick={() => void onImportStore(session)}
+                          >
+                            <DatabaseIcon className="size-3.5" />
+                          </Button>
+                        )}
                         <Button
                           size="icon"
                           variant="ghost"
                           className="text-destructive"
-                          disabled={busyId === session.sessionId}
+                          disabled={busy}
                           aria-label={t("delete")}
                           onClick={() => setDeleteTarget(session)}
                         >
@@ -797,7 +902,9 @@ export function SdkSessionManager() {
               </Button>
               <Button
                 type="submit"
-                disabled={!renameDraft.trim() || busyId === renameTarget?.sessionId}
+                disabled={
+                  !renameDraft.trim() || (!!renameTarget && busyId === sdkRowKey(renameTarget))
+                }
               >
                 {t("save")}
               </Button>
@@ -822,7 +929,7 @@ export function SdkSessionManager() {
               <Button type="button" variant="outline" onClick={() => setTagTarget(null)}>
                 {t("cancel")}
               </Button>
-              <Button type="submit" disabled={busyId === tagTarget?.sessionId}>
+              <Button type="submit" disabled={!!tagTarget && busyId === sdkRowKey(tagTarget)}>
                 {t("save")}
               </Button>
             </DialogFooter>
@@ -905,7 +1012,10 @@ export function SdkSessionManager() {
 
           <DialogFooter>
             {detailsTarget && (
-              <Button onClick={() => void onContinueInChat(detailsTarget)}>
+              <Button
+                disabled={loading || busyId === sdkRowKey(detailsTarget)}
+                onClick={() => void onContinueInChat(detailsTarget)}
+              >
                 {t("continueInChat")}
               </Button>
             )}

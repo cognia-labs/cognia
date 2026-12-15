@@ -24,6 +24,7 @@ import { toast } from "sonner"
 import { REGION_PICKER_SETTING_ID, RegionPickerSwitches } from "./region-picker-switches"
 
 const OFF = { enabled: false, elementSnap: false }
+const ON = { enabled: true, elementSnap: true }
 
 function caps(overrides: {
   platform?: string
@@ -31,10 +32,12 @@ function caps(overrides: {
   accessibility?: string
   enabled?: boolean
   elementSnap?: boolean
+  defaults?: { enabled: boolean; elementSnap: boolean }
   preferences?: Record<string, boolean>
 }) {
-  const enabled = overrides.enabled ?? false
-  const elementSnap = overrides.elementSnap ?? false
+  const defaults = overrides.defaults ?? OFF
+  const enabled = overrides.enabled ?? defaults.enabled
+  const elementSnap = overrides.elementSnap ?? defaults.elementSnap
   const platformSupported = overrides.platformSupported ?? true
   return {
     supported: platformSupported && enabled,
@@ -43,7 +46,7 @@ function caps(overrides: {
     screenRecording: "granted",
     accessibility: overrides.accessibility ?? "granted",
     elementSnap: platformSupported && enabled && elementSnap,
-    rollout: { enabled, elementSnap, defaults: OFF, preferences: overrides.preferences ?? {} },
+    rollout: { enabled, elementSnap, defaults, preferences: overrides.preferences ?? {} },
   }
 }
 
@@ -58,10 +61,33 @@ it("renders nothing until the capabilities are read", () => {
   expect(container).toBeEmptyDOMElement()
 })
 
-it("renders nothing where the picker is dormant (Linux, web, mobile)", () => {
+it("renders nothing where the picker is unsupported (headless Linux, web, mobile)", () => {
   capabilities = caps({ platform: "linux", platformSupported: false, enabled: true })
   const { container } = render(<RegionPickerSwitches />)
   expect(container).toBeEmptyDOMElement()
+})
+
+it("shows both switches on by default without the default-off note on enabled platforms", () => {
+  capabilities = caps({ platform: "macos", defaults: ON })
+  render(<RegionPickerSwitches />)
+  expect(screen.getByRole("switch", { name: "enabled" })).toBeChecked()
+  expect(screen.getByRole("switch", { name: "elementSnap" })).toBeChecked()
+  expect(screen.queryByText(/defaultOffNote/)).toBeNull()
+  expect(screen.getAllByText('followsDefault:{"state":"stateOn"}')).toHaveLength(2)
+})
+
+it("shows only the master switch on Linux where control snapping is not yet enabled", async () => {
+  capabilities = caps({
+    platform: "linux",
+    platformSupported: true,
+    defaults: { enabled: true, elementSnap: false },
+  })
+  render(<RegionPickerSwitches />)
+  expect(screen.getByRole("switch", { name: "enabled" })).toBeChecked()
+  expect(screen.queryByRole("switch", { name: "elementSnap" })).toBeNull()
+  expect(screen.queryByText(/defaultOffNote/)).toBeNull()
+  fireEvent.click(screen.getByRole("switch", { name: "enabled" }))
+  await waitFor(() => expect(setPreferencesMock).toHaveBeenCalledWith({ enabled: false }))
 })
 
 it("shows both switches off by default and says why", () => {

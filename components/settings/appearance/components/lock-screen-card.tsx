@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl"
 import { useMemo } from "react"
 import { LockKeyholeIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -68,7 +69,8 @@ export function LockScreenCard({ settings, gallery, onChange }: LockScreenCardPr
   const dimIsLow = usesImage && clampLockDim(merged.dim) < LOW_DIM_THRESHOLD
 
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       data-testid="lock-screen-card"
     >
@@ -306,7 +308,7 @@ export function LockScreenCard({ settings, gallery, onChange }: LockScreenCardPr
           testId="lock-show-avatar"
         />
       </div>
-    </section>
+    </Surface>
   )
 }
 

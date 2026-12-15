@@ -103,18 +103,85 @@ it("builds dynamic provider navigation and excludes unavailable plugin definitio
   )
 })
 
-it("uses the declared brand for namespaced subscription plugins", () => {
-  const groups = buildSubscriptionNavGroups([
+it("preserves the real provider id for namespaced subscription plugins and localizes nameKey/descriptionKey", async () => {
+  const { __resetPluginI18nForTesting, registerPluginI18n } =
+    await import("@/lib/i18n/plugin-i18n-registry")
+  __resetPluginI18nForTesting()
+  registerPluginI18n({
+    pluginId: "cognia-kimi-subscription",
+    messages: {
+      "zh-CN": {
+        "plugin.cognia-kimi-subscription.providers.kimi.name": "Kimi 编码套餐",
+        "plugin.cognia-kimi-subscription.providers.kimi.desc": "Kimi 会员编码端点",
+      },
+    },
+  })
+  try {
+    const groups = buildSubscriptionNavGroups(
+      [
+        {
+          id: "cognia-kimi-subscription:kimi-code",
+          pluginId: "cognia-kimi-subscription",
+          name: "Kimi Code",
+          nameKey: "providers.kimi.name",
+          description: "Kimi Code API",
+          descriptionKey: "providers.kimi.desc",
+          brandId: "kimi",
+          authMode: "api-key",
+          source: "plugin",
+          billingMode: "subscription",
+        },
+      ],
+      "zh-CN"
+    )
+    expect(groups.find((group) => group.id === "providersGroup")?.items).toContainEqual(
+      expect.objectContaining({
+        id: "cognia-kimi-subscription:kimi-code",
+        icon: "cognia-kimi-subscription:kimi-code",
+        label: "Kimi 编码套餐",
+        description: "Kimi 会员编码端点",
+      })
+    )
+  } finally {
+    __resetPluginI18nForTesting()
+  }
+})
+
+it("collapses multi-variant providers into one sidebar item and resolves variant deep links to the family panel", () => {
+  const providers = [
     {
       id: "cognia-kimi-subscription:kimi-code",
-      name: "Kimi Code",
-      brandId: "kimi",
-      authMode: "api-key",
-      source: "plugin",
-      billingMode: "subscription",
+      groupId: "cognia-kimi-subscription:kimi-family",
+      groupName: "Kimi Code",
+      groupDescription: "Kimi membership endpoints",
+      name: "China · OpenAI",
+      authMode: "api-key" as const,
+      source: "plugin" as const,
+      billingMode: "subscription" as const,
     },
+    {
+      id: "cognia-kimi-subscription:kimi-code-intl",
+      groupId: "cognia-kimi-subscription:kimi-family",
+      groupName: "Kimi Code",
+      groupDescription: "Kimi membership endpoints",
+      name: "International · OpenAI",
+      authMode: "api-key" as const,
+      source: "plugin" as const,
+      billingMode: "subscription" as const,
+    },
+  ]
+  const groups = buildSubscriptionNavGroups(providers)
+  const providerItems = groups.find((g) => g.id === "providersGroup")!.items
+  expect(providerItems.filter((item) => item.id !== "accounts")).toEqual([
+    expect.objectContaining({
+      id: "cognia-kimi-subscription:kimi-family",
+      icon: "cognia-kimi-subscription:kimi-family",
+      label: "Kimi Code",
+      description: "Kimi membership endpoints",
+    }),
   ])
-  expect(groups.find((group) => group.id === "providersGroup")?.items).toContainEqual(
-    expect.objectContaining({ id: "cognia-kimi-subscription:kimi-code", icon: "kimi" })
-  )
+  const panelIds = new Set(groups.flatMap((g) => g.items.map((i) => i.id)))
+  expect(
+    resolveSubscriptionPanel("cognia-kimi-subscription:kimi-code-intl", null, panelIds, providers)
+  ).toBe("cognia-kimi-subscription:kimi-family")
 })

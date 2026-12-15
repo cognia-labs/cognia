@@ -50,6 +50,13 @@ jest.mock("@cognia/provider-types/provider", () => ({
 jest.mock("@cognia/provider-types", () => ({
   validateBedrockConnectionSettings: () => ({ valid: false }),
 }))
+jest.mock("@/lib/subscription/core/provider-registry", () => ({
+  getSubscriptionProvider: jest.fn(() => undefined),
+}))
+jest.mock("@/lib/subscription/core/provider-i18n", () => ({
+  resolveSubscriptionProviderName: (def: { name: string }) => def.name,
+  useSubscriptionDisplayLocale: () => "en",
+}))
 
 jest.mock("./provider-readiness", () => ({
   getBuiltInProviderReadiness: jest.fn(() => ({ verificationStatus: null })),

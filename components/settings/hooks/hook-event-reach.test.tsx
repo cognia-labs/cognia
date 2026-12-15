@@ -19,6 +19,14 @@ const table = MANIFEST as unknown as {
 }
 
 describe("hookEventReach", () => {
+  it("shows handler support only at entry points that fire the event", () => {
+    const rows = hookEventReach("PreToolUse")
+    expect(rows.find((row) => row.id === "claude-agent-sdk")?.handlers).toContain("agent")
+    expect(rows.find((row) => row.id === "ai-sdk")?.handlers).toEqual(["command", "http", "plugin"])
+    for (const row of rows.filter((row) => row.kind === "protocol")) {
+      expect(row.handlers).toEqual(row.cell.effects.length ? ["command", "http"] : [])
+    }
+  })
   it("lists every entry point of the capability table, Cognia's runtimes first", () => {
     const rows = hookEventReach("PreToolUse")
     expect(rows.map((row) => row.id)).toEqual([
@@ -68,4 +76,25 @@ describe("HookEventReach", () => {
     expect(sdk).toHaveAttribute("data-effects", "observe")
     expect(sdk).toHaveTextContent("reasons.observeOnly")
   })
+})
+
+const mockProbe = jest.fn()
+jest.mock("@/lib/tauri/fleet", () => ({ fleetCodexHooksCapabilities: () => mockProbe() }))
+
+it("checks native Codex events only on demand and never promotes unknown or degraded events", async () => {
+  mockProbe
+    .mockResolvedValueOnce({ state: "probed", effectiveEvents: ["PreToolUse", "FileChanged"] })
+    .mockResolvedValueOnce({ state: "degraded", effectiveEvents: ["PreToolUse"] })
+  const { rerender } = render(<HookEventReach event="PreToolUse" />)
+  fireEvent.click(screen.getByRole("button", { name: "toggle" }))
+  expect(mockProbe).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole("button", { name: "probe" }))
+  expect(await screen.findByText("probeSupported")).toBeInTheDocument()
+  rerender(<HookEventReach event="FileChanged" />)
+  expect(screen.getByText("probeUnsupported")).toBeInTheDocument()
+  expect(mockProbe).toHaveBeenCalledTimes(1)
+  rerender(<HookEventReach event="PreToolUse" />)
+  fireEvent.click(screen.getByRole("button", { name: "probe" }))
+  expect(await screen.findByText("probeUnavailable")).toBeInTheDocument()
+  expect(screen.queryByText("probeSupported")).not.toBeInTheDocument()
 })

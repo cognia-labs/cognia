@@ -38,7 +38,7 @@ export const WithCommandHandler: Story = {
     <Harness
       initial={{
         matcher: "Bash|Edit",
-        hooks: [{ type: "command", command: 'echo "about to run a tool"', timeout: 5000 }],
+        hooks: [{ type: "command", command: 'echo "about to run a tool"', timeout: 5 }],
       }}
     />
   ),

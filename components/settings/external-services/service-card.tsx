@@ -20,6 +20,7 @@ import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { ExternalLinkIcon, PauseIcon, PlayIcon, ShieldCheckIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -121,7 +122,7 @@ function ProviderRow({
         : null
 
   return (
-    <div
+    <Surface
       className="flex flex-wrap items-center gap-2 rounded-lg border border-transparent bg-muted/50 p-2.5"
       data-testid={testId}
       data-state={provider.state}
@@ -175,7 +176,7 @@ function ProviderRow({
           </Button>
         ) : null}
       </div>
-    </div>
+    </Surface>
   )
 }
 

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -13,7 +13,7 @@ jest.mock("next-intl", () => ({
   },
 }))
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { RunOperators, parseOperatorIds } from "./run-operators"
 
 const ADAPTER_ID = "lark-ops-1"
@@ -40,14 +40,8 @@ describe("parseOperatorIds", () => {
 })
 
 describe("RunOperators", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("persists a parsed operator list on blur", async () => {
     await seedAdapter()

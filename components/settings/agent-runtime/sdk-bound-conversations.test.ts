@@ -225,3 +225,28 @@ describe("linkedChatsFor", () => {
     expect(linkedChatsFor(chats, { sessionId: "a" }).map((chat) => chat.id)).toEqual(["wf", "old"])
   })
 })
+
+it("keeps same-id filesystem sessions in distinct projects separate", () => {
+  const chat = {
+    workingDir: "/first",
+    engineSession: {
+      engine: "claude-agent-sdk" as const,
+      nativeId: "s",
+      storage: { backend: "filesystem" as const },
+    },
+  }
+  expect(
+    chatLinksToSdkSession(chat, {
+      sessionId: "s",
+      storage: "filesystem",
+      storageWorkspace: "/second",
+    })
+  ).toBe(false)
+  expect(
+    chatLinksToSdkSession(chat, {
+      sessionId: "s",
+      storage: "filesystem",
+      storageWorkspace: "/first",
+    })
+  ).toBe(true)
+})

@@ -18,6 +18,7 @@ import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { AlertTriangleIcon, CheckCircle2Icon, GlobeIcon, RefreshCwIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -79,7 +80,8 @@ export function DailyWallpaperCard({ daily, onChange, onFetchNow }: DailyWallpap
   }
 
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       data-testid="wallpaper-daily"
       data-enabled={merged.enabled}
@@ -392,7 +394,7 @@ export function DailyWallpaperCard({ daily, onChange, onFetchNow }: DailyWallpap
           </Button>
         </div>
       </fieldset>
-    </section>
+    </Surface>
   )
 }
 

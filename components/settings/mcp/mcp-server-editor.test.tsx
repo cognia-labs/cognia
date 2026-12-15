@@ -10,6 +10,7 @@ jest.mock("next-intl", () => ({
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 import { McpServerEditor } from "./mcp-server-editor"
 import type { McpEditorInitial } from "./mcp-server-utils"
@@ -116,6 +117,19 @@ describe("McpServerEditor", () => {
     )
   })
 
+  it("rejects non-object JSON without losing the draft or saving it", () => {
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={base} onCancel={jest.fn()} onSave={onSave} />)
+    fireEvent.click(screen.getByRole("button", { name: "showJson" }))
+    const json = screen.getByRole("textbox", { name: "config" })
+    fireEvent.change(json, { target: { value: "[]" } })
+    fireEvent.click(screen.getByRole("button", { name: "showForm" }))
+    expect(json).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith("configObjectRequired")
+  })
+
   const httpBase: McpEditorInitial = {
     name: "remote",
     transport: "http",
@@ -124,6 +138,76 @@ describe("McpServerEditor", () => {
     appsEnabled: {},
     disallowedTools: [],
   }
+
+  const scoped: McpEditorInitial = {
+    ...httpBase,
+    config: {
+      url: "https://x/mcp",
+      scope: "treg:catalog",
+      timeout: 1500,
+      headers: { Authorization: { secretRef: "mcp/x/headers/Authorization" } },
+    },
+  }
+
+  it("keeps the configured OAuth scope, extra options and credential references on rename", async () => {
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={scoped} onCancel={jest.fn()} onSave={onSave} />)
+    fireEvent.change(screen.getByDisplayValue("remote"), { target: { value: "renamed" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "renamed", config: scoped.config })
+      )
+    )
+  })
+
+  it("honors JSON additions and removals after returning to the form", async () => {
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={scoped} onCancel={jest.fn()} onSave={onSave} />)
+    fireEvent.click(screen.getByRole("button", { name: "showJson" }))
+    const json = screen.getByRole("textbox", { name: "config" }) as HTMLTextAreaElement
+    expect(JSON.parse(json.value)).toEqual(scoped.config)
+    const updated = { url: "https://x/new", scopes: ["read"], alwaysLoad: true }
+    fireEvent.change(json, { target: { value: JSON.stringify(updated) } })
+    fireEvent.click(screen.getByRole("button", { name: "showForm" }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ config: updated }))
+    )
+  })
+
+  it("does not carry remote JSON into a stdio draft when the transport changes", async () => {
+    const user = userEvent.setup()
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={scoped} onCancel={jest.fn()} onSave={onSave} />)
+    await user.click(screen.getByRole("button", { name: "showJson" }))
+    await user.click(screen.getByRole("combobox"))
+    await user.click(screen.getByRole("option", { name: "stdio" }))
+    expect(screen.getByPlaceholderText("placeholderCommand")).toHaveValue("")
+    await user.type(screen.getByPlaceholderText("placeholderCommand"), "node")
+    await user.click(screen.getByRole("button", { name: "save" }))
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ transport: "stdio", config: { command: "node" } })
+    )
+  })
+
+  it("keeps cwd, secret arguments and env references on unrelated stdio edits", async () => {
+    const config = {
+      command: "node",
+      cwd: "/project",
+      args: ["--token", { secretRef: "mcp/x/args/1" }],
+      env: { TOKEN: { secretRef: "mcp/x/env/TOKEN" } },
+    }
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={{ ...base, config }} onCancel={jest.fn()} onSave={onSave} />)
+    fireEvent.change(screen.getByDisplayValue("node"), { target: { value: "nodejs" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { ...config, command: "nodejs" } })
+      )
+    )
+  })
 
   it("hydrates and saves an http server with headers", async () => {
     const onSave = jest.fn().mockResolvedValue(undefined)
@@ -147,6 +231,43 @@ describe("McpServerEditor", () => {
     )
     fireEvent.click(screen.getByText("save"))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("urlRequired"))
+  })
+
+  it("preserves references when inserting an argument, and honors removing all env rows", async () => {
+    const ref = { secretRef: "mcp/x/args/1" }
+    const initial = { ...base, config: { ...base.config, args: ["--token", ref] } }
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={initial} onCancel={jest.fn()} onSave={onSave} />)
+    const args = screen.getByPlaceholderText("placeholderArgs") as HTMLTextAreaElement
+    fireEvent.change(args, { target: { value: `run\n${args.value}` } })
+    fireEvent.click(screen.getByRole("button", { name: "kvRemove" }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { command: "npx", args: ["run", "--token", ref] } })
+      )
+    )
+  })
+
+  it("edits a single header without rewriting the other references or scope", async () => {
+    const config = {
+      ...scoped.config,
+      url: { secretRef: "mcp/x/url" },
+      headers: { ...scoped.config.headers, Accept: "text/plain" },
+    }
+    const onSave = jest.fn()
+    render(<McpServerEditor initial={{ ...scoped, config }} onCancel={jest.fn()} onSave={onSave} />)
+    fireEvent.change(screen.getByDisplayValue("text/plain"), {
+      target: { value: "application/json" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: { ...config, headers: { ...config.headers, Accept: "application/json" } },
+        })
+      )
+    )
   })
 
   it("requires a command for stdio transport", async () => {

@@ -11,10 +11,14 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
+let mockDiagnostics: unknown[] = []
 const mockReadUser = jest.fn()
 const mockPatch = jest.fn()
 jest.mock("@/lib/ai/agent/execution/claude-settings", () => ({
-  readClaudeUserSettings: () => mockReadUser(),
+  readClaudeEffectiveSettings: async (...args: unknown[]) => ({
+    user: await mockReadUser(...args),
+    hookDiagnostics: mockDiagnostics,
+  }),
   patchClaudeSettings: (request: unknown) => mockPatch(request),
   isClaudeSettingsConflict: (e: unknown) => String(e).includes("settings_conflict"),
   isClaudeSettingsBusy: (e: unknown) => String(e).includes("settings_busy"),
@@ -31,6 +35,7 @@ jest.mock("@/components/ui/sonner", () => ({
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockDiagnostics = []
   mockReadUser.mockResolvedValue({})
   mockPatch.mockImplementation(
     async (request: { patches: Array<{ field: { id: string }; value: boolean }> }) => ({
@@ -83,6 +88,21 @@ describe("BuiltinHooksCard", () => {
     }
   })
 
+  it("shows an unavailable enabled guard even with its switch list collapsed", async () => {
+    mockDiagnostics = [
+      {
+        code: "builtin-unavailable",
+        origin: "builtin:command-auth-gate",
+        detail: "Node.js unavailable",
+      },
+    ]
+    render(<BuiltinHooksCard cwd="/repo" />)
+    const warning = await screen.findByRole("alert")
+    expect(mockReadUser).toHaveBeenCalledWith("/repo", { hookDiagnostics: true })
+    expect(warning).toHaveTextContent("Node.js unavailable")
+    expect(warning).toHaveTextContent("command-auth-gate")
+  })
+
   it("shows a summary badge with the enabled count", async () => {
     render(<BuiltinHooksCard />)
     await waitFor(() => expect(screen.getByTestId("builtin-hooks-card")).toBeInTheDocument())
@@ -110,6 +130,7 @@ describe("BuiltinHooksCard", () => {
       expect(screen.getByTestId("builtin-hooks-card")).toHaveAttribute("data-loaded", "true")
     )
     expand()
+    mockReadUser.mockResolvedValue({ builtinHookOverrides: { "command-auth-gate": true } })
     fireEvent.click(screen.getByTestId("builtin-hook-switch-command-auth-gate"))
     await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
     expect(mockPatch).toHaveBeenCalledWith({

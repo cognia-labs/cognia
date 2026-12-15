@@ -137,3 +137,44 @@ it("omits unavailable plugin rows while keeping the PAYG distinction", () => {
   expect(screen.queryByText("Kimi Code")).not.toBeInTheDocument()
   expect(useAccounts).not.toHaveBeenCalled()
 })
+
+it("links Volcengine pay-as-you-go settings to enabled Volcengine subscription plans", () => {
+  const volcSub: SubscriptionProviderDefinition = {
+    id: "cognia-volcengine-subscription:ark-agent-plan",
+    name: "Volcengine Ark Agent Plan",
+    source: "plugin",
+    authMode: "api-key",
+    billingMode: "subscription",
+    brandId: "volcengine",
+    relatedProviderIds: ["volcengine", "doubao"],
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+  }
+  render(<SubscriptionProviderLinks providerId="volcengine" providers={[volcSub]} />)
+  expect(screen.getByText("subscriptionLinks.paygBadge")).toBeInTheDocument()
+  expect(screen.getByText("Volcengine Ark Agent Plan")).toBeInTheDocument()
+})
+
+it("keeps Xiaomi MiMo pay-as-you-go providers distinct and links back to Token Plan subscriptions", () => {
+  const mimoSubscription: SubscriptionProviderDefinition = {
+    id: "cognia-mimo-subscription:mimo-token-plan-cn",
+    name: "Xiaomi MiMo Token Plan (China)",
+    source: "plugin",
+    authMode: "api-key",
+    billingMode: "subscription",
+    brandId: "xiaomi-mimo",
+    relatedProviderIds: ["xiaomi-mimo", "xiaomi-mimo-anthropic"],
+    baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
+  }
+  const { rerender } = render(
+    <SubscriptionProviderLinks providerId="xiaomi-mimo" providers={[mimoSubscription]} />
+  )
+  expect(screen.getByText("subscriptionLinks.paygBadge")).toBeInTheDocument()
+  expect(screen.getByText("Xiaomi MiMo Token Plan (China)")).toBeInTheDocument()
+  expect(screen.getByRole("link", { name: "subscriptionLinks.openProvider" })).toHaveAttribute(
+    "href",
+    `/settings?section=ai-connections&keep=1&provider=${encodeURIComponent(mimoSubscription.id)}`
+  )
+  rerender(<SubscriptionProviderLinks providerId="xiaomi-mimo-anthropic" providers={[]} />)
+  expect(screen.queryByText("Xiaomi MiMo Token Plan (China)")).not.toBeInTheDocument()
+  expect(screen.getByText("subscriptionLinks.paygDescription")).toBeInTheDocument()
+})

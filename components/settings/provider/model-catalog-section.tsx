@@ -12,6 +12,7 @@ import type {
   ModelLifecycle,
 } from "@cognia/provider-types/model-catalog"
 
+import { Surface } from "@/components/surface/surface"
 import {
   SettingsListDetail,
   useSettingsListDensity,
@@ -610,14 +611,14 @@ function CatalogDetail({
             </div>
             {(selected.model.lifecycle === "deprecated" ||
               selected.model.lifecycle === "retired") && (
-              <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-sm">
+              <Surface className="rounded-md border border-warning/40 bg-warning/10 p-2 text-sm">
                 <p>{t("deprecated")}</p>
                 {replacement && (
                   <p className="mt-1 break-all text-xs">
                     {t("replacement")}: <code>{replacement}</code>
                   </p>
                 )}
-              </div>
+              </Surface>
             )}
           </div>
         </>

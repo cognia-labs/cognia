@@ -30,7 +30,7 @@ jest.mock("@cognia/provider-core/providers/oauth", () => ({
   getOAuthCallbackQueryKeys: jest.fn(() => ["code", "error", "state"]),
   parseOAuthCallback: () => mockParseOAuthCallback(),
   verifyOAuthState: jest.fn(() => true),
-  clearOAuthState: () => mockClearOAuthState(),
+  clearOAuthState: (state?: string) => mockClearOAuthState(state),
 }))
 
 // The account database the button sees as active. A login records it as the
@@ -54,7 +54,12 @@ jest.mock("@/lib/db/schema", () => {
     },
   }
 })
-const OWNED = { providerId: "openrouter", codeVerifier: "ver", owner: "cognia-acct-a" }
+const OWNED = {
+  state: "attempt-a",
+  providerId: "openrouter",
+  codeVerifier: "ver",
+  owner: "cognia-acct-a",
+}
 const SCOPE = expect.objectContaining({ assertActive: expect.any(Function) })
 
 // Host detection + native plumbing
@@ -358,6 +363,25 @@ describe("OAuthLoginButton", () => {
       expect(mockExchangeCodeForApiKey).not.toHaveBeenCalled()
     })
 
+    it("does not save a superseded exchange or clear the next login", async () => {
+      mockGetOAuthState.mockReturnValue(OWNED)
+      mockExchangeCodeForApiKey.mockImplementationOnce(async () => {
+        mockGetOAuthState.mockReturnValue({ ...OWNED, state: "attempt-b" })
+        return { apiKey: "previous" }
+      })
+      await deliver("cognia://provider/oauth/openrouter?code=slow")
+      await waitFor(() => expect(mockExchangeCodeForApiKey).toHaveBeenCalled())
+      expect(mockUpdateProviderSettings).not.toHaveBeenCalled()
+      expect(mockClearOAuthState).not.toHaveBeenCalled()
+    })
+
+    it("ignores a late error from a different attempt", async () => {
+      mockGetOAuthState.mockReturnValue({ ...OWNED, state: "attempt-b" })
+      await deliver("cognia://provider/oauth/openrouter?error=cancelled&state=attempt-a")
+      expect(mockClearOAuthState).not.toHaveBeenCalled()
+      expect(screen.queryByText("cancelled")).not.toBeInTheDocument()
+    })
+
     it("discards the credential when the account switches during the exchange", async () => {
       mockGetOAuthState.mockReturnValue(OWNED)
       let finish!: (value: { apiKey: string }) => void
@@ -412,7 +436,7 @@ describe("OAuthLoginButton", () => {
       await waitFor(() => expect(mockUpdateProviderSettings).toHaveBeenCalled())
       expect(mockClearOAuthState).not.toHaveBeenCalled()
       saved()
-      await waitFor(() => expect(mockClearOAuthState).toHaveBeenCalled())
+      await waitFor(() => expect(mockClearOAuthState).toHaveBeenCalledWith(OWNED.state))
     })
   })
 

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ActivitySquareIcon, RefreshCwIcon, ShieldIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import {
   SettingsBlock,
   SettingsField,
@@ -96,7 +97,7 @@ function PostHogScopeControls({
       </div>
       <p className="text-xs text-muted-foreground">{description}</p>
       <div className="grid gap-3 @md/settings-stack:grid-cols-2">
-        <div className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+        <Surface className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
           <div className="min-w-0 space-y-0.5">
             <Label htmlFor={productTestId} className="text-sm font-medium">
               {t("productAnalytics")}
@@ -110,8 +111,8 @@ function PostHogScopeControls({
             disabled={disabled}
             onCheckedChange={onProductChange}
           />
-        </div>
-        <div className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+        </Surface>
+        <Surface className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
           <div className="min-w-0 space-y-0.5">
             <Label htmlFor={aiTestId} className="text-sm font-medium">
               {t("aiObservability")}
@@ -125,7 +126,7 @@ function PostHogScopeControls({
             disabled={disabled}
             onCheckedChange={onAiChange}
           />
-        </div>
+        </Surface>
       </div>
     </div>
   )
@@ -367,7 +368,7 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
           </div>
           <div className="grid gap-2 @md/settings-stack:grid-cols-2">
             {BEHAVIOR_TELEMETRY_CATEGORIES.map((category) => (
-              <div
+              <Surface
                 key={category}
                 className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-2.5"
               >
@@ -390,7 +391,7 @@ export function LogsTelemetryPanel({ draft }: LogsTelemetryPanelProps) {
                     setTestState({ kind: "idle" })
                   }}
                 />
-              </div>
+              </Surface>
             ))}
           </div>
         </div>

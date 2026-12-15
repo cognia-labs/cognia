@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { BrandIcon } from "@/components/icons/brand-icon"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -276,7 +277,8 @@ function SiwcConnectionPanel({ localAccountId }: { localAccountId: string }) {
           const selectedModel = models[connection.id] ?? ""
           const validModel = catalog?.some((model) => model.slug === selectedModel) ?? false
           return (
-            <article
+            <Surface
+              as="article"
               key={connection.id}
               aria-label={t("registration", { id: connection.id })}
               className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
@@ -433,7 +435,7 @@ function SiwcConnectionPanel({ localAccountId }: { localAccountId: string }) {
                   <p className="text-xs text-muted-foreground">{t("selectionHelp")}</p>
                 </div>
               )}
-            </article>
+            </Surface>
           )
         })}
       </CardContent>

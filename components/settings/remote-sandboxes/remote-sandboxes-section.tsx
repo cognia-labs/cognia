@@ -27,6 +27,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CloudIcon, PencilIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -145,7 +146,8 @@ export function RemoteSandboxesView({
             <RemoteSandboxesProblemText problem={loadProblem} />
           ) : null}
 
-          <section
+          <Surface
+            as="section"
             className="flex items-start justify-between gap-4 rounded-lg border bg-background/40 p-3.5"
             data-testid="desktop-local-docker-section"
           >
@@ -188,7 +190,7 @@ export function RemoteSandboxesView({
                 })
               }}
             />
-          </section>
+          </Surface>
 
           <section className="space-y-3" data-testid="remote-sandbox-providers">
             <div className="flex flex-wrap items-center justify-between gap-2">

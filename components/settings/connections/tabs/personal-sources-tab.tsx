@@ -21,6 +21,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -387,9 +388,9 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
           const mcpDraft = id !== "lark" ? drafts[id] : undefined
 
           return (
-            <div
+            <Surface
               key={id}
-              className="flex flex-col justify-between gap-3 rounded-lg border bg-card p-4"
+              className="flex flex-col justify-between gap-3 rounded-lg border p-4"
               data-testid={`personal-source-card-${id}`}
             >
               <div className="space-y-3">
@@ -446,7 +447,7 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
                   </p>
                 ) : null}
 
-                <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/10 px-2.5 py-2 text-xs">
+                <Surface className="flex items-center justify-between gap-2 rounded-md border bg-muted/10 px-2.5 py-2 text-xs">
                   <Label htmlFor={`source-radar-${id}`} className="text-xs font-medium">
                     {t("includeInRadarLabel")}
                   </Label>
@@ -457,14 +458,14 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
                     onCheckedChange={(checked) => void handleToggleRadarInclusion(id, checked)}
                     data-testid={`personal-source-radar-${id}`}
                   />
-                </div>
+                </Surface>
 
                 {id === "lark" ? (
-                  <div className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs">
+                  <Surface className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs">
                     <p className="text-muted-foreground">{t("larkSetupHint")}</p>
-                  </div>
+                  </Surface>
                 ) : isMcp && mcpDraft ? (
-                  <div className="space-y-2.5 rounded-md border bg-muted/20 p-2.5 text-xs">
+                  <Surface className="space-y-2.5 rounded-md border bg-muted/20 p-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor={`source-enabled-${id}`} className="text-xs font-medium">
                         {t("allowQueriesLabel")}
@@ -597,7 +598,7 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
                         </code>
                       </div>
                     ) : null}
-                  </div>
+                  </Surface>
                 ) : null}
               </div>
 
@@ -627,7 +628,7 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
                   </Button>
                 ) : null}
               </div>
-            </div>
+            </Surface>
           )
         })}
       </div>

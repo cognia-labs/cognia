@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl"
 import { CloudIcon, DatabaseIcon, MonitorIcon } from "lucide-react"
 import type { TransportHealthSnapshot } from "@cognia/logging/types/transport"
 
+import { Surface } from "@/components/surface/surface"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import { DeferredTextInput } from "@/components/settings/common/deferred-text-input"
 import { Button } from "@/components/ui/button"
@@ -482,7 +483,7 @@ export function LogsTransportsPanel({
                   </p>
                 )}
             </div>
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <Label htmlFor="logs-langfuse-model-content" className="text-sm font-medium">
                   {t("settings.transports.langfuseCaptureModelContent")}
@@ -498,8 +499,8 @@ export function LogsTransportsPanel({
                   draft.setTransportDetail("langfuseConfig", "captureModelContent", checked)
                 }
               />
-            </div>
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            </Surface>
+            <Surface className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <Label htmlFor="logs-langfuse-tool-content" className="text-sm font-medium">
                   {t("settings.transports.langfuseCaptureToolContent")}
@@ -515,14 +516,14 @@ export function LogsTransportsPanel({
                   draft.setTransportDetail("langfuseConfig", "captureToolContent", checked)
                 }
               />
-            </div>
+            </Surface>
           </div>
         )
 
       case "agentTrace":
         return (
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="flex items-start justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <Label htmlFor="agent-trace-capture-content-switch" className="text-sm font-medium">
                   {t("panel.agentTrace.settings.captureContent")}
@@ -541,7 +542,7 @@ export function LogsTransportsPanel({
                   draft.setTransportDetail("agentTraceConfig", "captureContent", checked)
                 }
               />
-            </div>
+            </Surface>
             {/* One retention rule for the trace store: Settings → Data. */}
             <p className="text-xs text-muted-foreground" data-testid="agent-trace-retention-note">
               {t("panel.agentTrace.settings.retentionNote")}

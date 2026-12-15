@@ -72,6 +72,19 @@ describe("HookGroupEditor", () => {
     expect((screen.getByTestId("group-matcher") as HTMLInputElement).value).toBe("Edit")
   })
 
+  it("edits the tool kind selector independently from agent and name matchers", () => {
+    const { onChange } = setup({ agents: "chat" })
+    fireEvent.change(screen.getByRole("textbox", { name: "toolKindsLabel" }), {
+      target: { value: "execute|edit" },
+    })
+    expect(onChange).toHaveBeenCalledWith({
+      ...baseGroup,
+      agents: "chat",
+      toolKinds: "execute|edit",
+    })
+    expect(screen.getByText(/toolKindsHint/)).toHaveTextContent("execute")
+  })
+
   it("typing into the matcher emits the new value (empty string → undefined)", () => {
     const { onChange } = setup({ matcher: "Bash" })
     fireEvent.change(screen.getByTestId("group-matcher"), { target: { value: "" } })
@@ -139,6 +152,19 @@ describe("HookGroupEditor", () => {
         { type: "command", command: "y" },
       ],
     })
+  })
+
+  it("keeps a handler mounted when its previous sibling is removed", () => {
+    const handlers = [
+      { type: "command" as const, command: "first" },
+      { type: "command" as const, command: "second" },
+    ]
+    const props = { onChange: jest.fn(), onRemove: jest.fn() }
+    const { rerender } = render(<HookGroupEditor {...props} value={{ hooks: handlers }} />)
+    const survivor = screen.getAllByTestId("handler-command")[1]
+    fireEvent.click(screen.getAllByTestId("handler-remove")[0])
+    rerender(<HookGroupEditor {...props} value={props.onChange.mock.calls[0][0]} />)
+    expect(screen.getByTestId("handler-command") === survivor).toBe(true)
   })
 
   it("removing a handler drops it by index", () => {

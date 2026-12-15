@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useLocale, useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { ImagePlusIcon, PaletteIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -565,7 +566,8 @@ export function WallpaperTab() {
 
         {/* 3a. Placement — the three "where" controls, which used to be spread
                 across a chip row and an unrelated 3-up grid. */}
-        <section
+        <Surface
+          as="section"
           className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
           data-testid="wallpaper-placement"
         >
@@ -692,11 +694,12 @@ export function WallpaperTab() {
               </p>
             </div>
           </div>
-        </section>
+        </Surface>
 
         {/* 3b. Readability — the two sliders and the verdict they produce,
                 together, because neither number means anything alone. */}
-        <section
+        <Surface
+          as="section"
           className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
           data-testid="wallpaper-readability"
         >
@@ -849,7 +852,7 @@ export function WallpaperTab() {
               </div>
             </div>
           )}
-        </section>
+        </Surface>
 
         <WallpaperThemeGenerator
           key={activeWallpaper?.id}

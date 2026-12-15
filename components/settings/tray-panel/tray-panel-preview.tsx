@@ -16,6 +16,7 @@
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { GlanceProvider, type GlanceContextValue } from "@/components/glance/glance-context"
 import { GlanceStack } from "@/components/glance/glance-stack"
 import { TrayPanelDelegateBar } from "@/components/tray-panel/tray-panel-delegate-bar"
@@ -61,13 +62,15 @@ export function TrayPanelPreview() {
   return (
     <figure className="space-y-1.5" data-testid="tray-panel-preview">
       <figcaption className="text-xs text-muted-foreground">{t("previewCaption")}</figcaption>
-      <div
+      <Surface
+        layer="overlay"
+        elevation={1}
         // Inert content leaves the accessibility tree too; the caption says
         // what it shows.
         inert
         data-width={config.width}
         style={{ width: GLANCE_WIDTH_PX[config.width], maxHeight: config.maxHeight }}
-        className="flex max-w-full select-none flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-sm"
+        className="flex max-w-full select-none flex-col overflow-hidden rounded-xl border text-popover-foreground"
       >
         <GlanceProvider value={glance}>
           <TrayPanelRunnerProvider runner={runner}>
@@ -84,7 +87,7 @@ export function TrayPanelPreview() {
             ) : null}
           </TrayPanelRunnerProvider>
         </GlanceProvider>
-      </div>
+      </Surface>
     </figure>
   )
 }

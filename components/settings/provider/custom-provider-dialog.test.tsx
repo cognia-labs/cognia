@@ -210,6 +210,35 @@ describe("CustomProviderDialog", () => {
     })
   })
 
+  it("uses the saved provider identity for a billable connection check", async () => {
+    mockCustomProviders.push({
+      id: "relay",
+      providerId: "relay",
+      customName: "Relay",
+      name: "Relay",
+      isCustom: true,
+      baseURL: "https://relay.test",
+      apiKey: "k",
+      apiProtocol: "anthropic",
+      customModels: ["m"],
+      defaultModel: "m",
+      enabled: true,
+    })
+    render(<CustomProviderDialog {...defaultProps} editingProviderId="relay" />)
+    await waitFor(() => expect(screen.getByTestId("base-url")).toHaveValue("https://relay.test"))
+    fireEvent.click(screen.getByText("test"))
+    await waitFor(() =>
+      expect(apiTest.testCustomProviderConnectionByProtocol).toHaveBeenCalledWith(
+        "https://relay.test",
+        "k",
+        "anthropic",
+        "m",
+        undefined,
+        "relay"
+      )
+    )
+  })
+
   it("loads discovered models for remote-only custom providers when editing", async () => {
     mockCustomProviders.push({
       id: "custom-discovered",

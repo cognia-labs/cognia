@@ -138,3 +138,81 @@ it.each([
   render(<ManagedProviderPanel provider={definition} onManageAccounts={jest.fn()} />)
   expect(screen.getByText(text)).toBeInTheDocument()
 })
+
+it("shows the Volcengine OpenAPI usage destination and quota panel for volcengine-ark adapters", () => {
+  const volcDefinition: SubscriptionProviderDefinition = {
+    ...definition,
+    id: "cognia-volcengine-subscription:ark-agent-plan",
+    name: "Volcengine Ark Agent Plan",
+    brandId: "volcengine",
+    relatedProviderIds: ["volcengine"],
+    baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    usage: { adapter: "volcengine-ark", product: "agent-plan" },
+  }
+  render(<ManagedProviderPanel provider={volcDefinition} onManageAccounts={jest.fn()} />)
+  expect(screen.getByText("https://ark.cn-beijing.volces.com/api/plan/v3")).toBeInTheDocument()
+  expect(screen.getByText("https://open.volcengineapi.com")).toBeInTheDocument()
+  expect(screen.getByText(/AccessKey ID and SecretAccessKey/)).toBeInTheDocument()
+  expect(screen.getByText(/No Volcengine IAM AccessKey ID/)).toBeInTheDocument()
+  expect(
+    screen.getByText("quota:cognia-volcengine-subscription:ark-agent-plan")
+  ).toBeInTheDocument()
+
+  // Once usage credentials are saved, the missing-credentials prompt disappears.
+  jest.mocked(useAccounts).mockReturnValue(
+    accountsResult({
+      accounts: [
+        {
+          id: "acc",
+          label: "Work plan",
+          provider: volcDefinition.id,
+          variant: "api-key",
+          expiresAtMs: 0,
+          createdAtMs: 0,
+          lastUsedAtMs: 0,
+          authMode: "api_key",
+          credentialSource: "managed",
+          health: "ready",
+          isExternal: false,
+          hasUsageCredentials: true,
+        },
+      ],
+      activeAccountId: "acc",
+    })
+  )
+  const { container } = render(
+    <ManagedProviderPanel provider={volcDefinition} onManageAccounts={jest.fn()} />
+  )
+  expect(container.textContent).not.toContain("No Volcengine IAM AccessKey ID")
+})
+
+it("switches endpoints, accounts, and quota panel across grouped provider variants", () => {
+  const cn: SubscriptionProviderDefinition = {
+    ...definition,
+    id: "plugin:kimi-cn",
+    name: "China · OpenAI",
+    baseUrl: "https://api.kimi.com/coding/v1",
+  }
+  const intl: SubscriptionProviderDefinition = {
+    ...definition,
+    id: "plugin:kimi-intl",
+    name: "International · Anthropic",
+    protocol: "anthropic",
+    baseUrl: "https://api.kimi.ai/coding/",
+  }
+  render(
+    <ManagedProviderPanel
+      provider={cn}
+      variants={[cn, intl]}
+      initialVariantId={cn.id}
+      onManageAccounts={jest.fn()}
+    />
+  )
+  expect(screen.getByTestId("managed-provider-variants")).toBeInTheDocument()
+  expect(screen.getByText("https://api.kimi.com/coding/v1")).toBeInTheDocument()
+  expect(screen.getByText("quota:plugin:kimi-cn")).toBeInTheDocument()
+
+  fireEvent.click(screen.getByTestId("managed-provider-variant-plugin:kimi-intl"))
+  expect(screen.getByText("https://api.kimi.ai/coding/")).toBeInTheDocument()
+  expect(screen.getByText("quota:plugin:kimi-intl")).toBeInTheDocument()
+})

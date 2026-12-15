@@ -138,6 +138,29 @@ beforeEach(() => {
 })
 
 describe("InspectorTab canonical app sessions", () => {
+  it("explains unsupported local app sessions without a doomed list call", async () => {
+    mockedDesktop.capabilities.mockResolvedValueOnce({
+      platform: "linux",
+      hasUia: false,
+      hasA11yTree: true,
+      hasInputSim: true,
+      hasScreenshot: true,
+      hasEvents: false,
+      monitors: [],
+      operations: {
+        appSessions: false,
+        windowOp: false,
+        elementClick: false,
+        elementScroll: false,
+        invokePatterns: [],
+      },
+    })
+    mount()
+    expect(await screen.findByText(/linux.*app sessions/i)).toBeInTheDocument()
+    expect(mockedDesktop.capabilities).toHaveBeenCalledTimes(1)
+    expect(mockedDesktop.listApps).not.toHaveBeenCalled()
+  })
+
   it("lists applications and requests the inspector projection", async () => {
     mockedDesktop.getAppState.mockResolvedValue(state())
     mount()

@@ -29,7 +29,7 @@ type Story = StoryObj<typeof meta>
 
 // Command handler: a shell command textarea + optional timeout.
 export const Command: Story = {
-  render: () => <Harness initial={{ type: "command", command: "pnpm lint", timeout: 30000 }} />,
+  render: () => <Harness initial={{ type: "command", command: "pnpm lint", timeout: 30 }} />,
 }
 
 // Webhook handler: URL input + a custom headers editor with two rows.

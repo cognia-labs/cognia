@@ -10,6 +10,7 @@
 import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -117,7 +118,8 @@ export function RouterFusionClassifierSection({
     persist((current) => ({ llmClassifier: { ...current.llmClassifier, ...patch } }))
 
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 px-3 py-3"
       aria-labelledby="router-fusion-classifier-title"
       data-testid="router-fusion-classifier"
@@ -220,7 +222,7 @@ export function RouterFusionClassifierSection({
           onCommit={(cacheTtlSeconds) => patchClassifier({ cacheTtlSeconds })}
         />
       </div>
-    </section>
+    </Surface>
   )
 }
 

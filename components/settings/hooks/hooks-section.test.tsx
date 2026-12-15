@@ -3,33 +3,27 @@
  */
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { EditorView } from "@codemirror/view"
+import { undo, undoDepth } from "@codemirror/commands"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { HooksSection } from "./hooks-section"
 import { knownHookRuntimeCapabilities } from "@/lib/ai/agent/execution/hooks/runtime-capabilities"
 
-// The command field renders the shared CodeMirror `LightCodeEditor`, which
-// measures the DOM and crashes under jsdom. Swap it for a plain textarea with
-// the same value/onChange(string)/data-testid contract.
-jest.mock("@/components/editor/light-code-editor", () => ({
-  LightCodeEditor: ({
-    value,
-    onChange,
-    "data-testid": testId,
-    "aria-label": ariaLabel,
-  }: {
-    value: string
-    onChange: (next: string) => void
-    "data-testid"?: string
-    "aria-label"?: string
-  }) => (
-    <textarea
-      data-testid={testId}
-      aria-label={ariaLabel}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-    />
-  ),
+// Exercise the real editor and its history. jsdom has no Range measurements.
+jest.mock("@/components/editor/load-language-support", () => ({
+  loadLanguageSupport: async () => null,
 }))
+
+beforeAll(() => {
+  Range.prototype.getBoundingClientRect = () => new DOMRect()
+  Range.prototype.getClientRects = () => document.body.getClientRects()
+})
+
+function commandView(index = 0) {
+  return EditorView.findFromDOM(
+    screen.getAllByTestId("handler-command")[index].querySelector(".cm-content")!
+  )!
+}
 
 // Radix Tabs uses pointer events that jsdom doesn't fully simulate; replace
 // the primitives with plain buttons so click() flips the active tab. Mirrors
@@ -102,6 +96,7 @@ const mockPatch = jest.fn()
 
 jest.mock("@/lib/ai/agent/execution/claude-settings", () => ({
   readClaudeUserSettings: () => mockReadUser(),
+  readClaudeEffectiveSettings: async () => ({ user: await mockReadUser(), hookDiagnostics: [] }),
   readClaudeProjectSettings: (cwd: string) => mockReadProject(cwd),
   readClaudeLocalSettings: (cwd: string) => mockReadLocal(cwd),
   patchClaudeSettings: (request: unknown) => mockPatch(request),
@@ -157,8 +152,27 @@ beforeEach(() => {
   toastError.mockReset()
 })
 
+const mockSaveSettings = jest.fn(async (patch: unknown) => patch)
+jest.mock("@/lib/db/settings", () => ({
+  saveSettings: (patch: unknown) => mockSaveSettings(patch),
+}))
+
+it("opts into workspace snapshots separately from the settings.json hooks", async () => {
+  mockReadUser.mockResolvedValue({ hooks: {} })
+  render(<HooksSection />)
+  const toggle = screen.getByRole("switch", { name: "workspaceSnapshot.label" })
+  expect(toggle).not.toBeChecked()
+  fireEvent.click(toggle)
+  expect(mockSaveSettings).toHaveBeenCalledWith({ workspaceSnapshotEnabled: true })
+  await waitFor(() => expect(toggle).toBeChecked())
+  fireEvent.click(toggle)
+  expect(mockSaveSettings).toHaveBeenLastCalledWith({ workspaceSnapshotEnabled: false })
+  expect(mockPatch).not.toHaveBeenCalled()
+  await waitFor(() => expect(toggle).not.toBeChecked())
+})
+
 describe("HooksSection — scroll ownership", () => {
-  it("keeps the settings region fixed and gives vertical scrolling only to the event list", async () => {
+  it("keeps the action bar fixed while long event lists and editors scroll", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     render(<HooksSection />)
     await waitFor(() => expect(mockReadUser).toHaveBeenCalled())
@@ -166,10 +180,108 @@ describe("HooksSection — scroll ownership", () => {
     expect(screen.getByTestId("hooks-settings-region")).toHaveClass("overflow-hidden")
     expect(screen.getByTestId("hooks-settings-region")).not.toHaveClass("overflow-y-auto")
     expect(screen.getByLabelText("eventListLabel")).toHaveClass("overflow-y-auto")
+    expect(screen.getByTestId("hooks-active-event").closest(".overflow-y-auto")).toBeInTheDocument()
   })
 })
 
 describe("HooksSection — load + scope switching", () => {
+  it("keeps CodeMirror undo in its original event", async () => {
+    const group = (command: string) => ({ hooks: [{ type: "command", command }] })
+    mockReadUser.mockResolvedValue({
+      hooks: { PreToolUse: [group("first")], Stop: [group("second")] },
+    })
+    const { rerender } = render(<HooksSection />)
+    await waitForReady()
+    act(() => commandView().dispatch({ changes: { from: 5, insert: "!" } }))
+    expect(undoDepth(commandView().state)).toBe(1)
+    searchString = "hookTab=Stop"
+    rerender(<HooksSection />)
+    const view = commandView()
+    expect(view.state.doc.toString()).toBe("second")
+    expect(undoDepth(view.state)).toBe(0)
+    act(() => {
+      expect(undo(view)).toBe(false)
+    })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+    expect(mockPatch.mock.calls[0][0].patches).toMatchObject([
+      { field: { event: "PreToolUse" }, value: [group("first!")] },
+    ])
+  })
+
+  it("does not transfer undo history after removing an earlier group or handler", async () => {
+    const group = (...commands: string[]) => ({
+      hooks: commands.map((command) => ({ type: "command", command })),
+    })
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [group("one"), group("two", "three")] } })
+    render(<HooksSection />)
+    await waitForReady()
+    const last = commandView(2)
+    act(() => last.dispatch({ changes: { from: 5, insert: "!" } }))
+    fireEvent.click(screen.getAllByTestId("group-remove")[0])
+    fireEvent.click(screen.getAllByTestId("handler-remove")[0])
+    const remaining = commandView()
+    expect(remaining.state.doc.toString()).toBe("three!")
+    expect(remaining === last).toBe(true)
+    act(() => {
+      expect(undo(remaining)).toBe(true)
+    })
+    expect(remaining.state.doc.toString()).toBe("three")
+    fireEvent.click(screen.getByRole("button", { name: "revert" }))
+    expect(commandView().state.doc.toString()).toBe("one")
+    expect(undoDepth(commandView().state)).toBe(0)
+  })
+
+  it("repairs an incomplete command against the unchanged on-disk shape", async () => {
+    const original = [{ hooks: [{ type: "command", extraField: "retain" }] }]
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: original } })
+    render(<HooksSection />)
+    await waitForReady()
+    expect(screen.getByText("commandRequired")).toBeVisible()
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+    act(() => commandView().dispatch({ changes: { from: 0, insert: "ok" } }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+    expect(mockPatch.mock.calls[0][0].patches[0]).toEqual({
+      field: { kind: "hookEvent", event: "PreToolUse" },
+      expected: original,
+      value: [{ hooks: [{ type: "command", command: "ok", extraField: "retain" }] }],
+    })
+  })
+
+  it.each([
+    { bad: { bad: true } },
+    { bad: [null] },
+    { bad: [{ hooks: [{ type: "prompt", prompt: 42 }] }] },
+  ])(
+    "isolates an uneditable event and preserves it when saving another event (%j)",
+    async ({ bad }) => {
+      mockReadUser.mockResolvedValue({ hooks: { PreToolUse: bad } })
+      const { rerender } = render(<HooksSection />)
+      expect(await screen.findByText("invalidEvent")).toBeVisible()
+      expect(screen.getByTestId("hooks-add-group")).toBeDisabled()
+      searchString = "hookTab=Stop"
+      rerender(<HooksSection />)
+      fireEvent.click(screen.getByTestId("hooks-add-group"))
+      fireEvent.click(screen.getByRole("button", { name: "save" }))
+      await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+      expect(mockPatch.mock.calls[0][0].patches).toMatchObject([{ field: { event: "Stop" } }])
+    }
+  )
+
+  it("retains an empty-array baseline after adding and removing a group", async () => {
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [] } })
+    render(<HooksSection />)
+    await waitForReady()
+    fireEvent.click(screen.getByTestId("hooks-add-group"))
+    fireEvent.click(screen.getByTestId("group-remove"))
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+    fireEvent.click(screen.getByTestId("hooks-add-group"))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(1))
+    expect(mockPatch.mock.calls[0][0].patches[0].expected).toEqual([])
+  })
+
   it("loads user-scope hooks on initial mount", async () => {
     mockReadUser.mockResolvedValue({
       model: "haiku",
@@ -257,6 +369,137 @@ describe("HooksSection — load + scope switching", () => {
 })
 
 describe("HooksSection — editing + save", () => {
+  it("retains edits made while saving, without accepting unseen changes as their baseline", async () => {
+    const group = (matcher: string) => ({ matcher, hooks: [] })
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [group("Bash")], Stop: [group("Old")] } })
+    const pending = Promise.withResolvers<ReturnType<typeof writtenFrom>>()
+    mockPatch.mockImplementationOnce(() => pending.promise)
+    const { rerender } = render(<HooksSection />)
+    await waitForReady()
+    const edit = (value: string) =>
+      fireEvent.change(screen.getByRole("textbox", { name: "matcherLabel" }), { target: { value } })
+    edit("Read")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(screen.getByRole("tab", { name: "scope.user" })).toBeDisabled()
+    edit("Write")
+    searchString = "hookTab=Stop"
+    rerender(<HooksSection />)
+    edit("MyEdit")
+    pending.resolve({
+      path: "/settings.json",
+      settings: {
+        hooks: {
+          PreToolUse: [group("Read")],
+          Stop: [group("Theirs")],
+        },
+      },
+    })
+    await waitFor(() => expect(screen.getByRole("button", { name: "save" })).toBeEnabled())
+    expect(screen.getByRole("textbox", { name: "matcherLabel" })).toHaveValue("MyEdit")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledTimes(2))
+    expect(mockPatch.mock.calls[1][0].patches).toMatchObject([
+      { expected: [group("Read")], value: [group("Write")] },
+      { expected: [group("Old")], value: [group("MyEdit")] },
+    ])
+  })
+
+  it("preserves incomplete MCP JSON across events and only saves an object", async () => {
+    const mcp = { type: "mcp_tool", server: "srv", tool: "lookup", input: { id: 1 } }
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [{ hooks: [mcp] }] } })
+    const { rerender } = render(<HooksSection />)
+    await waitForReady()
+    const input = () => screen.getByRole("textbox", { name: "inputLabel" })
+    for (const value of ["null", "[]", "1", '"text"', '{"id":']) {
+      fireEvent.change(input(), { target: { value } })
+      expect(input()).toHaveValue(value)
+      expect(screen.getByRole("alert")).toHaveTextContent("inputInvalid")
+      expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+    }
+    searchString = "hookTab=Stop"
+    rerender(<HooksSection />)
+    fireEvent.click(screen.getByRole("button", { name: "addGroup" }))
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+    searchString = ""
+    rerender(<HooksSection />)
+    expect(input()).toHaveValue('{"id":')
+    const value = '{\n  "id": 2\n}'
+    fireEvent.change(input(), { target: { value } })
+    expect(input()).toHaveValue(value)
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0].patches[0].value).toEqual([
+      { hooks: [{ ...mcp, input: { id: 2 } }] },
+    ])
+  })
+
+  it("keeps both HTTP header rows during a rename collision", async () => {
+    const handler = { type: "http", url: "https://test.example", headers: { A: "1", B: "2" } }
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [{ hooks: [handler] }] } })
+    render(<HooksSection />)
+    await waitForReady()
+    const keys = () => screen.getAllByPlaceholderText("headerKeyPlaceholder")
+    fireEvent.change(keys()[0], { target: { value: "B" } })
+    expect(keys()).toHaveLength(2)
+    expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+    fireEvent.change(keys()[0], { target: { value: "C" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0].patches[0].value[0].hooks[0].headers).toEqual({
+      C: "1",
+      B: "2",
+    })
+  })
+
+  it("saves only valid selectors, with failClosed available for synchronous user handlers", async () => {
+    const cmd = { type: "command", command: "check" }
+    mockReadUser.mockResolvedValue({ hooks: { PreToolUse: [{ hooks: [cmd] }] } })
+    render(<HooksSection />)
+    await waitForReady()
+    const save = screen.getByRole("button", { name: "save" })
+    const policy = screen.getByRole("checkbox", { name: "failClosedLabel" })
+    fireEvent.click(policy)
+    fireEvent.click(screen.getByRole("checkbox", { name: "asyncLabel" }))
+    expect(policy).toBeDisabled()
+    fireEvent.click(screen.getByRole("checkbox", { name: "asyncLabel" }))
+    for (const name of ["agentsLabel", "toolKindsLabel"]) {
+      const field = screen.getByRole("textbox", { name })
+      fireEvent.change(field, { target: { value: "[" } })
+      expect(save).toBeDisabled()
+      fireEvent.change(field, { target: { value: name === "agentsLabel" ? "chat" : "edit" } })
+    }
+    fireEvent.click(save)
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled())
+    expect(mockPatch.mock.calls[0][0].patches[0].value[0]).toMatchObject({
+      agents: "chat",
+      toolKinds: "edit",
+      hooks: [{ ...cmd, failClosed: true }],
+    })
+  })
+
+  it("keeps global edits across folder changes and writes project edits only to their original folder", async () => {
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    mockReadProject.mockResolvedValue({
+      hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "x" }] }] },
+    })
+    const { rerender } = render(<HooksSection cwd="/one" />)
+    await waitForReady()
+    fireEvent.click(screen.getByRole("button", { name: "addGroup" }))
+    rerender(<HooksSection cwd="/two" />)
+    await waitForReady()
+    expect(screen.getByRole("button", { name: "save" })).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "revert" }))
+    fireEvent.click(screen.getByRole("tab", { name: "scope.project" }))
+    await waitForReady()
+    expect(screen.getByRole("checkbox", { name: "failClosedLabel" })).toBeDisabled()
+    act(() => commandView().dispatch({ changes: { from: 0, to: 1, insert: "edited" } }))
+    rerender(<HooksSection cwd="/three" />)
+    expect(screen.getByRole("textbox", { name: "commandLabel" })).toHaveTextContent("edited")
+    expect(screen.getByTestId("hooks-scope-folder")).toHaveTextContent("/two")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(() => expect(mockReadProject).toHaveBeenCalledWith("/three"))
+    expect(mockPatch.mock.calls[0][0]).toMatchObject({ scope: "project", cwd: "/two" })
+  })
   it("threads runtime-proven handler capabilities into newly added groups", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     const runtimeCapabilities = {
@@ -431,6 +674,37 @@ describe("HooksSection — editing + save", () => {
 })
 
 describe("HooksSection — runtime event annotations", () => {
+  it("labels the probed provider and flags only events outside its reported subset", async () => {
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    const runtime = {
+      ...knownHookRuntimeCapabilities("codex"),
+      probed: true,
+      runtimeVersion: "0.145.0",
+      events: ["SessionStart"] as const,
+    }
+    render(<HooksSection runtimeCapabilities={runtime} />)
+    await waitFor(() => expect(screen.getByTestId("hooks-empty")).toBeInTheDocument())
+    const summary = screen.getByTestId("hooks-runtime")
+    expect(summary).toHaveTextContent("providers.codex")
+    expect(summary).toHaveTextContent("0.145.0")
+    expect(summary).toHaveTextContent('"count":1')
+    expect(summary).toHaveTextContent("probed")
+    expect(screen.getByTestId("hooks-no-trigger-note")).toHaveTextContent("noTriggerNote")
+    expect(screen.getByTestId("event-no-trigger-PreToolUse")).toBeInTheDocument()
+    expect(screen.queryByTestId("event-no-trigger-SessionStart")).toBeNull()
+    expect(screen.getByRole("button", { name: "addGroup" })).toBeDisabled()
+  })
+
+  it("reports an unprobed provider without assuming the Claude SDK version", async () => {
+    mockReadUser.mockResolvedValue({ hooks: {} })
+    render(<HooksSection runtimeCapabilities={knownHookRuntimeCapabilities("unknown")} />)
+    await waitFor(() => expect(screen.getByTestId("hooks-empty")).toBeInTheDocument())
+    const summary = screen.getByTestId("hooks-runtime")
+    expect(summary).toHaveTextContent("providers.unknown")
+    expect(summary).toHaveTextContent("declared")
+    expect(summary).toHaveTextContent('"count":0')
+    expect(summary).toHaveTextContent('"version":""')
+  })
   it("does not mark SDK-native events as dormant", async () => {
     mockReadUser.mockResolvedValue({ hooks: {} })
     render(<HooksSection />)

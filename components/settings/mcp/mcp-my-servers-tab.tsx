@@ -136,13 +136,15 @@ export function McpMyServersTab() {
   // visible selection is left alone; otherwise the first visible server takes
   // over. Skipped on mobile so the Sheet never opens unprompted.
   useEffect(() => {
-    if (isMobile) return
+    // Dexie returns undefined until the first snapshot. An empty fallback
+    // here would discard the server selected by a preset or a deep link.
+    if (isMobile || liveServers === undefined) return
     const ids = visibleServers.map((s) => s.id)
     if (detailServerId && ids.includes(detailServerId)) return
     if (ids.length > 0) openDetail(ids[0])
     else closeDetail()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `detailServerId` is read but deliberately not a dep: re-running on selection writes would fight user clicks (mirrors skill-panel).
-  }, [visibleServers, isMobile])
+  }, [visibleServers, isMobile, liveServers])
 
   const activeServer = servers.find((s) => s.id === detailServerId) ?? null
 

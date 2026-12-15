@@ -7,11 +7,11 @@
  * callback exactly once.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { CharacterPackUpdateDialog } from "./character-pack-update-dialog"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   __resetCharacterPacksForTesting,
   buildOverlayCharacterId,
@@ -52,11 +52,9 @@ function renderDialog(props: Parameters<typeof CharacterPackUpdateDialog>[0]) {
   return render(<CharacterPackUpdateDialog {...props} />)
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().characters.clear()
   __resetCharacterPacksForTesting()
 })

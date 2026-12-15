@@ -1,8 +1,8 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { GoalTemplate } from "@/types/goal"
 
 // next-intl is globally mocked in jest.setup.ts (resolves keys against en.json).
@@ -59,12 +59,10 @@ const realUpsert = jest.requireActual("@/lib/db/goal-templates").upsertGoalTempl
   row: GoalTemplate
 ) => Promise<void>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   jest.clearAllMocks()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().goalTemplates.clear()
 })
 

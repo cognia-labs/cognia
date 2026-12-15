@@ -13,7 +13,7 @@ import { selectOption } from "@/lib/testing/select-option"
  * two signaling commands.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
@@ -43,7 +43,6 @@ import {
   publishProvisionedTurnServers,
   resetProvisionedTurnServersForTests,
 } from "@/lib/signaling/provisioned-turn-state"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   KEYRING_CREDENTIAL_PREFIX,
   __setTurnCredentialBackend,
@@ -323,14 +322,8 @@ describe("TierDot", () => {
 })
 
 describe("WebRtcCard — form & i18n", () => {
-  beforeEach(async () => {
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("renders the title and the toggle", async () => {
     renderCard()
@@ -372,14 +365,8 @@ describe("WebRtcCard — form & i18n", () => {
 })
 
 describe("WebRtcCard — status block", () => {
-  beforeEach(async () => {
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("renders the disabled state when the hub is off", async () => {
     mockTransportCall.mockImplementation((name: string) => {
@@ -471,14 +458,10 @@ describe("WebRtcCard — status block", () => {
 })
 
 describe("WebRtcCard — poll-failure banner", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
-    jest.useFakeTimers()
+    await restoreDb()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   })
   afterEach(() => {
     jest.useRealTimers()
@@ -537,14 +520,8 @@ describe("WebRtcCard — poll-failure banner", () => {
 // ---------------------------------------------------------------------------
 
 describe("WebRtcCard — TURN credential keyring", () => {
-  beforeEach(async () => {
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("prevents editing or saving defaults until stored credentials finish hydrating", async () => {
     const knownKeyId = "delayed-key"
@@ -786,14 +763,8 @@ describe("WebRtcCard — TURN credential keyring", () => {
 // ---------------------------------------------------------------------------
 
 describe("WebRtcCard — per-device reconnect button", () => {
-  beforeEach(async () => {
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   function makeDevicesResponder(devices: DeviceTierEntry[]): void {
     mockTransportCall.mockImplementation((name: string, params?: Record<string, unknown>) => {
@@ -1139,16 +1110,12 @@ describe("keyring bookkeeping", () => {
 
 describe("WebRtcCard — TURN provider UI", () => {
   const MARKER_URL = "wss://hydrated.example/signaling"
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     __setProviderSecretStore(new FakeProviderStore() as never)
     // Keep the status poll quiet.
     mockTransportCall.mockResolvedValue([])
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
+    await restoreDb()
     // Seed a distinct signaling URL so `waitForHydrate` proves the async
     // hydrate actually ran (the INITIAL state already carries the *default*
     // URL, so waiting on that would pass before hydrate completes and a late
@@ -1208,16 +1175,12 @@ describe("WebRtcCard — TURN provider secret lifecycle", () => {
   let ps: FakeProviderStore
   const MARKER_URL = "wss://provider.example/signaling"
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     ps = new FakeProviderStore()
     __setProviderSecretStore(ps as never)
     mockTransportCall.mockResolvedValue([])
-    try {
-      await getDb().delete()
-    } catch {
-      // db not yet created — fine
-    }
-    __resetDbForTesting()
+    await restoreDb()
     await ps.save("p-old", JSON.stringify({ apiToken: "old" }))
     await saveSettings({
       signalingUrl: MARKER_URL,

@@ -26,6 +26,7 @@ import {
   FolderOpenIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -113,7 +114,7 @@ function StateFolderRow({ agentId }: { agentId: string }) {
   }
   const { info } = folder
   return (
-    <div
+    <Surface
       role="group"
       aria-label={t("folderLabel")}
       className="flex min-w-0 flex-col gap-2 rounded-lg border border-border/60 bg-muted/30 p-3"
@@ -164,7 +165,7 @@ function StateFolderRow({ agentId }: { agentId: string }) {
       <code className="min-w-0 select-all break-all text-xs leading-5 text-muted-foreground">
         {info.path}
       </code>
-    </div>
+    </Surface>
   )
 }
 

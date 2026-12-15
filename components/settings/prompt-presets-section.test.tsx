@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -25,14 +25,10 @@ jest.mock("@/stores/agent/custom-mode-store", () => ({
 
 import { PromptPresetsSection } from "./prompt-presets-section"
 import { createPreset, listPresets } from "@/lib/db/prompt-presets"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("PromptPresetsSection", () => {
   it("renders the seeded built-ins on first launch", async () => {

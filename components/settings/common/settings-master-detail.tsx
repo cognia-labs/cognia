@@ -49,6 +49,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { LayoutGroup } from "motion/react"
 import { MenuIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -232,7 +233,7 @@ export function SettingsMasterDetail({
         className={GRID_CLASSES}
         style={{ "--settings-rail-w": `${navWidth}px` } as React.CSSProperties}
       >
-        <div
+        <Surface
           className={cn(
             "hidden min-h-0 rounded-lg border border-transparent bg-muted/50",
             "@[440px]/settings-pane:flex @[440px]/settings-pane:flex-col @[440px]/settings-pane:overflow-hidden",
@@ -244,7 +245,7 @@ export function SettingsMasterDetail({
           <LayoutGroup id="settings-nav-rail">
             <DensityContext.Provider value={density}>{nav("rail")}</DensityContext.Provider>
           </LayoutGroup>
-        </div>
+        </Surface>
 
         {/* The Sheet's own subtree is portalled to the body, so none of the
             rail's container queries reach it — the drawer always renders the

@@ -18,6 +18,7 @@
  * `config-detail.tsx` so all platforms get it without per-form wiring.
  */
 
+import { validateSafePattern } from "@/lib/utils/safe-pattern"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -66,15 +67,8 @@ function deriveActionType(rule: DispatchRule): ActionType {
   return "character"
 }
 
-/** True when the regex source fails to compile — surfaced as an inline warning. */
 function isInvalidPattern(source: string | undefined): boolean {
-  if (!source) return false
-  try {
-    new RegExp(source)
-    return false
-  } catch {
-    return true
-  }
+  return !!source && validateSafePattern(source) !== null
 }
 
 interface DispatchRuleRowProps {

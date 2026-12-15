@@ -2,6 +2,7 @@
 
 import { Activity, CheckCircle2, Gauge, Server } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import type { ProviderDiagnosticSample } from "@cognia/provider-types"
@@ -68,14 +69,14 @@ export function SummarySection({
               : t("summary.connectionTestFailed")}
         </p>
       ) : null}
-      <div className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+      <Surface className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
         <Server className="mx-auto mb-1 h-4 w-4" />
         <p className="text-[10px] text-muted-foreground">{t("summary.transport")}</p>
         <Badge variant={latestSample?.probe?.reachable ? "default" : "secondary"}>
           {latestSample?.probe?.reachable ? t("status.reachable") : t("status.unknown")}
         </Badge>
-      </div>
-      <div className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+      </Surface>
+      <Surface className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
         <CheckCircle2 className="mx-auto mb-1 h-4 w-4" />
         <p className="text-[10px] text-muted-foreground">{t("summary.auth")}</p>
         <Badge variant={authenticated ? "default" : "secondary"}>
@@ -85,14 +86,14 @@ export function SummarySection({
               ? t("status.invalid")
               : t("status.unverified")}
         </Badge>
-      </div>
-      <div className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+      </Surface>
+      <Surface className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
         <Gauge className="mx-auto mb-1 h-4 w-4" />
         <p className="text-[10px] text-muted-foreground">{t("summary.execution")}</p>
         <Badge variant={latestSample?.status === "completed" ? "default" : "secondary"}>
           {latestSample?.status === "completed" ? t("status.completed") : t("status.unverified")}
         </Badge>
-      </div>
+      </Surface>
     </SettingsBlock>
   )
 }

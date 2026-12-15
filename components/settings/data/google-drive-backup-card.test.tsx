@@ -99,7 +99,7 @@ it("displays the device code, honors pending and slow_down intervals, then binds
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Connect Google Drive" })).toBeEnabled()
   )
-  jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   let polls = 0
   host.handle = async (input) => {
     if (input.action !== "pollDevice") return undefined
@@ -137,7 +137,7 @@ it.each(["denied", "expired"] as const)(
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Connect Google Drive" })).toBeEnabled()
     )
-    jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     host.handle = async (input) =>
       input.action === "pollDevice" ? { ...host.snapshot, pollStatus } : undefined
     await begin()
@@ -153,7 +153,7 @@ it.each(["cancel", "unmount"])("cancels the Rust attempt on %s", async (action) 
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Connect Google Drive" })).toBeEnabled()
   )
-  jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   await begin()
   if (action === "unmount") view.unmount()
   else fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
@@ -179,7 +179,7 @@ it("re-authorizes a device-code lineage through the Host driver", async () => {
   addAccount()
   render(<GoogleDriveBackupCard />)
   await screen.findByText("Connected as ada@example.test")
-  jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   fireEvent.click(screen.getByRole("button", { name: "Re-authorize" }))
   await waitFor(() => expect(screen.getByText("ABCD")).toBeVisible())
   expect(host.calls).toContainEqual({
@@ -268,7 +268,7 @@ it("disconnects account A without rebinding B, needs auth, then explicitly binds
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Connect Google Drive" })).toBeEnabled()
   )
-  jest.useFakeTimers({ doNotFake: ["queueMicrotask"] })
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   host.handle = async (input) => {
     if (input.action !== "pollDevice") return undefined
     host.snapshot.lineages[0].status = "connected"

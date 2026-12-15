@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { AdapterWhoamiPanel } from "./adapter-whoami-panel"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
@@ -38,9 +38,9 @@ import { probeSlackIdentity } from "@/lib/connectors/whoami/slack-whoami"
 import { probeMatrixIdentity } from "@/lib/connectors/whoami/matrix-whoami"
 import { probeQQOfficialIdentity } from "@/lib/connectors/whoami/qq-official-whoami"
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   ;(probeTelegramIdentity as jest.Mock).mockReset()
   ;(probeDiscordIdentity as jest.Mock).mockReset()
   ;(probeSlackIdentity as jest.Mock).mockReset()

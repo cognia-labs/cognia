@@ -21,8 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { SettingsCard } from "@/components/settings/common/settings-section"
-import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
-import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
+import { useStoredModeChoices } from "@/hooks/agent/use-preset-catalog"
 
 import type { PresetEditorState } from "../preset-editor-state"
 
@@ -41,8 +40,10 @@ export function AdvancedSection({ state, onPatch, defaultOpen = false }: Advance
     return out === `presets.${k}` || out === k ? fallback : out
   }
 
-  const customModes = useCustomModeStore((s) => s.customModes)
-  const customModeList = Object.values(customModes)
+  const modeChoices = useStoredModeChoices()
+  const tMode = useTranslations("agentComposition.axis.toolPresentation.unavailable")
+  const unavailableId = state.agentModeId
+  const unavailable = unavailableId && !modeChoices.some((m) => m.id === unavailableId)
 
   // A preset's working directory is a plain path the caller types or picks. It
   // is deliberately NOT browsed against a paired host: a preset outlives the
@@ -107,12 +108,12 @@ export function AdvancedSection({ state, onPatch, defaultOpen = false }: Advance
             <SelectItem value="__none__">
               {safeT("editor.useAppDefault", "Use whichever mode is active")}
             </SelectItem>
-            {BUILT_IN_AGENT_MODES.map((m) => (
-              <SelectItem key={m.id} value={m.id}>
-                {m.name}
+            {unavailable && (
+              <SelectItem value={unavailableId} disabled>
+                {unavailableId} ({tMode("default")})
               </SelectItem>
-            ))}
-            {customModeList.map((m) => (
+            )}
+            {modeChoices.map((m) => (
               <SelectItem key={m.id} value={m.id}>
                 {m.name}
               </SelectItem>

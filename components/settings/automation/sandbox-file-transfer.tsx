@@ -144,11 +144,15 @@ function SandboxFileTransferSession({
         }
         // Multiples of three preserve base64 padding across chunk boundaries
         // without the encoder building an eight-million-character rope.
-        const encodedChunks: string[] = []
-        for (let start = 0; start < bytes.length; start += 48 * 1024) {
-          encodedChunks.push(encodeBase64(bytes.subarray(start, start + 48 * 1024)))
+        // Managed desktop uploads send raw binary chunks directly (C09).
+        let uploadEncoded = ""
+        if (!managed) {
+          const encodedChunks: string[] = []
+          for (let start = 0; start < bytes.length; start += 48 * 1024) {
+            encodedChunks.push(encodeBase64(bytes.subarray(start, start + 48 * 1024)))
+          }
+          uploadEncoded = encodedChunks.join("")
         }
-        const encoded = encodedChunks.join("")
         failure = "uploadFailed"
         await releaseControl()
         if (!generation.current) return
@@ -177,7 +181,13 @@ function SandboxFileTransferSession({
             if (start + chunk.length === bytes.length) break
           }
         } else
-          await sandboxClient.uploadFile(connectionId, containerId!, token, destination, encoded)
+          await sandboxClient.uploadFile(
+            connectionId,
+            containerId!,
+            token,
+            destination,
+            uploadEncoded
+          )
         if (generation.current) setNotice("uploaded")
       } else {
         let result

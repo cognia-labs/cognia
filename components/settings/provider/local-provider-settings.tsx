@@ -15,6 +15,7 @@ import type {
 import { LOCAL_PROVIDER_CONFIGS } from "@cognia/provider-core/providers/local-providers"
 import { getInstallInstructions } from "@cognia/provider-core/providers/local-provider-service"
 import { buildProviderVerificationFingerprint } from "@cognia/provider-core/providers/completeness"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -270,7 +271,7 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
           showToggle={false}
         />
 
-        <div className="space-y-4 rounded-lg border border-transparent bg-muted/50 p-4">
+        <Surface className="space-y-4 rounded-lg border border-transparent bg-muted/50 p-4">
           <div className="space-y-2">
             <Label className="flex items-center gap-1.5 text-sm font-medium">
               <Key className="h-3.5 w-3.5" />
@@ -315,7 +316,7 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
               </a>
             </Button>
           </div>
-        </div>
+        </Surface>
       </div>
 
       <Dialog open={showSetupWizard} onOpenChange={setShowSetupWizard}>

@@ -19,11 +19,14 @@ import type {
   HookEffectReasonKey,
   HookEventEffectCell,
 } from "@cognia/agent-contracts/hook-effects"
+import { resolveHookRuntimeCapabilities } from "@/lib/ai/agent/execution/hooks/runtime-capabilities"
+import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { hookEntryPointRows } from "@/lib/ai/agent/external/capability/capability-manifest"
-import type { HookEvent } from "@/lib/ai/agent/execution/hooks/types"
+import { hookRuntimeCapability } from "@/lib/ai/agent/execution/hooks/capabilities"
+import type { HookEvent, HookHandlerType } from "@/lib/ai/agent/execution/hooks/types"
 import { cn } from "@/lib/utils"
 
 /** An event a row does not list has no seam there (the table's own rule). */
@@ -38,6 +41,20 @@ export interface HookEventReachRow {
   label?: string
   owner: "sdk" | "host" | "provider"
   cell: HookEventEffectCell
+  handlers: HookHandlerType[]
+}
+
+// The AI SDK uses the sidecar plugin bridge but has no nested Claude query.
+// Protocol rows describe the Host bridge, not the provider's own configuration.
+function handlersFor(id: string, kind: HookEventReachRow["kind"]): HookHandlerType[] {
+  const rail = kind === "protocol" ? "rust-host" : "claude-agent-sdk"
+  const { handlers } = hookRuntimeCapability(rail)
+  return (Object.keys(handlers) as (keyof typeof handlers)[]).filter(
+    (type): type is HookHandlerType =>
+      type !== "webhook" &&
+      handlers[type] === "supported" &&
+      (id !== "ai-sdk" || type === "command" || type === "http" || type === "plugin")
+  )
 }
 
 /** Each entry point's cell for `event`, Cognia's runtimes first. Pure. */
@@ -48,6 +65,7 @@ export function hookEventReach(event: HookEvent): HookEventReachRow[] {
     ...(row.label ? { label: row.label } : {}),
     owner: row.hooks.owner,
     cell: row.hooks.events[event] ?? NO_SEAM,
+    handlers: row.hooks.events[event]?.effects.length ? handlersFor(row.id, row.kind) : [],
   }))
 }
 
@@ -57,7 +75,21 @@ function sortedEffects(effects: readonly HookEffect[]): HookEffect[] {
 
 export function HookEventReach({ event }: { event: HookEvent }) {
   const t = useTranslations("settings.hooks.reach")
+  const types = useTranslations("settings.hooks.handler.types")
   const [open, setOpen] = useState(false)
+  const [probe, setProbe] = useState<"loading" | "unavailable" | readonly HookEvent[] | null>(null)
+
+  async function checkCodexEvents() {
+    setProbe("loading")
+    const { fleetCodexHooksCapabilities } = await import("@/lib/tauri/fleet")
+    const report = await fleetCodexHooksCapabilities()
+    setProbe(
+      report.state === "probed"
+        ? resolveHookRuntimeCapabilities("codex", { events: report.effectiveEvents }).events
+        : "unavailable"
+    )
+  }
+
   const rows = useMemo(() => hookEventReach(event), [event])
   const firing = rows.filter((row) => row.cell.effects.length > 0).length
   const blocking = rows.filter((row) => row.cell.effects.includes("deny")).length
@@ -86,6 +118,25 @@ export function HookEventReach({ event }: { event: HookEvent }) {
         </CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
           <p className="pb-2 text-[11px] text-muted-foreground">{t("description")}</p>
+          <p className="pb-2 text-[11px] text-muted-foreground">{t("migration")}</p>
+          <div className="flex flex-wrap items-center gap-2 pb-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={checkCodexEvents}
+              disabled={probe === "loading"}
+            >
+              {t("probe")}
+            </Button>
+            <span role="status" className="text-xs text-muted-foreground">
+              {probe === "loading"
+                ? t("probing")
+                : probe === "unavailable"
+                  ? t("probeUnavailable")
+                  : probe && t(probe.includes(event) ? "probeSupported" : "probeUnsupported")}
+            </span>
+          </div>
           <ul className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
             {rows.map((row) => {
               const effects = sortedEffects(row.cell.effects)
@@ -116,6 +167,13 @@ export function HookEventReach({ event }: { event: HookEvent }) {
                       ))
                     )}
                   </span>
+                  {row.handlers.length > 0 && (
+                    <span className="basis-full text-muted-foreground">
+                      {t("handlers", {
+                        names: row.handlers.map((type) => types(type)).join(" · "),
+                      })}
+                    </span>
+                  )}
                   {row.cell.reasonKey ? (
                     <span className="basis-full text-muted-foreground">
                       {t(`reasons.${row.cell.reasonKey satisfies HookEffectReasonKey}`)}

@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -344,7 +345,7 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
       )}
 
       {stage.kind === "conflict" && (
-        <div
+        <Surface
           className="space-y-3 rounded-md border border-warning/40 bg-warning/5 p-3"
           data-testid="vscode-import-conflict"
         >
@@ -377,7 +378,7 @@ export function VscodeImportForm({ onComplete, showDescription = true }: VscodeI
               {t("cancelButton")}
             </Button>
           </div>
-        </div>
+        </Surface>
       )}
 
       {stage.kind === "vsix-pick" && (

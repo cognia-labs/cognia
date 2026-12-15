@@ -84,6 +84,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -142,7 +143,9 @@ import {
   type ExchangeRateState,
 } from "@/lib/usage/exchange-rate"
 import { useAnthropicUsage } from "@/lib/subscription/anthropic/hooks"
-import { useAccounts } from "@/lib/subscription/core/hooks"
+import { useAccounts, useSubscriptionProviders } from "@/lib/subscription/core/hooks"
+import { subscribeSubscriptionChanged } from "@/lib/subscription/core/subscription-events"
+import { listSubscriptionProviderIds } from "@/lib/subscription/core/transport"
 import { ProviderQuotaPanel } from "@/components/settings/subscription/provider-quota-panel"
 import { WindowGaugeCard } from "@/components/settings/subscription/window-gauge-card"
 import { UsageShareDialog } from "@/components/settings/subscription/usage-share-dialog"
@@ -1012,12 +1015,53 @@ function UsageToolbar({
 
 /* ── Non-anthropic account limits (windows + credit balances) ──────────── */
 
-const BALANCE_PROVIDERS: readonly ProviderId[] = ["codex", "opencode"]
+const BUILTIN_BALANCE_PROVIDERS: readonly ProviderId[] = ["codex", "opencode"]
 
 function BalancesSection({ now }: { now: number }) {
+  const registeredProviders = useSubscriptionProviders()
+  const [vaultProviderIds, setVaultProviderIds] = useState<readonly string[]>([])
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let alive = true
+    const load = () => {
+      void listSubscriptionProviderIds()
+        .then((ids) => {
+          if (alive) setVaultProviderIds(ids)
+        })
+        .catch(() => {
+          if (alive) setVaultProviderIds([])
+        })
+    }
+    load()
+    const unsubscribe = subscribeSubscriptionChanged(load)
+    return () => {
+      alive = false
+      unsubscribe()
+    }
+  }, [])
+
+  // Built-ins codex/opencode remain mounted (Anthropic is owned by CurrentWindowCard);
+  // plugin and custom providers are mounted only when they actually have accounts
+  // in the vault and declare usage or custom-balance eligibility — avoiding 24+ idle
+  // vault IPC polls for unconfigured variants.
+  const providers = useMemo(() => {
+    const vaultSet = new Set(vaultProviderIds)
+    const out: ProviderId[] = [...BUILTIN_BALANCE_PROVIDERS]
+    const seen = new Set<string>(["anthropic", ...BUILTIN_BALANCE_PROVIDERS])
+    for (const def of registeredProviders) {
+      if (seen.has(def.id) || def.available === false) continue
+      if (!vaultSet.has(def.id)) continue
+      if (def.source === "plugin" && !def.usage) continue
+      seen.add(def.id)
+      out.push(def.id)
+    }
+    return out
+  }, [registeredProviders, vaultProviderIds])
+
   return (
     <div className="space-y-3" data-testid="balances-section">
-      {BALANCE_PROVIDERS.map((provider) => (
+      {providers.map((provider) => (
         <ProviderQuotaPanel key={provider} provider={provider} now={now} />
       ))}
     </div>
@@ -1368,12 +1412,12 @@ function WindowSlot({
   const t = useTranslations("subscription.usage.window")
   if (!meter) {
     return (
-      <div
+      <Surface
         className="rounded-lg border border-transparent bg-muted/50 p-4 text-xs text-muted-foreground"
         data-testid={testid}
       >
         <span className="font-medium text-foreground">{label}</span> — {t("noData")}
-      </div>
+      </Surface>
     )
   }
   return <WindowGaugeCard meter={meter} now={now} representative={representative} testid={testid} />
@@ -2143,7 +2187,7 @@ function CostOverTimeCard({
             formatCostBucket={formatMoneyBucket}
           />
           {selectedRange && drilldownTotals ? (
-            <div
+            <Surface
               className="space-y-2 rounded-lg border bg-muted/30 p-3"
               data-testid="usage-heatmap-drilldown"
             >
@@ -2284,7 +2328,7 @@ function CostOverTimeCard({
                   )}
                 </ResponsiveContainer>
               </div>
-            </div>
+            </Surface>
           ) : (
             <p className="text-[11px] text-muted-foreground">{t("heatmap.drilldownHint")}</p>
           )}

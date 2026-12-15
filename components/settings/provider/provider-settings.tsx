@@ -937,7 +937,7 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
                 ) : selectedId === null ? (
                   <div className="flex h-full items-center justify-center">
                     <div className="flex flex-col items-center gap-4 py-12 text-center">
-                      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-muted">
+                      <div className="flex h-16 w-16 items-center justify-center rounded-stage bg-muted">
                         <Settings className="h-8 w-8 text-muted-foreground/40" />
                       </div>
                       <div>

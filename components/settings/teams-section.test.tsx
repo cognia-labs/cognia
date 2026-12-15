@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -46,16 +46,14 @@ jest.mock("next/navigation", () => ({
 import { TeamsSection } from "./teams-section"
 import { createTeam, listTeams, seedBuiltInTeams } from "@/lib/db/teams"
 import { seedBuiltInCharacters } from "@/lib/db/characters"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { toast } from "sonner"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   jest.clearAllMocks()
   mockSearch = new URLSearchParams()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await seedBuiltInCharacters()
   await getDb().teams.clear()
 })

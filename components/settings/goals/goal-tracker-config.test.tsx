@@ -1,6 +1,11 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor, fireEvent } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
+jest.mock("@/lib/db/characters", () => {
+  const actual = jest.requireActual("@/lib/db/characters")
+  return { ...actual, resolveCharacterById: jest.fn(actual.resolveCharacterById) }
+})
+import { resolveCharacterById } from "@/lib/db/characters"
 import { seedBuiltInCharacters } from "@/lib/db/characters"
 import { useRouter } from "next/navigation"
 import { GoalTrackerConfig } from "./goal-tracker-config"
@@ -10,11 +15,9 @@ jest.mock("next/navigation", () => ({ useRouter: jest.fn() }))
 
 const push = jest.fn()
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   push.mockClear()
   ;(useRouter as jest.Mock).mockReturnValue({ push })
 })
@@ -24,6 +27,7 @@ describe("GoalTrackerConfig", () => {
     await seedBuiltInCharacters()
     render(<GoalTrackerConfig />)
     await waitFor(() => expect(screen.getByTestId("goal-tracker-card")).toBeInTheDocument())
+    expect(resolveCharacterById).toHaveBeenCalledWith("char_builtin_goal_tracker")
     expect(screen.getByText("Goal Tracker")).toBeInTheDocument()
     // "outcome-driven agent" appears in both the description and the
     // systemPrompt — getAllByText is safer than getByText here.

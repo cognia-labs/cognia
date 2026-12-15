@@ -27,6 +27,7 @@ import {
   Info,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -442,7 +443,7 @@ export function LocalProviderModelManager({
                   const detail = describePull(state)
 
                   return (
-                    <div
+                    <Surface
                       key={modelName}
                       className="rounded-lg border border-transparent bg-muted/50 p-3 space-y-2"
                     >
@@ -497,7 +498,7 @@ export function LocalProviderModelManager({
                           <p className="text-xs text-muted-foreground">{detail.text}</p>
                         </>
                       )}
-                    </div>
+                    </Surface>
                   )
                 })}
               </div>
@@ -513,7 +514,7 @@ export function LocalProviderModelManager({
                     const isDeleting = deletingModel === model.id
 
                     return (
-                      <div
+                      <Surface
                         key={model.id}
                         className={cn(
                           "flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-2 transition-colors",
@@ -589,7 +590,7 @@ export function LocalProviderModelManager({
                             </AlertDialogContent>
                           </AlertDialog>
                         )}
-                      </div>
+                      </Surface>
                     )
                   })}
                 </div>

@@ -242,4 +242,30 @@ describe("LimitsMetersCard", () => {
     render(<LimitsMetersCard provider="codex" accountId="acc-1" now={Date.now()} />)
     expect(screen.getByTestId("limits-meter-acc-1-credit")).toHaveTextContent("$12.50 left")
   })
+
+  it("renders a plan notice and AFP window totals alongside meters when reported", () => {
+    setup({
+      snapshot: row({
+        notice: "Agent Plan Large",
+        meters: [
+          {
+            id: "session",
+            labelKey: "subscription.limits.meter.session",
+            kind: "window",
+            usedPct: 25,
+            used: 25,
+            total: 100,
+            unit: "AFP",
+            resetAt: null,
+            status: "ok",
+          },
+        ],
+      }),
+    })
+    render(<LimitsMetersCard provider="volcengine" accountId="acc-1" now={Date.now()} />)
+    expect(screen.getByTestId("limits-notice-acc-1")).toHaveTextContent("Agent Plan Large")
+    expect(screen.getByTestId("limits-meter-acc-1-session")).toHaveTextContent(
+      "25 / 100 AFP · 25% used"
+    )
+  })
 })

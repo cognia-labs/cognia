@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { BotIcon, MenuIcon, PlusIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
@@ -315,7 +316,7 @@ export function AdaptersTab() {
           </div>
 
           {/* Detail */}
-          <div
+          <Surface
             className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
             data-testid="adapters-detail"
           >
@@ -323,13 +324,13 @@ export function AdaptersTab() {
               <AdapterDetailPanel adapterId={selectedAdapterId} />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-4 py-16 text-center">
-                <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+                <span className="flex size-12 items-center justify-center rounded-stage bg-muted text-muted-foreground">
                   <BotIcon className="size-6" />
                 </span>
                 <p className="max-w-sm text-sm text-muted-foreground">{t("detail.noSelection")}</p>
               </div>
             )}
-          </div>
+          </Surface>
         </SettingsListDetail>
       )}
 

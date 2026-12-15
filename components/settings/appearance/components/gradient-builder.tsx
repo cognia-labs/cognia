@@ -7,6 +7,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -58,7 +59,7 @@ export function GradientBuilder({ initial, onCreate }: GradientBuilderProps) {
   }
 
   return (
-    <div className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
+    <Surface className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
       <div
         className="aspect-video w-full rounded-md border"
         style={{ backgroundImage: css, backgroundSize: "cover" }}
@@ -120,6 +121,6 @@ export function GradientBuilder({ initial, onCreate }: GradientBuilderProps) {
           {t("save")}
         </Button>
       </div>
-    </div>
+    </Surface>
   )
 }

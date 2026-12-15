@@ -33,6 +33,7 @@ import {
   buildMcpInstallCommand,
   buildMcpTransferJson,
   INSTALL_COMMAND_TARGETS,
+  requiresPortableMcpJson,
 } from "@/lib/mcp/config-transfer"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import type { AgentId } from "@cognia/agent-config-types"
@@ -58,8 +59,8 @@ export function McpExportDialog() {
   const t = useTranslations("mcp.export")
   const target = useMcpPanelStore((s) => s.exportTarget)
   const closeExport = useMcpPanelStore((s) => s.closeExport)
-  const [format, setFormat] = useState<ExportFormat>("json")
-  const [agent, setAgent] = useState<string>(CANONICAL)
+  const [preferredFormat, setFormat] = useState<ExportFormat>("json")
+  const [preferredAgent, setAgent] = useState<string>(CANONICAL)
 
   const servers = useLiveQuery(() => listMcpServers(), [])
   const selected = useMemo(() => {
@@ -73,6 +74,11 @@ export function McpExportDialog() {
     }))
   }, [target, servers])
 
+  // Apply the restriction to the entire batch, including when a live update
+  // introduces a scoped server after the user selected a command.
+  const portableOnly = selected.some(requiresPortableMcpJson)
+  const format = portableOnly ? "json" : preferredFormat
+  const agent = portableOnly ? CANONICAL : preferredAgent
   const agentId = agent === CANONICAL ? undefined : (agent as AgentId)
 
   const output = useMemo(() => {
@@ -131,7 +137,7 @@ export function McpExportDialog() {
                 <ToggleGroupItem value="json" className="text-xs">
                   {t("formatJson")}
                 </ToggleGroupItem>
-                <ToggleGroupItem value="command" className="text-xs">
+                <ToggleGroupItem value="command" className="text-xs" disabled={portableOnly}>
                   {t("formatCommand")}
                 </ToggleGroupItem>
               </ToggleGroup>
@@ -141,7 +147,7 @@ export function McpExportDialog() {
               <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">
                 {t("target")}
               </Label>
-              <Select value={agent} onValueChange={setAgent}>
+              <Select value={agent} onValueChange={setAgent} disabled={portableOnly}>
                 <SelectTrigger size="sm" className="text-xs">
                   <SelectValue />
                 </SelectTrigger>
@@ -157,6 +163,9 @@ export function McpExportDialog() {
             </div>
           </div>
 
+          {portableOnly && (
+            <p className="text-xs text-muted-foreground">{t("scopeRequiresJson")}</p>
+          )}
           <Textarea
             value={output}
             readOnly

@@ -11,6 +11,7 @@ import Link from "next/link"
 import { ArrowRightIcon, BotIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { readDismiss, safeStorage, writeDismiss } from "@/lib/inbox/notice-dismiss"
@@ -40,7 +41,8 @@ export function ExternalRuntimeConnectionsCard({
   if (rows.length === 0 || dismissed) return null
 
   return (
-    <section
+    <Surface
+      as="section"
       className={cn(
         "@container/provider-runtimes rounded-lg border border-transparent bg-muted/50 px-4 py-3",
         className
@@ -92,6 +94,6 @@ export function ExternalRuntimeConnectionsCard({
           <XIcon className="size-4" aria-hidden />
         </Button>
       </div>
-    </section>
+    </Surface>
   )
 }

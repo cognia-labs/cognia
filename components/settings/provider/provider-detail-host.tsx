@@ -42,6 +42,11 @@ import type { getBuiltInProviderReadiness, getCustomProviderReadiness } from "./
 import { ProviderSetupChecklist } from "./provider-setup-checklist"
 import { deriveStatus, isLocalEngineConfigured } from "./provider-status-utils"
 import { preferLiveHealth } from "./use-provider-rows"
+import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import {
+  resolveSubscriptionProviderName,
+  useSubscriptionDisplayLocale,
+} from "@/lib/subscription/core/provider-i18n"
 
 const LocalProviderSettings = dynamic(
   () => import("./local-provider-settings").then((m) => m.LocalProviderSettings),
@@ -148,6 +153,8 @@ export function ProviderDetailHost({
   compare,
 }: ProviderDetailHostProps) {
   const t = useTranslations("providers")
+  const displayLocale = useSubscriptionDisplayLocale()
+  const selectedSubscription = selectedId ? getSubscriptionProvider(selectedId) : undefined
 
   // Request parameters used to be a tab of their own, holding this one
   // collapsible block. It belongs with the rest of the connection setup, so it
@@ -199,7 +206,9 @@ export function ProviderDetailHost({
         selectedBuiltIn
           ? {
               id: selectedId,
-              name: selectedBuiltIn.name,
+              name: selectedSubscription
+                ? resolveSubscriptionProviderName(selectedSubscription, displayLocale)
+                : selectedBuiltIn.name,
               modelCount: enrichedBuiltInModels.length,
             }
           : selectedCustom

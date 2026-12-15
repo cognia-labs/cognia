@@ -14,11 +14,10 @@ import type {
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockDbUpdate = jest.fn().mockResolvedValue(undefined)
 const mockDbDelete = jest.fn().mockResolvedValue(undefined)
 const mockBulkModify = jest.fn().mockResolvedValue(undefined)
 const mockDbGet = jest.fn().mockResolvedValue(undefined)
-const mockReplayDeadlettered = jest.fn().mockResolvedValue(undefined)
+const mockRetryOutboundJob = jest.fn().mockResolvedValue({ status: "pending" })
 const mockDeleteOutboundJob = jest.fn().mockResolvedValue(undefined)
 const mockAppendAudit = jest.fn().mockResolvedValue(undefined)
 
@@ -29,7 +28,6 @@ jest.mock("@/lib/db/schema", () => ({
       reverse: jest.fn().mockReturnThis(),
       toArray: jest.fn().mockResolvedValue([]),
       get: mockDbGet,
-      update: mockDbUpdate,
       delete: mockDbDelete,
       where: jest.fn().mockReturnValue({
         anyOf: jest.fn().mockReturnValue({ modify: mockBulkModify }),
@@ -50,7 +48,7 @@ jest.mock("@/lib/db/schema", () => ({
 
 jest.mock("@/lib/db/outbound-jobs", () => ({
   __esModule: true,
-  replayDeadlettered: (...a: unknown[]) => mockReplayDeadlettered(...(a as [string])),
+  retryOutboundJob: (...a: unknown[]) => mockRetryOutboundJob(...(a as [string])),
   deleteOutboundJob: (...a: unknown[]) => mockDeleteOutboundJob(...a),
 }))
 
@@ -255,15 +253,12 @@ describe("OutboundTab", () => {
 
   it("clicking Retry re-arms a failed job and audits the replay", async () => {
     mockDbGet.mockResolvedValue({ ...failedJob })
-    mockDbUpdate.mockClear()
+    mockRetryOutboundJob.mockClear()
     mockAppendAudit.mockClear()
     render(<OutboundTab />)
     fireEvent.click(screen.getByRole("button", { name: /retry job-failed/i }))
     await waitFor(() => {
-      expect(mockDbUpdate).toHaveBeenCalledWith(
-        "job-failed",
-        expect.objectContaining({ status: "pending" })
-      )
+      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-failed", "failed")
     })
     await waitFor(() => {
       expect(mockAppendAudit).toHaveBeenCalledWith(
@@ -272,32 +267,29 @@ describe("OutboundTab", () => {
     })
   })
 
-  it("manual retry of a failed job resets attempts (matches replayDeadlettered)", async () => {
+  it("manual retry of a failed job resets attempts (matches retryOutboundJob)", async () => {
     // A job already at max attempts would instantly re-dead-letter on the
     // runner's max-attempts gate if the retry left `attempts` untouched.
     const maxedJob = { ...failedJob, id: "job-maxed", attempts: 5 }
     setupQueries({ jobs: [maxedJob] })
     mockDbGet.mockResolvedValue({ ...maxedJob })
-    mockDbUpdate.mockClear()
+    mockRetryOutboundJob.mockClear()
     render(<OutboundTab />)
     fireEvent.click(screen.getByRole("button", { name: /retry job-maxed/i }))
     await waitFor(() => {
-      expect(mockDbUpdate).toHaveBeenCalledWith(
-        "job-maxed",
-        expect.objectContaining({ status: "pending", attempts: 0 })
-      )
+      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-maxed", "failed")
     })
   })
 
-  it("clicking Retry on a dead-lettered job routes through replayDeadlettered", async () => {
+  it("clicking Retry on a dead-lettered job routes through retryOutboundJob", async () => {
     setupQueries({ jobs: [deadletteredJob] })
     mockDbGet.mockResolvedValue({ ...deadletteredJob })
-    mockReplayDeadlettered.mockClear()
+    mockRetryOutboundJob.mockClear()
     mockAppendAudit.mockClear()
     render(<OutboundTab />)
     fireEvent.click(screen.getByRole("button", { name: /retry job-dead-1/i }))
     await waitFor(() => {
-      expect(mockReplayDeadlettered).toHaveBeenCalledWith("job-dead-1")
+      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-1", "deadlettered")
     })
     await waitFor(() => {
       expect(mockAppendAudit).toHaveBeenCalledWith(
@@ -423,10 +415,10 @@ describe("OutboundTab — bulk-retry deadlettered (Task 5.2)", () => {
     })
   })
 
-  it("replays each dead-lettered job via replayDeadlettered on confirmation", async () => {
+  it("replays each dead-lettered job via retryOutboundJob on confirmation", async () => {
     setupQueries({ jobs: [deadletteredJob, deadletteredJob2] })
     mockDbGet.mockImplementation(async (id: string) => ({ ...deadletteredJob, id }))
-    mockReplayDeadlettered.mockClear()
+    mockRetryOutboundJob.mockClear()
     mockAppendAudit.mockClear()
     render(<OutboundTab />)
     fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
@@ -439,8 +431,8 @@ describe("OutboundTab — bulk-retry deadlettered (Task 5.2)", () => {
     })
     fireEvent.click(screen.getByTestId("outbound-bulk-retry-confirm"))
     await waitFor(() => {
-      expect(mockReplayDeadlettered).toHaveBeenCalledWith("job-dead-1")
-      expect(mockReplayDeadlettered).toHaveBeenCalledWith("job-dead-2")
+      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-1", "deadlettered")
+      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-2", "deadlettered")
     })
     await waitFor(() => {
       expect(mockAppendAudit).toHaveBeenCalledTimes(2)

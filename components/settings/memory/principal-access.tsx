@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import type { MemoryCallerNamespaces } from "@cognia/memory/types/caller"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -64,7 +65,8 @@ export function MemoryPrincipalAccess({
     void persist({ ...grants, [id]: grant })
   }
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       aria-labelledby="memory-access-title"
     >
@@ -162,6 +164,6 @@ export function MemoryPrincipalAccess({
       <Button disabled={busy || !principal.trim()} onClick={submit}>
         {t("save")}
       </Button>
-    </section>
+    </Surface>
   )
 }

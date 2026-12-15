@@ -26,6 +26,7 @@ import {
   Square,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -116,7 +117,7 @@ export function LocalProviderCard({
   // Compact view
   if (compact) {
     return (
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 p-2">
+      <Surface className="flex items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 p-2">
         <div className="flex items-center gap-2">
           <Server className="h-4 w-4 text-muted-foreground" />
           <span className="text-sm font-medium">{config.name}</span>
@@ -128,7 +129,7 @@ export function LocalProviderCard({
           )}
         </div>
         <Switch checked={enabled} onCheckedChange={onToggle} className="scale-75" />
-      </div>
+      </Surface>
     )
   }
 

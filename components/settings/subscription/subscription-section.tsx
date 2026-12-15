@@ -41,6 +41,7 @@ import { ImportExportButtons } from "./import-export-buttons"
 import { ProviderTabCodex } from "./provider-tab-codex"
 import { ProviderTabCommandcode } from "./provider-tab-commandcode"
 import { useSubscriptionProviders } from "@/lib/subscription/core/hooks"
+import { useSubscriptionDisplayLocale } from "@/lib/subscription/core/provider-i18n"
 import { ManagedProviderPanel } from "./panels/managed-provider-panel"
 import type { SubscriptionProviderDefinition } from "@/lib/subscription/core/provider-registry"
 import { ProviderTabOpencode } from "./provider-tab-opencode"
@@ -62,7 +63,8 @@ const INNER_TAB_PARAM = "innerTab"
 function renderPanel(
   panel: SubscriptionPanelId,
   onRequestAddAccount: () => void,
-  providers: SubscriptionProviderDefinition[]
+  providers: SubscriptionProviderDefinition[],
+  requestedSubTab: string | null
 ) {
   switch (panel) {
     case "overview":
@@ -86,6 +88,22 @@ function renderPanel(
     case "sync":
       return <CloudSyncCard />
     default: {
+      const groupVariants = providers.filter(
+        (entry) => entry.groupId === panel && entry.available !== false
+      )
+      if (groupVariants.length > 0) {
+        const initialVariant =
+          groupVariants.find((entry) => entry.id === requestedSubTab) ?? groupVariants[0]
+        return (
+          <ManagedProviderPanel
+            key={panel}
+            provider={initialVariant}
+            variants={groupVariants}
+            initialVariantId={initialVariant.id}
+            onManageAccounts={onRequestAddAccount}
+          />
+        )
+      }
       const provider = providers.find((entry) => entry.id === panel)
       return provider ? (
         <ManagedProviderPanel
@@ -103,13 +121,16 @@ export function SubscriptionSection() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const providers = useSubscriptionProviders()
-  const groups = buildSubscriptionNavGroups(providers)
+  const locale = useSubscriptionDisplayLocale()
+  const groups = buildSubscriptionNavGroups(providers, locale)
   const items = groups.flatMap((group) => group.items)
 
+  const requestedSubTab = searchParams.get(SUBTAB_PARAM)
   const activePanel = resolveSubscriptionPanel(
-    searchParams.get(SUBTAB_PARAM),
+    requestedSubTab,
     searchParams.get(INNER_TAB_PARAM),
-    new Set(items.map((item) => item.id))
+    new Set(items.map((item) => item.id)),
+    providers
   )
 
   const select = (id: SubscriptionPanelId) => {
@@ -143,10 +164,13 @@ export function SubscriptionSection() {
         navTitle={t("nav.title")}
         mobileTriggerLabel={t("nav.mobileTrigger")}
         activeKey={activePanel}
-        activeLabel={
-          items.find((item) => item.id === activePanel)?.label ??
-          t(`nav.items.${activePanel}.label`)
-        }
+        activeLabel={(() => {
+          const currentItem = items.find((item) => item.id === activePanel)
+          if (currentItem?.localize && (!t.has || t.has(`nav.items.${activePanel}.label`))) {
+            return t(`nav.items.${activePanel}.label`)
+          }
+          return currentItem?.label ?? t(`nav.items.${activePanel}.label`)
+        })()}
         navWidth={280}
         triggerTestId="subscription-mobile-nav-trigger"
       >
@@ -160,7 +184,7 @@ export function SubscriptionSection() {
             data-testid="subscription-panel-body"
           >
             <PanelTransition activeKey={activePanel}>
-              {renderPanel(activePanel, goToAccounts, providers)}
+              {renderPanel(activePanel, goToAccounts, providers, requestedSubTab)}
             </PanelTransition>
           </div>
         </div>

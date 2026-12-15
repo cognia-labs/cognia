@@ -1,8 +1,6 @@
-import "fake-indexeddb/auto"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PROVIDERS } from "@cognia/provider-types/provider"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { toast } from "sonner"
 import { GoalDefaultsForm } from "./goal-defaults-form"
 
@@ -21,11 +19,7 @@ jest.mock("@/stores/settings", () => ({
   }),
 }))
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+beforeEach(() => {
   saveMock.mockReset()
   saveMock.mockResolvedValue(undefined)
   mockedSettings = null

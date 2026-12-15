@@ -10,7 +10,7 @@
  * (deep links, nav, badges) and the end-to-end persistence path.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 let searchString = ""
 const replace = jest.fn()
@@ -57,7 +57,6 @@ import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import { ALL_BRIDGE_SCOPES } from "@/types/external-bridge"
 import { ExternalBridgeSection } from "./external-bridge-section"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 
@@ -67,6 +66,7 @@ function renderAt(panel: string) {
   return render(<ExternalBridgeSection />)
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   searchString = ""
   replace.mockClear()
@@ -75,10 +75,7 @@ beforeEach(async () => {
   mockStopMcpServer.mockClear()
   mockRestartMcpServer.mockClear()
   mockResolveSidecarPath.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 })
 
 describe("ExternalBridgeSection shell", () => {

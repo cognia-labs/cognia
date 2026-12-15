@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -301,7 +302,7 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
       ) : null}
 
       {recovery?.conflict ? (
-        <div
+        <Surface
           className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
           role="alert"
           data-testid="dsh-recovery-panel"
@@ -353,11 +354,11 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
               {t("recoverUseLive")}
             </Button>
           </div>
-        </div>
+        </Surface>
       ) : null}
 
       {confirmingRemove ? (
-        <div
+        <Surface
           className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2.5 text-xs"
           data-testid="dsh-remove-confirmation"
         >
@@ -412,7 +413,7 @@ export function DeepSeekHarnessCard({ profile, profileId }: DeepSeekHarnessCardP
               {t("removeCancel")}
             </Button>
           </div>
-        </div>
+        </Surface>
       ) : null}
 
       <div className="flex flex-col gap-2 @md/settings-stack:flex-row [[data-detail-density=stacked]_&]:flex-col [[data-detail-density=stacked]_&]:items-stretch @md/settings-stack:flex-wrap @md/settings-stack:items-center">

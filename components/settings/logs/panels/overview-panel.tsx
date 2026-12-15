@@ -15,6 +15,7 @@ import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, ExternalLinkIcon, FileTextIcon, ScrollTextIcon } from "lucide-react"
 import type { TransportHealthSnapshot } from "@cognia/logging/types/transport"
 
+import { Surface } from "@/components/surface/surface"
 import { NativeLogViewer } from "@/components/logging/native-log-viewer"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
@@ -120,7 +121,7 @@ export function LogsOverviewPanel({
           </Badge>
         }
       >
-        <div
+        <Surface
           className={cn("rounded-lg border border-transparent bg-muted/50 p-3", TONE_CLASSES[tone])}
           role="status"
         >
@@ -148,7 +149,7 @@ export function LogsOverviewPanel({
               }
             />
           </dl>
-        </div>
+        </Surface>
 
         {problems.length > 0 ? (
           <ul className="space-y-1.5" data-testid="logs-overview-problems">

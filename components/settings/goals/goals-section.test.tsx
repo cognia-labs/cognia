@@ -1,7 +1,6 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { GoalsSection } from "./goals-section"
 
 const routerPush = jest.fn()
@@ -18,11 +17,9 @@ jest.mock("@/stores/settings", () => ({
   }),
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   routerPush.mockClear()
 })
 

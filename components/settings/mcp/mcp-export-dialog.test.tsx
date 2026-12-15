@@ -75,6 +75,30 @@ describe("McpExportDialog", () => {
     expect(output()).toBe("npx -y alpha-mcp")
   })
 
+  it("uses portable JSON for the whole selection when a scoped server joins a command export", async () => {
+    useMcpPanelStore.setState({ exportTarget: { serverIds: [] } })
+    const { rerender } = render(<McpExportDialog />)
+    fireEvent.click(screen.getByText("formatCommand"))
+    mockServers = [
+      ...mockServers,
+      server("treg", {
+        transport: "http",
+        config: { url: "https://x/mcp", scope: "treg:catalog" },
+      }),
+    ]
+    rerender(<McpExportDialog />)
+    expect(screen.getByText("formatCommand")).toBeDisabled()
+    expect(screen.getByText("scopeRequiresJson")).toBeVisible()
+    expect(screen.getByRole("combobox")).toBeDisabled()
+    const json = JSON.parse(output())
+    expect(json.mcpServers.treg.scope).toBe("treg:catalog")
+    expect(json.mcpServers.alpha.command).toBe("npx")
+    fireEvent.click(screen.getByText("copy"))
+    await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(output()))
+    fireEvent.click(screen.getByText("download"))
+    expect(downloadFile.mock.calls[0][0]).toBe("cognia-mcp-servers.json")
+  })
+
   it("copies the rendered output", async () => {
     render(<McpExportDialog />)
     fireEvent.click(screen.getByText("copy"))

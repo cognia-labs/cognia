@@ -30,6 +30,11 @@ import { Surface } from "@/components/surface/surface"
 import { accountCapabilities } from "@/lib/subscription/core/account-capabilities"
 import { setProviderDefaultAccount } from "@/lib/subscription/core/account-lifecycle"
 import { useSubscriptionAccounts, type UseAccountsResult } from "@/lib/subscription/core/hooks"
+import {
+  resolveSubscriptionGroupName,
+  resolveSubscriptionProviderName,
+  useSubscriptionDisplayLocale,
+} from "@/lib/subscription/core/provider-i18n"
 import { getAccountDetail } from "@/lib/subscription/core/transport"
 import { isTauri } from "@/lib/tauri"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -57,6 +62,11 @@ export function AccountCenter() {
   const accountCenterWidth = useElementWidth(accountCenterRef)
   const stackedDetail = accountCenterWidth < 680
   const { providers, byProvider: states, error: loadError, reload } = useSubscriptionAccounts()
+  const locale = useSubscriptionDisplayLocale()
+  const providerDisplayName = (id: string) => {
+    const entry = providers.find((candidate) => candidate.id === id)
+    return entry ? resolveSubscriptionProviderName(entry, locale) : id
+  }
   const accountError = loadError ?? Object.values(states).find((state) => state.error)?.error
   const usageIndex = useAccountUsageIndex()
   const settings = useSettingsStore((state) => state.settings)
@@ -71,18 +81,47 @@ export function AccountCenter() {
   const [renameTarget, setRenameTarget] = useState<AccountSummary | null>(null)
   const [removeTarget, setRemoveTarget] = useState<AccountSummary | null>(null)
 
+  const filterOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string; providerIds: ReadonlySet<string> }> = []
+    const seen = new Set<string>()
+    for (const entry of providers) {
+      const key = entry.groupId ?? entry.id
+      if (seen.has(key)) continue
+      seen.add(key)
+      const memberIds = entry.groupId
+        ? providers.filter((candidate) => candidate.groupId === entry.groupId).map((c) => c.id)
+        : [entry.id]
+      out.push({
+        id: key,
+        label: entry.groupId
+          ? resolveSubscriptionGroupName(entry, locale)
+          : resolveSubscriptionProviderName(entry, locale),
+        providerIds: new Set(memberIds),
+      })
+    }
+    return out
+  }, [providers, locale])
+
+  const activeFilterProviders = useMemo(
+    () =>
+      filter === "all"
+        ? null
+        : (filterOptions.find((option) => option.id === filter)?.providerIds ?? new Set([filter])),
+    [filter, filterOptions]
+  )
+
   const accounts = useMemo(
     () =>
       Object.values(states)
         .flatMap((state) => state.accounts)
-        .filter((account) => filter === "all" || account.provider === filter)
+        .filter((account) => !activeFilterProviders || activeFilterProviders.has(account.provider))
         .sort(
           (left, right) =>
             providers.findIndex((entry) => entry.id === left.provider) -
               providers.findIndex((entry) => entry.id === right.provider) ||
             right.lastUsedAtMs - left.lastUsedAtMs
         ),
-    [filter, states, providers]
+    [activeFilterProviders, states, providers]
   )
   const selected = accounts.find((account) => accountKey(account) === selectedKey) ?? accounts[0]
   const selectedState = selected ? states[selected.provider] : null
@@ -142,7 +181,7 @@ export function AccountCenter() {
                   key={provider.id}
                   onSelect={() => setDialog({ provider: provider.id })}
                 >
-                  {provider.name}
+                  {resolveSubscriptionProviderName(provider, locale)}
                 </DropdownMenuItem>
               ))}
             <DropdownMenuSeparator />
@@ -167,17 +206,24 @@ export function AccountCenter() {
       )}
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("filterLabel")}>
-        {["all", ...providers.map((entry) => entry.id)].map((provider) => (
+        <Button
+          key="all"
+          size="sm"
+          variant={filter === "all" ? "secondary" : "ghost"}
+          onClick={() => setFilter("all")}
+          data-testid="account-filter-all"
+        >
+          {t("filters.all")}
+        </Button>
+        {filterOptions.map((option) => (
           <Button
-            key={provider}
+            key={option.id}
             size="sm"
-            variant={filter === provider ? "secondary" : "ghost"}
-            onClick={() => setFilter(provider)}
-            data-testid={`account-filter-${provider}`}
+            variant={filter === option.id ? "secondary" : "ghost"}
+            onClick={() => setFilter(option.id)}
+            data-testid={`account-filter-${option.id}`}
           >
-            {provider === "all"
-              ? t("filters.all")
-              : (providers.find((entry) => entry.id === provider)?.name ?? provider)}
+            {option.label}
           </Button>
         ))}
       </div>
@@ -227,9 +273,8 @@ export function AccountCenter() {
                               )}
                             </span>
                             <span className="block truncate text-[11px] text-muted-foreground">
-                              {providers.find((entry) => entry.id === account.provider)?.name ??
-                                account.provider}{" "}
-                              · {account.authMode} · {account.credentialSource}
+                              {providerDisplayName(account.provider)} · {account.authMode} ·{" "}
+                              {account.credentialSource}
                             </span>
                           </span>
                         </Button>
@@ -252,9 +297,7 @@ export function AccountCenter() {
               active={activeAccountId === selected.id}
               isDefault={defaultAccountId === selected.id}
               usage={usageIndex.get(selected.id)}
-              providerName={
-                providers.find((entry) => entry.id === selected.provider)?.name ?? selected.provider
-              }
+              providerName={providerDisplayName(selected.provider)}
               providerAvailable={
                 providers.find((entry) => entry.id === selected.provider)?.available !== false
               }
@@ -286,9 +329,7 @@ export function AccountCenter() {
               active={activeAccountId === selected.id}
               isDefault={defaultAccountId === selected.id}
               usage={usageIndex.get(selected.id)}
-              providerName={
-                providers.find((entry) => entry.id === selected.provider)?.name ?? selected.provider
-              }
+              providerName={providerDisplayName(selected.provider)}
               providerAvailable={
                 providers.find((entry) => entry.id === selected.provider)?.available !== false
               }

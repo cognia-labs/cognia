@@ -7,11 +7,13 @@
 
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { useCountUp } from "@/hooks/usage/use-count-up"
 import { useResetLabel } from "@/hooks/usage/use-reset-label"
+import { useSubscriptionMeterLabel } from "@/lib/subscription/core/provider-i18n"
 
 import { QuotaBar } from "./quota-bar"
 
@@ -51,10 +53,8 @@ export interface WindowGaugeCardProps {
 
 export function WindowGaugeCard({ meter, now, representative, testid }: WindowGaugeCardProps) {
   const t = useTranslations("subscription.usage.window")
-  const tr = useTranslations()
 
-  const label =
-    meter.labelKey && tr.has(meter.labelKey) ? tr(meter.labelKey) : (meter.label ?? meter.id)
+  const label = useSubscriptionMeterLabel(meter)
   const rawPct = meter.usedPct
   const pct = rawPct == null ? null : Math.max(0, Math.min(100, Math.round(rawPct)))
   const level = levelKey(meter.status)
@@ -79,7 +79,7 @@ export function WindowGaugeCard({ meter, now, representative, testid }: WindowGa
   const countdown = resetLabel ?? t("resetUnknown")
 
   return (
-    <div
+    <Surface
       className="space-y-2 rounded-lg border border-transparent bg-muted/50 p-4"
       data-testid={testid}
     >
@@ -99,6 +99,6 @@ export function WindowGaugeCard({ meter, now, representative, testid }: WindowGa
       </div>
       <QuotaBar pct={pct} status={meter.status} label={label} />
       <p className="text-xs text-muted-foreground">{countdown}</p>
-    </div>
+    </Surface>
   )
 }

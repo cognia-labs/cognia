@@ -20,6 +20,7 @@ import {
   RefreshCwIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SettingsAlert, SettingsEmptyState } from "@/components/settings/common/settings-section"
@@ -173,7 +174,7 @@ export function SubscriptionOverviewTab({
 
   return (
     <div className="@container space-y-3" data-testid="overview-windows">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 px-4 py-3">
+      <Surface className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <StatusIcon className={cn("size-5 shrink-0", statusClass)} aria-hidden />
           <div className="min-w-0">
@@ -198,7 +199,7 @@ export function SubscriptionOverviewTab({
           <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} aria-hidden />
           {t("overview.refresh")}
         </Button>
-      </div>
+      </Surface>
 
       <div className="grid gap-3 @lg:grid-cols-2">
         {resolved.windows.map((meter) => (
@@ -216,7 +217,7 @@ export function SubscriptionOverviewTab({
       </div>
 
       {resolved.extras.length > 0 && (
-        <div
+        <Surface
           className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-4"
           data-testid="overview-extras"
         >
@@ -228,7 +229,7 @@ export function SubscriptionOverviewTab({
               now={now}
             />
           ))}
-        </div>
+        </Surface>
       )}
 
       {resolved.overageDisabledReason && (

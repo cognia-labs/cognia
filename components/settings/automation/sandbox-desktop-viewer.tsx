@@ -18,7 +18,7 @@ import {
   type SandboxDesktopStreamDeps,
 } from "@/hooks/automation/use-sandbox-desktop-stream"
 import { screenshotMimeType } from "@/lib/automation/model-frame"
-import type { Point, Screenshot } from "@/lib/automation/types"
+import type { Point, Screenshot, UiAction } from "@/lib/automation/types"
 import type { OpenSandboxDesktop, SandboxControlLease } from "@/lib/automation/sandbox-client"
 import { isCapacitor } from "@/lib/platform/detect"
 import { prefersTouchInput } from "@cognia/plugin-ui"
@@ -85,12 +85,18 @@ function SandboxDesktopViewerSession({
   transferTargetId,
   transferFolder,
   managed,
-  openDesktop,
+  openDesktop: suppliedOpener,
   observeOnly = false,
   streamDeps,
   allowStreaming = true,
 }: SandboxDesktopViewerProps) {
   const t = useTranslations("automation.sandboxConnections.desktopViewer")
+  // The keyed session owns this exact Host and generation. Re-reading an
+  // unchanged chat projection must not release a live controller lease.
+  const [managedOpener] = useState<OpenSandboxDesktop | undefined>(() =>
+    managed ? () => openManagedDesktop(managed.target, managed.ref) : undefined
+  )
+  const openDesktop = suppliedOpener ?? managedOpener
   const mobileObservation = observeOnly
   const [touchScreen] = useState(
     () =>
@@ -139,6 +145,10 @@ function SandboxDesktopViewerSession({
     },
     [claimStream, reopenStream]
   )
+  const nativeStreamHost =
+    managed?.target.kind === "remote"
+      ? ({ kind: "remote", hostRef: managed.target.hostId } as const)
+      : undefined
   const {
     frame,
     controlling,
@@ -150,16 +160,47 @@ function SandboxDesktopViewerSession({
     input,
     status,
     transport,
-  } = useSandboxDesktop(connectionId, enabled, openDesktop, !mobileObservation, {
-    streaming,
-    streamHealthy: streamStatus === "open" && streamGrant?.healthVersion === 1,
-    onLeaseChange: openDesktop || !allowStreaming ? undefined : onLeaseChange,
-  })
+  } = useSandboxDesktop(
+    managed?.ref.desktopId ?? connectionId,
+    enabled,
+    openDesktop,
+    !mobileObservation,
+    {
+      streaming,
+      streamHealthy: streamStatus === "open" && streamGrant?.healthVersion === 1,
+      onLeaseChange: openDesktop || !allowStreaming ? undefined : onLeaseChange,
+      ...(nativeStreamHost ? { nativeStreamHost } : {}),
+    }
+  )
   useLayoutEffect(() => {
     releaseRef.current = release
   })
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
+  const [inputSkipped, setInputSkipped] = useState(false)
+  const inputSkippedRef = useRef(false)
+  const inputSeqRef = useRef(0)
+  const skippedSeqRef = useRef(0)
+  const controlEpochRef = useRef(0)
+  const skipDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const updateInputSkipped = useCallback((skipped: boolean) => {
+    if (skipDismissTimerRef.current) {
+      clearTimeout(skipDismissTimerRef.current)
+      skipDismissTimerRef.current = null
+    }
+    if (skipped) {
+      skipDismissTimerRef.current = setTimeout(() => {
+        skipDismissTimerRef.current = null
+        if (inputSkippedRef.current) {
+          inputSkippedRef.current = false
+          setInputSkipped(false)
+        }
+      }, 4_000)
+    }
+    if (inputSkippedRef.current === skipped) return
+    inputSkippedRef.current = skipped
+    setInputSkipped(skipped)
+  }, [])
   const [clipboard, setClipboard] = useState("")
   const [clipboardBusy, setClipboardBusy] = useState(false)
   const clipboardInFlight = useRef(false)
@@ -214,9 +255,36 @@ function SandboxDesktopViewerSession({
     button: "left" | "middle" | "right"
   } | null>(null)
 
+  const sendInput = useCallback(
+    async (action: UiAction, point: Point | null, capturedAt: number): Promise<boolean> => {
+      const seq = ++inputSeqRef.current
+      const epoch = controlEpochRef.current
+      const accepted = await input(action, point, capturedAt)
+      if (epoch !== controlEpochRef.current) return accepted
+      if (!accepted) {
+        skippedSeqRef.current = Math.max(skippedSeqRef.current, seq)
+        updateInputSkipped(true)
+      } else if (seq > skippedSeqRef.current) {
+        updateInputSkipped(false)
+      }
+      return accepted
+    },
+    [input, updateInputSkipped]
+  )
+
   useEffect(() => {
+    controlEpochRef.current += 1
     start.current = null
-  }, [connectionId, controlling, openDesktop])
+    skippedSeqRef.current = 0
+    updateInputSkipped(false)
+    return () => {
+      controlEpochRef.current += 1
+      if (skipDismissTimerRef.current) {
+        clearTimeout(skipDismissTimerRef.current)
+        skipDismissTimerRef.current = null
+      }
+    }
+  }, [connectionId, controlling, openDesktop, updateInputSkipped])
 
   useEffect(() => {
     const element = image.current
@@ -227,7 +295,7 @@ function SandboxDesktopViewerSession({
       event.preventDefault()
       // Browser wheel deltas may represent pixels, lines, or pages.
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1
-      void input(
+      void sendInput(
         {
           kind: "scroll",
           opts: { dx: Math.round(event.deltaX * unit), dy: Math.round(event.deltaY * unit) },
@@ -240,7 +308,7 @@ function SandboxDesktopViewerSession({
     // sheet scrolling at the actual desktop surface instead.
     element.addEventListener("wheel", wheel, { passive: false })
     return () => element.removeEventListener("wheel", wheel)
-  }, [controlling, frame, input])
+  }, [controlling, frame, sendInput])
 
   function pointerDown(event: PointerEvent<HTMLImageElement>) {
     if (!controlling || !frame) return
@@ -260,21 +328,23 @@ function SandboxDesktopViewerSession({
   function pointerUp(event: PointerEvent<HTMLImageElement>) {
     const previous = start.current
     start.current = null
+    if (!controlling || !frame || !previous) return
     if (
-      !controlling ||
-      !frame ||
-      !previous ||
       Date.now() - previous.startedAt > 5_000 ||
+      previous.frame.bytes !== frame.bytes ||
       previous.frame.width !== frame.width ||
       previous.frame.height !== frame.height ||
       previous.frame.sourceWidth !== frame.sourceWidth ||
       previous.frame.sourceHeight !== frame.sourceHeight
-    )
+    ) {
+      skippedSeqRef.current = ++inputSeqRef.current
+      updateInputSkipped(true)
       return
+    }
     const point = framePoint(event.currentTarget, event.clientX, event.clientY, frame)
     if (!point) return
     const distance = Math.hypot(point.x - previous.point.x, point.y - previous.point.y)
-    void input(
+    void sendInput(
       distance > 4
         ? { kind: "drag", to: point, opts: { button: previous.button } }
         : { kind: "click", button: previous.button, count: doubleClick ? 2 : 1 },
@@ -304,7 +374,7 @@ function SandboxDesktopViewerSession({
       event.metaKey ? "meta" : "",
       event.shiftKey ? "shift" : "",
     ].filter(Boolean)
-    void input(
+    void sendInput(
       event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey
         ? { kind: "typeText", text: event.key }
         : {
@@ -324,7 +394,7 @@ function SandboxDesktopViewerSession({
     const submitted = text
     setSending(true)
     try {
-      if (await input({ kind: "typeText", text: submitted }, null, frame.capturedAt)) {
+      if (await sendInput({ kind: "typeText", text: submitted }, null, frame.capturedAt)) {
         setText((current) => (current === submitted ? "" : current))
       }
     } finally {
@@ -384,6 +454,10 @@ function SandboxDesktopViewerSession({
               : `error.${error}`
           )}
         </p>
+      ) : controlling && inputSkipped ? (
+        <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+          {t("inputSkipped")}
+        </p>
       ) : null}
       {streamGrant ? (
         // Remounted per grant: a role change closes Selkies' socket anyway.
@@ -420,6 +494,10 @@ function SandboxDesktopViewerSession({
             onContextMenu={(event) => {
               if (controlling) event.preventDefault()
             }}
+            onCompositionEnd={(event) => {
+              if (controlling && event.data)
+                void sendInput({ kind: "typeText", text: event.data }, null, frame.capturedAt)
+            }}
             onKeyDown={keyDown}
           />
           {controlling && touchScreen ? (
@@ -429,7 +507,7 @@ function SandboxDesktopViewerSession({
               height={frame.sourceHeight ?? frame.height}
               labels={(key) => t(key)}
               input={(action, point) => {
-                void input(action, point, frame.capturedAt)
+                void sendInput(action, point, frame.capturedAt)
               }}
             />
           ) : null}
@@ -496,7 +574,8 @@ function SandboxDesktopViewerSession({
               size="sm"
               variant="outline"
               onClick={() => {
-                if (frame) void input({ kind: "pressKey", chord: "Escape" }, null, frame.capturedAt)
+                if (frame)
+                  void sendInput({ kind: "pressKey", chord: "Escape" }, null, frame.capturedAt)
               }}
             >
               {t("sendEscape")}

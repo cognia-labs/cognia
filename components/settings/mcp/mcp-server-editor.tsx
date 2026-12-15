@@ -16,7 +16,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { McpTransport } from "@cognia/agent-config-types"
+import { renderMcpConfigValue } from "@/lib/mcp/config-transfer"
+import type { McpConfigValue, McpServerConfig, McpTransport } from "@cognia/agent-config-types"
 import { KvEditor } from "./kv-editor"
 import {
   MCP_TRANSPORT_VALUES,
@@ -26,6 +27,25 @@ import {
   type McpEditorInitial,
 } from "./mcp-server-utils"
 
+interface EditorDraft {
+  config: McpServerConfig
+  // Text fields can temporarily hold incomplete edits.
+  argsText?: string
+  rows?: KvRow[]
+  json?: string
+}
+
+// Positions can change when the user inserts an argument or renames a key.
+// Only restore references that already belonged to this field.
+function restoreReferences(original: McpConfigValue[]) {
+  const refs = new Map<string, McpConfigValue>()
+  for (const value of original) {
+    if (value && typeof value === "object" && typeof value.secretRef === "string")
+      refs.set(renderMcpConfigValue(value), value)
+  }
+  return (value: string) => refs.get(value) ?? value
+}
+
 interface EditorProps {
   initial: McpEditorInitial
   onCancel: () => void
@@ -34,9 +54,7 @@ interface EditorProps {
 
 /**
  * Create/edit form for a single MCP server. Form ⇄ JSON toggle, transport-aware
- * config sections (stdio command+args+env, http/sse url+headers). Extracted
- * verbatim from the legacy `mcp-servers-section.tsx`; the panel hosts it inside
- * a right-side Sheet.
+ * config sections (stdio command+args+env, http/sse url+headers).
  *
  * Note: `appsEnabled` is intentionally NOT in the save payload — the per-agent
  * chip group is the only writer, so emitting it here would race chip clicks.
@@ -50,75 +68,75 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
   const [enabled, setEnabled] = useState(initial.enabled)
   const [saving, setSaving] = useState(false)
 
-  const [command, setCommand] = useState(
-    typeof initial.config?.command === "string" ? (initial.config.command as string) : ""
-  )
-  const [argsText, setArgsText] = useState(
-    Array.isArray(initial.config?.args)
-      ? ((initial.config.args as unknown[]).filter((x) => typeof x === "string") as string[]).join(
-          "\n"
-        )
-      : ""
-  )
-  const [envRows, setEnvRows] = useState<KvRow[]>(
-    objectToKvRows((initial.config as Record<string, unknown>)?.env)
-  )
-  const [url, setUrl] = useState(
-    typeof initial.config?.url === "string" ? (initial.config.url as string) : ""
-  )
-  const [headerRows, setHeaderRows] = useState<KvRow[]>(
-    objectToKvRows((initial.config as Record<string, unknown>)?.headers)
-  )
+  // HTTP and SSE share one endpoint draft. Stdio has its own draft, even
+  // while the JSON editor is open, so changing transport cannot mix options.
+  const [stdio, setStdio] = useState<EditorDraft>({
+    config: initial.transport === "stdio" ? initial.config : {},
+  })
+  const [remote, setRemote] = useState<EditorDraft>({
+    config: initial.transport === "stdio" ? {} : initial.config,
+  })
+  const draft = transport === "stdio" ? stdio : remote
+  const setDraft = transport === "stdio" ? setStdio : setRemote
+  const { config: source, json: configText } = draft
+  const showJson = configText !== undefined
+  const command = typeof source.command === "string" ? source.command : ""
+  const url = renderMcpConfigValue(source.url)
+  const args = Array.isArray(source.args) ? source.args : []
+  const argsText = draft.argsText ?? args.map(renderMcpConfigValue).join("\n")
+  const mapKey = transport === "stdio" ? "env" : "headers"
+  const originalMap = source[mapKey] ?? {}
+  const rows =
+    draft.rows ??
+    objectToKvRows(
+      Object.fromEntries(
+        Object.entries(originalMap).map(([key, value]) => [key, renderMcpConfigValue(value)])
+      )
+    )
+  const setRows = (rows: KvRow[]) => setDraft({ ...draft, rows })
 
-  const [showJson, setShowJson] = useState(false)
-  const [configText, setConfigText] = useState("")
-
-  const buildConfig = (): Record<string, unknown> => {
-    if (transport === "stdio") {
-      const args = argsText
+  // Patch edited fields only. Scope, cwd and other options have no form
+  // control, and secret locators must stay typed references on round trip.
+  const buildConfig = (): McpServerConfig => {
+    const config = { ...source }
+    if (draft.argsText !== undefined) {
+      const editedArgs = draft.argsText
         .split("\n")
-        .map((a) => a.trim())
+        .map((arg) => arg.trim())
         .filter(Boolean)
-      const env = kvRowsToObject(envRows)
-      const config: Record<string, unknown> = { command }
-      if (args.length > 0) config.args = args
-      if (Object.keys(env).length > 0) config.env = env
-      return config
+      if (editedArgs.length) config.args = editedArgs.map(restoreReferences(args))
+      else delete config.args
     }
-    const headers = kvRowsToObject(headerRows)
-    const config: Record<string, unknown> = { url }
-    if (Object.keys(headers).length > 0) config.headers = headers
+    if (draft.rows) {
+      const entries = Object.entries(kvRowsToObject(draft.rows))
+      if (entries.length) {
+        const restore = restoreReferences(Object.values(originalMap))
+        config[mapKey] = Object.fromEntries(entries.map(([key, value]) => [key, restore(value)]))
+      } else delete config[mapKey]
+    }
     return config
   }
 
-  const switchToJson = () => {
-    setConfigText(JSON.stringify(buildConfig(), null, 2))
-    setShowJson(true)
+  const readJson = (errorKey: "jsonRevertFailed" | "invalidJson"): McpServerConfig | null => {
+    try {
+      const parsed = JSON.parse(configText ?? "") as unknown
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as McpServerConfig
+      }
+      toast.error(tErrors("configObjectRequired"))
+    } catch (err) {
+      toast.error(tErrors(errorKey, { error: err instanceof Error ? err.message : String(err) }))
+    }
+    return null
   }
 
-  const switchToForm = () => {
-    try {
-      const parsed = JSON.parse(configText) as Record<string, unknown>
-      if (transport === "stdio") {
-        setCommand(typeof parsed.command === "string" ? parsed.command : "")
-        setArgsText(
-          Array.isArray(parsed.args)
-            ? (parsed.args as unknown[])
-                .filter((x): x is string => typeof x === "string")
-                .join("\n")
-            : ""
-        )
-        setEnvRows(objectToKvRows(parsed.env))
-      } else {
-        setUrl(typeof parsed.url === "string" ? parsed.url : "")
-        setHeaderRows(objectToKvRows(parsed.headers))
-      }
-      setShowJson(false)
-    } catch (err) {
-      toast.error(
-        tErrors("jsonRevertFailed", { error: err instanceof Error ? err.message : String(err) })
-      )
+  const toggleJson = () => {
+    if (!showJson) {
+      setDraft({ ...draft, json: JSON.stringify(buildConfig(), null, 2) })
+      return
     }
+    const config = readJson("jsonRevertFailed")
+    if (config) setDraft({ config })
   }
 
   const submit = async () => {
@@ -126,18 +144,9 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
       toast.error(tErrors("nameRequired"))
       return
     }
-    let config: Record<string, unknown>
-    if (showJson) {
-      try {
-        config = JSON.parse(configText) as Record<string, unknown>
-      } catch (err) {
-        toast.error(
-          tErrors("invalidJson", { error: err instanceof Error ? err.message : String(err) })
-        )
-        return
-      }
-    } else {
-      config = buildConfig()
+    const config = showJson ? readJson("invalidJson") : buildConfig()
+    if (!config) return
+    if (!showJson) {
       if (transport === "stdio" && !command.trim()) {
         toast.error(tErrors("commandRequired"))
         return
@@ -199,7 +208,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
           variant="link"
           size="sm"
           className="h-auto p-0 text-[10px] font-normal text-muted-foreground hover:text-foreground"
-          onClick={() => (showJson ? switchToForm() : switchToJson())}
+          onClick={toggleJson}
         >
           {showJson ? t("showForm") : t("showJson")}
         </Button>
@@ -209,7 +218,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
         <Textarea
           rows={8}
           value={configText}
-          onChange={(e) => setConfigText(e.target.value)}
+          onChange={(e) => setDraft({ ...draft, json: e.target.value })}
           className="font-mono text-xs"
           spellCheck={false}
           aria-label={t("config")}
@@ -222,7 +231,9 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
             </Label>
             <Input
               value={command}
-              onChange={(e) => setCommand(e.target.value)}
+              onChange={(e) =>
+                setDraft({ ...draft, config: { ...source, command: e.target.value } })
+              }
               placeholder={t("placeholderCommand")}
               className="font-mono text-xs"
             />
@@ -234,7 +245,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
             <Textarea
               rows={4}
               value={argsText}
-              onChange={(e) => setArgsText(e.target.value)}
+              onChange={(e) => setDraft({ ...draft, argsText: e.target.value })}
               placeholder={t("placeholderArgs")}
               className="font-mono text-xs"
               spellCheck={false}
@@ -243,8 +254,8 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
           <KvEditor
             label={t("env")}
             maskValues
-            rows={envRows}
-            onChange={setEnvRows}
+            rows={rows}
+            onChange={setRows}
             keyPlaceholder={t("placeholderEnvKey")}
             valuePlaceholder={t("placeholderEnvValue")}
           />
@@ -257,15 +268,20 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
             </Label>
             <Input
               value={url}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  config: { ...source, url: e.target.value },
+                })
+              }
               placeholder={t("placeholderUrl")}
               className="font-mono text-xs"
             />
           </div>
           <KvEditor
             label={t("headers")}
-            rows={headerRows}
-            onChange={setHeaderRows}
+            rows={rows}
+            onChange={setRows}
             keyPlaceholder={t("placeholderHeaderKey")}
             valuePlaceholder={t("placeholderHeaderValue")}
           />

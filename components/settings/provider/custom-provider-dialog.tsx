@@ -111,7 +111,7 @@ export function CustomProviderDialog({
     result: testResult,
     test: runConnectionTest,
     reset: resetTestResult,
-  } = useConnectionTest()
+  } = useConnectionTest(editingProviderId ?? undefined)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [modelMetadata, setModelMetadata] = useState<Record<string, CustomModelMetadata>>({})
   const [expandedModelSettings, setExpandedModelSettings] = useState<string | null>(null)

@@ -15,6 +15,7 @@ import { useTranslations } from "next-intl"
 import { ChevronDownIcon } from "lucide-react"
 import type { TransportHealthSnapshot } from "@cognia/logging/types/transport"
 
+import { Surface } from "@/components/surface/surface"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Badge } from "@/components/ui/badge"
 import { Label } from "@/components/ui/label"
@@ -57,7 +58,7 @@ export function TransportRow({
 
   return (
     <Collapsible asChild open={open} onOpenChange={onOpenChange}>
-      <div
+      <Surface
         className={cn(
           "rounded-lg border border-transparent bg-muted/50 transition-colors",
           enabled ? "bg-background" : "bg-muted/30"
@@ -117,7 +118,7 @@ export function TransportRow({
         <CollapsibleContent>
           <div className="space-y-4 border-t px-3 py-3">{children}</div>
         </CollapsibleContent>
-      </div>
+      </Surface>
     </Collapsible>
   )
 }

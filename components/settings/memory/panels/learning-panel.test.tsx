@@ -14,10 +14,18 @@ jest.mock("@/components/chat/motion/motion-reveal", () => ({
 describe("LearningPanel", () => {
   it("updates the learning policy from the primary switch", () => {
     const update = jest.fn()
-    render(<LearningPanel config={DEFAULT_MEMORY_CONFIG} update={update} />)
+    const { rerender } = render(<LearningPanel config={DEFAULT_MEMORY_CONFIG} update={update} />)
+    const toggle = screen.getByRole("switch", { name: "Learn from conversations" })
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    expect(update).toHaveBeenLastCalledWith({ learnFromChats: true })
 
-    fireEvent.click(screen.getByRole("switch", { name: "Learn from conversations" }))
-    expect(update).toHaveBeenCalledWith({ learnFromChats: false })
+    rerender(
+      <LearningPanel config={{ ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }} update={update} />
+    )
+    expect(toggle).toBeChecked()
+    fireEvent.click(toggle)
+    expect(update).toHaveBeenLastCalledWith({ learnFromChats: false })
   })
 
   it("gates dependent controls when learning is disabled", () => {
@@ -38,7 +46,9 @@ describe("LearningPanel", () => {
 
   it("toggles automatic activation for sensitive topics (G3)", () => {
     const update = jest.fn()
-    render(<LearningPanel config={DEFAULT_MEMORY_CONFIG} update={update} />)
+    render(
+      <LearningPanel config={{ ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }} update={update} />
+    )
     const toggle = screen.getByRole("switch", { name: "Auto-activate sensitive topics" })
     expect(toggle).not.toBeChecked()
     fireEvent.click(toggle)

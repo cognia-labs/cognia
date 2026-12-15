@@ -8,6 +8,7 @@ import { useTranslations } from "next-intl"
 import { Plus, Trash2 } from "lucide-react"
 
 import { useSettingsStore } from "@/stores/settings"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -69,7 +70,7 @@ export function ProviderConstraintsEditor() {
       ) : (
         <div className="space-y-2">
           {constraints.map((c, i) => (
-            <div
+            <Surface
               key={`${c.providerId}-${i}`}
               className="flex flex-wrap items-end gap-2 rounded-lg border border-transparent bg-muted/50 px-3 py-2.5"
               data-testid={`constraint-row-${i}`}
@@ -143,7 +144,7 @@ export function ProviderConstraintsEditor() {
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
-            </div>
+            </Surface>
           ))}
         </div>
       )}

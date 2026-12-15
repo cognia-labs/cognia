@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -391,7 +392,8 @@ function LumeResourcePanel({
     bootEpoch: resource.bootEpoch,
   }
   return (
-    <section
+    <Surface
+      as="section"
       className="flex flex-col gap-3 rounded-lg border border-transparent bg-muted/50 p-4"
       aria-label={resource.vmName}
     >
@@ -576,6 +578,6 @@ function LumeResourcePanel({
         transferTargetId={`lume:${reference.resourceId}:${reference.generation}:${reference.bootEpoch}`}
         transferFolder="/workspace"
       />
-    </section>
+    </Surface>
   )
 }

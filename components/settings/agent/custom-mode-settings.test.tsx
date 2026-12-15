@@ -2,7 +2,7 @@
  * CustomModeSettings — built-in surfacing tests
  *
  * Asserts that the Settings page now renders built-in agent modes alongside
- * user-created custom modes (via `useAgentMode`) with:
+ * user-created custom modes  with:
  *   - a "Built-in" badge on built-in rows
  *   - Edit + Delete disabled on built-in dropdown items
  *   - Duplicate enabled on built-ins and routed through `createMode` so the
@@ -12,7 +12,7 @@
  */
 
 import React from "react"
-import { fireEvent, render, screen, waitFor, within, act } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { CustomModeSettings } from "./custom-mode-settings"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
@@ -62,7 +62,7 @@ const exportAllModesMock = jest.fn(() => "{}")
 const importModeMock = jest.fn()
 const importModesMock = jest.fn()
 
-// Shared mutable state so both the (skipped) built-in surfacing block and
+// Shared mutable state so both the built-in surfacing block and
 // the polish block below can drive the store without redeclaring the mock.
 const customModeStoreRef: { current: Record<string, unknown> } = { current: {} }
 
@@ -70,17 +70,28 @@ jest.mock("@/stores/agent/custom-mode-store", () => ({
   useCustomModeStore: () => customModeStoreRef.current,
 }))
 
-const isBuiltInModeMock = jest.fn((id: string) => id === "general")
-
-jest.mock("@/hooks/agent/use-agent-mode", () => ({
-  useAgentMode: () => ({
-    allModes: [mockBuiltIn, mockCustom],
-    builtInModes: [mockBuiltIn],
-    customModes: [mockCustom],
-    pluginModes: [],
-    isBuiltInMode: isBuiltInModeMock,
-  }),
+let mockBuiltIns: AgentModeConfig[] = []
+jest.mock("@/lib/agent/modes/built-ins", () => ({
+  get BUILT_IN_AGENT_MODES() {
+    return mockBuiltIns
+  },
 }))
+
+jest.mock("@/lib/agent/composition/preset-catalog", () => {
+  const catalog = jest.requireActual<typeof import("@/lib/agent/composition/preset-catalog")>(
+    "@/lib/agent/composition/preset-catalog"
+  )
+  return {
+    ...catalog,
+    builtInPresetCatalog: () =>
+      mockBuiltIns.length
+        ? [
+            ...catalog.NEW_BUILT_IN_PRESETS,
+            ...mockBuiltIns.map((mode) => catalog.presetFromAgentMode(mode, "builtin")),
+          ]
+        : [],
+  }
+})
 
 // CustomModeEditor pulls in many side-effect-heavy components; stub it so
 // these focused row tests don't need to mount the full editor tree.
@@ -131,19 +142,14 @@ jest.mock("@cognia/logging", () => ({
 
 // ---- Tests -----------------------------------------------------------------
 
-// TODO(cognia-next): the cognia-next port of CustomModeSettings does not yet
-// surface built-in agent modes alongside user-created custom modes — the
-// source still only renders rows from `useCustomModeStore.customModes` and
-// ignores `useAgentMode().builtInModes`. The original Cognia tests below
-// exercise that integration, which is a future deliverable for cognia-next.
-// The tests are skipped until the source-level integration lands.
-describe.skip("CustomModeSettings — built-in surfacing", () => {
+describe("CustomModeSettings — built-in surfacing", () => {
   beforeEach(() => {
     createModeMock.mockClear()
     deleteModeMock.mockClear()
     duplicateModeMock.mockClear()
-    isBuiltInModeMock.mockClear()
+    mockBuiltIns = [mockBuiltIn]
     customModeStoreRef.current = {
+      customModes: { "custom-1": mockCustom },
       deleteMode: deleteModeMock,
       duplicateMode: duplicateModeMock,
       exportMode: exportModeMock,
@@ -161,6 +167,35 @@ describe.skip("CustomModeSettings — built-in surfacing", () => {
     expect(within(builtInRow).getByText("Built-in")).toBeInTheDocument()
   })
 
+  it("shows the chat catalog and copies Minimal's read-only defaults", async () => {
+    const user = userEvent.setup()
+    render(<CustomModeSettings />)
+    expect(screen.getByRole("button", { name: /Standard/ })).toBeVisible()
+    expect(screen.queryByRole("button", { name: /Creator/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /Minimal/ }))
+    await user.click(screen.getByLabelText("More actions for Minimal"))
+    await user.click(await screen.findByRole("menuitem", { name: /duplicate/i }))
+    expect(createModeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Minimal (Copy)",
+        permissionMode: "plan",
+        tools: ["Read", "Glob", "Grep"],
+      })
+    )
+  })
+
+  it("explains why the experimental Code presentation cannot be duplicated as a native mode", async () => {
+    const user = userEvent.setup()
+    render(<CustomModeSettings />)
+    await user.click(screen.getByRole("button", { name: /Code/ }))
+    expect(screen.getByText(/experimental.*native tools/i)).toBeVisible()
+    await user.click(screen.getByLabelText("More actions for Code"))
+    expect(await screen.findByRole("menuitem", { name: /duplicate/i })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  })
+
   it("renders user rows without the built-in badge", () => {
     render(<CustomModeSettings />)
     const userRow = screen.getByTestId("custom-mode-row-custom-1")
@@ -171,22 +206,26 @@ describe.skip("CustomModeSettings — built-in surfacing", () => {
   it("hides the bulk-select checkbox on built-in rows", () => {
     render(<CustomModeSettings />)
     const builtInRow = screen.getByTestId("custom-mode-row-general")
-    expect(within(builtInRow).queryByRole("checkbox")).not.toBeInTheDocument()
+    expect(
+      within(builtInRow.closest('[role="listitem"]') as HTMLElement).queryByRole("checkbox")
+    ).not.toBeInTheDocument()
     const userRow = screen.getByTestId("custom-mode-row-custom-1")
-    expect(within(userRow).getByRole("checkbox")).toBeInTheDocument()
+    expect(
+      within(userRow.closest('[role="listitem"]') as HTMLElement).getByRole("checkbox")
+    ).toBeInTheDocument()
   })
 
-  it("disables Edit and Delete in the dropdown for a built-in row", async () => {
+  it("disables Edit and Delete for a built-in row", async () => {
     const user = userEvent.setup()
     render(<CustomModeSettings />)
     const builtInRow = screen.getByTestId("custom-mode-row-general")
-    const trigger = within(builtInRow).getByRole("button")
+    await user.click(builtInRow)
+    expect(screen.getByRole("button", { name: "Edit General Assistant" })).toBeDisabled()
+    const trigger = screen.getByLabelText("More actions for General Assistant")
     await user.click(trigger)
     // Radix renders DropdownMenuItem outside the row in a portal, but the
     // items are queryable via role=menuitem with their accessible name.
-    const editItem = await screen.findByRole("menuitem", { name: /edit/i })
     const deleteItem = await screen.findByRole("menuitem", { name: /delete/i })
-    expect(editItem).toHaveAttribute("aria-disabled", "true")
     expect(deleteItem).toHaveAttribute("aria-disabled", "true")
     // Duplicate stays enabled
     const duplicateItem = await screen.findByRole("menuitem", { name: /duplicate/i })
@@ -197,14 +236,11 @@ describe.skip("CustomModeSettings — built-in surfacing", () => {
     const user = userEvent.setup()
     render(<CustomModeSettings />)
     const builtInRow = screen.getByTestId("custom-mode-row-general")
-    const trigger = within(builtInRow).getByRole("button")
-    await act(async () => {
-      await user.click(trigger)
-    })
+    await user.click(builtInRow)
+    const trigger = screen.getByLabelText("More actions for General Assistant")
+    await user.click(trigger)
     const duplicateItem = await screen.findByRole("menuitem", { name: /duplicate/i })
-    await act(async () => {
-      await user.click(duplicateItem)
-    })
+    await user.click(duplicateItem)
     expect(createModeMock).toHaveBeenCalledTimes(1)
     const draft = createModeMock.mock.calls[0]![0] as Partial<CustomModeConfig>
     expect(draft.type).toBe("custom")
@@ -218,14 +254,11 @@ describe.skip("CustomModeSettings — built-in surfacing", () => {
     const user = userEvent.setup()
     render(<CustomModeSettings />)
     const userRow = screen.getByTestId("custom-mode-row-custom-1")
-    const trigger = within(userRow).getByRole("button")
-    await act(async () => {
-      await user.click(trigger)
-    })
+    await user.click(userRow)
+    const trigger = screen.getByLabelText("More actions for User Mode")
+    await user.click(trigger)
     const duplicateItem = await screen.findByRole("menuitem", { name: /duplicate/i })
-    await act(async () => {
-      await user.click(duplicateItem)
-    })
+    await user.click(duplicateItem)
     expect(duplicateModeMock).toHaveBeenCalledWith("custom-1")
     expect(createModeMock).not.toHaveBeenCalled()
   })
@@ -234,10 +267,10 @@ describe.skip("CustomModeSettings — built-in surfacing", () => {
     const user = userEvent.setup()
     render(<CustomModeSettings />)
     const builtInRow = screen.getByTestId("custom-mode-row-general")
-    const trigger = within(builtInRow).getByRole("button")
-    await act(async () => {
-      await user.click(trigger)
-    })
+    await user.click(builtInRow)
+    const trigger = screen.getByLabelText("More actions for General Assistant")
+    await user.click(trigger)
+    expect(await screen.findByRole("menuitem", { name: /duplicate/i })).toBeInTheDocument()
     expect(screen.queryByRole("menuitem", { name: /export/i })).not.toBeInTheDocument()
   })
 })
@@ -316,6 +349,7 @@ let storeMocks: {
 
 describe("CustomModeSettings — polish-phase", () => {
   beforeEach(() => {
+    mockBuiltIns = []
     toastSuccess.mockClear()
     toastError.mockClear()
     anchorClick.mockClear()
@@ -553,6 +587,21 @@ describe("CustomModeSettings — polish-phase", () => {
     await readFileInto(input, JSON.stringify({ type: "custom-mode" }))
     expect(toastError).toHaveBeenCalledWith("Failed to import mode")
 
+    await readFileInto(input, JSON.stringify({ name: "Flat", model: "test" }))
+    expect(storeMocks.importMode).toHaveBeenCalledWith(
+      JSON.stringify({ name: "Flat", model: "test" }),
+      expect.any(Function)
+    )
+    storeMocks.importMode.mockImplementationOnce((_json, explain) => {
+      explain(["permissionMode"])
+      return null
+    })
+    await readFileInto(input, JSON.stringify({ name: "Flat", permissionMode: "dontAsk" }))
+    expect(toastError).toHaveBeenLastCalledWith("Failed to import mode (permissionMode)")
+    storeMocks.importModes.mockReturnValueOnce(0)
+    await readFileInto(input, JSON.stringify({ type: "custom-modes-collection", modes: [] }))
+    expect(toastSuccess).not.toHaveBeenCalledWith("Imported 0 modes")
+    expect(toastError).toHaveBeenLastCalledWith("Failed to import mode")
     await readFileInto(input, JSON.stringify({ type: "nonsense" }))
     expect(toastError).toHaveBeenCalledWith("Invalid file format")
 

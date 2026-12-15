@@ -22,6 +22,7 @@ import {
   CheckCircle2,
 } from "lucide-react"
 import { loggers } from "@cognia/logging"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
@@ -270,7 +271,7 @@ export function LocalProviderSetupWizard({
             <h3 className="font-semibold">{t("setupWizard.configurationTitle")}</h3>
 
             <div className="space-y-3">
-              <div className="rounded-lg border border-transparent bg-muted/50 p-3 space-y-2">
+              <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium">{t("serverUrl")}</span>
                   <Badge variant="secondary" className="font-mono text-xs">
@@ -282,7 +283,7 @@ export function LocalProviderSetupWizard({
                     ? t("setupWizard.defaultPort", { port: config.defaultPort })
                     : `${t("default")}: ${config.defaultBaseURL}`}
                 </p>
-              </div>
+              </Surface>
 
               {instructions.modelPullCommand && (
                 <div className="space-y-2">

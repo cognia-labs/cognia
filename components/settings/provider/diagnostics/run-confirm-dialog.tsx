@@ -1,6 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -58,7 +59,7 @@ export function RunConfirmDialog({
             })}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
+        <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
           <p>
             {t("confirm.limits", {
               tokens: limits.maxOutputTokens,
@@ -67,7 +68,7 @@ export function RunConfirmDialog({
             })}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">{t("confirm.noFallback")}</p>
-        </div>
+        </Surface>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("confirm.cancel")}</AlertDialogCancel>
           <AlertDialogAction onClick={onConfirm}>

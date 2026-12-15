@@ -22,6 +22,7 @@ import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, InfoIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -96,7 +97,8 @@ export function WallpaperRotationCard({
   }
 
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       data-testid="wallpaper-rotation"
       data-enabled={merged.enabled}
@@ -361,7 +363,7 @@ export function WallpaperRotationCard({
           />
         </div>
       </fieldset>
-    </section>
+    </Surface>
   )
 }
 

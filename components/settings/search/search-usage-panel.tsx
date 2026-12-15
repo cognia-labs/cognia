@@ -3,6 +3,7 @@
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { Clock, RotateCcw } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
@@ -93,7 +94,7 @@ export function SearchUsagePanel() {
         ) : (
           <>
             <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+              <Surface className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
                 <div className="text-[10px] text-muted-foreground uppercase">
                   {tu("totalSearches")}
                 </div>
@@ -103,14 +104,14 @@ export function SearchUsagePanel() {
                     {totalErrors} {tu("errors")}
                   </Badge>
                 )}
-              </div>
-              <div className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+              </Surface>
+              <Surface className="rounded-lg border border-transparent bg-muted/50 p-2 text-center">
                 <div className="text-[10px] text-muted-foreground uppercase">
                   {tu("avgResponse")}
                 </div>
                 <div className="text-base font-bold">{avgResponseTime}ms</div>
-              </div>
-              <div className="min-w-0 rounded-lg border border-transparent bg-muted/50 p-2 text-center">
+              </Surface>
+              <Surface className="min-w-0 rounded-lg border border-transparent bg-muted/50 p-2 text-center">
                 <div className="text-[10px] text-muted-foreground uppercase">{tu("mostUsed")}</div>
                 {/* The only stat that is a name rather than a number. A third of
                     a phone-width pane is ~80px, so "Google Custom Search" has to
@@ -119,7 +120,7 @@ export function SearchUsagePanel() {
                 <div className="text-base font-bold break-words">
                   {mostUsedProvider ? SEARCH_PROVIDERS[mostUsedProvider]?.name : "-"}
                 </div>
-              </div>
+              </Surface>
             </div>
           </>
         )}

@@ -103,3 +103,13 @@ describe("InboxTelemetryCard", () => {
     await waitFor(() => expect(screen.getByText(/3 events captured/)).toBeInTheDocument())
   })
 })
+
+it("shows stage percentiles and sample counts when timings are available", async () => {
+  mockListRecent.mockResolvedValueOnce([
+    { id: "r1", kind: "inbound.received", at: 100, fields: { acceptMs: 12 } },
+    { id: "r2", kind: "inbound.received", at: 200, fields: { acceptMs: 40 } },
+  ])
+  wrap(<InboxTelemetryCard />)
+  expect(await screen.findByText(/Durable acceptance/)).toBeInTheDocument()
+  expect(screen.getByText(/p95 40 ms.*p99 40 ms.*2 samples/)).toBeInTheDocument()
+})

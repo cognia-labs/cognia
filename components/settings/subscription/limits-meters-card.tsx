@@ -22,6 +22,7 @@ import { SettingsCard } from "@/components/settings/common/settings-section"
 import { cn } from "@/lib/utils"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { useCountUp } from "@/hooks/usage/use-count-up"
+import { useSubscriptionMeterLabel } from "@/lib/subscription/core/provider-i18n"
 import { useProviderLimits } from "@/lib/subscription/limits/hooks"
 import { useResetLabel } from "@/hooks/usage/use-reset-label"
 
@@ -68,18 +69,26 @@ export function MeterRow({
   now: number
 }) {
   const t = useTranslations("subscription.limits")
-  const tr = useTranslations()
 
-  const label =
-    meter.labelKey && tr.has(meter.labelKey) ? tr(meter.labelKey) : (meter.label ?? meter.id)
+  const label = useSubscriptionMeterLabel(meter)
   const pct = meter.usedPct == null ? null : Math.max(0, Math.min(100, Math.round(meter.usedPct)))
   const { reduce } = useFlowMotion()
   const displayPct = Math.round(useCountUp(pct ?? 0, { disabled: reduce, durationMs: 500 }))
 
-  // Right-hand figure: "21% used" for windows, "¥88.50 left" for balances.
+  // Right-hand figure: "21% used" (or "25 / 100 AFP · 25% used" when window
+  // totals are reported), and "¥88.50 left" for balances.
   let figure: string
   if (meter.kind === "window") {
-    figure = t("percentUsed", { pct: displayPct })
+    if (typeof meter.used === "number" && typeof meter.total === "number" && meter.total > 0) {
+      const unitSuffix = meter.unit ? ` ${meter.unit}` : ""
+      figure = t("windowAmountUsed", {
+        used: trimAmount(meter.used),
+        total: `${trimAmount(meter.total)}${unitSuffix}`,
+        pct: displayPct,
+      })
+    } else {
+      figure = t("percentUsed", { pct: displayPct })
+    }
   } else if (typeof meter.remaining === "number") {
     const sym = currencySymbol(meter.currency ?? meter.unit)
     const unit = sym ? "" : meter.unit ? ` ${meter.unit}` : ""
@@ -165,11 +174,29 @@ export function LimitsMetersCard({
             {t("empty")}
           </p>
         ) : meters.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid={`limits-none-${accountId}`}>
-            {t("noMeters")}
-          </p>
+          <div className="space-y-1.5">
+            {snapshot.notice && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid={`limits-notice-${accountId}`}
+              >
+                {snapshot.notice}
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground" data-testid={`limits-none-${accountId}`}>
+              {t("noMeters")}
+            </p>
+          </div>
         ) : (
           <div className="space-y-3">
+            {snapshot.notice && (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid={`limits-notice-${accountId}`}
+              >
+                {snapshot.notice}
+              </p>
+            )}
             {meters.map((m) => (
               <MeterRow key={m.id} meter={m} meterScopeId={accountId} now={now} />
             ))}

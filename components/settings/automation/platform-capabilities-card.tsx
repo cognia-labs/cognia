@@ -39,6 +39,26 @@ export function PlatformCapabilitiesCard({ caps }: { caps: Capabilities | null }
           <CapBadge label={t("capabilities.platform")} value={caps.platform} />
           <CapBadge label={t("capabilities.uia")} value={caps.hasUia ? yes : no} />
           <CapBadge label={t("capabilities.a11yTree")} value={caps.hasA11yTree ? yes : no} />
+          {caps.operations && (
+            <>
+              <CapBadge
+                label={t("capabilities.appSessions")}
+                value={caps.operations.appSessions ? yes : no}
+              />
+              <CapBadge
+                label={t("capabilities.windowOp")}
+                value={caps.operations.windowOp ? yes : no}
+              />
+              <CapBadge
+                label={t("capabilities.elementClick")}
+                value={caps.operations.elementClick ? yes : no}
+              />
+              <CapBadge
+                label={t("capabilities.elementScroll")}
+                value={caps.operations.elementScroll ? yes : no}
+              />
+            </>
+          )}
           <CapBadge label={t("capabilities.inputSimulation")} value={caps.hasInputSim ? yes : no} />
           <CapBadge label={t("capabilities.screenshot")} value={caps.hasScreenshot ? yes : no} />
           <CapBadge label={t("capabilities.events")} value={caps.hasEvents ? yes : planned} />

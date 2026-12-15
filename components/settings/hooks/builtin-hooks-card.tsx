@@ -19,6 +19,7 @@ import { useTranslations } from "next-intl"
 import { ChevronDownIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import type { HookDiagnostic } from "@cognia/hooks-kernel"
 import { Card } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Switch } from "@/components/ui/switch"
@@ -29,7 +30,7 @@ import {
   isClaudeSettingsBusy,
   isClaudeSettingsConflict,
   patchClaudeSettings,
-  readClaudeUserSettings,
+  readClaudeEffectiveSettings,
 } from "@/lib/ai/agent/execution/claude-settings"
 import {
   BUILTIN_HOOKS,
@@ -51,11 +52,12 @@ function overridesOf(settings: unknown): BuiltinHookOverrides {
 
 type LoadState = { kind: "loading" } | { kind: "ready" } | { kind: "failed"; detail: string }
 
-export function BuiltinHooksCard() {
+export function BuiltinHooksCard({ cwd }: { cwd?: string }) {
   const t = useTranslations("settings.hooks.builtin")
   const tHooks = useTranslations("settings.hooks")
   const [load, setLoad] = useState<LoadState>({ kind: "loading" })
   const [overrides, setOverrides] = useState<BuiltinHookOverrides>({})
+  const [unavailable, setUnavailable] = useState<HookDiagnostic[]>([])
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState(false)
   const [nonce, setNonce] = useState(0)
@@ -66,9 +68,10 @@ export function BuiltinHooksCard() {
     let cancelled = false
     void (async () => {
       try {
-        const loaded = await readClaudeUserSettings()
+        const loaded = await readClaudeEffectiveSettings(cwd, { hookDiagnostics: true })
         if (cancelled) return
-        setOverrides(overridesOf(loaded))
+        setOverrides(overridesOf(loaded.user))
+        setUnavailable(loaded.hookDiagnostics.filter((item) => item.code === "builtin-unavailable"))
         setLoad({ kind: "ready" })
       } catch (e) {
         if (cancelled) return
@@ -79,7 +82,7 @@ export function BuiltinHooksCard() {
     return () => {
       cancelled = true
     }
-  }, [nonce])
+  }, [nonce, cwd])
 
   const reload = useCallback(() => {
     setLoad({ kind: "loading" })
@@ -102,6 +105,7 @@ export function BuiltinHooksCard() {
           ],
         })
         setOverrides(overridesOf(result.settings))
+        reload()
         toast.success(t("saved"))
       } catch (e) {
         log.error("save_failed", { id, error: String(e) })
@@ -159,6 +163,11 @@ export function BuiltinHooksCard() {
             />
           </Button>
         </CollapsibleTrigger>
+        {unavailable.map((item) => (
+          <p key={item.origin} role="alert" className="mt-2 text-xs text-destructive">
+            {t("unavailable", { name: item.origin, detail: item.detail ?? "" })}
+          </p>
+        ))}
         <CollapsibleContent>
           <div className="space-y-2 pt-3">
             {load.kind === "failed" ? (

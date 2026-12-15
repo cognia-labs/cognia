@@ -128,11 +128,15 @@ export function PiAuthStatusCard({ agentId, connected }: PiAuthStatusCardProps) 
     if (!agent || !terminalEnv || terminalEnv.kind === "unavailable") return
     setSigningIn(true)
     try {
+      const sharedEnv =
+        agent.process?.env && Object.keys(agent.process.env).length > 0
+          ? { env: agent.process.env }
+          : {}
       await runInTerminalDock(
         shellQuote(agent.process?.command || "pi"),
         agent.process?.cwd ?? "",
         "",
-        terminalEnv.kind === "isolated" ? { env: terminalEnv.env } : {}
+        terminalEnv.kind === "isolated" ? { env: terminalEnv.env } : sharedEnv
       )
       toast.message(t("signInOpened"))
     } catch (error) {

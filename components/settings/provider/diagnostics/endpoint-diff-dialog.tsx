@@ -1,6 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,7 +43,7 @@ export function EndpointDiffDialog({
           <AlertDialogTitle>{t("endpoints.diffTitle")}</AlertDialogTitle>
           <AlertDialogDescription>{t("endpoints.diffDescription")}</AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="grid gap-2 rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
+        <Surface className="grid gap-2 rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
           <div>
             <span className="text-muted-foreground">{t("endpoints.before")}: </span>
             <code className="break-all">{currentEndpoint}</code>
@@ -51,7 +52,7 @@ export function EndpointDiffDialog({
             <span className="text-muted-foreground">{t("endpoints.after")}: </span>
             <code className="break-all">{pendingEndpoint}</code>
           </div>
-        </div>
+        </Surface>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("confirm.cancel")}</AlertDialogCancel>
           <AlertDialogAction

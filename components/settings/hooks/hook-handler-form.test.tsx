@@ -36,6 +36,21 @@ jest.mock("@/components/editor/light-code-editor", () => ({
 }))
 
 describe("HookHandlerForm", () => {
+  it.each([
+    [{ type: "command" }, "commandRequired"],
+    [{ type: "agent" }, "promptRequired"],
+    [{ type: "prompt" }, "promptRequired"],
+    [{ type: "mcp_tool", server: "one" }, "toolRequired"],
+    [{ type: "mcp_tool" }, "serverRequired"],
+    [{ type: "plugin" }, "pluginIdRequired"],
+    [{ type: "plugin", pluginId: "one" }, "hookIdRequired"],
+    [{ type: "http" }, "urlRequired"],
+    [{ type: "webhook" }, "urlRequired"],
+  ] as const)("shows a missing field for hand-written %j", (raw, expected) => {
+    render(<HookHandlerForm value={raw as HookHandler} onChange={jest.fn()} onRemove={jest.fn()} />)
+    expect(screen.getByRole("alert")).toHaveTextContent(expected)
+  })
+
   it("renders command variant by default with type pill and command textarea", () => {
     const onChange = jest.fn()
     render(
@@ -237,6 +252,22 @@ describe("HookHandlerForm", () => {
     expect(onChange).toHaveBeenCalledWith({ type: "command", command: "x", timeout: undefined })
   })
 
+  it.each([
+    [{ type: "command", command: "check" }, 30],
+    [{ type: "command", command: "notify", async: true }, 600],
+    [{ type: "http", url: "https://example.test" }, 30],
+    [{ type: "agent", prompt: "test" }, 600],
+    [{ type: "plugin", pluginId: "one", hookId: "check" }, undefined],
+  ] as const)("edits %j in seconds with the runner limit", (value, limit) => {
+    render(
+      <HookHandlerForm value={{ ...value, timeout: 5 }} onChange={jest.fn()} onRemove={jest.fn()} />
+    )
+    const input = screen.getByRole("spinbutton", { name: "timeoutLabel" })
+    expect(input).toHaveValue(5)
+    if (limit) expect(input).toHaveAttribute("max", String(limit))
+    else expect(input).not.toHaveAttribute("max")
+  })
+
   it("typing a numeric timeout emits the parsed number", () => {
     const onChange = jest.fn()
     render(
@@ -387,9 +418,33 @@ describe("validateHandler", () => {
     expect(validateHandler({ type: "http", url: "https://example.com/hook" })).toBeNull()
   })
 
-  it("leaves HTTP handler validation to its runtime-specific boundary", () => {
-    expect(validateHandler({ type: "http", url: "" })).toBeNull()
-    expect(validateHandler({ type: "http", url: "not a url" })).toBeNull()
+  it("checks canonical HTTP endpoints as strictly as legacy webhooks", () => {
+    expect(validateHandler({ type: "http", url: "" })).toBe("urlRequired")
+    expect(validateHandler({ type: "http", url: "not a url" })).toBe("urlInvalid")
+    expect(validateHandler({ type: "http", url: "ftp://example.com" })).toBe("urlInvalid")
+  })
+
+  it("rejects invalid or duplicate header names and multiline values", () => {
+    const invalid: Record<string, string>[] = [
+      { "": "" },
+      { "Bad key": "x" },
+      { A: "x\ny" },
+      { A: "1", a: "2" },
+    ]
+    for (const headers of invalid) {
+      expect(validateHandler({ type: "http", url: "https://example.com", headers })).toBe(
+        "headersInvalid"
+      )
+    }
+  })
+
+  it("checks positive whole-second timeouts against the selected handler's cap", () => {
+    for (const timeout of [0, -1, 1.5, 31]) {
+      expect(validateHandler({ type: "command", command: "x", timeout })).toBe("timeoutInvalid")
+    }
+    expect(validateHandler({ type: "command", command: "x", async: true, timeout: 600 })).toBeNull()
+    expect(validateHandler({ type: "agent", prompt: "x", timeout: 601 })).toBe("timeoutInvalid")
+    expect(validateHandler({ type: "plugin", pluginId: "p", hookId: "h", timeout: 601 })).toBeNull()
   })
 
   it("rejects an empty URL", () => {

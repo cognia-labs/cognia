@@ -281,25 +281,31 @@ test("a drag survives a newer capture of the same desktop dimensions", () => {
   )
 })
 
-test("a desktop resize cancels a pending drag", () => {
-  const model = state({ controlling: true })
-  useDesktop.mockReturnValue(model)
-  const { rerender } = mount()
-  const img = screen.getByRole("img")
-  jest.spyOn(img, "getBoundingClientRect").mockReturnValue({
-    left: 0,
-    top: 0,
-    right: 800,
-    bottom: 600,
-    width: 800,
-    height: 600,
-  } as DOMRect)
-  fireEvent.pointerDown(img, { clientX: 100, clientY: 100, button: 0 })
-  useDesktop.mockReturnValue({ ...model, frame: { ...frame, width: 400, capturedAt: 43 } })
-  rerender(viewer())
-  fireEvent.pointerUp(img, { clientX: 200, clientY: 200, button: 0 })
-  expect(model.input).not.toHaveBeenCalled()
-})
+test.each([{ width: 400 }, { bytes: "eg==" }])(
+  "changed desktop %j cancels a pending drag",
+  (changes) => {
+    const model = state({ controlling: true })
+    useDesktop.mockReturnValue(model)
+    const { rerender } = mount()
+    const img = screen.getByRole("img")
+    jest.spyOn(img, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 800,
+      height: 600,
+    } as DOMRect)
+    fireEvent.pointerDown(img, { clientX: 100, clientY: 100, button: 0 })
+    useDesktop.mockReturnValue({ ...model, frame: { ...frame, ...changes, capturedAt: 43 } })
+    rerender(viewer())
+    fireEvent.pointerUp(img, { clientX: 200, clientY: 200, button: 0 })
+    expect(model.input).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/Input was skipped while waiting for the next frame/i)
+    ).toBeInTheDocument()
+  }
+)
 
 test("wheel input scrolls only the controlled desktop, not the containing sheet", () => {
   const model = state({ controlling: true })
@@ -482,6 +488,38 @@ test("an obsolete claim cannot release control after the viewer connection chang
   expect(model.release).not.toHaveBeenCalled()
 })
 
+test("chat opens the managed Host desktop once across equivalent live query projections", async () => {
+  useDesktop.mockReturnValue(state())
+  const desktop = () => (
+    <SandboxDesktopViewer
+      connectionId="managed:desktop:1"
+      enabled
+      allowStreaming={false}
+      managed={{
+        target: { kind: "local" },
+        ref: { desktopId: "desktop", generation: 1 },
+        operationsQualified: true,
+      }}
+    />
+  )
+  const { rerender } = render(desktop())
+  expect(useDesktop).toHaveBeenCalledWith(
+    "desktop",
+    true,
+    expect.any(Function),
+    true,
+    expect.anything()
+  )
+  const open = useDesktop.mock.calls.at(-1)![2]!
+  rerender(desktop())
+  expect(useDesktop.mock.calls.at(-1)![2]).toBe(open)
+  await open()
+  expect(openManagedDesktop).toHaveBeenCalledWith(
+    { kind: "local" },
+    { desktopId: "desktop", generation: 1 }
+  )
+})
+
 function managedViewer(qualified = true) {
   useDesktop.mockReturnValue(state())
   return (
@@ -621,4 +659,91 @@ test.each([false, true])("managed clipboard accepts exactly 1 MiB: write=%s", as
   expect(screen.queryByRole("alert")).toBeNull()
   if (write) expect(session.clipboardSet).toHaveBeenCalledWith({ token: "holder", fence: 1 }, text)
   else expect(screen.getByRole("textbox", { name: "Clipboard text" })).toHaveValue(text)
+})
+
+test("passes the remote Host ref to useSandboxDesktop for remote managed desktops", () => {
+  useDesktop.mockReturnValue(state({ controlling: false }))
+  const openDesktop = jest.fn()
+  render(
+    <NextIntlClientProvider locale="en" messages={messages}>
+      <SandboxDesktopViewer
+        connectionId="md-1"
+        enabled
+        openDesktop={openDesktop}
+        managed={{
+          target: { kind: "remote", hostId: "host-remote-42" },
+          ref: { desktopId: "md-1", generation: 1 },
+          operationsQualified: true,
+        }}
+      />
+    </NextIntlClientProvider>
+  )
+  expect(useDesktop).toHaveBeenCalledWith(
+    "md-1",
+    true,
+    openDesktop,
+    true,
+    expect.objectContaining({
+      nativeStreamHost: { kind: "remote", hostRef: "host-remote-42" },
+    })
+  )
+})
+
+test("shows feedback when keyboard input is skipped on a consumed frame and clears it on delivery", async () => {
+  const model = state({ controlling: true })
+  model.input.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  useDesktop.mockReturnValue(model)
+  mount()
+  const img = screen.getByRole("img")
+  fireEvent.keyDown(img, { key: "a" })
+  await waitFor(() =>
+    expect(
+      screen.getByText(/Input was skipped while waiting for the next frame/i)
+    ).toBeInTheDocument()
+  )
+  fireEvent.keyDown(img, { key: "b" })
+  await waitFor(() =>
+    expect(
+      screen.queryByText(/Input was skipped while waiting for the next frame/i)
+    ).not.toBeInTheDocument()
+  )
+})
+
+test("earlier in-flight input succeeding does not erase feedback for a newer skipped keystroke (P11)", async () => {
+  let resolveFirst!: (accepted: boolean) => void
+  const model = state({ controlling: true })
+  model.input
+    .mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFirst = resolve
+        })
+    )
+    .mockResolvedValueOnce(false)
+  useDesktop.mockReturnValue(model)
+  mount()
+  const img = screen.getByRole("img")
+  fireEvent.keyDown(img, { key: "a" })
+  fireEvent.keyDown(img, { key: "b" })
+  await waitFor(() =>
+    expect(
+      screen.getByText(/Input was skipped while waiting for the next frame/i)
+    ).toBeInTheDocument()
+  )
+  resolveFirst(true)
+  await Promise.resolve()
+  expect(
+    screen.getByText(/Input was skipped while waiting for the next frame/i)
+  ).toBeInTheDocument()
+})
+
+test("delivers committed IME text once without intermediate key strokes", () => {
+  const model = state({ controlling: true })
+  useDesktop.mockReturnValue(model)
+  mount()
+  const image = screen.getByRole("img")
+  fireEvent.keyDown(image, { key: "z", isComposing: true })
+  fireEvent.compositionEnd(image, { data: "中文" })
+  expect(model.input).toHaveBeenCalledTimes(1)
+  expect(model.input).toHaveBeenCalledWith({ kind: "typeText", text: "中文" }, null, 42)
 })

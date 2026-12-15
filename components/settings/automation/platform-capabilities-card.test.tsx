@@ -30,6 +30,28 @@ function badgeValue(label: string): string {
 }
 
 describe("PlatformCapabilitiesCard", () => {
+  it("reports operation support independently from the tree", () => {
+    render(
+      <PlatformCapabilitiesCard
+        caps={{
+          ...base,
+          platform: "macos",
+          operations: {
+            appSessions: true,
+            windowOp: false,
+            elementClick: true,
+            elementScroll: false,
+            invokePatterns: [],
+          },
+        }}
+      />
+    )
+    expect(badgeValue("App sessions")).toBe("Yes")
+    expect(badgeValue("Window control")).toBe("No")
+    expect(badgeValue("Element click")).toBe("Yes")
+    expect(badgeValue("Element scroll")).toBe("No")
+  })
+
   it("renders a11y-tree = Yes and UIA = No for a macOS back-end", () => {
     const macCaps: Capabilities = {
       ...base,

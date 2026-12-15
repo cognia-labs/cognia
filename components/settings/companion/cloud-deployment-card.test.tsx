@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 
 import en from "@/i18n/messages/en/account.json"
@@ -118,6 +118,64 @@ describe("CloudDeploymentCard", () => {
     expect(screen.getByTestId("cloud-deployment-error")).toHaveTextContent(
       "account.cloud.deployment.error.invalid"
     )
+    expect(d.discover).not.toHaveBeenCalled()
+  })
+
+  it.each(["url", "fingerprint"])(
+    "requires a fresh check after editing the %s during or after discovery",
+    async (field) => {
+      let complete!: (ready: ReadyDeployment) => void
+      const discover = jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<ReadyDeployment>((resolve) => {
+              complete = resolve
+            })
+        )
+        .mockResolvedValue(ready)
+      const d = deps({ discover })
+      render(<CloudDeploymentCard deps={d} />)
+      const check = screen.getByTestId("cloud-deployment-check")
+      const input = screen.getByTestId(`cloud-deployment-${field}`)
+      fireEvent.change(screen.getByTestId("cloud-deployment-url"), {
+        target: { value: "https://first.example" },
+      })
+      fireEvent.click(check)
+      fireEvent.change(input, {
+        target: { value: field === "url" ? "https://second.example" : FP },
+      })
+      await act(async () => complete(ready))
+      expect(screen.queryByTestId("cloud-deployment-use")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("cloud-deployment-result")).not.toBeInTheDocument()
+      fireEvent.click(check)
+      await screen.findByTestId("cloud-deployment-use")
+      fireEvent.change(input, { target: { value: field === "url" ? "https://third.example" : "" } })
+      expect(screen.queryByTestId("cloud-deployment-use")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("cloud-deployment-result")).not.toBeInTheDocument()
+      fireEvent.click(check)
+      fireEvent.click(await screen.findByTestId("cloud-deployment-use"))
+      expect(screen.getByTestId("cloud-deployment-current-url")).toHaveTextContent(
+        field === "url" ? "https://third.example" : "https://first.example"
+      )
+      expect(screen.queryByText(FP)).not.toBeInTheDocument()
+    }
+  )
+
+  it("lets the embedding account page own the only session and sign-in actions", async () => {
+    const local = memory()
+    local.setItem(
+      "cognia.cloud.deployment.default",
+      JSON.stringify({ baseUrl: "https://cloud.example" })
+    )
+    const d = deps({ storage: { local } })
+    render(<CloudDeploymentCard frame="plain" manageConnectionOnly deps={d} />)
+    expect(await screen.findByTestId("cloud-deployment-change")).toBeInTheDocument()
+    expect(screen.getByTestId("cloud-deployment-forget")).toBeInTheDocument()
+    expect(screen.queryByTestId("cloud-deployment-session")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("cloud-deployment-sign-out")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("cloud-deployment-sign-in")).not.toBeInTheDocument()
+    expect(d.readState).not.toHaveBeenCalled()
     expect(d.discover).not.toHaveBeenCalled()
   })
 

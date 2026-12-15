@@ -2,6 +2,7 @@
 
 import { Play, SlidersHorizontal } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -238,7 +239,7 @@ export function RunComposer({
           })}
         </div>
 
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+        <Surface className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
           <div className="min-w-0">
             <Label htmlFor="remote-paid-diagnostics">{t("composer.remotePaid")}</Label>
             <p className="text-xs text-muted-foreground">{t("composer.remotePaidDescription")}</p>
@@ -248,7 +249,7 @@ export function RunComposer({
             checked={remotePaidEnabled}
             onCheckedChange={onRemotePaidEnabledChange}
           />
-        </div>
+        </Surface>
 
         <Button className="w-full gap-2" onClick={onReviewRun} disabled={runDisabled || running}>
           {running ? <Spinner className="h-4 w-4" /> : <Play className="h-4 w-4" />}

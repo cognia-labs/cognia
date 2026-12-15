@@ -29,6 +29,12 @@ import {
   listSubscriptionProviders,
   type SubscriptionProviderDefinition,
 } from "@/lib/subscription/core/provider-registry"
+import {
+  resolveSubscriptionGroupDescription,
+  resolveSubscriptionGroupName,
+  resolveSubscriptionProviderDescription,
+  resolveSubscriptionProviderName,
+} from "@/lib/subscription/core/provider-i18n"
 import type { ComponentType } from "react"
 
 export type SubscriptionPanelId = string
@@ -52,8 +58,37 @@ export interface SubscriptionNavGroup {
 // Group ids are suffixed so `nav.groups.usageGroup` never reads as
 // `nav.items.usage` at a glance.
 export function buildSubscriptionNavGroups(
-  providers: readonly SubscriptionProviderDefinition[]
+  providers: readonly SubscriptionProviderDefinition[],
+  locale = "en"
 ): readonly SubscriptionNavGroup[] {
+  const providerItems: SubscriptionNavItem[] = [{ id: "accounts", icon: UsersIcon }]
+  const seenGroups = new Set<string>()
+  for (const provider of providers) {
+    if (provider.available === false) continue
+    if (provider.groupId) {
+      if (seenGroups.has(provider.groupId)) continue
+      seenGroups.add(provider.groupId)
+      providerItems.push({
+        id: provider.groupId,
+        icon: provider.groupId,
+        label: resolveSubscriptionGroupName(provider, locale),
+        description:
+          resolveSubscriptionGroupDescription(provider, locale) ?? provider.baseUrl ?? "",
+        localize: false,
+      })
+      continue
+    }
+    const label = resolveSubscriptionProviderName(provider, locale)
+    const description =
+      resolveSubscriptionProviderDescription(provider, locale) ?? provider.baseUrl ?? ""
+    providerItems.push({
+      id: provider.authMode === "anthropic-oauth" ? "claude" : provider.id,
+      icon: provider.authMode === "anthropic-oauth" ? "claude" : provider.id,
+      label,
+      description,
+      localize: provider.source === "builtin",
+    })
+  }
   return [
     {
       id: "usageGroup",
@@ -65,20 +100,7 @@ export function buildSubscriptionNavGroups(
     },
     {
       id: "providersGroup",
-      items: [
-        { id: "accounts", icon: UsersIcon },
-        ...providers
-          .filter((provider) => provider.available !== false)
-          .map((provider) => ({
-            id: provider.authMode === "anthropic-oauth" ? "claude" : provider.id,
-            icon:
-              provider.brandId ??
-              (provider.authMode === "anthropic-oauth" ? "claude" : provider.id),
-            label: provider.name,
-            description: provider.description ?? provider.baseUrl ?? "",
-            localize: provider.source === "builtin",
-          })),
-      ],
+      items: providerItems,
     },
     {
       id: "vaultGroup",
@@ -129,7 +151,8 @@ export const DEFAULT_SUBSCRIPTION_PANEL: SubscriptionPanelId = "overview"
 export function resolveSubscriptionPanel(
   subTab: string | null,
   innerTab: string | null,
-  panelIds: ReadonlySet<string> = PANEL_IDS
+  panelIds: ReadonlySet<string> = PANEL_IDS,
+  providers?: readonly SubscriptionProviderDefinition[]
 ): SubscriptionPanelId {
   // The legacy nested form: `innerTab` only ever meant anything under Anthropic.
   if (innerTab && (!subTab || subTab === "anthropic")) {
@@ -138,6 +161,12 @@ export function resolveSubscriptionPanel(
     return DEFAULT_SUBSCRIPTION_PANEL
   }
   if (!subTab || subTab === "anthropic") return DEFAULT_SUBSCRIPTION_PANEL
-  if (!panelIds.has(subTab)) return DEFAULT_SUBSCRIPTION_PANEL
-  return subTab as SubscriptionPanelId
+  if (panelIds.has(subTab)) return subTab as SubscriptionPanelId
+  // Deep links targeting a specific variant id (`?subTab=plugin:variant-id`)
+  // resolve to the owning family group panel when grouped in the sidebar.
+  const variantOwner = providers?.find((entry) => entry.id === subTab && entry.groupId)
+  if (variantOwner?.groupId && panelIds.has(variantOwner.groupId)) {
+    return variantOwner.groupId
+  }
+  return DEFAULT_SUBSCRIPTION_PANEL
 }

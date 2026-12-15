@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { UsagePresence, parseUserIdLines } from "./usage-presence"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
@@ -13,10 +13,10 @@ jest.mock("@/lib/connectors/presence/usage-status-runner", () => ({
   syncUsagePresenceSchedule: (...a: unknown[]) => syncMock(...a),
 }))
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   syncMock.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
 })
 
 const baseRow = (overrides: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow => ({

@@ -23,6 +23,7 @@
  * returns to the list.
  */
 
+import { Surface } from "@/components/surface/surface"
 import { Spinner } from "@/components/ui/spinner"
 import {
   ArrowLeft,
@@ -431,7 +432,8 @@ export function ExternalAgentRail({
   }
 
   return (
-    <aside
+    <Surface
+      as="aside"
       className={cn(
         "flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50",
         // At the stacked tier the frame reserves a bar row above the detail
@@ -581,6 +583,6 @@ export function ExternalAgentRail({
           </div>
         </nav>
       </div>
-    </aside>
+    </Surface>
   )
 }

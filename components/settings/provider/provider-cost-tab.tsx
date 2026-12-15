@@ -13,6 +13,7 @@
 import React, { useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Table,
@@ -145,10 +146,10 @@ interface OverviewCardProps {
 
 function OverviewCard({ label, value }: OverviewCardProps) {
   return (
-    <div className="rounded-lg border border-transparent bg-muted/50 p-4 text-center">
+    <Surface className="rounded-lg border border-transparent bg-muted/50 p-4 text-center">
       <p className="text-2xl font-bold tracking-tight">{value}</p>
       <p className="mt-1 text-xs text-muted-foreground">{label}</p>
-    </div>
+    </Surface>
   )
 }
 

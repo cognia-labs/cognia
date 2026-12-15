@@ -89,7 +89,7 @@ function ExternalImportsCard() {
             trigger={
               <button
                 type="button"
-                className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border bg-card p-3 text-left text-card-foreground shadow-sm transition hover:border-primary/50 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border bg-card p-3 text-left text-card-foreground shadow-(--elevation-1) transition hover:border-primary/50 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <p.icon className="size-5" aria-hidden="true" />
                 <span className="text-sm font-medium">

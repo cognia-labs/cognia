@@ -1,6 +1,27 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+const mockProjectState = {
+  projects: [
+    { id: "unrelated", roots: [{ id: "other", path: "/other" }] },
+    { id: "original", roots: [{ id: "repo", path: "/repo" }] },
+  ],
+  activeProjectId: "unrelated",
+  loaded: true,
+  load: jest.fn(),
+}
+const mockOpenPath = jest.fn()
+jest.mock("@/lib/workspace/open-folder", () => ({
+  openPathAsWorkspace: (path: string) => mockOpenPath(path),
+}))
+const mockCharacter = jest.fn()
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: { getState: () => mockProjectState },
+}))
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: (id: string) => mockCharacter(id),
+}))
+
 const listSdkSessions = jest.fn()
 const renameSdkSession = jest.fn()
 const deleteSdkSession = jest.fn()
@@ -360,7 +381,8 @@ describe("SdkSessionManager", () => {
       expect(getSdkSubagentMessages).toHaveBeenCalledWith(
         "sdk-1",
         "agent-1",
-        expect.objectContaining({ cwd: "/repo", claudeAgentSdk: { version: 1 } })
+        expect.objectContaining({ cwd: "/repo", claudeAgentSdk: { version: 1 } }),
+        { limit: 500, offset: 0 }
       )
     )
     expect(await screen.findByTestId("sdk-transcript")).toHaveTextContent("sub-a")
@@ -384,6 +406,25 @@ describe("SdkSessionManager", () => {
     expect(getSdkSessionMessages).not.toHaveBeenCalled()
     expect(startNewSession).not.toHaveBeenCalled()
     expect(persistMessages).not.toHaveBeenCalled()
+  })
+
+  it("awaits workspace registration before binding an unclaimed transcript", async () => {
+    const user = userEvent.setup()
+    const saved = mockProjectState.projects
+    mockProjectState.projects = []
+    mockOpenPath.mockResolvedValueOnce({ id: "registered" })
+    try {
+      getSdkSessionMessages.mockResolvedValue([])
+      render(<SdkSessionManager />)
+      await user.click(await screen.findByRole("button", { name: "Continue in Conversation" }))
+      await waitFor(() =>
+        expect(startNewSession).toHaveBeenCalledWith(
+          expect.objectContaining({ projectId: "registered" })
+        )
+      )
+    } finally {
+      mockProjectState.projects = saved
+    }
   })
 
   it("creates and seeds a Chat binding from the native transcript", async () => {
@@ -417,6 +458,9 @@ describe("SdkSessionManager", () => {
       expect(startNewSession).toHaveBeenCalledWith({
         title: "Fix auth",
         workingDir: "/repo",
+        projectId: "original",
+        rootId: "repo",
+        runtimeRef: { kind: "builtin", engine: "claude-agent-sdk" },
         engineSession: {
           engine: "claude-agent-sdk",
           nativeId: "sdk-1",
@@ -427,8 +471,15 @@ describe("SdkSessionManager", () => {
     expect(persistMessages).toHaveBeenCalledWith(
       "chat-new",
       expect.arrayContaining([
-        expect.objectContaining({ id: "user-1", role: "user" }),
-        expect.objectContaining({ id: "assistant-1", role: "assistant" }),
+        expect.objectContaining({
+          id: "sdk:chat-new:user:user-1",
+          role: "user",
+          metadata: expect.objectContaining({
+            sdkMessageId: "user-1",
+            triggerWorkflows: false,
+          }),
+        }),
+        expect.objectContaining({ id: "sdk:chat-new:assistant:assistant-1", role: "assistant" }),
       ])
     )
     expect(replaceSessionMessages).toHaveBeenCalledWith("chat-new", expect.any(Array))
@@ -739,4 +790,147 @@ describe("SdkSessionManager", () => {
     const dialog = await screen.findByRole("dialog")
     expect(dialog.className).toContain("sm:max-w-4xl")
   })
+})
+
+it("keeps filesystem and SQLite copies distinct and deletes only the selected scope", async () => {
+  const user = userEvent.setup()
+  const row = { sessionId: "same", summary: "Copy", cwd: "/repo", lastModified: 1 }
+  listSdkSessions.mockImplementation(async (_params, options) =>
+    !options || options.cwd === "/repo" ? [row] : []
+  )
+  listChatSessions.mockResolvedValue(
+    ["filesystem", "host-sqlite"].map((backend) => ({
+      id: backend,
+      engineSession: {
+        engine: "claude-agent-sdk",
+        nativeId: "same",
+        storage: { backend, workspace: "/repo" },
+      },
+    }))
+  )
+  render(<SdkSessionManager />)
+  expect(await screen.findByText("Filesystem")).toBeInTheDocument()
+  const copy = (await screen.findByText("Host SQLite")).closest("li")!
+  expect(screen.getAllByText("Copy")).toHaveLength(2)
+  await user.click(within(copy).getByRole("button", { name: "Delete SDK session" }))
+  await user.click(screen.getByRole("button", { name: "Delete permanently" }))
+  await waitFor(() => expect(clearSessionSdkLink).toHaveBeenCalledWith("host-sqlite"))
+  expect(clearSessionSdkLink).not.toHaveBeenCalledWith("filesystem")
+})
+
+it.each([1, 10, 50])(
+  "deduplicates character lookups and limits RPCs across %i workspaces",
+  async (count) => {
+    const scopes = new Set<string>()
+    let pending = 0
+    let peak = 0
+    listChatSessions.mockResolvedValue(
+      Array.from({ length: count * 2 }, (_, i) => ({
+        id: String(i),
+        characterId: "shared",
+        workingDir: "/chat/" + (i % count),
+        engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-" + i },
+      }))
+    )
+    mockCharacter.mockResolvedValue({ workingDir: "/default" })
+    listSdkSessions.mockImplementation(async (_params, options) => {
+      if (!options) return [{ sessionId: "first", summary: "First visible", lastModified: 1 }]
+      scopes.add(options.cwd)
+      peak = Math.max(peak, ++pending)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      pending--
+      if (options.cwd === "/other") throw new Error("one scope unavailable")
+      return []
+    })
+    render(<SdkSessionManager />)
+    expect(await screen.findByText("First visible")).toBeInTheDocument()
+    expect(await screen.findByText(/Some workspaces could not be loaded/)).toBeInTheDocument()
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(mockCharacter.mock.calls.length).toBeLessThanOrEqual(1)
+    expect(scopes.size).toBe(count + 3)
+    expect(listSdkSessions).toHaveBeenCalledTimes(scopes.size + 1)
+  }
+)
+
+it("imports every page and associates tool results across page boundaries", async () => {
+  const user = userEvent.setup()
+  getSdkSessionMessages.mockImplementation(async (_id, _options, { limit, offset }) => {
+    if (offset === 0)
+      return [
+        ...Array.from({ length: limit - 1 }, (_, i) => ({
+          type: "user",
+          uuid: "u" + i,
+          message: { content: "user" },
+        })),
+        {
+          type: "assistant",
+          uuid: "a",
+          message: {
+            id: "shared",
+            content: [{ type: "tool_use", name: "Read", id: "t", input: {} }],
+          },
+        },
+      ]
+    return [
+      {
+        type: "assistant",
+        uuid: "b",
+        message: { id: "shared", content: [{ type: "text", text: "more" }] },
+      },
+      {
+        type: "user",
+        uuid: "tr",
+        message: { content: [{ type: "tool_result", tool_use_id: "t", content: "done" }] },
+      },
+    ]
+  })
+  render(<SdkSessionManager />)
+  await user.click(await screen.findByRole("button", { name: "Continue in Conversation" }))
+  await waitFor(() => expect(persistMessages).toHaveBeenCalled())
+  const { limit } = getSdkSessionMessages.mock.calls[0][2]
+  expect(getSdkSessionMessages.mock.calls[1][2]).toEqual({ limit, offset: limit })
+  expect(persistMessages.mock.calls[0][1]).toHaveLength(limit)
+  expect(persistMessages.mock.calls[0][1].at(-1)).toMatchObject({
+    parts: [
+      { toolCallId: "t", state: "output-available", output: "done" },
+      { type: "text", text: "more" },
+    ],
+    metadata: { sdkMessageId: "shared" },
+  })
+})
+
+it("does not bind a chat to a partial transcript", async () => {
+  const user = userEvent.setup()
+  getSdkSessionMessages.mockResolvedValue({ messages: [], nextCursor: "more" })
+  render(<SdkSessionManager />)
+  await user.click(await screen.findByRole("button", { name: "Continue in Conversation" }))
+  await waitFor(() =>
+    expect(toastError).toHaveBeenCalledWith(
+      "The SDK session could not be continued in a conversation."
+    )
+  )
+  expect(startNewSession).not.toHaveBeenCalled()
+  expect(persistMessages).not.toHaveBeenCalled()
+})
+
+it("continues the filesystem copy without appending to an existing store copy", async () => {
+  const row = { sessionId: "same", summary: "Copy", cwd: "/repo", lastModified: 1 }
+  listSdkSessions.mockImplementation(async (_params, options) =>
+    !options || options.cwd === "/repo" ? [row] : []
+  )
+  getSdkSessionMessages.mockResolvedValue([
+    { type: "user", uuid: "q", message: { content: "first" } },
+  ])
+  render(<SdkSessionManager />)
+  await screen.findByText("Host SQLite")
+  const file = screen.getByText("Filesystem").closest("li")!
+  expect(within(file).queryByRole("button", { name: "Import into SessionStore" })).toBeNull()
+  await userEvent.click(within(file).getByRole("button", { name: "Continue in Conversation" }))
+  await waitFor(() =>
+    expect(recordSidecarConversation).toHaveBeenCalledWith("chat-new", "claude-agent-sdk", "same", {
+      storage: { backend: "filesystem" },
+    })
+  )
+  expect(importSdkSessionToStore).not.toHaveBeenCalled()
 })

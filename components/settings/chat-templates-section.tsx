@@ -835,7 +835,7 @@ function RailWrapper({
   const density = useSettingsListDensity()
   if (density === "stacked") {
     return (
-      <div className="space-y-2 rounded-lg border border-transparent bg-muted/50">
+      <Surface className="space-y-2 rounded-lg border border-transparent bg-muted/50">
         {/* The rail's pinned header only — the scroll list is replaced by the
             picker so the auto-height row stays small. */}
         {railHeader}
@@ -863,14 +863,17 @@ function RailWrapper({
             </Select>
           </div>
         )}
-      </div>
+      </Surface>
     )
   }
   return (
-    <aside className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50">
+    <Surface
+      as="aside"
+      className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
+    >
       {railHeader}
       {railList}
-    </aside>
+    </Surface>
   )
 }
 

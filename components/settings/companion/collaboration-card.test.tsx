@@ -18,6 +18,7 @@ jest.mock("@/lib/collab/refresh", () => ({
 }))
 
 jest.mock("@/lib/accounts/active-account-id", () => ({
+  ...jest.requireActual("@/lib/accounts/active-account-id"),
   getActiveAccountId: () => "acct_a",
 }))
 
@@ -87,6 +88,17 @@ describe("CollaborationCard", () => {
 
     const ok = await screen.findByTestId("collaboration-ok")
     expect(ok.textContent).toContain('"issues":3')
+  })
+
+  it("reports unavailable rosters separately from a full success", async () => {
+    saveCollabConnection("acct_a", { baseUrl: "https://stored.example" })
+    refreshCollabPlane.mockResolvedValue({ status: "partial", rosters: { failed: ["a", "b"] } })
+    const user = userEvent.setup({ delay: null })
+    render(<CollaborationCard />)
+    await waitFor(() => expect(screen.getByTestId("collaboration-test")).toBeEnabled())
+    await user.click(screen.getByTestId("collaboration-test"))
+    expect(await screen.findByRole("status")).toHaveTextContent('partialRefresh:{"count":2}')
+    expect(screen.queryByTestId("collaboration-ok")).not.toBeInTheDocument()
   })
 
   it("states a skip as a fact rather than a failure", async () => {

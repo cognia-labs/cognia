@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { CableIcon, GlobeIcon, PauseIcon, PlayIcon, PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -178,7 +179,7 @@ export function ExternalServicesSection() {
                   placeholder={t("website.loginUrlPlaceholder")}
                 />
               </div>
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
+              <Surface className="flex items-center justify-between gap-3 rounded-lg border border-transparent bg-muted/50 p-3">
                 <div>
                   <Label htmlFor="external-service-uploads">{t("website.uploads")}</Label>
                   <p className="text-xs text-muted-foreground">{t("website.uploadsHint")}</p>
@@ -188,7 +189,7 @@ export function ExternalServicesSection() {
                   checked={allowUploads}
                   onCheckedChange={setAllowUploads}
                 />
-              </div>
+              </Surface>
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setDialogOpen(false)}>

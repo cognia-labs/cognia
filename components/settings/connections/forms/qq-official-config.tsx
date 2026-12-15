@@ -13,6 +13,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CheckCircle2Icon, InfoIcon, LoaderIcon, XCircleIcon } from "lucide-react"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -420,7 +421,7 @@ export function QQOfficialConfigDialog({
               onCopy={handleCopyWebhookUrl}
               consoleUrl="https://q.qq.com/qqbot"
             />
-            <div
+            <Surface
               className="rounded-md border bg-muted/30 px-3 py-2.5 text-xs"
               data-testid="qq-webhook-readiness"
             >
@@ -503,7 +504,7 @@ export function QQOfficialConfigDialog({
                             : t("webhookReadinessRuntimeUnknown")}
                 </li>
               </ul>
-            </div>
+            </Surface>
           </div>
         )}
       </div>

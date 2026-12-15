@@ -25,6 +25,7 @@ import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-optio
  * manager holding the old configuration.
  */
 
+import { Surface } from "@/components/surface/surface"
 import { Spinner } from "@/components/ui/spinner"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -531,7 +532,7 @@ export function AgentInspector({
           aria-label={t("inspectorActionsAria", { name: agent.name })}
           className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
         >
-          <div className="flex h-8 shrink-0 items-center gap-2 rounded-md border border-input bg-muted/30 px-2.5">
+          <Surface className="flex h-8 shrink-0 items-center gap-2 rounded-md border border-input bg-muted/30 px-2.5">
             <Switch
               id={`${ids}-enabled`}
               checked={agent.enabled}
@@ -549,7 +550,7 @@ export function AgentInspector({
             >
               {agent.enabled ? t("inspectorEnabled") : tReadiness("states.disabled")}
             </Label>
-          </div>
+          </Surface>
           <ButtonGroup>
             {isConnected ? (
               <Button variant="outline" size="sm" onClick={onDisconnect}>

@@ -174,7 +174,7 @@ export function PairInvitationBlock({
       settingId="companion-pair"
     >
       {reach.block ? <HostReachNotice block={reach.block} testid="pair-reach" /> : null}
-      <div className="flex items-start justify-between gap-3 rounded-md border bg-background/40 px-3 py-2">
+      <Surface className="flex items-start justify-between gap-3 rounded-md border bg-background/40 px-3 py-2">
         <div className="min-w-0 space-y-0.5">
           <Label htmlFor="pair-invitation-restricted" className="text-xs font-medium">
             {tc("restrictedToggle")}
@@ -191,7 +191,7 @@ export function PairInvitationBlock({
           disabled={!reach.available || busy}
           data-testid="pair-restricted-toggle"
         />
-      </div>
+      </Surface>
       {issue ? (
         <p
           className={cn("text-xs", expired ? "text-destructive" : "text-muted-foreground")}

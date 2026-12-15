@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -41,8 +42,21 @@ import {
   replaceAccountCredential,
 } from "@/lib/subscription/core/transport"
 import { useSubscriptionWriteOwner } from "@/lib/subscription/core/hooks"
+import {
+  resolveSubscriptionPluginText,
+  resolveSubscriptionProviderDescription,
+  resolveSubscriptionProviderName,
+  useSubscriptionDisplayLocale,
+} from "@/lib/subscription/core/provider-i18n"
 import { captureDatabaseScope, DatabaseScopeChangedError, getDb } from "@/lib/db/schema"
-import type { Account, AccountDetail, AccountSummary } from "@/types/subscription"
+import {
+  isDescriptorUsageDefinition,
+  isSafeCredentialFieldPattern,
+  isVolcengineUsageDefinition,
+  volcengineUsageDestination,
+  type SubscriptionCredentialFieldSpec,
+} from "@/types/subscription/provider-definition"
+import type { Account, AccountDetail, AccountSummary, UsageCredentials } from "@/types/subscription"
 
 export interface ManagedKeyAccountDialogProps {
   definition?: SubscriptionProviderDefinition
@@ -72,6 +86,13 @@ export function ManagedKeyAccountDialog({
   )
   const [plan, setPlan] = useState(existingAccount?.plan ?? definition?.plans?.[0]?.id ?? "")
   const provider = definition ?? createdDefinition
+  const locale = useSubscriptionDisplayLocale()
+  const providerDisplayName = provider
+    ? resolveSubscriptionProviderName(provider, locale)
+    : undefined
+  const providerDisplayDescription = provider
+    ? resolveSubscriptionProviderDescription(provider, locale)
+    : undefined
   const isSubscriptionPlan = provider?.billingMode === "subscription"
   const selectedPlan = definition?.plans?.find((entry) => entry.id === plan)
   const tAccountList = useTranslations("subscription.common.accountList")
@@ -81,10 +102,70 @@ export function ManagedKeyAccountDialog({
   const owner = useSubscriptionWriteOwner(open)
 
   const [accessToken, setAccessToken] = useState("")
+  const [extraValues, setExtraValues] = useState<Record<string, string>>(() => ({
+    ...(existingAccount?.usageFields ?? {}),
+  }))
+  const [keepSavedUsageCredentials, setKeepSavedUsageCredentials] = useState(
+    Boolean(existingAccount?.hasUsageCredentials)
+  )
   const [baseUrl, setBaseUrl] = useState("")
   const [label, setLabel] = useState(existingAccount?.label ?? "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const descriptorUsage = isDescriptorUsageDefinition(provider?.usage) ? provider.usage : null
+  const volcengineUsage = isVolcengineUsageDefinition(provider?.usage) ? provider.usage : null
+  const supportsEnterpriseSeat =
+    volcengineUsage?.product === "agent-plan-team" ||
+    volcengineUsage?.product === "coding-plan-team"
+  const explicitExtraFields: readonly SubscriptionCredentialFieldSpec[] =
+    provider?.credentials?.extra ?? []
+  const legacyVolcengineFields: readonly SubscriptionCredentialFieldSpec[] =
+    explicitExtraFields.length === 0 && volcengineUsage
+      ? [
+          {
+            id: "accessKeyId",
+            kind: "secret",
+            scope: "usage",
+            label: t("usageAccessKeyIdField"),
+          },
+          {
+            id: "secretAccessKey",
+            kind: "secret",
+            scope: "usage",
+            label: t("usageSecretAccessKeyField"),
+          },
+          ...(supportsEnterpriseSeat
+            ? [
+                {
+                  id: "seatId",
+                  kind: "text" as const,
+                  scope: "usage" as const,
+                  label: t("usageSeatIdField"),
+                  placeholder: t("usageSeatIdPlaceholder"),
+                },
+              ]
+            : []),
+        ]
+      : []
+  const extraFields = explicitExtraFields.length > 0 ? explicitExtraFields : legacyVolcengineFields
+  const hasSchemaExtraFields = explicitExtraFields.length > 0
+  const hasAnyExtraSecretInput = extraFields.some(
+    (field) => field.kind === "secret" && Boolean((extraValues[field.id] ?? "").trim())
+  )
+  const extraSectionTitle =
+    resolveSubscriptionPluginText(
+      provider?.pluginId,
+      provider?.credentials?.titleKey,
+      provider?.credentials?.title,
+      locale
+    ) ?? t("usageCredentialsTitle")
+  const extraSectionHint =
+    resolveSubscriptionPluginText(
+      provider?.pluginId,
+      provider?.credentials?.hintKey,
+      provider?.credentials?.hint,
+      locale
+    ) ?? t("usageCredentialsHint")
 
   const [discoveredModels, setDiscoveredModels] = useState<Array<
     ProviderModelDiscoveryEntry & { knownFields?: string[] }
@@ -188,6 +269,8 @@ export function ManagedKeyAccountDialog({
       setPlan(existingAccount?.plan ?? definition?.plans?.[0]?.id ?? "")
       setPresetId(null)
       setAccessToken("")
+      setExtraValues({ ...(existingAccount?.usageFields ?? {}) })
+      setKeepSavedUsageCredentials(Boolean(existingAccount?.hasUsageCredentials))
       setBaseUrl("")
       setLabel(existingAccount?.label ?? "")
       setError(null)
@@ -203,10 +286,18 @@ export function ManagedKeyAccountDialog({
    */
   const replaceCredentialAndLabel = async (
     account: AccountSummary,
-    credential: Parameters<typeof replaceAccountCredential>[2]
+    credential: Parameters<typeof replaceAccountCredential>[2],
+    options?: {
+      preserveUsageCredentials?: boolean
+      preserveUsageSecretKeys?: string[]
+    }
   ) => {
     const detail = await replaceAccountCredential(account.provider, account.id, credential, {
       owner,
+      ...(options?.preserveUsageCredentials ? { preserveUsageCredentials: true } : {}),
+      ...(options?.preserveUsageSecretKeys?.length
+        ? { preserveUsageSecretKeys: options.preserveUsageSecretKeys }
+        : {}),
     })
     const nextLabel = label.trim() || null
     if (nextLabel !== (account.label ?? null)) {
@@ -222,9 +313,101 @@ export function ManagedKeyAccountDialog({
       setError(t("customRequired"))
       return
     }
-    if (/\s/.test(accessToken.trim())) {
+    if (/\s/.test(accessToken.trim()) || /[\u0000-\u001f\u007f]/.test(accessToken)) {
       setError(t("invalidKey"))
       return
+    }
+    let usageCredentials: UsageCredentials | undefined
+    const usageSecrets: Record<string, string> = {}
+    const usageFields: Record<string, string> = {}
+    const storedSecretKeys = existingAccount?.storedUsageSecretKeys ?? []
+    const extraErrorKey = hasSchemaExtraFields
+      ? "usageExtraCredentialsInvalid"
+      : "usageCredentialsIncomplete"
+    const clearingSavedUsage =
+      Boolean(existingAccount?.hasUsageCredentials) &&
+      !keepSavedUsageCredentials &&
+      !hasAnyExtraSecretInput
+    if (extraFields.length > 0 && !clearingSavedUsage) {
+      const hasAnyExtraInput = extraFields.some((field) =>
+        Boolean((extraValues[field.id] ?? "").trim())
+      )
+      for (const field of extraFields) {
+        const raw = extraValues[field.id] ?? ""
+        const trimmed = raw.trim()
+        if (!trimmed) {
+          const preservedSecret =
+            field.kind === "secret" &&
+            existingAccount?.hasUsageCredentials &&
+            keepSavedUsageCredentials &&
+            (storedSecretKeys.length > 0 ? storedSecretKeys.includes(field.id) : true)
+          if (field.required && hasAnyExtraInput && !preservedSecret) {
+            setError(t(extraErrorKey))
+            return
+          }
+          continue
+        }
+        if (/[\u0000-\u001f\u007f]/.test(raw) || (field.kind === "secret" && /\s/.test(trimmed))) {
+          setError(t(extraErrorKey))
+          return
+        }
+        if (field.pattern) {
+          if (!isSafeCredentialFieldPattern(field.pattern)) {
+            setError(t(extraErrorKey))
+            return
+          }
+          if (!new RegExp(field.pattern).test(trimmed)) {
+            setError(t(extraErrorKey))
+            return
+          }
+        }
+        if (field.kind === "secret") {
+          usageSecrets[field.id] = trimmed
+        } else {
+          usageFields[field.id] = trimmed
+        }
+      }
+
+      if (volcengineUsage) {
+        const ak = usageSecrets.accessKeyId ?? ""
+        const sk = usageSecrets.secretAccessKey ?? ""
+        const seatId = usageFields.seatId ?? ""
+        const initialSeatId = (existingAccount?.usageFields?.seatId ?? "").trim()
+        const seatChanged = seatId !== initialSeatId
+        const hasSeatInput = supportsEnterpriseSeat && seatId.length > 0
+        const hasSavedAk =
+          Boolean(existingAccount?.hasUsageCredentials) &&
+          keepSavedUsageCredentials &&
+          (storedSecretKeys.length > 0 ? storedSecretKeys.includes("accessKeyId") : true)
+        const hasSavedSk =
+          Boolean(existingAccount?.hasUsageCredentials) &&
+          keepSavedUsageCredentials &&
+          (storedSecretKeys.length > 0 ? storedSecretKeys.includes("secretAccessKey") : true)
+        const effectiveAk = Boolean(ak) || hasSavedAk
+        const effectiveSk = Boolean(sk) || hasSavedSk
+        const enteringNewPairOrSeat = Boolean(
+          ak || sk || (hasSeatInput && (!hasSchemaExtraFields ? seatChanged || !hasSavedAk : true))
+        )
+        if (enteringNewPairOrSeat) {
+          // Legacy fallback requires both AK and SK when modifying seatId because
+          // UsageCredentials stores all three atomically; schema mode supports
+          // partial rotation via preserveUsageSecretKeys.
+          if (!hasSchemaExtraFields) {
+            if (!ak || !sk) {
+              setError(t("usageCredentialsIncomplete"))
+              return
+            }
+            usageCredentials = {
+              accessKeyId: ak,
+              secretAccessKey: sk,
+              ...(hasSeatInput ? { seatId } : {}),
+            }
+          } else if (!effectiveAk || !effectiveSk) {
+            setError(t("usageCredentialsIncomplete"))
+            return
+          }
+        }
+      }
     }
     if (!isSubscriptionPlan && baseUrl.trim()) {
       try {
@@ -287,9 +470,32 @@ export function ManagedKeyAccountDialog({
             }
           : target.legacyCredentialKind === "commandcode"
             ? { provider: "commandcode" as const, ...fields }
-            : { provider: "api-key" as const, providerId: target.id, ...fields }
+            : {
+                provider: "api-key" as const,
+                providerId: target.id,
+                ...fields,
+                ...(usageCredentials ? { usageCredentials } : {}),
+                ...(hasSchemaExtraFields && Object.keys(usageSecrets).length > 0
+                  ? { usageSecrets }
+                  : {}),
+                ...(hasSchemaExtraFields && Object.keys(usageFields).length > 0
+                  ? { usageFields }
+                  : {}),
+              }
       if (existingAccount) {
-        const account = await replaceCredentialAndLabel(existingAccount, credential)
+        const preserveKeys =
+          hasSchemaExtraFields && keepSavedUsageCredentials
+            ? storedSecretKeys.filter((key) => !(key in usageSecrets))
+            : []
+        const preserveUsage =
+          !hasSchemaExtraFields &&
+          Boolean(volcengineUsage && existingAccount.hasUsageCredentials) &&
+          !usageCredentials &&
+          keepSavedUsageCredentials
+        const account = await replaceCredentialAndLabel(existingAccount, credential, {
+          preserveUsageCredentials: preserveUsage,
+          preserveUsageSecretKeys: preserveKeys,
+        })
         onUpdated?.(account)
       } else {
         const draft =
@@ -346,13 +552,13 @@ export function ManagedKeyAccountDialog({
         <DialogHeader>
           <DialogTitle>
             {t(existingAccount ? "updateTitle" : "title", {
-              provider: provider?.name ?? t("customTitle"),
+              provider: providerDisplayName ?? t("customTitle"),
             })}
           </DialogTitle>
           <DialogDescription>
             {isSubscriptionPlan
               ? t("subscriptionDescription")
-              : (provider?.description ?? t("description"))}
+              : (providerDisplayDescription ?? t("description"))}
           </DialogDescription>
         </DialogHeader>
 
@@ -450,15 +656,23 @@ export function ManagedKeyAccountDialog({
                   <dt className="text-muted-foreground">{t("inferenceDestination")}</dt>
                   <dd className="break-all font-mono">{provider.baseUrl}</dd>
                 </div>
-                {provider.usage && (
+                {descriptorUsage && (
                   <div>
                     <dt className="text-muted-foreground">{t("usageDestination")}</dt>
                     <dd className="break-all font-mono">
                       {`${
-                        provider.usage.request.useBaseUrlOrigin
-                          ? new URL(provider.usage.baseUrl ?? provider.baseUrl!).origin
-                          : (provider.usage.baseUrl ?? provider.baseUrl)?.replace(/\/$/, "")
-                      }${provider.usage.request.path}`}
+                        descriptorUsage.request.useBaseUrlOrigin
+                          ? new URL(descriptorUsage.baseUrl ?? provider.baseUrl!).origin
+                          : (descriptorUsage.baseUrl ?? provider.baseUrl)?.replace(/\/$/, "")
+                      }${descriptorUsage.request.path}`}
+                    </dd>
+                  </div>
+                )}
+                {volcengineUsage && (
+                  <div>
+                    <dt className="text-muted-foreground">{t("usageDestination")}</dt>
+                    <dd className="break-all font-mono">
+                      {volcengineUsageDestination(provider.baseUrl)}
                     </dd>
                   </div>
                 )}
@@ -484,6 +698,114 @@ export function ManagedKeyAccountDialog({
               {existingAccount && (
                 <p className="text-xs text-muted-foreground">{t("baseUrlReplaceHint")}</p>
               )}
+            </div>
+          )}
+          {extraFields.length > 0 && (
+            <div
+              className="space-y-3 rounded-md border p-3"
+              data-testid="usage-credentials-section"
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-medium">{extraSectionTitle}</p>
+                <p className="text-xs text-muted-foreground">{extraSectionHint}</p>
+                {existingAccount?.hasUsageCredentials ? (
+                  <div className="flex items-start gap-2 pt-1">
+                    <Checkbox
+                      id={`${formId}-keep-usage-creds`}
+                      checked={keepSavedUsageCredentials}
+                      onCheckedChange={(checked) => {
+                        const next = checked === true
+                        setKeepSavedUsageCredentials(next)
+                        if (!next) {
+                          setExtraValues({})
+                        } else if (existingAccount?.usageFields) {
+                          setExtraValues({ ...existingAccount.usageFields })
+                        }
+                      }}
+                      disabled={busy || (!hasSchemaExtraFields && hasAnyExtraSecretInput)}
+                    />
+                    <div className="space-y-0.5">
+                      <Label htmlFor={`${formId}-keep-usage-creds`} className="text-xs font-normal">
+                        {t("keepUsageCredentials")}
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t(
+                          hasSchemaExtraFields
+                            ? "keepUsageCredentialsGenericHint"
+                            : "keepUsageCredentialsHint"
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                ) : existingAccount ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("usageCredentialsReplaceHint")}
+                  </p>
+                ) : null}
+              </div>
+              {extraFields.map((field) => {
+                const fieldLabel =
+                  resolveSubscriptionPluginText(
+                    provider?.pluginId,
+                    field.labelKey,
+                    field.label,
+                    locale
+                  ) ?? field.id
+                const fieldPlaceholder = resolveSubscriptionPluginText(
+                  provider?.pluginId,
+                  field.placeholderKey,
+                  field.placeholder,
+                  locale
+                )
+                const fieldHelp = resolveSubscriptionPluginText(
+                  provider?.pluginId,
+                  field.helpKey,
+                  field.help,
+                  locale
+                )
+                const fieldValue = extraValues[field.id] ?? ""
+                const inputId = `${formId}-extra-${field.id}`
+                return (
+                  <div key={field.id} className="space-y-1">
+                    <Label htmlFor={inputId}>{fieldLabel}</Label>
+                    {field.kind === "select" && field.options ? (
+                      <NativeSelect
+                        id={inputId}
+                        value={fieldValue}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setExtraValues((prev) => ({ ...prev, [field.id]: e.target.value }))
+                        }
+                      >
+                        <NativeSelectOption value="">{fieldPlaceholder ?? "—"}</NativeSelectOption>
+                        {field.options.map((option) => (
+                          <NativeSelectOption key={option.value} value={option.value}>
+                            {resolveSubscriptionPluginText(
+                              provider?.pluginId,
+                              option.labelKey,
+                              option.label,
+                              locale
+                            ) ?? option.value}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    ) : (
+                      <Input
+                        id={inputId}
+                        type={field.kind === "secret" ? "password" : "text"}
+                        disabled={busy}
+                        value={fieldValue}
+                        placeholder={fieldPlaceholder}
+                        onChange={(e) =>
+                          setExtraValues((prev) => ({ ...prev, [field.id]: e.target.value }))
+                        }
+                        spellCheck={false}
+                      />
+                    )}
+                    {fieldHelp && <p className="text-[11px] text-muted-foreground">{fieldHelp}</p>}
+                  </div>
+                )
+              })}
             </div>
           )}
           {provider && modelOptions.length > 0 && (
@@ -614,7 +936,9 @@ export function ManagedKeyAccountDialog({
               disabled={busy}
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              placeholder={selectedPlan ? `${provider?.name} ${selectedPlan.name}` : provider?.name}
+              placeholder={
+                selectedPlan ? `${providerDisplayName} ${selectedPlan.name}` : providerDisplayName
+              }
             />
           </div>
           {error && (

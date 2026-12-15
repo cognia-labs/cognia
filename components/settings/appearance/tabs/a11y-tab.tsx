@@ -21,6 +21,7 @@
 // by unlabelled hairlines, and nothing said which ones belonged together.
 
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -180,7 +181,8 @@ function A11yGroup({
 }) {
   const t = useTranslations("settings.appearance.a11y.groups")
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       data-testid={testId}
     >
@@ -189,7 +191,7 @@ function A11yGroup({
         <p className="text-[11px] text-muted-foreground">{t(`${groupKey}.hint`)}</p>
       </div>
       <div className="grid gap-3 @2xl/appearance-pane:grid-cols-2">{children}</div>
-    </section>
+    </Surface>
   )
 }
 

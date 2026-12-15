@@ -78,7 +78,7 @@ export function filterSdkBoundConversations(
 export interface SdkSessionLocator {
   sessionId: string
   storage?: "filesystem" | "host-sqlite"
-  /** The SessionStore scope a `host-sqlite` row was listed under. */
+  /** The SessionStore scope or the directory containing a filesystem transcript. */
   storageWorkspace?: string
 }
 
@@ -93,7 +93,7 @@ export interface SdkSessionLocator {
  * to every copy.
  */
 export function chatLinksToSdkSession(
-  chat: Pick<ChatSession, "engineSession">,
+  chat: Pick<ChatSession, "engineSession" | "workingDir">,
   row: SdkSessionLocator
 ): boolean {
   const nativeId = sidecarNativeId(chat.engineSession, "claude-agent-sdk")
@@ -101,7 +101,10 @@ export function chatLinksToSdkSession(
   const storage = sidecarStorage(chat.engineSession)
   if (!storage) return true
   if (storage.backend !== (row.storage ?? "filesystem")) return false
-  if (storage.backend === "filesystem") return true
+  if (storage.backend === "filesystem") {
+    const directory = storage.workspace ?? chat.workingDir
+    return !directory || !row.storageWorkspace || directory === row.storageWorkspace
+  }
   return (storage.workspace ?? null) === (row.storageWorkspace ?? null)
 }
 

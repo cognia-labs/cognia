@@ -80,11 +80,25 @@ import {
   type CustomModeConfig,
   type CustomModeCategory,
 } from "@/stores/agent/custom-mode-store"
+import { builtInPresetCatalog, visiblePresets } from "@/lib/agent/composition/preset-catalog"
+import { presetDisplayName } from "@/lib/agent/composition/preset-label"
+import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import { CustomModeEditor } from "@/components/agent/mode/custom-mode-editor"
 
 // =============================================================================
 // Types
 // =============================================================================
+
+type DisplayMode =
+  | CustomModeConfig
+  | (Omit<AgentModeConfig, "type"> & {
+      isBuiltIn: true
+      experimental?: boolean
+      tags?: never
+      category?: never
+      modelOverride?: never
+      usageCount?: never
+    })
 
 type SortOption = "name" | "created" | "updated" | "usage"
 type FilterCategory = CustomModeCategory | "all"
@@ -126,6 +140,7 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 
 export function CustomModeSettings() {
   const t = useTranslations("customMode")
+  const tModes = useTranslations("agentMode.modes")
   const tCommon = useTranslations("common")
   const tSettings = useTranslations("settings")
   const tCustomMode = useTranslations("customModeSettings")
@@ -133,6 +148,8 @@ export function CustomModeSettings() {
   // Store
   const {
     customModes,
+    rejectedImports,
+    createMode,
     deleteMode,
     duplicateMode,
     exportMode,
@@ -159,10 +176,32 @@ export function CustomModeSettings() {
   // File input ref for import
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Get modes as array. The custom-mode store hydrates `customModes`
-  // asynchronously, so guard against the initial null/undefined snapshot
-  // that some test fixtures hand back without a fully-populated record.
-  const modesArray = useMemo(() => Object.values(customModes ?? {}), [customModes])
+  const customCount = Object.keys(customModes).length
+  const rejectedCount = Object.keys(rejectedImports ?? {}).length
+  const modesArray = useMemo<DisplayMode[]>(() => {
+    const presets = visiblePresets(builtInPresetCatalog(), {
+      developerMode: false,
+      includeExperimental: true,
+    })
+    return [
+      ...Object.values(customModes),
+      ...presets.map((preset) => ({
+        id: preset.id,
+        name: presetDisplayName(preset, tModes),
+        description: tModes.has?.(`${preset.id}.description`)
+          ? tModes(`${preset.id}.description`)
+          : preset.description,
+        icon: preset.icon ?? "Bot",
+        systemPrompt: preset.systemPromptDelta,
+        tools: preset.defaultToolSet,
+        permissionMode: preset.maxAuthority ?? preset.recommends?.authority,
+        outputFormat: preset.outputFormat,
+        previewEnabled: preset.previewEnabled,
+        experimental: preset.experimental,
+        isBuiltIn: true as const,
+      })),
+    ]
+  }, [customModes, tModes])
 
   // Filter and sort modes
   const filteredModes = useMemo(
@@ -187,6 +226,9 @@ export function CustomModeSettings() {
           return true
         })
         .sort((a, b) => {
+          if (a.isBuiltIn || b.isBuiltIn) {
+            return a.isBuiltIn === b.isBuiltIn ? a.name.localeCompare(b.name) : a.isBuiltIn ? 1 : -1
+          }
           switch (sortBy) {
             case "name":
               return a.name.localeCompare(b.name)
@@ -222,16 +264,26 @@ export function CustomModeSettings() {
 
   // Handle duplicate
   const handleDuplicate = useCallback(
-    (id: string) => {
-      const duplicated = duplicateMode(id)
+    (mode: DisplayMode) => {
+      const id = mode.id
+      const duplicated = mode.isBuiltIn
+        ? createMode({
+            ...mode,
+            id: undefined,
+            type: "custom",
+            isBuiltIn: false,
+            name: `${mode.name} (${tCommon("copy")})`,
+          })
+        : duplicateMode(id)
       if (duplicated) {
+        setSelectedId(duplicated.id)
         loggers.agent.info("settings.modeDuplicated", { sourceId: id, newId: duplicated.id })
         toast.success(tCustomMode("modeDuplicated"))
       } else {
         loggers.agent.warn("settings.modeDuplicateMissing", { id })
       }
     },
-    [duplicateMode, tCustomMode]
+    [createMode, duplicateMode, tCustomMode, tCommon]
   )
 
   // Handle delete
@@ -272,18 +324,32 @@ export function CustomModeSettings() {
   )
 
   // Handle export all
-  const handleExportAll = useCallback(() => {
-    const json = exportAllModes()
-    const blob = new Blob([json], { type: "application/json" })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement("a")
-    a.href = url
-    a.download = `custom-modes-${new Date().toISOString().split("T")[0]}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    loggers.agent.info("settings.allModesExported", { count: modesArray.length })
-    toast.success(tCustomMode("exportedModes", { count: modesArray.length }))
-  }, [exportAllModes, modesArray.length, tCustomMode])
+  const handleExportAll = useCallback(
+    (recovery = false) => {
+      const json = recovery
+        ? JSON.stringify(
+            {
+              type: "custom-modes-collection",
+              version: "1.0",
+              modes: Object.values(rejectedImports),
+            },
+            null,
+            2
+          )
+        : exportAllModes()
+      const blob = new Blob([json], { type: "application/json" })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `${recovery ? "recovery-" : ""}custom-modes-${new Date().toISOString().split("T")[0]}.json`
+      a.click()
+      URL.revokeObjectURL(url)
+      const count = recovery ? rejectedCount : customCount
+      loggers.agent.info("settings.allModesExported", { count })
+      toast.success(tCustomMode("exportedModes", { count }))
+    },
+    [exportAllModes, rejectedImports, rejectedCount, customCount, tCustomMode]
+  )
 
   // Handle import
   const handleImport = useCallback(
@@ -297,17 +363,36 @@ export function CustomModeSettings() {
         try {
           const data = JSON.parse(content)
           if (data.type === "custom-modes-collection") {
-            const count = importModes(content)
+            let position = 0
+            const count = importModes(content, (failed) => {
+              position = failed
+            })
+            if (!count) {
+              toast.error(
+                position ? t("invalidItem", { position }) : tCustomMode("failedToImportMode")
+              )
+              return
+            }
             loggers.agent.info("settings.modesImported", { count })
             toast.success(tCustomMode("importedModes", { count }))
-          } else if (data.type === "custom-mode") {
-            const imported = importMode(content)
+          } else if (
+            data.type === "custom-mode" ||
+            data.type === "custom" ||
+            data.type === undefined
+          ) {
+            let invalidFields: string[] = []
+            const imported = importMode(content, (fields) => {
+              invalidFields = fields
+            })
             if (imported) {
               loggers.agent.info("settings.modeImported", { name: imported.name })
               toast.success(tCustomMode("importedMode", { name: imported.name }))
             } else {
               loggers.agent.warn("settings.modeImportRejected")
-              toast.error(tCustomMode("failedToImportMode"))
+              const message = tCustomMode("failedToImportMode")
+              toast.error(
+                invalidFields.length ? `${message} (${invalidFields.join(", ")})` : message
+              )
             }
           } else {
             loggers.agent.warn("settings.modeImportInvalidFormat", { type: data?.type })
@@ -325,7 +410,7 @@ export function CustomModeSettings() {
         fileInputRef.current.value = ""
       }
     },
-    [importMode, importModes, tCustomMode]
+    [importMode, importModes, t, tCustomMode]
   )
 
   // Handle bulk delete
@@ -353,7 +438,7 @@ export function CustomModeSettings() {
 
   // Select all
   const selectAll = useCallback(() => {
-    setSelectedModes(new Set(filteredModes.map((m) => m.id)))
+    setSelectedModes(new Set(filteredModes.filter((m) => !m.isBuiltIn).map((m) => m.id)))
   }, [filteredModes])
 
   // Clear selection
@@ -483,16 +568,19 @@ export function CustomModeSettings() {
         ) : (
           filteredModes.map((mode) => (
             <div key={mode.id} role="listitem" className="flex items-start gap-1.5 px-1">
-              <Checkbox
-                className="mt-3 shrink-0"
-                checked={selectedModes.has(mode.id)}
-                onCheckedChange={() => toggleModeSelection(mode.id)}
-                aria-label={tCustomMode("selectMode", { name: mode.name })}
-              />
+              {!mode.isBuiltIn && (
+                <Checkbox
+                  className="mt-3 shrink-0"
+                  checked={selectedModes.has(mode.id)}
+                  onCheckedChange={() => toggleModeSelection(mode.id)}
+                  aria-label={tCustomMode("selectMode", { name: mode.name })}
+                />
+              )}
               <Button
                 type="button"
                 variant="ghost"
                 data-testid={`custom-mode-row-${mode.id}`}
+                data-builtin={mode.isBuiltIn}
                 data-active={mode.id === activeMode?.id}
                 aria-current={mode.id === activeMode?.id ? "true" : undefined}
                 onClick={() => {
@@ -512,6 +600,11 @@ export function CustomModeSettings() {
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
                     <span className="min-w-0 truncate text-sm font-medium">{mode.name}</span>
+                    {mode.isBuiltIn && (
+                      <Badge variant="secondary" className="text-[10px]">
+                        {t("builtIn")}
+                      </Badge>
+                    )}
                     {mode.category && (
                       <Badge variant="outline" className="shrink-0 text-[10px]">
                         {t(CATEGORY_TRANSLATION_KEYS[mode.category as CustomModeCategory])}
@@ -551,13 +644,20 @@ export function CustomModeSettings() {
             <p className="text-xs text-pretty text-muted-foreground">
               {activeMode.description || tCustomMode("noDescription")}
             </p>
+            {activeMode.isBuiltIn && activeMode.experimental && (
+              <p className="text-xs text-muted-foreground">
+                {tCustomMode("experimentalPresentation")}
+              </p>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <Button
             size="sm"
             variant="outline"
-            onClick={() => handleEdit(activeMode)}
+            disabled={activeMode.isBuiltIn}
+            title={activeMode.isBuiltIn ? t("builtInReadOnly") : undefined}
+            onClick={() => !activeMode.isBuiltIn && handleEdit(activeMode)}
             data-testid={`mode-edit-${activeMode.id}`}
             aria-label={tCustomMode("editMode", { name: activeMode.name })}
           >
@@ -576,16 +676,22 @@ export function CustomModeSettings() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => handleDuplicate(activeMode.id)}>
+              <DropdownMenuItem
+                disabled={activeMode.isBuiltIn && activeMode.experimental}
+                onClick={() => handleDuplicate(activeMode)}
+              >
                 <Copy className="mr-2 size-4" />
                 {tCustomMode("duplicate")}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleExportSingle(activeMode.id)}>
-                <Download className="mr-2 size-4" />
-                {tCommon("export")}
-              </DropdownMenuItem>
+              {!activeMode.isBuiltIn && (
+                <DropdownMenuItem onClick={() => handleExportSingle(activeMode.id)}>
+                  <Download className="mr-2 size-4" />
+                  {tCommon("export")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem
+                disabled={activeMode.isBuiltIn}
                 onClick={() => setDeleteConfirmId(activeMode.id)}
                 className="text-destructive focus:text-destructive"
               >
@@ -640,16 +746,20 @@ export function CustomModeSettings() {
               <span className="font-mono text-xs">{activeMode.modelOverride}</span>
             </DetailRow>
           ) : null}
-          <DetailRow label={tCustomMode("detail.usage")}>
-            <span className="tabular-nums">
-              {tCustomMode("usedTimes", { count: activeMode.usageCount || 0 })}
-            </span>
-          </DetailRow>
-          <DetailRow label={tCustomMode("detail.updated")}>
-            <span className="text-xs text-muted-foreground">
-              {activeMode.updatedAt.toLocaleString()}
-            </span>
-          </DetailRow>
+          {!activeMode.isBuiltIn && (
+            <>
+              <DetailRow label={tCustomMode("detail.usage")}>
+                <span className="tabular-nums">
+                  {tCustomMode("usedTimes", { count: activeMode.usageCount || 0 })}
+                </span>
+              </DetailRow>
+              <DetailRow label={tCustomMode("detail.updated")}>
+                <span className="text-xs text-muted-foreground">
+                  {activeMode.updatedAt.toLocaleString()}
+                </span>
+              </DetailRow>
+            </>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -707,8 +817,8 @@ export function CustomModeSettings() {
           <Button
             variant="outline"
             size="sm"
-            onClick={handleExportAll}
-            disabled={modesArray.length === 0}
+            onClick={() => handleExportAll()}
+            disabled={customCount === 0}
           >
             <Download className="mr-2 size-4" />
             {tCommon("export")}
@@ -720,6 +830,14 @@ export function CustomModeSettings() {
         </div>
       </div>
 
+      {rejectedCount > 0 && (
+        <Button variant="outline" onClick={() => handleExportAll(true)}>
+          {t("rejectedRecords", { count: rejectedCount })}
+        </Button>
+      )}
+      {customCount === 0 && modesArray.length > 0 && (
+        <p className="text-xs text-muted-foreground">{t("builtInsAvailableHint")}</p>
+      )}
       <SettingsMasterDetail
         nav={() => rail}
         navTitle={tSettings("customModes")}

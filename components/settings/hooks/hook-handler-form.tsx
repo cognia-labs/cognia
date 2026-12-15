@@ -10,11 +10,13 @@
  * exported `validateHandler`, and is echoed inline here for feedback.
  */
 
+import { useId } from "react"
 import { useTranslations } from "next-intl"
 import { InfoIcon, Trash2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -26,16 +28,63 @@ import {
 import { LightCodeEditor } from "@/components/editor/light-code-editor"
 import { cn } from "@/lib/utils"
 import { DORMANT_HOOK_HANDLER_FIELDS } from "@/lib/ai/agent/execution/hooks/types"
-import type { HookHandler, HookHandlerType } from "@/lib/ai/agent/execution/hooks/types"
+import type { HookEvent, HookHandler, HookHandlerType } from "@/lib/ai/agent/execution/hooks/types"
 import { knownHookRuntimeCapabilities } from "@/lib/ai/agent/execution/hooks/runtime-capabilities"
 
 const DEFAULT_HANDLER_TYPES = knownHookRuntimeCapabilities("claude").handlerTypes
 
+// Keep unfinished fields on their own handler across event switches and removals.
+// Symbol keys cannot collide with settings fields and never enter the JSON file.
+const inputText = Symbol("inputText")
+const headerRows = Symbol("headerRows")
+type HeaderRow = [string, string]
+type HandlerDraft = HookHandler & {
+  [inputText]?: string
+  [headerRows]?: HeaderRow[]
+}
+
+export function hasUnparsedFields(value: HandlerDraft): boolean {
+  return (
+    value[headerRows] !== undefined ||
+    (value.type === "mcp_tool" && value[inputText] !== undefined && value.input === undefined)
+  )
+}
+
+function parseInput(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed
+  } catch {
+    // The draft stays editable until it is a complete JSON object.
+  }
+}
+
+function timeoutCap(value: HookHandler) {
+  if (value.type === "plugin") return undefined
+  if (
+    value.type === "http" ||
+    value.type === "webhook" ||
+    (value.type === "command" && !value.async)
+  )
+    return 30
+  return 600
+}
+
+function defaultTimeout(value: HookHandler, event?: HookEvent) {
+  if (event === "PreModelSwitch") return 30
+  if (value.type === "command" && value.async) return 600
+  if (value.type === "agent") return 60
+  if (value.type === "prompt" || value.type === "mcp_tool") return 30
+  return 5
+}
+
 interface Props {
-  value: HookHandler
-  onChange: (next: HookHandler) => void
+  value: HandlerDraft
+  onChange: (next: HandlerDraft) => void
   onRemove: () => void
   supportedHandlerTypes?: readonly HookHandlerType[]
+  event?: HookEvent
+  userScope?: boolean
 }
 
 export function emptyHandlerForType(type: HookHandlerType): HookHandler {
@@ -59,8 +108,18 @@ export function HookHandlerForm({
   onChange,
   onRemove,
   supportedHandlerTypes = DEFAULT_HANDLER_TYPES,
+  event,
+  userScope = true,
 }: Props) {
   const t = useTranslations("settings.hooks.handler")
+  const timeoutId = useId()
+  const inputId = useId()
+  const asyncId = useId()
+  const policyId = useId()
+  const maxSeconds = timeoutCap(value)
+  const canFailClosed = userScope && !(value.type === "command" && value.async)
+  const handlerType = value.type === "webhook" ? "http" : value.type
+  const supported = supportedHandlerTypes.includes(handlerType)
 
   const setType = (type: HookHandlerType) => {
     onChange(emptyHandlerForType(type))
@@ -85,11 +144,12 @@ export function HookHandlerForm({
         <div className="flex items-center gap-2">
           <Label className="text-xs text-muted-foreground">{t("typeLabel")}</Label>
           <Select
-            value={value.type === "webhook" ? "http" : value.type}
+            value={handlerType}
+            disabled={supportedHandlerTypes.length === 0}
             onValueChange={(v) => setType(v as HookHandlerType)}
           >
             <SelectTrigger className="h-7 w-36 text-xs" data-testid="handler-type-select">
-              <SelectValue />
+              <SelectValue>{supported ? undefined : handlerType}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {supportedHandlerTypes.map((type) => (
@@ -111,6 +171,12 @@ export function HookHandlerForm({
           <Trash2Icon className="size-3.5" />
         </Button>
       </div>
+
+      {!supported ? (
+        <p className="text-[11px] text-amber-600 dark:text-amber-500">
+          {t("unavailable", { type: handlerType })}
+        </p>
+      ) : null}
 
       {inertFields.length > 0 ? (
         <p
@@ -137,7 +203,7 @@ export function HookHandlerForm({
             )}
           >
             <LightCodeEditor
-              value={value.command}
+              value={value.command ?? ""}
               onChange={(next) => onChange({ ...value, command: next })}
               language="shell"
               lineNumbers={false}
@@ -150,14 +216,14 @@ export function HookHandlerForm({
               data-testid="handler-command"
             />
           </div>
-          {value.command.trim() === "" ? (
+          {error === "commandRequired" ? (
             <p className="text-[0.6875rem] text-muted-foreground">
               {t("commandHint", { example: t("commandPlaceholder") })}
             </p>
           ) : null}
           <div className="flex items-start gap-2 pt-0.5">
             <Checkbox
-              id="handler-async"
+              id={asyncId}
               checked={value.async === true}
               onCheckedChange={(checked) =>
                 onChange({ ...value, async: checked === true ? true : undefined })
@@ -165,7 +231,7 @@ export function HookHandlerForm({
               data-testid="handler-async"
             />
             <div className="space-y-0.5">
-              <Label htmlFor="handler-async" className="text-xs font-normal">
+              <Label htmlFor={asyncId} className="text-xs font-normal">
                 {t("asyncLabel")}
               </Label>
               <p className="text-[0.6875rem] text-muted-foreground">{t("asyncHint")}</p>
@@ -185,7 +251,7 @@ export function HookHandlerForm({
             <Label className="text-xs">{t("urlLabel")}</Label>
             <Input
               type="url"
-              value={value.url}
+              value={value.url ?? ""}
               onChange={(e) => onChange({ ...value, url: e.target.value })}
               placeholder={t("urlPlaceholder")}
               className="text-xs"
@@ -194,8 +260,17 @@ export function HookHandlerForm({
             />
           </div>
           <HeadersEditor
-            headers={value.headers ?? {}}
-            onChange={(h) => onChange({ ...value, headers: h })}
+            entries={value[headerRows] ?? Object.entries(value.headers ?? {})}
+            onChange={(rows) => {
+              const headers = Object.fromEntries(rows)
+              if (Object.keys(headers).length !== rows.length) {
+                onChange({ ...value, [headerRows]: rows })
+                return
+              }
+              const next = { ...value, headers }
+              delete next[headerRows]
+              onChange(next)
+            }}
           />
         </>
       ) : value.type === "mcp_tool" ? (
@@ -204,7 +279,7 @@ export function HookHandlerForm({
             <div className="space-y-1">
               <Label className="text-xs">{t("serverLabel")}</Label>
               <Input
-                value={value.server}
+                value={value.server ?? ""}
                 onChange={(e) => onChange({ ...value, server: e.target.value })}
                 data-testid="handler-server"
               />
@@ -212,24 +287,24 @@ export function HookHandlerForm({
             <div className="space-y-1">
               <Label className="text-xs">{t("toolLabel")}</Label>
               <Input
-                value={value.tool}
+                value={value.tool ?? ""}
                 onChange={(e) => onChange({ ...value, tool: e.target.value })}
                 data-testid="handler-tool"
               />
             </div>
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("inputLabel")}</Label>
-            <Input
-              value={JSON.stringify(value.input ?? {})}
+            <Label htmlFor={inputId} className="text-xs">
+              {t("inputLabel")}
+            </Label>
+            <Textarea
+              id={inputId}
+              value={value[inputText] ?? JSON.stringify(value.input ?? {})}
               onChange={(e) => {
-                try {
-                  const input = JSON.parse(e.target.value) as Record<string, unknown>
-                  onChange({ ...value, input })
-                } catch {
-                  // Keep the last valid structured input; validation is shown below.
-                }
+                const text = e.target.value
+                onChange({ ...value, input: parseInput(text), [inputText]: text })
               }}
+              aria-invalid={error === "inputInvalid"}
               className="font-mono text-xs"
               data-testid="handler-input"
             />
@@ -240,7 +315,7 @@ export function HookHandlerForm({
           <div className="space-y-1">
             <Label className="text-xs">{t("pluginIdLabel")}</Label>
             <Input
-              value={value.pluginId}
+              value={value.pluginId ?? ""}
               onChange={(e) => onChange({ ...value, pluginId: e.target.value })}
               placeholder={t("pluginIdPlaceholder")}
               className="font-mono text-xs"
@@ -250,7 +325,7 @@ export function HookHandlerForm({
           <div className="space-y-1">
             <Label className="text-xs">{t("hookIdLabel")}</Label>
             <Input
-              value={value.hookId}
+              value={value.hookId ?? ""}
               onChange={(e) => onChange({ ...value, hookId: e.target.value })}
               placeholder={t("hookIdPlaceholder")}
               className="font-mono text-xs"
@@ -264,7 +339,7 @@ export function HookHandlerForm({
           <div className="space-y-1">
             <Label className="text-xs">{t("promptLabel")}</Label>
             <LightCodeEditor
-              value={value.prompt}
+              value={value.prompt ?? ""}
               onChange={(prompt) => onChange({ ...value, prompt })}
               language="markdown"
               lineNumbers={false}
@@ -294,21 +369,50 @@ export function HookHandlerForm({
         </p>
       ) : null}
 
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id={policyId}
+          checked={value.failClosed === true}
+          disabled={!canFailClosed}
+          onCheckedChange={(checked) =>
+            onChange({ ...value, failClosed: checked === true ? true : undefined })
+          }
+        />
+        <div className="space-y-0.5">
+          <Label htmlFor={policyId} className="text-xs font-normal">
+            {t("failClosedLabel")}
+          </Label>
+          <p className="text-[0.6875rem] text-muted-foreground">
+            {t(canFailClosed ? "failClosedHint" : "failClosedIgnored")}
+          </p>
+        </div>
+      </div>
       <div className="space-y-1">
-        <Label className="text-xs">{t("timeoutLabel")}</Label>
+        <Label htmlFor={timeoutId} className="text-xs">
+          {t("timeoutLabel")}
+        </Label>
         <Input
           type="number"
-          min={0}
+          id={timeoutId}
+          min={1}
+          max={maxSeconds}
+          aria-invalid={error === "timeoutInvalid"}
+          aria-describedby={maxSeconds ? timeoutId + "-limit" : undefined}
           value={value.timeout ?? ""}
           onChange={(e) => {
             const raw = e.target.value
             const n = raw === "" ? undefined : Number(raw)
             onChange({ ...value, timeout: Number.isFinite(n) ? n : undefined })
           }}
-          placeholder={t("timeoutPlaceholder")}
+          placeholder={t("timeoutPlaceholder", { seconds: defaultTimeout(value, event) })}
           className="h-7 w-32 text-xs"
           data-testid="handler-timeout"
         />
+        {maxSeconds && (
+          <p id={timeoutId + "-limit"} className="text-[11px] text-muted-foreground">
+            {t("timeoutLimit", { seconds: maxSeconds })}
+          </p>
+        )}
       </div>
     </div>
   )
@@ -320,67 +424,81 @@ export function HookHandlerForm({
  * command; a webhook needs a syntactically valid http(s) URL.
  */
 export function validateHandler(
-  h: HookHandler
+  h: HandlerDraft
 ):
   | "commandRequired"
   | "urlRequired"
   | "urlInvalid"
+  | "headersInvalid"
+  | "inputInvalid"
+  | "timeoutInvalid"
   | "serverRequired"
   | "toolRequired"
   | "promptRequired"
   | "pluginIdRequired"
   | "hookIdRequired"
   | null {
+  const limit = timeoutCap(h)
+  if (
+    h.timeout !== undefined &&
+    (!Number.isSafeInteger(h.timeout) ||
+      h.timeout < 1 ||
+      (limit !== undefined && h.timeout > limit))
+  ) {
+    return "timeoutInvalid"
+  }
   if (h.type === "command") {
-    return h.command.trim() === "" ? "commandRequired" : null
+    return !h.command?.trim() ? "commandRequired" : null
   }
   if (h.type === "mcp_tool") {
-    if (!h.server.trim()) return "serverRequired"
-    return h.tool.trim() ? null : "toolRequired"
+    if (!h.server?.trim()) return "serverRequired"
+    if (!h.tool?.trim()) return "toolRequired"
+    if (
+      hasUnparsedFields(h) ||
+      (h.input !== undefined && (!h.input || typeof h.input !== "object" || Array.isArray(h.input)))
+    )
+      return "inputInvalid"
+    return null
   }
   if (h.type === "prompt" || h.type === "agent") {
-    return h.prompt.trim() ? null : "promptRequired"
+    return h.prompt?.trim() ? null : "promptRequired"
   }
   if (h.type === "plugin") {
     // Both halves are load-bearing: a wrong id fails OPEN and silently, so the
     // save gate is the only place a typo can still be caught.
-    if (!h.pluginId.trim()) return "pluginIdRequired"
-    return h.hookId.trim() ? null : "hookIdRequired"
+    if (!h.pluginId?.trim()) return "pluginIdRequired"
+    return h.hookId?.trim() ? null : "hookIdRequired"
   }
-  if (h.type !== "webhook") return null
-  const url = h.url.trim()
-  if (url === "") return "urlRequired"
+  if (h.type !== "http" && h.type !== "webhook") return null
+  const url = h.url?.trim()
+  if (!url) return "urlRequired"
   try {
     const parsed = new URL(url)
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "urlInvalid"
   } catch {
     return "urlInvalid"
   }
+  if (hasUnparsedFields(h)) return "headersInvalid"
+  const names = new Set<string>()
+  for (const [key, value] of Object.entries(h.headers ?? {})) {
+    const name = key.toLowerCase()
+    if (names.has(name) || !/^[\w!#$%&'*+.^`|~-]+$/.test(name) || /[\r\n\0]/.test(value))
+      return "headersInvalid"
+    names.add(name)
+  }
   return null
 }
 
 interface HeadersProps {
-  headers: Record<string, string>
-  onChange: (next: Record<string, string>) => void
+  entries: HeaderRow[]
+  onChange: (next: HeaderRow[]) => void
 }
 
-function HeadersEditor({ headers, onChange }: HeadersProps) {
+function HeadersEditor({ entries, onChange }: HeadersProps) {
   const t = useTranslations("settings.hooks.handler")
-  const entries = Object.entries(headers)
-  const addRow = () => onChange({ ...headers, "": "" })
-  const update = (key: string, k: string, v: string) => {
-    const next: Record<string, string> = {}
-    for (const [ek, ev] of Object.entries(headers)) {
-      if (ek === key) next[k] = v
-      else next[ek] = ev
-    }
-    onChange(next)
-  }
-  const remove = (key: string) => {
-    const next = { ...headers }
-    delete next[key]
-    onChange(next)
-  }
+  const addRow = () => onChange([...entries, ["", ""]])
+  const update = (index: number, row: HeaderRow) =>
+    onChange(entries.map((entry, i) => (i === index ? row : entry)))
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between">
@@ -406,14 +524,14 @@ function HeadersEditor({ headers, onChange }: HeadersProps) {
             <div key={i} className="flex items-center gap-1">
               <Input
                 value={k}
-                onChange={(e) => update(k, e.target.value, v)}
+                onChange={(e) => update(i, [e.target.value, v])}
                 placeholder={t("headerKeyPlaceholder")}
                 className="h-7 text-xs"
                 data-testid="handler-header-key"
               />
               <Input
                 value={v}
-                onChange={(e) => update(k, k, e.target.value)}
+                onChange={(e) => update(i, [k, e.target.value])}
                 placeholder={t("headerValuePlaceholder")}
                 className="h-7 text-xs"
                 data-testid="handler-header-value"
@@ -422,7 +540,7 @@ function HeadersEditor({ headers, onChange }: HeadersProps) {
                 variant="ghost"
                 size="icon"
                 className="size-7 text-destructive"
-                onClick={() => remove(k)}
+                onClick={() => onChange(entries.filter((_, idx) => idx !== i))}
                 aria-label={t("headerRemoveAria")}
                 data-testid="handler-header-remove"
               >
