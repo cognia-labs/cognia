@@ -398,6 +398,11 @@ export async function ensureAppMounted(page: Page): Promise<void> {
   if (needsBrowserAccount) {
     await page.goto("about:blank")
     await page.goto(url, { waitUntil: "domcontentloaded" })
+    // Only the disposable profile seeded above reaches this branch. Its
+    // first vault must complete setup before the account runtime can mount.
+    const recovery = page.getByRole("region", { name: "Save recovery key" })
+    await recovery.getByRole("checkbox").check()
+    await recovery.getByRole("button", { name: "Continue" }).click()
   }
   // This signal is owned by the initializer BELOW AccountGate. Reuse the
   // bounded blocked-upgrade recovery without an unconditional timeout probe.

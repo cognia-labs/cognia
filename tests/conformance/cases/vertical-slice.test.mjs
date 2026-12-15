@@ -113,18 +113,23 @@ test("direct leg: multi-turn carries prior context upstream", { timeout: 240_000
       label: "turn 1 result",
       timeoutMs: 90_000,
     })
+    const first = await sidecar.waitFor((m) => m.type === "sdk_session_id")
+    assert.ok(first.sdkSessionId)
+    await sidecar.waitFor((m) => m.type === "session_ended")
     const mark = sidecar.mark()
     sidecar.send({
       type: "send",
       sessionId: "conf-mt",
       prompt: "second turn",
-      options: { model: "claude-opus-4-8", maxTurns: 4 },
+      options: { model: "claude-opus-4-8", maxTurns: 4, resumeSessionId: first.sdkSessionId },
     })
     const assistant = await sidecar.waitFor(
       (m) => m.type === "event" && m.event?.type === "assistant",
       { label: "turn 2 assistant", timeoutMs: 90_000, sinceIndex: mark }
     )
     assert.match(assistantText(assistant), /second turn acknowledged/)
+    const resumed = await sidecar.waitFor((m) => m.type === "sdk_session_id", { sinceIndex: mark })
+    assert.equal(resumed.sdkSessionId, first.sdkSessionId)
 
     const { hits } = await controlRequests(baseUrl)
     // At least one upstream request carried more than one message (history).

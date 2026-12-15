@@ -41,9 +41,9 @@
  *
  * A second test (`@perf streaming and typing`) opens the same conversation and
  * then plays one long reply into the live store at one commit per frame
- * (`__cogniaStreamReply`), followed by 50 keystrokes in the Composer. It
+ * (`__cogniaStreamReply`), overlapping 50 keystrokes in the Composer. It
  * records frame gaps, long tasks and layout shift while streaming, the
- * transcript's DOM size, and React commits per frame and per keystroke
+ * transcript's DOM size, key-to-frame latency and React commits per frame
  * (`chat:list`, `chat:message`, `chat:composer`; dev server only). Set the
  * reply length with CHAT_PERF_STREAM_CHARS (default 20000).
  */
@@ -301,12 +301,12 @@ async function openSeededConversation(
   openMs: number
 }> {
   if (process.env.CHAT_PERF_SHELL !== "web") {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
   }
   await page.goto("/")
   await bootstrapCogniaMobile(page, "standalone", {
     onboardingProgress: {
-      version: 1,
+      version: 2,
       path: "completed",
       completedAt: "2026-09-07T00:00:00.000Z",
     },
@@ -359,7 +359,7 @@ function expectTierWorkload(workload: PerfWorkload): void {
 test.describe("chat render performance", () => {
   test.skip(
     process.env.CHAT_PERF_BENCH !== "1",
-    "Benchmark — set CHAT_PERF_BENCH=1 to run. Never a CI gate."
+    "Benchmark — set CHAT_PERF_BENCH=1 to run. The scheduled job enables it."
   )
   test.describe.configure({ mode: "serial" })
 
@@ -376,6 +376,7 @@ test.describe("chat render performance", () => {
     // into the robustness tier, at a fixed cost per step.
     const scroll = await measureScroll(page, 40, seeded.messageIds)
     const snapshot = {
+      build: await page.locator('meta[name="cognia-build"]').getAttribute("content"),
       dataset: datasetOf(TIER),
       trigger: TRIGGER,
       project: testInfo.project.name,
@@ -456,6 +457,11 @@ test.describe("chat render performance", () => {
     await observeLongTasks(page)
     await observeLayoutShift(page)
     const { seeded, openMs } = await openSeededConversation(page, TIER.config)
+    // Provisioning and seeding already loaded the catalog. Keep the account
+    // and IndexedDB, but bypass this target's HTTP cache for the timed boot.
+    const bypassCache = process.env.PLAYWRIGHT_PERF_CACHE === "1"
+    const network = bypassCache ? await page.context().newCDPSession(page) : null
+    await network?.send("Network.setCacheDisabled", { cacheDisabled: true })
     // Open at the tail, where a reply streams in.
     await page.goto(`/?session=${seeded.sessionId}`, { waitUntil: "domcontentloaded" })
     await expect(
@@ -463,13 +469,25 @@ test.describe("chat render performance", () => {
     ).toBeVisible({ timeout: 120_000 })
     await page.waitForFunction(() => typeof window.__cogniaStreamReply === "function")
 
+    const composer = page.getByRole("textbox", { name: /message/i }).first()
+    await composer.click()
+    const boot = await page.evaluate((bypassHttpCache) => ({
+      bypassHttpCache,
+      build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
+      editableMs: performance.now(),
+      composerReadyMs: performance.getEntriesByName("workflow-ai:app:composer-ready").at(-1)?.duration ?? null,
+      catalogWaitMs: performance.getEntriesByName("workflow-ai:boot:catalog-wait").at(-1)?.duration ?? null,
+      interfaceMs: performance.getEntriesByName("workflow-ai:boot:interface").at(-1)?.duration ?? null,
+    }), bypassCache)
+    await network?.detach()
+
     const boundaries = ["chat:list", "chat:message", "chat:composer"]
     const longTasksBefore = (await readLongTasks(page))?.length ?? 0
     await page.evaluate(() => {
       performance.clearMeasures()
       if (window.__chatPerfLayoutShift !== null) window.__chatPerfLayoutShift = 0
     })
-    const stream = await page.evaluate(
+    const playback = page.evaluate(
       async ({ sessionId, chars, selector }) => {
         const gaps: number[] = []
         let last = performance.now()
@@ -481,11 +499,23 @@ test.describe("chat render performance", () => {
           if (sampling) requestAnimationFrame(sample)
         }
         requestAnimationFrame(sample)
+        const inputFrames: number[] = []
+        const onKey = (event: KeyboardEvent) => {
+          if (event.key !== "x") return
+          // Dispatch to next animation frame, a lab proxy, not field INP.
+          const start = event.timeStamp
+          requestAnimationFrame(() => inputFrames.push(performance.now() - start))
+        }
+        document.addEventListener("keydown", onKey)
         const played = await window.__cogniaStreamReply!({ sessionId, chars, deltaChars: 20 })
+        document.removeEventListener("keydown", onKey)
         sampling = false
+        inputFrames.sort((a,b) => a-b)
         const sorted = [...gaps].sort((a, b) => a - b)
         return {
           ...played,
+          overlappingKeys: inputFrames.length,
+          p95KeyFrameMs: inputFrames[Math.floor(inputFrames.length * 0.95)] ?? null,
           medianFrameMs: Math.round(sorted[Math.floor(sorted.length / 2)] ?? 0),
           p95FrameMs: Math.round(sorted[Math.floor(sorted.length * 0.95)] ?? 0),
           worstFrameMs: Math.round(sorted.at(-1) ?? 0),
@@ -498,17 +528,16 @@ test.describe("chat render performance", () => {
       },
       { sessionId: seeded.sessionId, chars: streamChars, selector: LOG }
     )
+    const typing = async () => {
+      // Resolve against a real painted reply, after the fixture has started.
+      await expect(page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)).toBeVisible({timeout: 60_000})
+      const start = Date.now()
+      await page.keyboard.type("x".repeat(50), { delay: 30 })
+      return Date.now() - start
+    }
+    const [stream, typingMs] = await Promise.all([playback, typing()])
     const streamCommits = await readBoundaryCommits(page, boundaries)
     const streamLongTasks = (await readLongTasks(page))?.slice(longTasksBefore) ?? null
-
-    // 50 keystrokes into the docked Composer.
-    const composer = page.getByRole("textbox", { name: /message/i }).first()
-    await composer.click()
-    await page.evaluate(() => performance.clearMeasures())
-    const typeStart = Date.now()
-    await page.keyboard.type("x".repeat(50), { delay: 30 })
-    const typingMs = Date.now() - typeStart
-    const typingCommits = await readBoundaryCommits(page, boundaries)
 
     const perFrame = (commits: { count: number } | null) =>
       commits ? Math.round((commits.count / Math.max(1, stream.frames)) * 100) / 100 : null
@@ -529,13 +558,12 @@ test.describe("chat render performance", () => {
           boundaries.map((id) => [id, perFrame(streamCommits[id] ?? null)])
         ),
       },
+      boot,
       typing: {
         keystrokes: 50,
         durationMs: typingMs,
-        commits: typingCommits,
-        composerCommitsPerKeystroke: typingCommits["chat:composer"]
-          ? Math.round((typingCommits["chat:composer"].count / 50) * 100) / 100
-          : null,
+        overlappingKeys: stream.overlappingKeys,
+        p95KeyFrameMs: stream.p95KeyFrameMs,
       },
       jsHeapUsedBytes: await readJsHeap(page),
     }
@@ -555,6 +583,8 @@ test.describe("chat render performance", () => {
     // Workload and robustness only: the reply landed and the transcript kept its history.
     expectTierWorkload(seeded.workload)
     expect(stream.frames).toBeGreaterThan(0)
+    expect(stream.overlappingKeys, "typing must overlap a live reply").toBe(50)
+    if (TRIGGER.gated) expect(stream.p95KeyFrameMs).toBeLessThan(200)
     await expect(page.locator(`${LOG} [data-msg-id^="stream-reply-"]`)).toBeVisible()
     await expect(composer).toHaveValue(/x{50}/)
   })

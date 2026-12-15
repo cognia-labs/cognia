@@ -27,6 +27,7 @@ import { splitBytes } from "./sse.mjs"
  *   splitPoints?: number[],
  *   failMode?: "refuse-connection" | "destroy-after-bytes" | "stall",
  *   destroyAfterBytes?: number,
+ *   waitFor?: Promise<void>,
  * }} ResponsePlan
  *
  * @typedef {{
@@ -168,6 +169,13 @@ export class ConformanceServer {
         "cache-control": "no-cache",
         ...(plan.headers ?? {}),
       })
+      // Start the stream so the CLI can replay the user UUID, then hold
+      // completion while live-control assertions run.
+      if (plan.waitFor) {
+        res.write(plan.sseFrames.slice(0, -2).join(""))
+        void plan.waitFor.then(() => res.end(plan.sseFrames.slice(-2).join("")))
+        return
+      }
       const bytes = Buffer.from(plan.sseFrames.join(""), "utf8")
       if (plan.failMode === "destroy-after-bytes") {
         const cut = Math.min(plan.destroyAfterBytes ?? 16, bytes.length)

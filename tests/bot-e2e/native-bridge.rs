@@ -114,6 +114,13 @@ async fn dispatch(
                 .await?;
             Ok(Value::Null)
         }
+        "connectors_lark_callback_respond" => Ok(json!(
+            commands::connectors_lark_callback_respond(
+                arg(args, "callbackId")?,
+                arg(args, "response")?,
+            )
+            .await
+        )),
         "connectors_wechat_oa_inbound_list" => serde_json::to_value(
             commands::connectors_wechat_oa_inbound_list(arg(args, "adapterId")?).await?,
         )

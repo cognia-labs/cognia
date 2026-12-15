@@ -19,10 +19,20 @@ test.describe("web — first-run Vault", () => {
     await recovery.getByRole("checkbox").check()
     await continueButton.click()
 
+    // The official build offers cloud sign-in after the local recovery step.
+    // Development and E2E builds may go straight to onboarding.
+    const offline = page.getByRole("button", { name: "Continue offline" })
+    const welcome = page.getByTestId("onboarding-welcome-customise")
+    await expect(offline.or(welcome)).toBeVisible()
+    if (await offline.isVisible()) {
+      await offline.click()
+      await expect(offline).toBeHidden()
+    }
+
     // A new account enters setup before the workspace (ADR-0122). Follow the
     // supported defer path so this still proves entry beyond the Vault.
     await expect(page).toHaveURL(/\/onboarding/)
-    await page.getByTestId("onboarding-welcome-customise").click()
+    await welcome.click()
     await expect(page.getByTestId("onboarding-provider")).toBeVisible()
     await page.getByTestId("onboarding-skip").click()
     await expect(page).not.toHaveURL(/\/onboarding/)

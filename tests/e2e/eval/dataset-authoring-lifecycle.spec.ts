@@ -9,7 +9,7 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb, readDexieRows } from "../helpers/db-reset"
+import { ensureAppMounted, resetCogniaDb, readDexieRows } from "../helpers/db-reset"
 
 const DATASET_NAME = "E2E Tool Reliability"
 const CAPABILITY = "chat.tool-use"
@@ -43,13 +43,22 @@ interface PersistedEvalCase {
 
 test.describe("eval — durable dataset authoring", () => {
   test("creates a versioned dataset, case, and gate and restores them", async ({ page }) => {
-    // Feature fixtures start with an unlocked account and completed onboarding.
     await page.goto("/eval")
     await resetCogniaDb(page)
     await page.goto("about:blank")
     await page.goto("/eval", { waitUntil: "domcontentloaded" })
+    await ensureAppMounted(page)
 
-    await expect(page.getByRole("heading", { name: "Agent Evaluation" })).toBeVisible()
+    const openLibrary = async () => {
+      const classic = page.getByRole("heading", { name: "Agent Evaluation", exact: true })
+      const lab = page.getByRole("heading", { name: "Model Evaluation Lab", exact: true })
+      await expect(classic.or(lab)).toBeVisible()
+      if (await lab.isVisible()) {
+        await page.getByRole("button", { name: "Data", exact: true }).click()
+        await page.getByRole("button", { name: "Open library", exact: true }).click()
+      }
+    }
+    await openLibrary()
     await page.getByRole("button", { name: "New dataset" }).click()
 
     const newDataset = page.getByTestId("new-dataset-form")
@@ -130,6 +139,7 @@ test.describe("eval — durable dataset authoring", () => {
       })
 
     await page.reload({ waitUntil: "domcontentloaded" })
+    await openLibrary()
     const restoredDetail = page.getByTestId("dataset-detail")
     await expect(restoredDetail.getByRole("heading", { name: DATASET_NAME })).toBeVisible()
     await expect(restoredDetail).toContainText("v2")

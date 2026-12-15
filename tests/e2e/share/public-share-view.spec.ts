@@ -170,7 +170,7 @@ test.describe("opening a link in the app copy", () => {
   // what tells the app copy it is not the public host.
   test("@critical carries the link, key and all, to the copy that can import it", async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.goto("/")
     await resetCogniaDb(page)
     const key = generateShareKey()
@@ -199,6 +199,10 @@ test.describe("opening a link in the app copy", () => {
     )
     await expect(page.getByTestId("share-add-to-library")).toHaveCount(0)
 
+    const started = await page.evaluate(() => ({
+      origin: performance.timeOrigin,
+      now: performance.now(),
+    }))
     await page.getByTestId("share-open-in-app").click()
     await expect(page.getByTestId("share-add-to-library")).toBeVisible({ timeout: 30_000 })
     await expect(page.getByTestId("share-view-root")).toHaveAttribute("data-share-view-mode", "app")
@@ -206,6 +210,19 @@ test.describe("opening a link in the app copy", () => {
     expect(location.pathname).toMatch(/^\/share\/import(?:\/|\.html)?$/)
     expect(location.searchParams.get("c")).toBe(SHARE_CODE)
     expect(location.hash).toBe(`#k=${encodedKey}`)
+    const navigation = await page.evaluate(
+      ({ origin, now }) => ({
+        sameDocument: performance.timeOrigin === origin,
+        durationMs: performance.timeOrigin === origin ? performance.now() - now : null,
+        build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
+      }),
+      started
+    )
+    await testInfo.attach("share-import-navigation", {
+      body: JSON.stringify(navigation),
+      contentType: "application/json",
+    })
+    expect(navigation.sameDocument).toBe(true)
     // One read per copy; neither re-reads on a re-render.
     expect(requestedUrls).toHaveLength(2)
     for (const url of requestedUrls) expect(url).not.toContain(encodedKey)
@@ -223,7 +240,7 @@ test.describe("anonymous visitor (no local account)", () => {
 
   test("@smoke @critical reads the link in a fresh browser without creating an account", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const { envelope, encodedKey } = await encryptedFixture()
     const requestedUrls = await serveEnvelopeReads(page, envelope)
 
@@ -232,6 +249,14 @@ test.describe("anonymous visitor (no local account)", () => {
     })
 
     await expect(page.getByText(SHARE_TEXT)).toBeVisible({ timeout: 30_000 })
+    const visible = await page.evaluate(() => ({
+      build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
+      bodyVisibleMs: performance.now(),
+    }))
+    await testInfo.attach("public-share-body", {
+      body: JSON.stringify(visible),
+      contentType: "application/json",
+    })
     await expect(page).toHaveTitle("E2E Public Share · cognia")
     await expect(page.getByRole("heading", { name: "Create local account" })).toHaveCount(0)
     await expect(page.getByRole("button", { name: "Create account" })).toHaveCount(0)
@@ -303,4 +328,77 @@ test.describe("anonymous visitor (no local account)", () => {
     await expect(page.getByTestId("share-chat-template")).toBeVisible({ timeout: 30_000 })
     await expect(page.getByTestId("share-add-to-library")).toHaveCount(0)
   })
+})
+
+// Stub only the envelope API in the document. Playwright routing disables
+// the HTTP cache, which would turn every warm visit into another cold load.
+test("@perf public share cold and warm visits", async ({ page }, testInfo) => {
+  test.skip(process.env.PLAYWRIGHT_PERF_CACHE !== "1", "Requires cacheable static chunks")
+  const { envelope, encodedKey } = await encryptedFixture()
+  await page.addInitScript(
+    ({ path, envelope }) => {
+      const fetch = window.fetch.bind(window)
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.href)
+        if (url.pathname === path) return Promise.resolve(Response.json({ envelope }))
+        if (url.pathname === path + "/metadata") {
+          return Promise.resolve(Response.json({ passphrase: false, burnAfterRead: false }))
+        }
+        return fetch(input, init)
+      }
+    },
+    { path: `/v1/share/${SHARE_CODE}`, envelope }
+  )
+  const samples = []
+  for (let visit = 0; visit < 4; visit++) {
+    if (visit) await page.goto("about:blank")
+    await page.goto(`/share/view?c=${SHARE_CODE}#k=${encodedKey}`, {
+      waitUntil: "domcontentloaded",
+    })
+    await expect(page.getByText(SHARE_TEXT)).toBeVisible({ timeout: 30_000 })
+    samples.push(
+      await page.evaluate(async () => {
+        const visibleMs = performance.now()
+        const tasks: number[] = []
+        const observer = new PerformanceObserver((list) =>
+          tasks.push(...list.getEntries().map((e) => e.duration))
+        )
+        observer.observe({ type: "longtask", buffered: true })
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+        tasks.push(...observer.takeRecords().map((e) => e.duration))
+        observer.disconnect()
+        const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[]
+        const scripts = resources.filter((r) => new URL(r.name).pathname.endsWith(".js"))
+        const memory = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory
+        return {
+          scenario: "encrypted-share-v1",
+          build: document.querySelector<HTMLMetaElement>('meta[name="cognia-build"]')?.content,
+          visibleMs,
+          resourceCount: resources.length,
+          heapBytes: memory?.usedJSHeapSize ?? null,
+          worstTaskMs: PerformanceObserver.supportedEntryTypes.includes("longtask")
+            ? Math.max(0, ...tasks)
+            : null,
+          jsCount: scripts.length,
+          jsTransfer: scripts.reduce((n, r) => n + r.transferSize, 0),
+          flightBytes: resources
+            .filter((r) => new URL(r.name).pathname.endsWith(".txt"))
+            .reduce((n, r) => n + r.decodedBodySize, 0),
+        }
+      })
+    )
+  }
+  await testInfo.attach("public-share-visits", {
+    body: JSON.stringify(samples),
+    contentType: "application/json",
+  })
+  expect(samples[0].build).toBeTruthy()
+  expect(samples[0].jsTransfer).toBeGreaterThan(0)
+  for (const sample of samples.slice(1)) {
+    expect(sample.build).toBe(samples[0].build)
+    expect(sample.jsCount).toBeGreaterThan(0)
+    expect(sample.jsTransfer).toBeLessThan(samples[0].jsTransfer)
+  }
 })

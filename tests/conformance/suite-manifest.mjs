@@ -9,9 +9,9 @@ import { createHash } from "node:crypto"
 
 import { SCENARIOS } from "./anthropic-server/scenarios/index.mjs"
 
-export const SUITE_VERSION = "2"
+export const SUITE_VERSION = "3"
 
-/** Frozen, ordered case list for SUITE_VERSION 2. Append-only per version. */
+/** Frozen, ordered case list for SUITE_VERSION 3. Append-only per version. */
 export const SUITE_CASES = [
   "text-sse",
   "multi-turn",

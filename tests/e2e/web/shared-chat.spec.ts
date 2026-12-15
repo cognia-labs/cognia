@@ -59,6 +59,16 @@ async function openPrivateConversation(page: Page) {
   await expect(page.getByRole("button", { name: "Send", exact: true }).first()).toBeVisible()
 }
 
+async function selectFullHistory(page: Page) {
+  await page.getByRole("button", { name: "Open private conversation controls" }).click()
+  const dialog = page.getByRole("dialog", { name: "Private conversation", exact: true })
+  await expect(dialog.getByRole("radio", { name: "Share from now on" })).toBeChecked()
+  await expect(dialog.getByRole("button", { name: /convert and share/i })).toHaveCount(0)
+  const fullHistory = dialog.getByRole("radio", { name: "Share the full history" })
+  await fullHistory.click()
+  await expect(fullHistory).toBeChecked()
+}
+
 test.describe("web — shared AI chat", () => {
   let scenario: CollabScenario
   test.beforeEach(async ({ page }) => {
@@ -76,7 +86,7 @@ test.describe("web — shared AI chat", () => {
   })
 
   test("@critical imports full history only after explicit confirmation", async ({ page }) => {
-    await page.getByRole("button", { name: "Open private conversation controls" }).click()
+    await selectFullHistory(page)
     await expect(page.getByText(/2 messages and 0 attachments/i)).toBeVisible()
     await expect(page.getByText(/Everyone invited later can read the full history/i)).toBeVisible()
     expect(scenario.session).toBeNull()
@@ -99,7 +109,7 @@ test.describe("web — shared AI chat", () => {
   test("@critical manages Guest, queue, and high-risk approval from the shared drawer", async ({
     page,
   }) => {
-    await page.getByRole("button", { name: "Open private conversation controls" }).click()
+    await selectFullHistory(page)
     await page.getByRole("button", { name: /convert and share/i }).click()
     await expect(
       page.getByRole("button", { name: "Open shared conversation controls" })
@@ -135,7 +145,7 @@ test("@critical ordinary Send persists once and Request AI references that messa
 }) => {
   const scenario = await installCollabScenario(page)
   await configureStandaloneChat(page)
-  await page.getByRole("button", { name: "Open private conversation controls" }).click()
+  await selectFullHistory(page)
   await page.getByRole("button", { name: /convert and share/i }).click()
   await expect(
     page.getByRole("button", { name: "Open shared conversation controls" })
@@ -151,6 +161,12 @@ test("@critical ordinary Send persists once and Request AI references that messa
       (request) => request.method === "POST" && request.pathname.endsWith("/queue")
     )
   ).toHaveLength(0)
+  // The server event precedes the visible projection. Let the composer
+  // finish the send and regain focus before reopening the summary.
+  await expect(page.getByText("Discuss before asking AI", { exact: true }).first()).toBeVisible()
+  await expect(composer).toBeEmpty()
+  await expect(composer).toBeFocused()
+  await openTaskSummary(page)
   await page.getByRole("button", { name: "Request AI", exact: true }).click()
   await expect
     .poll(
@@ -172,7 +188,7 @@ test("@critical a second participant joins by invitation and receives the first 
 }) => {
   const scenario = await installCollabScenario(page)
   await configureStandaloneChat(page)
-  await page.getByRole("button", { name: "Open private conversation controls" }).click()
+  await selectFullHistory(page)
   await page.getByRole("button", { name: /convert and share/i }).click()
   await expect(
     page.getByRole("button", { name: "Open shared conversation controls" })
@@ -186,7 +202,12 @@ test("@critical a second participant joins by invitation and receives the first 
     const other = await otherContext.newPage()
     await installCollabScenario(other, scenario, GUEST_ID)
     await configureStandaloneChat(other)
-    await other.getByRole("button", { name: "Join shared conversation", exact: true }).click()
+    // ADR-0270 §5 moved the standalone invitation dialog to the command palette.
+    await other.keyboard.press("Escape")
+    await other.keyboard.press("ControlOrMeta+k")
+    const search = other.getByRole("dialog", { name: "Search", exact: true })
+    await search.getByRole("combobox").fill("join invitation")
+    await search.getByText("Join a conversation by invitation", { exact: true }).click()
     const join = other.getByRole("dialog", { name: "Join shared conversation", exact: true })
     await join.getByLabel("Invitation token").fill("invite-secret-visible-once")
     await join.getByRole("button", { name: "Join shared conversation", exact: true }).click()

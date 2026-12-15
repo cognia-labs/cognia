@@ -20,7 +20,7 @@
  *     exercise the persist-then-remount round-trip in test 6.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, cleanup, render, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 
@@ -86,7 +86,6 @@ import { CSS_VAR_KEYS } from "@/lib/appearance/css-var"
 import { BUILT_IN_VSCODE_THEMES } from "@/lib/appearance/built-in-vscode-themes"
 import { importVscodeThemeJson } from "@/lib/appearance/vscode-theme/parse-json"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
 import fs from "node:fs"
 import path from "node:path"
@@ -106,16 +105,10 @@ async function waitForLoaded() {
   await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true))
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   // Reset Dexie + Zustand between tests so each starts from defaults.
-  // Order matters: drop the live DB first, *then* clear the cached
-  // instance pointer so the next `getDb()` opens a fresh one.
-  try {
-    await getDb().delete()
-  } catch {
-    /* DB may not exist yet on the first run — ignore. */
-  }
-  __resetDbForTesting()
+  await restoreDb()
 
   useSettingsStore.setState({ settings: null, loaded: false })
 

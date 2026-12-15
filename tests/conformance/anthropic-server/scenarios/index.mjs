@@ -1,7 +1,6 @@
-// Conformance scenarios (ADR-0090 Phase 4). One entry per Agent Core
-// capability; `CAPABILITY_SCENARIOS` is asserted complete against the
-// contract's capability list, so a capability without coverage fails the
-// suite instead of silently shrinking it.
+// Conformance scenarios (ADR-0090 Phase 4). The registry assigns every
+// Agent Core capability to a scenario. Only assertions in the executable
+// cases establish which behavior was actually exercised.
 
 import { bufferedMessage, textReplyFrames, toolUseFrames } from "../sse.mjs"
 
@@ -67,7 +66,20 @@ export function multiTurnScenario() {
     steps: [
       {
         name: "turn-2 must carry turn-1 verbatim",
-        matches: ({ body }) => (body?.messages?.length ?? 0) > 1,
+        matches: ({ body }) => {
+          const history = (body?.messages ?? [])
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .slice(-3)
+          return (
+            history.length === 3 &&
+            history[0].role === "user" &&
+            JSON.stringify(history[0].content).includes("first turn") &&
+            history[1].role === "assistant" &&
+            JSON.stringify(history[1].content).includes("first turn reply") &&
+            history[2].role === "user" &&
+            JSON.stringify(history[2].content).includes("second turn")
+          )
+        },
         respond: ({ body, hit }) =>
           textReplyPlan({
             body,
@@ -320,17 +332,20 @@ export function stickyFailoverScenario() {
   }
 }
 
-function parityTextScenario(id, capabilities) {
+// Keep CLI title-generation requests separate. Only a request with the
+// expected tool schema can produce the structured result asserted by the case.
+function sdkScenario(id, capabilities, steps = []) {
   return {
     id,
     capabilities,
     steps: [
+      ...steps,
       {
         respond: ({ body, hit }) =>
           textReplyPlan({
             body,
             messageId: `msg_conf_${id.replaceAll("-", "_")}_${hit}`,
-            text: `${id} acknowledged`,
+            text: "fixture reply",
           }),
       },
     ],
@@ -338,22 +353,46 @@ function parityTextScenario(id, capabilities) {
 }
 
 export const sdkStructuredSessionScenario = () =>
-  parityTextScenario("sdk-structured-session", [
-    "prompt-caching",
-    "thinking",
-    "context-management",
-    "images",
-    "beta-features",
-    "checkpoint",
-    "compaction",
-    "steer",
-    "output.structured",
-    "session.store",
-    "session.manage",
-  ])
+  sdkScenario(
+    "sdk-structured-session",
+    [
+      "prompt-caching",
+      "thinking",
+      "context-management",
+      "images",
+      "beta-features",
+      "checkpoint",
+      "compaction",
+      "steer",
+      "output.structured",
+      "session.store",
+      "session.manage",
+    ],
+    [
+      {
+        matches: ({ body }) =>
+          body.stream &&
+          !hasToolResult(body) &&
+          body.tools?.some(
+            (tool) =>
+              tool.name === "StructuredOutput" &&
+              tool.input_schema?.properties?.result?.type === "integer"
+          ),
+        respond: ({ hit }) => ({
+          sseFrames: toolUseFrames({
+            messageId: `msg_conf_structured_${hit}`,
+            model: MODEL,
+            tools: [
+              { id: "toolu_structured", name: "StructuredOutput", inputJson: '{"result":7}' },
+            ],
+          }),
+        }),
+      },
+    ]
+  )
 
 export const sdkInputExtensionScenario = () =>
-  parityTextScenario("sdk-input-extension", [
+  sdkScenario("sdk-input-extension", [
     "permissions.update-rules",
     "hooks.lifecycle",
     "input.elicitation",
@@ -361,7 +400,11 @@ export const sdkInputExtensionScenario = () =>
   ])
 
 export const sdkRuntimeManagementScenario = () =>
-  parityTextScenario("sdk-runtime-management", [
+  sdkScenario("sdk-runtime-management", [
+    "tools.permission-policy",
+    "subagents.context-fork",
+    "subagents.auto-compaction",
+    "extensions.dynamic",
     "plugins.native",
     "skills.native",
     "mcp.dynamic",
@@ -372,7 +415,7 @@ export const sdkRuntimeManagementScenario = () =>
   ])
 
 export const sdkHostLifecycleScenario = () =>
-  parityTextScenario("sdk-host-lifecycle", ["observability.child", "startup.prewarm"])
+  sdkScenario("sdk-host-lifecycle", ["observability.child", "startup.prewarm"])
 
 /** Every scenario factory, keyed by id. */
 export const SCENARIOS = {
@@ -393,8 +436,8 @@ export const SCENARIOS = {
 }
 
 /**
- * Agent Core capability → scenario ids covering it. `capabilities.test.mjs`
- * asserts every Agent Core id has at least one scenario.
+ * Agent Core capability → assigned scenario ids. The server test checks
+ * catalog completeness independently of the direct and gateway runs.
  */
 export function capabilityCoverage() {
   const coverage = new Map()

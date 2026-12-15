@@ -624,6 +624,9 @@ export async function injectCapacitor(
       setBiometricVerify(ok: boolean) {
         state.biometricVerifyOk = ok
       },
+      getAppUrlOpenListenerCount() {
+        return state.appUrlOpenListeners.length
+      },
       pushAppUrlOpen(url: string) {
         for (const cb of state.appUrlOpenListeners.slice()) {
           try {

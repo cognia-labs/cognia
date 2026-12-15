@@ -241,6 +241,7 @@ test.describe("mobile — remote session control", () => {
     })
     await expect(log.getByText("x".repeat(1100), { exact: true })).toBeVisible()
     const snapshot = {
+      build: await page.locator('meta[name="cognia-build"]').getAttribute("content"),
       project: testInfo.project.name,
       messages: 60,
       tokens: 1100,

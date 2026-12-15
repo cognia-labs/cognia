@@ -8,7 +8,7 @@ import { injectCapacitor } from "../helpers/inject-capacitor"
 
 test.describe("mobile shell — 4-tab navigation", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
     await page.goto("/")
     await bootstrapCogniaMobile(page, "standalone", {
       onboardingProgress: {

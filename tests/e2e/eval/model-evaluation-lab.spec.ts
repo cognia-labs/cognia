@@ -11,7 +11,7 @@
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
 
-import { resetCogniaDb, readDexieRows } from "../helpers/db-reset"
+import { ensureAppMounted, resetCogniaDb, readDexieRows } from "../helpers/db-reset"
 
 test.describe("model evaluation lab", () => {
   test(
@@ -22,6 +22,7 @@ test.describe("model evaluation lab", () => {
       await resetCogniaDb(page)
       await page.goto("about:blank")
       await page.goto("/eval", { waitUntil: "domcontentloaded" })
+      await ensureAppMounted(page)
       // Observe the served artifact, not the test runner's environment: Next
       // embeds NEXT_PUBLIC_EVAL_LAB at build time and may enable legacy rollback.
       const labHeading = page.getByRole("heading", { name: "Model Evaluation Lab", exact: true })
@@ -50,7 +51,11 @@ test.describe("model evaluation lab", () => {
       await page.getByRole("button", { name: "Data" }).click()
       await page.getByRole("button", { name: "Use starter" }).click()
 
-      await expect(page.getByText("30", { exact: true })).toHaveCount(2)
+      // Starter questions exercise the pipeline and cannot qualify as formal holdouts.
+      await expect(page.getByText("Cases", { exact: true }).locator("..")).toHaveText("Cases30")
+      await expect(page.getByText("Holdout cases", { exact: true }).locator("..")).toHaveText(
+        "Holdout cases0"
+      )
       await expect
         .poll(async () => ({
           datasets: (await readDexieRows<{ id: string }>(page, { table: "evalDatasets" })).length,
@@ -78,6 +83,18 @@ test.describe("model evaluation lab", () => {
           .toEqual({ documentWidth: viewport.width, viewportWidth: viewport.width })
       }
       await expect(page.getByTestId("eval-lab-mobile-actions")).toBeVisible()
+
+      await page.setViewportSize({ width: 1280, height: 800 })
+      await page.getByRole("button", { name: "Scoring", exact: true }).click()
+      await page.getByLabel("Independent judge provider", { exact: true }).fill("local-e2e")
+      await page.getByLabel("Independent judge model", { exact: true }).fill("judge-e2e")
+      await page.getByRole("button", { name: "Open calibration" }).click()
+      await expect(page.getByRole("heading", { name: "Judge calibration" })).toBeVisible()
+      await expect(page.getByText(/two requests to check both answer orders/)).toBeVisible()
+      await expect(page.getByRole("combobox", { name: "Independent judge model" })).toHaveText(
+        "local-e2e / judge-e2e"
+      )
+      await expect(page.getByRole("button", { name: "Run A/B calibration" })).toBeDisabled()
     }
   )
 })
