@@ -46,7 +46,7 @@ services:
       retries: 3
     restart: unless-stopped
     read_only: true
-    tmpfs: [/tmp:size=32m, noexec, nosuid, nodev]
+    tmpfs: ["/tmp:size=32m,noexec,nosuid,nodev"]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     pids_limit: 256
@@ -62,13 +62,14 @@ services:
     ports: [80:80, 443:443, 443:443/udp]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ${COGNIA_OPS_SECRET_ROOT:?set COGNIA_OPS_SECRET_ROOT}:/run/cognia-controller-secrets:ro
+      - ${COGNIA_OPS_SECRET_ROOT:?set COGNIA_OPS_SECRET_ROOT}/agent-ca.crt.pem:/run/cognia-controller-secrets/agent-ca.crt.pem:ro
+      - ${COGNIA_OPS_SECRET_ROOT:?set COGNIA_OPS_SECRET_ROOT}/agent-proxy-token:/run/cognia-controller-secrets/agent-proxy-token:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [cognia-ops-controller]
     restart: unless-stopped
     read_only: true
-    tmpfs: [/tmp:size=32m, noexec, nosuid, nodev]
+    tmpfs: ["/tmp:size=32m,noexec,nosuid,nodev"]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]

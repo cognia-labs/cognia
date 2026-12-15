@@ -7,6 +7,8 @@ services:
     secrets: [logto_db_password]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    # Prepare an existing data volume, then switch to the postgres user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     pids_limit: 256
     cpus: 2.0
     mem_limit: 2g
@@ -19,6 +21,8 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    # Redis drops privileges after ensuring the data directory is writable.
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     pids_limit: 128
     cpus: 1.0
     mem_limit: 1g
@@ -29,13 +33,15 @@ services:
     entrypoint:
       - sh
       - -ec
-      - export DB_URL="postgres://postgres:$(cat /run/secrets/logto_db_password)@logto-postgres:5432/logto"; npm run cli db seed -- --swe; exec npm start
+      - export DB_URL="postgres://postgres:$$(cat /run/secrets/logto_db_password)@logto-postgres:5432/logto"; npm run cli db seed -- --swe; exec npm start
     environment:
       DB_URL: ""
+      NPM_CONFIG_CACHE: /tmp/npm-cache
     secrets: [logto_db_password]
     read_only: true
     tmpfs:
       - /tmp:size=128m,nosuid,nodev
+      - /etc/logto/packages/cli/alteration-scripts:size=32m,nosuid,nodev
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     pids_limit: 512

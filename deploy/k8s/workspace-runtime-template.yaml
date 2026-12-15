@@ -37,11 +37,17 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
+        fsGroup: 10001
+        runAsUser: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: runtime
           image: ghcr.io/cognia-labs/cognia-workspace-runtime:latest
+          # Kubelet prepares PVC ownership through fsGroup. No root bootstrap.
+          command: ["/usr/bin/tini", "--", "node", "/opt/cognia-runtime/src/main.mjs"]
           env:
             - name: COGNIA_WORKSPACE_ID
               value: ${WORKSPACE_ID}
@@ -55,9 +61,9 @@ spec:
               containerPort: 27910
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [CHOWN, SETUID, SETGID]
           resources:
             requests:
               cpu: "1"
@@ -68,17 +74,19 @@ spec:
           readinessProbe:
             exec:
               command:
-                - sh
-                - -c
-                - curl -fsS -H "Authorization: Bearer $COGNIA_WORKSPACE_RUNTIME_SECRET" http://127.0.0.1:27910/v1/health >/dev/null
+                - node
+                - -e
+                - >-
+                  fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             exec:
               command:
-                - sh
-                - -c
-                - curl -fsS -H "Authorization: Bearer $COGNIA_WORKSPACE_RUNTIME_SECRET" http://127.0.0.1:27910/v1/health >/dev/null
+                - node
+                - -e
+                - >-
+                  fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
             initialDelaySeconds: 30
             periodSeconds: 30
           volumeMounts:
@@ -86,6 +94,8 @@ spec:
               mountPath: /workspace
             - name: profiles
               mountPath: /profiles
+            - name: home
+              mountPath: /home/cognia
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -95,6 +105,9 @@ spec:
         - name: profiles
           persistentVolumeClaim:
             claimName: browser-profiles-${WORKSPACE_ID}
+        - name: home
+          emptyDir:
+            sizeLimit: 1Gi
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi

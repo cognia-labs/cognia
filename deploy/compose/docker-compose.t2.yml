@@ -57,6 +57,7 @@ services:
     restart: unless-stopped
 
   cognia-server:
+    group_add: ["10002"]
     depends_on:
       docker-proxy:
         condition: service_started
@@ -141,10 +142,11 @@ services:
       - cognia_runtime_secrets:/runtime-secrets
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          "curl -fsS -H 'Authorization: Bearer '$$COGNIA_WORKSPACE_RUNTIME_SECRET http://localhost:27910/v1/health >/dev/null",
-        ]
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:27910/v1/health', {headers:{Authorization:'Bearer '+process.env.COGNIA_WORKSPACE_RUNTIME_SECRET}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
       interval: 10s
       timeout: 3s
       retries: 10
@@ -152,7 +154,12 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
+    # The mount handoff in entrypoint.sh needs root, then gosu drops to 10001.
     cap_add: [CHOWN, SETUID, SETGID]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/cognia:uid=10001,gid=10001,mode=0700
     pids_limit: 512
     mem_limit: 2g
     cpus: 2

@@ -130,25 +130,31 @@ COPY vendor/liteparse ./vendor/liteparse
 # Out-of-tree include_str! targets (release: browser overlay JS; the spec
 # fixtures under cli/ + docs/ are test-cfg but cheap to keep coherent).
 COPY lib/browser/overlay.injected.js lib/browser/automation-core.injected.js ./lib/browser/
-COPY lib/tauri/selection-toolbar.ts ./lib/tauri/selection-toolbar.ts
+COPY lib/tauri/selection-toolbar.ts lib/tauri/region-picker.ts ./lib/tauri/
 COPY lib/plugin/character-pack/__fixtures__/jcs-vectors.json ./lib/plugin/character-pack/__fixtures__/jcs-vectors.json
 COPY lib/router-fusion/gate/run-api-bridge.ts ./lib/router-fusion/gate/run-api-bridge.ts
 COPY cli/src/x/agent-launcher.ts ./cli/src/x/agent-launcher.ts
 COPY cli/src/runtime/external/codex-catalog ./cli/src/runtime/external/codex-catalog
 COPY packages/agent-codex/catalog-data ./packages/agent-codex/catalog-data
+COPY hooks/tool-kinds.json hooks/codex-hook-events.json ./hooks/
 COPY hooks/matcher-conformance.json hooks/builtin-hooks.lockstep.json ./hooks/
+COPY hooks/entry-id-conformance.json hooks/failure-contract-conformance.json hooks/runner-conformance.json ./hooks/
+COPY hooks/plugin-root-binding.json hooks/source-merge-conformance.json hooks/workspace-trust-conformance.json ./hooks/
 COPY test-fixtures/scheduler/cron-dialect.json ./test-fixtures/scheduler/cron-dialect.json
 COPY cli/src/serve/fixtures/bridge-frames.json ./cli/src/serve/fixtures/bridge-frames.json
 COPY lib/filespace/link-fixtures.json lib/filespace/path-fixtures.json ./lib/filespace/
 COPY lib/headless/runtimes/router-fusion.ts ./lib/headless/runtimes/router-fusion.ts
 COPY lib/router-fusion/gate/passthrough-bridge.ts ./lib/router-fusion/gate/passthrough-bridge.ts
-COPY test-fixtures/updates/host-catalog.json ./test-fixtures/updates/host-catalog.json
+COPY test-fixtures/updates/host-catalog.json test-fixtures/updates/provenance-statement.json ./test-fixtures/updates/
 COPY sidecar/codeserver-agent-ext/tests/fixtures/session-key.vector sidecar/codeserver-agent-ext/tests/fixtures/content-bearer.vector ./sidecar/codeserver-agent-ext/tests/fixtures/
 COPY docs/api/mobile-companion-api.openapi.yaml docs/api/headless-service-api.openapi.yaml ./docs/api/
 COPY packages/plugin-contract/contract ./packages/plugin-contract/contract
 COPY packages/logging/src/schemas/observability-event-v1.schema.json ./packages/logging/src/schemas/observability-event-v1.schema.json
 COPY packages/companion-client/src/browser-agent-protocol.json ./packages/companion-client/src/browser-agent-protocol.json
 COPY protocol ./protocol
+COPY integrations/agent-desktop.json ./integrations/
+COPY deploy/k8s/components/deploy-agent/deployment.yaml ./deploy/k8s/components/deploy-agent/
+COPY plugin-sdk/python/src/cognia/bot.py ./plugin-sdk/python/src/cognia/
 COPY scripts/plugin/node-plugin-host.mjs ./scripts/plugin/node-plugin-host.mjs
 # cognia-github-runner embeds the runner definition it installs.
 COPY deploy/github-runner/cognia-runner.yml deploy/github-runner/bootstrap.mjs deploy/github-runner/package.json deploy/github-runner/package-lock.json deploy/github-runner/action.yml ./deploy/github-runner/
@@ -159,9 +165,12 @@ COPY sidecar/native-agents/pins.json ./sidecar/native-agents/pins.json
 # container-exec + k8s-exec (R13): the headless image ships both flavors of
 # the container backend, so COGNIA_EXEC_BACKEND=container works at T2
 # (Docker socket proxy) and =kubernetes at T3 (runner Pods, in-cluster).
+# Snapshot this invocation before subsequent cargo builds replace the latest
+# timing report. Other reports here also include the cargo-chef skeleton.
 RUN /usr/bin/time -v cargo build --release --locked --timings -p cognia-server --bin cognia-server \
     --features container-exec,k8s-exec,workspace-runtime-exec,otel-export \
     ${COGNIA_SERVER_CARGO_FLAGS} \
+    && cp -L target/cargo-timings/cargo-timing.html target/cargo-timings/server-build.html \
     && if [ -n "${COGNIA_UPDATE_TRUST_ROOT}" ]; then \
          grep -Fqa -- "${COGNIA_UPDATE_TRUST_ROOT}" /work/target/release/cognia-server \
            || { echo "cognia-server binary missing embedded COGNIA_UPDATE_TRUST_ROOT" >&2; exit 1; }; \
@@ -196,25 +205,31 @@ COPY vendor/liteparse ./vendor/liteparse
 # Out-of-tree include_str! targets (release: browser overlay JS; the spec
 # fixtures under cli/ + docs/ are test-cfg but cheap to keep coherent).
 COPY lib/browser/overlay.injected.js lib/browser/automation-core.injected.js ./lib/browser/
-COPY lib/tauri/selection-toolbar.ts ./lib/tauri/selection-toolbar.ts
+COPY lib/tauri/selection-toolbar.ts lib/tauri/region-picker.ts ./lib/tauri/
 COPY lib/plugin/character-pack/__fixtures__/jcs-vectors.json ./lib/plugin/character-pack/__fixtures__/jcs-vectors.json
 COPY lib/router-fusion/gate/run-api-bridge.ts ./lib/router-fusion/gate/run-api-bridge.ts
 COPY cli/src/x/agent-launcher.ts ./cli/src/x/agent-launcher.ts
 COPY cli/src/runtime/external/codex-catalog ./cli/src/runtime/external/codex-catalog
 COPY packages/agent-codex/catalog-data ./packages/agent-codex/catalog-data
+COPY hooks/tool-kinds.json hooks/codex-hook-events.json ./hooks/
 COPY hooks/matcher-conformance.json hooks/builtin-hooks.lockstep.json ./hooks/
+COPY hooks/entry-id-conformance.json hooks/failure-contract-conformance.json hooks/runner-conformance.json ./hooks/
+COPY hooks/plugin-root-binding.json hooks/source-merge-conformance.json hooks/workspace-trust-conformance.json ./hooks/
 COPY test-fixtures/scheduler/cron-dialect.json ./test-fixtures/scheduler/cron-dialect.json
 COPY cli/src/serve/fixtures/bridge-frames.json ./cli/src/serve/fixtures/bridge-frames.json
 COPY lib/filespace/link-fixtures.json lib/filespace/path-fixtures.json ./lib/filespace/
 COPY lib/headless/runtimes/router-fusion.ts ./lib/headless/runtimes/router-fusion.ts
 COPY lib/router-fusion/gate/passthrough-bridge.ts ./lib/router-fusion/gate/passthrough-bridge.ts
-COPY test-fixtures/updates/host-catalog.json ./test-fixtures/updates/host-catalog.json
+COPY test-fixtures/updates/host-catalog.json test-fixtures/updates/provenance-statement.json ./test-fixtures/updates/
 COPY sidecar/codeserver-agent-ext/tests/fixtures/session-key.vector sidecar/codeserver-agent-ext/tests/fixtures/content-bearer.vector ./sidecar/codeserver-agent-ext/tests/fixtures/
 COPY docs/api/mobile-companion-api.openapi.yaml docs/api/headless-service-api.openapi.yaml ./docs/api/
 COPY packages/plugin-contract/contract ./packages/plugin-contract/contract
 COPY packages/logging/src/schemas/observability-event-v1.schema.json ./packages/logging/src/schemas/observability-event-v1.schema.json
 COPY packages/companion-client/src/browser-agent-protocol.json ./packages/companion-client/src/browser-agent-protocol.json
 COPY protocol ./protocol
+COPY integrations/agent-desktop.json ./integrations/
+COPY deploy/k8s/components/deploy-agent/deployment.yaml ./deploy/k8s/components/deploy-agent/
+COPY plugin-sdk/python/src/cognia/bot.py ./plugin-sdk/python/src/cognia/
 COPY scripts/plugin/node-plugin-host.mjs ./scripts/plugin/node-plugin-host.mjs
 # cognia-github-runner embeds the runner definition it installs.
 COPY deploy/github-runner/cognia-runner.yml deploy/github-runner/bootstrap.mjs deploy/github-runner/package.json deploy/github-runner/package-lock.json deploy/github-runner/action.yml ./deploy/github-runner/
