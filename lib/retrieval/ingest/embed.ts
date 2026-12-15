@@ -18,10 +18,12 @@ import type { BedrockConnectionSettings } from "@cognia/provider-types"
 import { providerNameFromId } from "@cognia/agent-trace"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { instrumentSpan } from "@/lib/agent-trace/instrument"
+import { documentEmbeddingSpace } from "../fingerprint"
 
 export interface EmbeddingConfig {
   provider: RagEmbeddingProvider
   model: string
+  dimensions?: number
   apiKey: string
   baseURL?: string
   bedrock?: BedrockConnectionSettings
@@ -44,13 +46,9 @@ const DEFAULT_BATCH_SIZE = 64
  * the cache keys by content hash only, so sharing one cache across embedding
  * models (which produce different vectors — and dimensions — for the same text)
  * could hand back a wrong-dimension vector. We scope every key by
- * `provider::model` to keep hits correct across models.
+ * the same deployment and task as the index generation.
  */
 const embeddingCache = createEmbeddingCache({ maxEntries: 5000 })
-
-function cacheKey(config: EmbeddingConfig, text: string): string {
-  return `${config.provider}::${config.model}::${text}`
-}
 
 export async function embedRedactedChunks(
   redactedTexts: string[],
@@ -61,6 +59,8 @@ export async function embedRedactedChunks(
   if (redactedTexts.length === 0) return { embeddings: [], tokensUsed: 0 }
 
   const batchSize = Math.max(1, config.batchSize ?? DEFAULT_BATCH_SIZE)
+  const space = JSON.stringify([documentEmbeddingSpace(config), config.dimensions])
+  const cacheKey = (text: string) => space + text
 
   // 1. Resolve cache hits and collect the DISTINCT cache-miss texts to embed.
   //    Identical texts within this call are embedded once (intra-call dedup),
@@ -71,7 +71,7 @@ export async function embedRedactedChunks(
   const pending = new Set<string>()
   for (const text of redactedTexts) {
     if (resolved.has(text) || pending.has(text)) continue
-    const cached = embeddingCache.get(cacheKey(config, text))
+    const cached = embeddingCache.get(cacheKey(text))
     if (cached) {
       resolved.set(text, cached)
     } else {
@@ -92,6 +92,9 @@ export async function embedRedactedChunks(
         model: config.model,
         baseURL: config.baseURL,
         bedrock: config.bedrock,
+        dimensions: config.dimensions,
+        abortSignal: signal,
+        purpose: "document",
       },
       config.apiKey
     )
@@ -109,7 +112,7 @@ export async function embedRedactedChunks(
     for (let j = 0; j < batch.length; j++) {
       const vector = result.embeddings[j]
       resolved.set(batch[j], vector)
-      embeddingCache.set(cacheKey(config, batch[j]), vector)
+      embeddingCache.set(cacheKey(batch[j]), vector)
     }
     if (result.usage?.tokens) tokensUsed += result.usage.tokens
   }

@@ -1,14 +1,12 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type {
   ProviderBalanceSnapshot,
   ProviderDiagnosticJob,
   ProviderDiagnosticSample,
 } from "@cognia/provider-types"
-
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 
 import {
   clearProviderDiagnosticHistory,
@@ -73,10 +71,8 @@ function balance(id: string, fetchedAt: number): ProviderBalanceSnapshot {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("latest-sample queries (rail badges)", () => {
   it("returns the newest sample per provider without scanning every row", async () => {
@@ -167,4 +163,19 @@ describe("provider diagnostics persistence", () => {
       expect.objectContaining({ id: "openai-sample" }),
     ])
   })
+})
+
+it("exports the token estimate flag separately from the visible rate", async () => {
+  await recordProviderDiagnosticSample({
+    ...sample("rates", 200),
+    metrics: {
+      totalDurationMs: 300,
+      visibleCharactersPerSecond: 8,
+      outputTokensPerSecond: 3,
+      outputTokensEstimated: true,
+    },
+  })
+  const csv = await exportProviderDiagnosticHistory({ format: "csv" })
+  expect(csv).toContain("outputTokensPerSecond,outputTokensEstimated,visibleCharactersPerSecond")
+  expect(csv).toContain('"3","true","8"')
 })

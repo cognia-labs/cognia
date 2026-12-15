@@ -383,3 +383,45 @@ describe("without a capture", () => {
     })
   })
 })
+
+it("limits reading instructions and schemas to the available domains and methods", () => {
+  const surface = (domains: RetrievalToolDomain[]) =>
+    toolFamily.surface({ sessionState: () => state(domains) } as never) as { instructions: string }
+  expect(surface([domain({ domain: "kb" })]).instructions).not.toMatch(/retrieval_read/)
+  const mixed = surface([
+    domain({ domain: "code" }),
+    domain({ domain: "kb", reader: fakeReader() }),
+  ])
+  expect(mixed.instructions).toContain("retrieval_read_outline")
+  expect(mixed.instructions).toContain("readable domains: kb")
+  expect(
+    surface([
+      domain({ domain: "project", reader: fakeReader() }),
+      domain({ domain: "kb", reader: fakeReader() }),
+    ]).instructions
+  ).toContain("readable domains: project, kb")
+  const twin = state([domain({ domain: "twin", reader: fakeReader() })])
+  expect(retrievalToolEntries(twin).map((t) => t.name)).toEqual([
+    "retrieval_search",
+    "retrieval_read",
+  ])
+})
+it("passes the abort signal to all reader methods", async () => {
+  const reader = fakeReader(),
+    signal = new AbortController().signal
+  const ctx = { ...call(state([domain({ domain: "kb", reader })])), signal }
+  for (const name of [
+    "retrieval_read",
+    "retrieval_list_sources",
+    "retrieval_read_outline",
+    "retrieval_locate",
+  ]) {
+    await runRetrievalTool(
+      name,
+      { domain: "kb", ...(name === "retrieval_list_sources" ? {} : { source: "s" }) },
+      ctx
+    )
+  }
+  for (const fn of Object.values(reader))
+    expect(fn).toHaveBeenCalledWith(expect.objectContaining({ signal }))
+})

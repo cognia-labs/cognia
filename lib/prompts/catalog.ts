@@ -26,6 +26,7 @@ import {
   ROOM_HANDOFF_PROTOCOL_PROMPT,
   ROOM_TRANSCRIPT_GUIDE_PROMPT,
 } from "@/lib/chat/team-transcript"
+import { AI_SDK_CODING_PROMPT, AI_SDK_MINIMAL_RUNTIME_PROMPT } from "@/lib/agent/prompts/ai-sdk"
 import { CLI_BASE_IDENTITY_PROMPT } from "@/lib/agent/prompts/cli-base"
 import { PLAN_MODE_PROMPT, PLAN_MODE_STRUCTURED_STEPS_PROMPT } from "@/lib/agent/prompts/plan-mode"
 import { ASIDE_READ_ONLY_PROMPT, ASIDE_SYSTEM_PROMPT } from "@/lib/agent/prompts/side-chat"
@@ -138,6 +139,8 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   INTERRUPTED_TURN_RESUME_PROMPT,
   COMPACT_HANDOFF_PROMPT,
   POST_COMPACTION_RECOVERY_PROMPT,
+  AI_SDK_CODING_PROMPT,
+  AI_SDK_MINIMAL_RUNTIME_PROMPT,
   CLI_BASE_IDENTITY_PROMPT,
   ASIDE_SYSTEM_PROMPT,
   ASIDE_READ_ONLY_PROMPT,

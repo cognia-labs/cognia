@@ -109,6 +109,7 @@ const renderRuntime = () =>
   renderToStaticMarkup(
     <AppRuntime
       companionBoot={<div data-testid="platform-companion-boot" />}
+      pendingDialogs={<div role="dialog" />}
       shell={
         <div data-testid="platform-shell">
           <main>page content</main>
@@ -235,6 +236,15 @@ describe("AppRuntime boot boundaries", () => {
     mockAccount = "open"
     mockPathname = "/tray-panel"
     expect(renderRuntime()).not.toContain('data-testid="platform-companion-boot"')
+  })
+
+  it("mounts the pending dialog host once after unlock and keeps it out of lightweight routes", () => {
+    expect(renderRuntime().split('role="dialog"')).toHaveLength(2)
+    mockAccount = "locked"
+    expect(renderRuntime()).not.toContain('role="dialog"')
+    mockAccount = "open"
+    mockPathname = "/tray-panel"
+    expect(renderRuntime()).not.toContain('role="dialog"')
   })
 
   it("mounts the account sync host once, and only in the unlocked runtime", () => {

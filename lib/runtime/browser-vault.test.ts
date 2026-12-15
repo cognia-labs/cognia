@@ -429,8 +429,8 @@ it.each(["change", "recovery"] as const)(
     })
     const spy = jest
       .spyOn(BrowserVaultRepository.prototype, "put")
-      .mockImplementationOnce(async function (this: BrowserVaultRepository, record) {
-        await original.call(this, record)
+      .mockImplementationOnce(async function (this: BrowserVaultRepository, ...args) {
+        await original.call(this, ...args)
         reached()
         await held
       })
@@ -535,4 +535,22 @@ it("deletes Browser Vault secrets by prefix even while the vault is locked (F5)"
     unlocked.loadSecret("keyring:mcp-credentials/v1:mcp-account:a:2")
   ).resolves.toBeNull()
   await expect(unlocked.loadSecret("provider-secrets:cognia-db")).resolves.toBe("keep-me")
+})
+
+it("leaves the current password usable when the replacement is blank", async () => {
+  await provisionBrowserVault(ACCOUNT_ID, "initial")
+  await expect(changeBrowserVaultPassword(ACCOUNT_ID, "initial", "  ")).rejects.toThrow(
+    "password is required"
+  )
+  await expect(verifyBrowserVaultPassword(ACCOUNT_ID, "initial")).resolves.toBe(true)
+})
+it("commits only one concurrent password change against a single old password", async () => {
+  await provisionBrowserVault(ACCOUNT_ID, "initial")
+  const results = await Promise.allSettled(
+    ["first", "second"].map((next) => changeBrowserVaultPassword(ACCOUNT_ID, "initial", next))
+  )
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1)
+  await expect(
+    verifyBrowserVaultPassword(ACCOUNT_ID, results[0].status === "fulfilled" ? "first" : "second")
+  ).resolves.toBe(true)
 })

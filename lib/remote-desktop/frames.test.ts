@@ -55,6 +55,17 @@ describe("native frame decoder", () => {
     bad[5] = 2
     expect(() => decodeNativeFrame(bad)).toThrow()
   })
+  it("handles split input receipts between coalesced JPEG frames", () => {
+    const onReceipt = jest.fn()
+    const decoder = new NativeFrameDecoder(onReceipt)
+    const ack = new Uint8Array(64)
+    ack.set([67, 71, 73, 82, 0, 0, 0, 19, 2])
+    expect(decoder.push(ack.subarray(0, 12))).toEqual([])
+    expect(decoder.push(Uint8Array.from([...ack.subarray(12), ...vector()]))).toHaveLength(1)
+    expect(onReceipt).toHaveBeenCalledWith({ sequence: 19, status: "stale" })
+    ack[8] = 99
+    expect(() => decoder.push(ack)).toThrow()
+  })
   it("reassembles split headers, 16 KiB chunks and coalesced frames", () => {
     const bytes = vector()
     const decoder = new NativeFrameDecoder()

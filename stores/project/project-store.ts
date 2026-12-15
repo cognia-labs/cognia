@@ -87,6 +87,7 @@ export interface CreateProjectOptions {
 
 /** What a finished removal did that the person should hear about. */
 export interface ProjectRemovalSummary {
+  mode: ProjectRemovalMode
   /** Each schedule the removal settled, with what happened to it. */
   schedules: ScheduleRebindResult[]
 }
@@ -150,7 +151,8 @@ interface ProjectState {
    */
   deleteProject: (
     id: string,
-    mode?: ProjectRemovalMode
+    mode?: ProjectRemovalMode,
+    confirmedInstallIds?: readonly string[]
   ) => Promise<ProjectRemovalSummary | undefined>
   setActiveProject: (id: string | null) => void
 
@@ -206,6 +208,10 @@ function buildProject(options: CreateProjectOptions): Project {
   return project
 }
 
+function isSelectable(project: Project) {
+  return !project.isArchived && !readRemovalMarker(project)?.done.includes("contents")
+}
+
 /**
  * The workspace to make active when `excludeId` stops being usable (removed,
  * archived, gone from the Host): the most recently used live one, else none.
@@ -216,7 +222,7 @@ export function pickFallbackActiveProject(
 ): Project | null {
   return (
     [...projects]
-      .filter((p) => p.id !== excludeId && !p.isArchived)
+      .filter((p) => p.id !== excludeId && isSelectable(p))
       .sort((a, b) => +new Date(b.lastAccessedAt ?? 0) - +new Date(a.lastAccessedAt ?? 0))[0] ??
     null
   )
@@ -259,7 +265,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     const { activeProjectId, projects, loaded } = get()
     if (!loaded || !activeProjectId) return
     const active = projects.find((p) => p.id === activeProjectId)
-    if (active && !active.isArchived) return
+    if (active && isSelectable(active)) return
     let next = pickFallbackActiveProject(projects, activeProjectId)
     if (!next) {
       next = await ensureDefaultProject().catch(() => null)
@@ -338,7 +344,8 @@ export const useProjectStore = create<ProjectState>((set, get) => {
    */
   const removeProjectInStages = async (
     project: Project,
-    requestedMode: ProjectRemovalMode
+    requestedMode: ProjectRemovalMode,
+    confirmedInstallIds: readonly string[]
   ): Promise<{ fallback: Project; summary: ProjectRemovalSummary }> => {
     const id = project.id
     // The fence comes first: from here on no write can start a turn, append
@@ -443,8 +450,19 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         const fallback = await ensureDefaultProject()
         if (!marker.done.includes("contents")) {
           let residue = marker.residue
-          if (mode === "delete-data") residue = (await deleteProjectCascade(id)).residue
-          else await detachProjectContents(id)
+          if (mode === "delete-data") {
+            const result = await deleteProjectCascade(
+              id,
+              confirmedInstallIds,
+              async (installIds) => {
+                const { loadPort } = await import("@/lib/modules/ports")
+                const port = await loadPort("artifact-installs")
+                if (!port) throw new Error("Installed apps cannot be uninstalled on this device.")
+                await port.uninstallForDeletion(installIds)
+              }
+            )
+            residue = result.residue
+          } else await detachProjectContents(id)
           await step({ ...marker, done: [...marker.done, "contents"], residue })
         } else if (marker.residue.length > 0) {
           stage = "cleanup"
@@ -474,7 +492,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         stage = "row"
         assertUnchanged()
         await deleteProjectRow(id)
-        return { fallback, summary: { schedules: marker.scheduleResults ?? [] } }
+        return { fallback, summary: { mode, schedules: marker.scheduleResults ?? [] } }
       } catch (error) {
         const { lease: _released, ...withoutLease } = marker
         const failed: ProjectRemovalMarker = {
@@ -653,7 +671,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       return updated
     },
 
-    deleteProject: async (id, mode = "detach") => {
+    deleteProject: async (id, mode = "detach", confirmedInstallIds = []) => {
       // Default is where every other workspace's contents land when it is
       // removed. `detachProjectContents` already refuses it; refusing here too
       // keeps "delete-data" from emptying the one workspace that must exist.
@@ -665,7 +683,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       let fallback: Project | null = null
       let summary: ProjectRemovalSummary | undefined
       if (get().loaded) {
-        ;({ fallback, summary } = await removeProjectInStages(project, mode))
+        ;({ fallback, summary } = await removeProjectInStages(project, mode, confirmedInstallIds))
       } else {
         await releaseProjectPortLeases(id, undefined, project)
         if (get().projects.find((item) => item.id === id) !== project) {
@@ -705,8 +723,9 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         getPluginEventHooks().dispatchProjectSwitch(null, previousProjectId)
         return
       }
-      const exists = get().projects.some((p) => p.id === id)
-      if (!exists) {
+      const target = get().projects.find((p) => p.id === id)
+      if (target && !isSelectable(target)) return
+      if (!target) {
         // Allow setting an id even when the project list hasn't hydrated yet
         // (Dexie load is async). The next render reconciles. Don't throw —
         // plugins shouldn't have to await load order.
@@ -733,6 +752,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         ),
       }))
       announceUpdate(id, { isArchived: true })
+      if (get().activeProjectId === id) void repairActivePointer()
     },
 
     unarchiveProject: (id) => {

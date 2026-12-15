@@ -95,6 +95,9 @@ it("keeps Lume recovery available while feature, helper and GUI gates stay indep
     gui: false,
   })
   expect(projectSandboxConnectionCapabilities(row, false).stop).toBe(false)
+  row.config.readiness!.gui = true
+  expect(projectSandboxConnectionCapabilities(row, true).gui).toBe(false)
+  expect(projectSandboxConnectionCapabilities({ ...row, state: "running" }, true).gui).toBe(true)
 })
 
 it("projects OS from active confinement and microVM from the accepting adapter", () => {

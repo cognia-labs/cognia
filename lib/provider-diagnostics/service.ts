@@ -23,6 +23,7 @@ import {
   runProviderEmbeddingBenchmark,
   runProviderTextBenchmark,
 } from "./benchmark"
+import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import { runProviderProbe } from "./probe"
 import { recordProviderDiagnosticJob, recordProviderDiagnosticSample } from "./store"
 
@@ -47,6 +48,7 @@ export interface StartProviderDiagnosticJobInput {
 }
 
 interface SampleExecutionResult {
+  failure?: ProviderDiagnosticFailure
   metrics?: ProviderDiagnosticSample["metrics"]
   probe?: ProviderDiagnosticSample["probe"]
   promptVersion?: string
@@ -81,6 +83,13 @@ function createId(prefix: string): string {
 
 function normalizeFailure(error: unknown, aborted: boolean): ProviderDiagnosticFailure {
   const message = error instanceof Error ? error.message : String(error)
+  if (error instanceof RouterFusionRefusalError) {
+    return {
+      code: /BUDGET|CALL_LIMIT/.test(error.code) ? "quota" : "permission",
+      retryable: false,
+      message,
+    }
+  }
   if (aborted || /abort|cancel/i.test(message)) {
     return { code: "aborted", retryable: false, message: "Provider diagnostic was cancelled" }
   }
@@ -159,6 +168,7 @@ async function defaultExecuteSample(
     protocolAdapterSpec: target.protocolAdapterSpec,
   }) as unknown as LanguageModel
   return runProviderTextBenchmark({
+    deployment: { providerId: target.providerId, modelId: target.modelId },
     model,
     signal,
     maxOutputTokens: preferences.maxOutputTokens,
@@ -292,6 +302,7 @@ export async function startProviderDiagnosticJob(
         if (runtime.cancelledTargets.has(target.id)) break
         const sampleStartedAt = now()
         let sample: ProviderDiagnosticSample
+        let refused = false
         const timeoutMs =
           target.capability === "probe"
             ? preferences.probeTimeoutMs
@@ -302,7 +313,8 @@ export async function startProviderDiagnosticJob(
         try {
           const result = await executeSample(target, role, bounded.signal, preferences)
           const completedAt = now()
-          const probeFailed = result.probe?.failure
+          if (bounded.signal.aborted) throw bounded.signal.reason
+          const failure = result.failure ?? result.probe?.failure
           sample = {
             id: makeId(),
             jobId,
@@ -318,15 +330,16 @@ export async function startProviderDiagnosticJob(
                 ? PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION
                 : PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION),
             sampleRole: role,
-            status: probeFailed ? "failed" : "completed",
+            status: failure ? "failed" : "completed",
             startedAt: sampleStartedAt,
             completedAt,
             probe: result.probe,
             metrics: result.metrics,
-            failure: probeFailed,
+            failure,
             pricingVersion: result.pricingVersion,
           }
         } catch (error) {
+          refused = error instanceof RouterFusionRefusalError
           const cancelled = controller.signal.aborted || targetController.signal.aborted
           sample = {
             id: makeId(),
@@ -363,6 +376,7 @@ export async function startProviderDiagnosticJob(
           controller.abort(new DOMException("Provider diagnostic cost limit reached", "AbortError"))
         }
         await recordJob({ ...job })
+        if (refused) break
         if (sample.status === "cancelled") {
           if (controller.signal.aborted) return
           break

@@ -172,9 +172,9 @@ describe("openRemoteDesktopStream", () => {
     }
   }
 
-  it("uses a ticketed socket on a connected HTTPS+WS tier", async () => {
+  it.each(["ws-lan", "ws-tunnel"])("uses a ticketed socket on %s", async (tier) => {
     const socketUrl = jest.fn(async () => "wss://host/ws/remote-desktop/abc123?ticket=t")
-    const held = lease({ getActiveTier: () => "ws-lan", remoteDesktopSocketUrl: socketUrl })
+    const held = lease({ getActiveTier: () => tier, remoteDesktopSocketUrl: socketUrl })
     const stream = await openRemoteDesktopStream(
       { kind: "remote", hostRef: "companion:h" },
       companionSession,
@@ -188,27 +188,31 @@ describe("openRemoteDesktopStream", () => {
     expect(held.release).toHaveBeenCalledTimes(1)
   })
 
-  it("attaches a cognia.rfb channel on a WebRTC tier", async () => {
-    const fake = new FakeChannel()
-    const held = lease({
-      getActiveTier: () => "rtc-relay",
-      openRfbDataChannel: () => asChannel(fake),
-    })
-    const opening = openRemoteDesktopStream(
-      { kind: "remote", hostRef: "companion:h" },
-      companionSession,
-      { acquire: held.acquire }
-    )
-    await Promise.resolve()
-    await Promise.resolve()
-    fake.open()
-    fake.deliver(JSON.stringify({ type: "attached" }))
-    const stream = await opening
-    expect(stream.connection).toBeInstanceOf(BufferedRfbChannel)
-    stream.close()
-    expect(fake.closed).toBe(true)
-    expect(held.release).toHaveBeenCalledTimes(1)
-  })
+  it.each(["rtc-relay", "rtc-direct", "relay"])(
+    "attaches a cognia.rfb channel on %s",
+    async (tier) => {
+      const fake = Object.assign(new FakeChannel(), { degradedRfb: tier === "relay" })
+      const held = lease({
+        getActiveTier: () => tier,
+        openRfbDataChannel: () => asChannel(fake),
+      })
+      const opening = openRemoteDesktopStream(
+        { kind: "remote", hostRef: "companion:h" },
+        companionSession,
+        { acquire: held.acquire }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      fake.open()
+      fake.deliver(JSON.stringify({ type: "attached" }))
+      const stream = await opening
+      expect(stream.connection).toBeInstanceOf(BufferedRfbChannel)
+      expect(stream.connection).toMatchObject({ degradedRfb: tier === "relay" })
+      stream.close()
+      expect(fake.closed).toBe(true)
+      expect(held.release).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it("says so when the connection cannot carry a stream, and gives the lease back", async () => {
     for (const transport of [

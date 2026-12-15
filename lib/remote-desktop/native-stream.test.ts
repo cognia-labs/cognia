@@ -90,6 +90,101 @@ describe("native frame observation stream", () => {
     expect(f.closeSession).toHaveBeenCalledWith(expect.anything(), "control")
     expect(() => stream.input({ action: { kind: "typeText", text: "late" } })).toThrow()
   })
+  it("pins clicks to painted frames, coalesces text, and reports refusal without ending control", async () => {
+    const f = setup()
+    f.openSession.mockResolvedValue({
+      sessionId: "control",
+      transport: "companion",
+      mode: "control",
+      inputReceipts: true,
+      expiresAt: Date.now() + 15000,
+      lease: { token: "lease", fence: 1, expiresAt: Date.now() + 15000 },
+    })
+    const onInputResult = jest.fn()
+    const onUnsentInputs = jest.fn()
+    const stream = await openNativeFrameStream(
+      { kind: "local" },
+      "sandbox:a",
+      { mode: "control", onInputResult, onUnsentInputs },
+      f.deps
+    )
+    const channel = f.channels[0]!
+    channel.deliver()
+    const seen = (await stream[Symbol.asyncIterator]().next()).value!
+    const click = { action: { kind: "click" as const }, point: { x: 1, y: 1 } }
+    stream.input(click, seen)
+    stream.input(click, seen)
+    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "stale" }))
+    for (let i = 0; i < 80; i++) stream.input({ action: { kind: "typeText", text: "x" } })
+    const ack = new Uint8Array(64)
+    ack.set([67, 71, 73, 82, 0, 0, 0, 1, 1])
+    channel.onmessage?.({ data: ack.buffer } as MessageEvent)
+    expect(onInputResult).toHaveBeenCalledWith({ sequence: 1, status: "rejected" })
+    const bytes = Uint8Array.from(Buffer.from(fixture.hex, "hex"))
+    bytes[40]! ^= 1
+    channel.onmessage?.({ data: bytes.buffer } as MessageEvent)
+    stream.input(click, seen)
+    expect(channel.send).toHaveBeenCalledTimes(2)
+    const sent = channel.send.mock.calls[1]![0] as Uint8Array
+    expect(JSON.parse(new TextDecoder().decode(sent.subarray(4))).input.action.text).toBe(
+      "x".repeat(80)
+    )
+    for (let index = 0; index < 40; index++)
+      stream.input({ action: { kind: "pressKey", chord: "Tab" } })
+    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "busy" }))
+    expect(channel.close).not.toHaveBeenCalled()
+    stream.close()
+    expect(onUnsentInputs).toHaveBeenCalledWith(32)
+    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "unknown" }))
+  })
+  it("merges small wheel jitter and handles delayed send failures in the stream", async () => {
+    const f = setup()
+    f.openSession.mockResolvedValue({
+      sessionId: "control",
+      transport: "companion",
+      mode: "control",
+      inputReceipts: true,
+      expiresAt: Date.now() + 15000,
+      lease: { token: "lease", fence: 1, expiresAt: Date.now() + 15000 },
+    })
+    const onInputResult = jest.fn()
+    const stream = await openNativeFrameStream(
+      { kind: "local" },
+      "sandbox:a",
+      { mode: "control", onInputResult },
+      f.deps
+    )
+    const channel = f.channels[0]!
+    channel.deliver()
+    const iterator = stream[Symbol.asyncIterator]()
+    const seen = (await iterator.next()).value!
+    const wheel = (x: number) =>
+      stream.input({ action: { kind: "scroll", opts: { dx: 0, dy: 1 } }, point: { x, y: 1 } }, seen)
+    stream.input({ action: { kind: "typeText", text: "界".repeat(1400) } })
+    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "rejected" }))
+    for (let i = 0; i < 64; i++) wheel(1 + (i % 2))
+    await jest.advanceTimersByTimeAsync(20)
+    expect(channel.send).toHaveBeenCalledTimes(1)
+    expect(
+      JSON.parse(new TextDecoder().decode(channel.send.mock.calls[0]![0].subarray(4))).input.action
+        .opts.dy
+    ).toBe(64)
+    expect(channel.close).not.toHaveBeenCalled()
+    const bytes = Uint8Array.from(Buffer.from(fixture.hex, "hex"))
+    bytes[40]! ^= 1
+    channel.onmessage?.({ data: bytes.buffer } as MessageEvent)
+    const updated = (await iterator.next()).value!
+    channel.send.mockImplementationOnce(() => {
+      throw new Error("transport closed")
+    })
+    stream.input(
+      { action: { kind: "scroll", opts: { dx: 0, dy: 1 } }, point: { x: 1, y: 1 } },
+      updated
+    )
+    await jest.advanceTimersByTimeAsync(20)
+    expect(channel.close).toHaveBeenCalledTimes(1)
+    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "unknown" }))
+  })
   it("yields latest frames and closes its observation session", async () => {
     const f = setup()
     const stream = await openNativeFrameStream(

@@ -13,6 +13,23 @@ const ready: RetrievalSettings = {
 }
 
 describe("retrieval profile fingerprints", () => {
+  it("distinguishes deployments without persisting an endpoint or API key", () => {
+    const embedding = { ...ready.embedding, baseURL: "https://one.test/secret" }
+    const profile = retrievalProfileFingerprint({ ...ready, embedding })
+    expect(profile).not.toContain("secret")
+    expect(profile).not.toBe(
+      retrievalProfileFingerprint({
+        ...ready,
+        embedding: { ...embedding, baseURL: "https://two.test/secret" },
+      })
+    )
+    expect(profile).toBe(
+      retrievalProfileFingerprint({ ...ready, embedding: { ...embedding, apiKey: "rotated" } })
+    )
+    expect(
+      generationProfileFingerprint({ vectorBackend: "native", embedding, dimensions: 2 })
+    ).toBe(`${profile}::2`)
+  })
   it("is keyword while the embedding is not ready, whatever the backend", () => {
     expect(retrievalProfileFingerprint(DEFAULT_RETRIEVAL_SETTINGS)).toBe("keyword")
     expect(

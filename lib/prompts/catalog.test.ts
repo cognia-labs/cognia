@@ -194,6 +194,16 @@ describe("prompt catalog", () => {
     }
   })
 
+  it("exposes both AI SDK runtime baselines for the app and CLI", () => {
+    for (const id of ["ai-sdk.coding.base", "ai-sdk.minimal.runtime"]) {
+      expect(getPromptDefinition(id)).toMatchObject({
+        kind: "runtime-baseline",
+        hosts: ["app", "cli"],
+        consumers: ["lib/claude/build-options.ts"],
+      })
+    }
+  })
+
   it("ships defaults that satisfy their own contract", () => {
     for (const def of defs) {
       const issues =

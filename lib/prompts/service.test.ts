@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   PromptOverrideAccountChangedError,
   listPromptOverrideRevisions,
@@ -29,7 +29,7 @@ import { invalidatePromptOverrideSnapshot, peekPromptOverrideSnapshot } from "./
 import { resolvePrompt } from "./resolve"
 import { definePrompt } from "./types"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()

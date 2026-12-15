@@ -27,6 +27,7 @@ import {
   StethoscopeIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -391,7 +392,10 @@ export function ServerDetailView({
             ) : null}
 
             {latestBackup && (
-              <section className="rounded-lg border border-transparent bg-card shadow-(--card-shadow) p-4">
+              <Surface
+                as="section"
+                className="rounded-lg border border-transparent shadow-(--card-shadow) p-4"
+              >
                 <h3 className="text-sm font-medium">{t("overview.latestRecoveryPoint")}</h3>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -411,7 +415,7 @@ export function ServerDetailView({
                     {t("actions.restore")}
                   </Button>
                 </div>
-              </section>
+              </Surface>
             )}
           </TabsContent>
 

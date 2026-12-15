@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import {
   crossedLowBalanceThreshold,
@@ -14,13 +14,8 @@ import {
 } from "./balance"
 
 describe("provider diagnostic balance sources", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    await getDb().open()
-  })
-
-  afterEach(() => __resetDbForTesting())
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("defaults to an official account source and never combines native units", () => {
     const sources = selectPrimaryBalanceSource(

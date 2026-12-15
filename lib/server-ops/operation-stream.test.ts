@@ -60,6 +60,58 @@ describe("followOperationStream", () => {
     expect(onOperation).toHaveBeenCalledWith(operation("op-3"), event(3))
   })
 
+  it("retries a terminal event from the last applied cursor after a failed detail read", async () => {
+    const controller = new AbortController()
+    const terminal = { ...event(5), state: "succeeded" as const }
+    const streamEvents = jest
+      .fn()
+      .mockImplementationOnce(async function* () {
+        yield event(4)
+        yield terminal
+      })
+      .mockImplementationOnce(async function* () {
+        yield terminal
+        controller.abort()
+      })
+    const getOperation = jest
+      .fn()
+      .mockResolvedValueOnce(operation("op-4"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ...operation("op-5"), state: "succeeded" })
+    const onOperation = jest.fn()
+    await followOperationStream(
+      { streamEvents, getOperation },
+      { signal: controller.signal, onOperation, sleep: () => Promise.resolve() }
+    )
+    expect(streamEvents.mock.calls[1][0].lastEventId).toBe(4)
+    expect(onOperation.mock.calls.map(([item]) => item.state)).toEqual(["executing", "succeeded"])
+  })
+
+  it("opens after the snapshot without hydrating historical events or skipping a failed snapshot", async () => {
+    const controller = new AbortController()
+    const readSnapshot = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(50000)
+    const getOperation = jest.fn(async (id: string) => operation(id))
+    const streamEvents = jest.fn(async function* ({ lastEventId = 0 }) {
+      for (let id = lastEventId + 1; id <= 50001; id++) yield event(id)
+      controller.abort()
+    })
+    await followOperationStream(
+      { streamEvents, getOperation },
+      {
+        signal: controller.signal,
+        readSnapshot,
+        onOperation: jest.fn(),
+        sleep: () => Promise.resolve(),
+      }
+    )
+    expect(readSnapshot).toHaveBeenCalledTimes(2)
+    expect(streamEvents).toHaveBeenCalledTimes(1)
+    expect(getOperation.mock.calls).toEqual([["op-50001"]])
+  })
+
   it("reports stream errors and backs off until aborted", async () => {
     const controller = new AbortController()
     const failure = new Error("offline")

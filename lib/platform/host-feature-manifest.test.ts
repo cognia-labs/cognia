@@ -18,6 +18,7 @@ import {
   supportsHostFeatureOperation,
   type HostFeatureManifest,
 } from "./host-feature-manifest"
+import { getCommandManifest } from "@/lib/tauri/command-descriptors"
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   COMPOSER_MAX_ATTACHMENTS,
@@ -48,7 +49,15 @@ describe("host feature manifest", () => {
       version: 1,
       operations: [...FILES_LIBRARY_REMOTE_HOST_OPERATIONS],
     })
-    expect(FILES_LIBRARY_REMOTE_HOST_OPERATIONS).toHaveLength(23)
+    const protocolFilesOps = getCommandManifest()
+      .commands.filter(
+        (command) =>
+          command.resource === "files.library" || command.resource.startsWith("files.library.")
+      )
+      .map((command) => command.name)
+      .sort()
+    expect(protocolFilesOps.length).toBeGreaterThanOrEqual(28)
+    expect([...FILES_LIBRARY_REMOTE_HOST_OPERATIONS].sort()).toEqual(protocolFilesOps)
     for (const operation of [
       "files_library_list",
       "files_library_read_chunk",
@@ -104,6 +113,7 @@ describe("host feature manifest", () => {
         "host_state_message_branch",
         "host_state_enqueue_after_turn",
         "host_state_session_execution_seed",
+        "host_state_ai_sdk_minimal",
       ],
     })
     expect(manifest.features["room.host-run"]).toEqual({
@@ -179,6 +189,12 @@ describe("host feature manifest", () => {
         version: 1,
         operations: [...INBOX_RELAY_HOST_OPERATIONS],
       })
+      expect(INBOX_RELAY_HOST_OPERATIONS).toEqual(
+        expect.arrayContaining([
+          "connector_inbound_recovery_get",
+          "connector_inbound_recovery_resolve",
+        ])
+      )
       for (const operation of INBOX_RELAY_HOST_OPERATIONS) {
         expect(supportsHostFeatureOperation(manifest, "connectors.inbox-relay", operation)).toBe(
           true
@@ -1096,10 +1112,11 @@ describe("resolve_pi_extension", () => {
   // that would run it held a perfectly good extension.
   it("is advertised by both hosts, because both run the Pi process", () => {
     for (const platform of ["tauri", "headless"] as const) {
-      expect(
-        buildLocalHostFeatureManifest({ platform }).features["external-agent.process-plane"]
-          ?.operations
-      ).toContain("resolve_pi_extension")
+      const operations = buildLocalHostFeatureManifest({ platform }).features[
+        "external-agent.process-plane"
+      ]?.operations
+      expect(operations).toContain("resolve_pi_extension")
+      expect(operations).toContain("list_pi_sessions")
     }
   })
 })
@@ -1132,7 +1149,14 @@ describe("external agent task model plan negotiation", () => {
 
 it("advertises fixed browser recording controls and refs on headless browser hosts", () => {
   const manifest = buildLocalHostFeatureManifest({ platform: "headless" })
-  for (const command of ["browser_recording_control", "browser_recording_ref"]) {
+  for (const command of [
+    "browser_recording_control",
+    "browser_recording_ref",
+    "browser_act_at",
+    "browser_download_delete",
+    "browser_download_save",
+    "browser_selection_for_ref",
+  ]) {
     expect(supportsHostFeatureOperation(manifest, "browser.remote", command)).toBe(true)
   }
 })

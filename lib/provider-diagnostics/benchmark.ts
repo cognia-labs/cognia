@@ -1,8 +1,11 @@
 import type { EmbeddingModel, LanguageModel } from "ai"
 import { embedMany, streamText } from "ai"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { ProviderBenchmarkMetrics } from "@cognia/provider-types"
+import type { ProviderBenchmarkMetrics, ProviderDiagnosticFailure } from "@cognia/provider-types"
 
+import { beginLedgeredGeneration, usageOfResult } from "@/lib/ai/ledgered-model-call"
+import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
+import { failureForStatus } from "./probe"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 
 export const PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION = "provider-diagnostics-text-v1"
@@ -27,6 +30,7 @@ export interface ProviderDiagnosticPrice {
 }
 
 export interface ProviderTextBenchmarkInput {
+  deployment: { providerId: string; modelId: string }
   model?: LanguageModel
   maxOutputTokens: number
   signal?: AbortSignal
@@ -44,12 +48,14 @@ interface StreamUsage {
 }
 
 interface StreamResult {
+  finishReason: PromiseLike<string> | string
   textStream: AsyncIterable<string>
   usage: PromiseLike<StreamUsage> | StreamUsage
 }
 
 interface BenchmarkDependencies {
   streamTextImpl?: (options: {
+    onError: (event: { error: unknown }) => void
     model?: LanguageModel
     prompt: string
     maxOutputTokens: number
@@ -79,12 +85,14 @@ export interface ProviderEmbeddingBenchmarkResult {
   promptVersion: typeof PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION
   pricingVersion?: string
   metrics: ProviderBenchmarkMetrics
+  failure?: ProviderDiagnosticFailure
 }
 
 export interface ProviderTextBenchmarkResult {
   promptVersion: typeof PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION
   pricingVersion?: string
   metrics: ProviderBenchmarkMetrics
+  failure?: ProviderDiagnosticFailure
 }
 
 function finiteTokenCount(value: unknown): number | undefined {
@@ -107,31 +115,96 @@ export async function runProviderTextBenchmark(
     throw new Error("Provider diagnostic benchmark requires a resolved model")
   }
   const now = dependencies.now ?? Date.now
-  const startedAt = now()
-  const commonOptions = {
+  const maxOutputTokens = Math.min(64, Math.max(1, input.maxOutputTokens))
+  const lease = await beginLedgeredGeneration({
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId: "provider-diagnostics",
+      ...input.deployment,
+      workspaceId: null,
+    },
     prompt: PROVIDER_DIAGNOSTIC_TEXT_PROMPT,
-    maxOutputTokens: Math.min(64, Math.max(1, input.maxOutputTokens)),
+    maxOutputTokens,
+    signal: input.signal,
+  })
+  const startedAt = now()
+  const terminal = createTextStreamTerminal()
+  const commonOptions = {
+    onError: terminal.onError,
+    prompt: PROVIDER_DIAGNOSTIC_TEXT_PROMPT,
+    maxOutputTokens,
+    ...lease?.options,
     abortSignal: input.signal,
   }
-  const result = dependencies.streamTextImpl
-    ? dependencies.streamTextImpl({ ...commonOptions, model: input.model })
-    : (streamText({
-        ...commonOptions,
-        model: input.model!,
-        // A failed or cancelled probe must not leak the SDK's tracing promise
-        // in the webview (see webview-safe-telemetry).
-        telemetry: webviewSafeTelemetry(),
-      }) as unknown as StreamResult)
-
   let firstTextAt: number | undefined
+  let firstTextEnd = 0
+  let lastTextAt: number | undefined
   let output = ""
-  for await (const chunk of result.textStream) {
-    const observedAt = now()
-    output += chunk
-    if (firstTextAt === undefined && chunk.length > 0) firstTextAt = observedAt
+  let failure: ProviderDiagnosticFailure | undefined
+  let failureCause: unknown
+  let result: StreamResult | undefined
+  try {
+    result = dependencies.streamTextImpl
+      ? dependencies.streamTextImpl({ ...commonOptions, model: input.model })
+      : (streamText({
+          ...commonOptions,
+          model: input.model!,
+          // A failed or cancelled probe must not leak the SDK's tracing promise
+          // in the webview (see webview-safe-telemetry).
+          telemetry: webviewSafeTelemetry(),
+        }) as unknown as StreamResult)
+
+    for await (const chunk of result.textStream) {
+      const observedAt = now()
+      output += chunk
+      if (firstTextAt === undefined && chunk.trim().length > 0) {
+        firstTextAt = observedAt
+        firstTextEnd = output.length
+      } else if (firstTextAt !== undefined && chunk.length > 0) {
+        lastTextAt = observedAt
+      }
+    }
+    await terminal.finish(result, input.signal)
+    if (firstTextAt === undefined) {
+      failure = {
+        code: "invalid-response",
+        retryable: true,
+        message: "The stream ended without text.",
+      }
+    }
+  } catch (error) {
+    failureCause = error
+    const status = (error as { statusCode?: number } | null)?.statusCode
+    if (input.signal?.aborted) {
+      failure = { code: "aborted", retryable: false, message: "Provider diagnostic was cancelled" }
+    } else if (typeof status === "number") {
+      failure = failureForStatus(status)
+    } else if (
+      error instanceof TextStreamFinishError ||
+      (error instanceof Error && error.name === "AI_NoOutputGeneratedError")
+    ) {
+      failure = {
+        code: "invalid-response",
+        retryable: !(error instanceof TextStreamFinishError && error.reason === "content-filter"),
+        message: "The provider did not complete the diagnostic stream.",
+      }
+    } else {
+      if (output) await lease?.unknown("stream_interrupted")
+      else await lease?.failed(error)
+      throw error
+    }
   }
   const completedAt = now()
-  const usage: StreamUsage = await Promise.resolve(result.usage).catch(() => ({}))
+  const totalDurationMs = Math.max(0, completedAt - startedAt)
+  const usage: StreamUsage = (await Promise.resolve(result?.usage).catch(() => undefined)) ?? {}
+  if (lease) {
+    const reported = usageOfResult(usage)
+    if (failure) {
+      if (!reported && (output || input.signal?.aborted)) await lease.unknown("stream_interrupted")
+      else await lease.failed(failureCause ?? new Error(failure.code), reported)
+    } else await lease.succeeded(reported)
+  }
   const actualOutputTokens = finiteTokenCount(usage.outputTokens)
   const outputTokens = actualOutputTokens ?? estimateTokens(output)
   const actualInputTokens = finiteTokenCount(usage.inputTokens)
@@ -147,13 +220,27 @@ export async function runProviderTextBenchmark(
 
   return {
     promptVersion: PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION,
+    ...(failure ? { failure } : {}),
     ...(input.price ? { pricingVersion: input.price.version } : {}),
     metrics: {
       ...(firstTextAt === undefined ? {} : { ttftMs: Math.max(0, firstTextAt - startedAt) }),
-      totalDurationMs: Math.max(0, completedAt - startedAt),
+      totalDurationMs,
       ...(generationDurationMs === undefined ? {} : { generationDurationMs }),
-      ...(generationDurationMs && outputTokens > 0
-        ? { outputTokensPerSecond: outputTokens / (generationDurationMs / 1_000) }
+      // Output includes reasoning before visible text, so count the full request.
+      ...(!failure && totalDurationMs > 0 && outputTokens > 0
+        ? { outputTokensPerSecond: outputTokens / (totalDurationMs / 1_000) }
+        : {}),
+      ...(actualOutputTokens === undefined ? { outputTokensEstimated: true } : {}),
+      // A single chunk has no observable emission interval. The first block
+      // arrived before the interval and any terminal/usage delay follows it.
+      ...(!failure &&
+      firstTextAt !== undefined &&
+      lastTextAt !== undefined &&
+      lastTextAt > firstTextAt
+        ? {
+            visibleCharactersPerSecond:
+              (Array.from(output.slice(firstTextEnd)).length * 1000) / (lastTextAt - firstTextAt),
+          }
         : {}),
       inputTokens,
       outputTokens,
@@ -192,25 +279,40 @@ export async function runProviderEmbeddingBenchmark(
     0
   )
   const effectiveInputTokens = inputTokens ?? estimatedInputTokens
+  const count = result.embeddings.length
   const dimensions = result.embeddings[0]?.length
+  const valid =
+    count === PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES.length &&
+    dimensions > 0 &&
+    result.embeddings.every(
+      (vector) => vector.length === dimensions && vector.every(Number.isFinite)
+    )
   const estimatedCostUsd = input.price
     ? (effectiveInputTokens * input.price.inputPerMillionUsd) / 1_000_000
     : undefined
   return {
     promptVersion: PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION,
+    ...(valid
+      ? {}
+      : {
+          failure: {
+            code: "invalid-response" as const,
+            retryable: true,
+            message: `Received ${count} of ${PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES.length} embeddings. Expected finite vectors of equal, positive dimension.`,
+          },
+        }),
     ...(input.price ? { pricingVersion: input.price.version } : {}),
     metrics: {
       totalDurationMs: durationMs,
       inputTokens: effectiveInputTokens,
       usageEstimated: inputTokens === undefined,
-      embeddingBatchSize: PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES.length,
-      ...(durationMs > 0
+      embeddingBatchSize: count,
+      ...(valid && durationMs > 0
         ? {
-            embeddingItemsPerSecond:
-              PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES.length / (durationMs / 1_000),
+            embeddingItemsPerSecond: count / (durationMs / 1_000),
           }
         : {}),
-      ...(dimensions === undefined ? {} : { embeddingDimensions: dimensions }),
+      ...(valid ? { embeddingDimensions: dimensions } : {}),
       ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }),
     },
   }

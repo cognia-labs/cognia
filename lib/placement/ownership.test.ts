@@ -8,6 +8,7 @@ import {
   isPinnedHere,
   ItemOwnedElsewhereError,
   parseItemOwner,
+  parseStoredItemOwner,
   pinnedHere,
   resolveItemTimingAuthority,
   runsHere,
@@ -95,6 +96,13 @@ describe("assertRunsHere", () => {
 })
 
 describe("parseItemOwner", () => {
+  it("recognizes stored remote placeholders only with a valid owner", () => {
+    expect(parseStoredItemOwner(JSON.stringify(moved))).toEqual(moved)
+    expect(parseStoredItemOwner('{"kind":"remote-host"}')).toBeUndefined()
+    expect(parseStoredItemOwner("{")).toBeUndefined()
+    expect(parseStoredItemOwner(undefined)).toBeUndefined()
+  })
+
   it("round-trips both kinds", () => {
     expect(parseItemOwner(JSON.parse(JSON.stringify(moved)))).toEqual(moved)
     const pin = pinnedHere("manual", 9)

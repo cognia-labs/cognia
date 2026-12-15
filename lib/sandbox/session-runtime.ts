@@ -38,6 +38,7 @@ import {
 } from "./policy-bridge"
 import { lumeClient, type LumeBinding, type LumeClient } from "@/lib/automation/lume-client"
 import { lumeReference } from "./lume-adapter"
+import { projectSandboxConnectionCapabilities } from "./runtime-availability"
 import { projectLumeResource } from "./lume-projection"
 import { requireManagedDesktopDelegation } from "./managed-desktop-binding"
 import { requireManagedPolicy } from "./e2b-adapter"
@@ -163,7 +164,8 @@ function operationContext(row: SandboxConnectionRow) {
     connectionId: row.id,
     provider: row.provider,
     driver: row.driver,
-    capabilities: row.capabilities,
+    capabilities:
+      row.provider === "lume" ? projectSandboxConnectionCapabilities(row, true) : row.capabilities,
     config: row.config,
     state: row.state,
   }
@@ -367,6 +369,11 @@ export class SandboxSessionRuntime {
         diagnostic.enabled &&
         !current.quarantine &&
         current.readiness.helper &&
+        (!(input.computerUseEnabled && input.binding.computerTarget === "bound") ||
+          projectSandboxConnectionCapabilities(
+            projectLumeResource(current, diagnostic.enabled),
+            true
+          ).gui) &&
         current.generation === active.lume.binding.generation &&
         current.bootEpoch === active.lume.binding.bootEpoch
       )
@@ -602,8 +609,22 @@ export class SandboxSessionRuntime {
     }
     if (record.binding.computerTarget === "local") return result
 
-    if (record.lume)
-      return { ...result, sandboxConnectionId: `lume-binding:${record.lume.binding.bindingId}` }
+    if (record.lume) {
+      const diagnostic = await (this.deps.getLumeClient?.() ?? lumeClient).diagnose()
+      const binding = record.lume.binding
+      const current = diagnostic.resources.find(
+        (resource) =>
+          resource.resourceId === binding.resourceId &&
+          resource.generation === binding.generation &&
+          resource.bootEpoch === binding.bootEpoch
+      )
+      if (!current) throw new SandboxRuntimeError("placement-unavailable", "lume_resource_missing")
+      assertSandboxOperationAllowed(
+        operationContext(projectLumeResource(current, diagnostic.enabled)),
+        "gui"
+      )
+      return { ...result, sandboxConnectionId: `lume-binding:${binding.bindingId}` }
+    }
 
     const row = await this.requireConnection(record.binding.connectionId)
     if (row.config.provider === "e2b")
@@ -634,6 +655,7 @@ export class SandboxSessionRuntime {
     payload: MicrovmExecPayload,
     options?: { signal?: AbortSignal; executionRunId?: string }
   ): Promise<MicrovmResult> {
+    options?.signal?.throwIfAborted()
     const record = this.requireRecord(ref)
     const { personalEgressFenced, personalContentExposed, PersonalEgressDeniedError } =
       await import("@/lib/execution/personal-egress")
@@ -813,7 +835,11 @@ export class SandboxSessionRuntime {
             }
             const started = Date.now()
             try {
-              const result = await adapter.execute(ref, payload)
+              // Cancellation is a local capability of the container adapter.
+              // Never serialize an AbortSignal into the microVM wire payload.
+              options?.signal?.throwIfAborted()
+              const operation = options?.signal ? { ...payload, signal: options.signal } : payload
+              const result = await adapter.execute(ref, operation)
               this.recordTierAudit(payload, {
                 tier: "container",
                 provider: CONTAINER_AUDIT_PROVIDER,

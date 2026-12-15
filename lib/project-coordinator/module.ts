@@ -47,6 +47,7 @@ export default defineHostModule({
   // changes those limits, asks. An explicit user rule overrides either way.
   // None of the runners honour a cancel signal.
   tools: {
+    when: { requires: ["session", "project"] },
     declare: {
       spawn_thread: { consent: "allow", effect: "write", cancellable: false },
       propose_threads: { consent: "allow", effect: "write", cancellable: false },

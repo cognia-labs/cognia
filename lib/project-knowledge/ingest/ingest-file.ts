@@ -5,9 +5,8 @@
  * is parse-free: `chunk → (redact) → (embed) → persist`. Keyword-first
  * (ADR-0115 §12.4): the chunk rows are always written; chunks are embedded and
  * written as vectors only when the retrieval settings have a ready embedding.
- * PII redaction is applied ONLY when vectors go to a cloud store — a fully
- * local `native` backend, and a keyword-only index, keep the original text for
- * best retrieval quality (decision: cloud-only redaction). It reuses the
+ * Storage locality does not determine where the embedding runs. Redact
+ * before any vector ingest and preserve the original for display. Reuse the
  * retrieval ingest stages (`prepareChunks`, `embedRedactedChunks`) but owns its
  * own thin orchestration + storage.
  */
@@ -136,14 +135,8 @@ export async function ingestKnowledgeFile(
     return { chunkCount: 0, skipped: false }
   }
 
-  // Cloud-only PII redaction: a local `native` backend embeds originals, and a
-  // keyword-only index sends nothing anywhere. For a cloud backend we chunk the
-  // REDACTED text (so cloud embeddings + payload never see PII) and reconstruct
-  // the displayable original per chunk using the redaction map — the original
-  // text never leaves the machine, but the UI/prompt-return path still shows
-  // the user's real content.
-  const redactForCloud = deps.vector !== undefined && deps.vectorBackend !== "native"
-  const redaction = redactForCloud ? redactText(content) : null
+  // Only a keyword-only index stays entirely outside the model boundary.
+  const redaction = deps.vector !== undefined ? redactText(content) : null
   const redactedText = redaction ? redaction.redacted : content
 
   const structure =

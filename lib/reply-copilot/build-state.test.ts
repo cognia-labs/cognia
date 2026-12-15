@@ -111,3 +111,20 @@ describe("toCopilotState", () => {
     expect(() => toCopilotState(unsided, "friends")).toThrow(/unknown/)
   })
 })
+
+it("does not count unconfirmed relays as answers", () => {
+  const original = inbound("still waiting")
+  for (const relayState of [undefined, "pending", "failed", "discarded", "uncertain"]) {
+    const optimistic = mine("reply", { relayIdempotencyKey: "r", relayState })
+    expect(buildCopilotTranscript([original, optimistic]).latestFrom).toBe("other")
+  }
+  expect(
+    buildCopilotTranscript([
+      original,
+      mine("reply", {
+        relayIdempotencyKey: "r",
+        relayState: "accepted",
+      }),
+    ]).latestFrom
+  ).toBe("me")
+})

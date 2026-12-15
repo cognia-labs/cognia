@@ -21,6 +21,11 @@ const loadActiveProjectId = jest.fn()
 const persistActiveProjectId = jest.fn()
 const ensureDefaultProject = jest.fn()
 const deleteProjectCascade = jest.fn()
+const mockLoadPort = jest.fn()
+jest.mock("@/lib/modules/ports", () => ({
+  ...jest.requireActual("@/lib/modules/ports"),
+  loadPort: (name: string) => mockLoadPort(name),
+}))
 const detachProjectContents = jest.fn()
 const releaseProjectPortLeases = jest.fn()
 jest.mock("@/lib/task-workspace/execution-port-lease", () => ({
@@ -132,6 +137,7 @@ beforeEach(() => {
   loadActiveProjectId.mockReset().mockResolvedValue(null)
   persistActiveProjectId.mockReset().mockResolvedValue(undefined)
   ensureDefaultProject.mockReset().mockResolvedValue(projectFixture())
+  mockLoadPort.mockReset()
   deleteProjectCascade.mockReset().mockResolvedValue({ residue: [] })
   detachProjectContents.mockReset().mockResolvedValue("project-default")
   retryProjectCleanup.mockReset().mockResolvedValue([])
@@ -310,6 +316,26 @@ describe("deleteProject dispatch", () => {
     expect(dispatchProjectDelete).not.toHaveBeenCalled()
   })
 
+  it("resolves the uninstall port only for confirmed installs and keeps the project on refusal", async () => {
+    const project = projectFixture({ id: "installed" })
+    useProjectStore.setState({ projects: [project], loaded: true })
+    deleteProjectCascade.mockImplementation(async (_id, confirmed, uninstall) => {
+      await uninstall(confirmed)
+      return { residue: [] }
+    })
+    const remove = () =>
+      useProjectStore.getState().deleteProject(project.id, "delete-data", ["app"])
+    mockLoadPort.mockResolvedValueOnce(null)
+    await expect(remove()).rejects.toMatchObject({ code: "workspace_removal_incomplete" })
+    expect(mockLoadPort).toHaveBeenCalledWith("artifact-installs")
+    expect(deleteProjectRow).not.toHaveBeenCalled()
+    const uninstallForDeletion = jest.fn().mockResolvedValue(undefined)
+    mockLoadPort.mockResolvedValueOnce({ uninstallForDeletion })
+    await remove()
+    expect(uninstallForDeletion).toHaveBeenCalledWith(["app"])
+    expect(deleteProjectRow).toHaveBeenCalled()
+  })
+
   it("retains the lease when project cleanup refuses deletion", async () => {
     const project = projectFixture({ id: "leased-project" })
     useProjectStore.setState({ projects: [project], loaded: true })
@@ -430,6 +456,16 @@ describe("deleteProject dispatch", () => {
     expect(applyWorkspaceScheduleRebind).toHaveBeenLastCalledWith(plan, "half", "project-default")
     expect(deleteProjectRow).toHaveBeenCalledWith("half")
     expect(useProjectStore.getState().projects.some((p) => p.id === "half")).toBe(false)
+  })
+
+  it("does not reactivate an archived workspace from a direct pointer change", () => {
+    useProjectStore.setState({
+      loaded: true,
+      projects: [projectFixture({ id: "old", isArchived: true })],
+      activeProjectId: null,
+    })
+    useProjectStore.getState().setActiveProject("old")
+    expect(useProjectStore.getState().activeProjectId).toBeNull()
   })
 
   it("keeps the row until cleanup a deletion left behind is finished (F28)", async () => {
@@ -856,7 +892,8 @@ describe("project-store roots", () => {
       await useProjectStore.getState().deleteProject("p_gone", "delete-data")
       await Promise.resolve()
 
-      expect(deleteProjectCascade).toHaveBeenCalledWith("p_gone")
+      expect(deleteProjectCascade).toHaveBeenCalledWith("p_gone", [], expect.any(Function))
+      expect(mockLoadPort).not.toHaveBeenCalled()
       expect(detachProjectContents).not.toHaveBeenCalled()
     })
 

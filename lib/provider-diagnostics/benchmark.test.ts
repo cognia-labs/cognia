@@ -11,6 +11,12 @@ import {
   PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION,
 } from "./benchmark"
 
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () => null,
+}))
+
+const deployment = { providerId: "openai", modelId: "fixture" }
+
 async function* chunks(values: string[]) {
   for (const value of values) yield value
 }
@@ -20,12 +26,14 @@ describe("runProviderTextBenchmark", () => {
     const times = [1_000, 1_010, 1_050, 1_150, 1_250]
     const result = await runProviderTextBenchmark(
       {
+        deployment,
         maxOutputTokens: 64,
         price: { inputPerMillionUsd: 1, outputPerMillionUsd: 2, version: "2026-08-01" },
       },
       {
         now: () => times.shift() ?? 1_250,
         streamTextImpl: () => ({
+          finishReason: "stop",
           textStream: chunks(["", "PONG", "!"]),
           usage: Promise.resolve({
             inputTokens: 10,
@@ -43,7 +51,8 @@ describe("runProviderTextBenchmark", () => {
       ttftMs: 50,
       totalDurationMs: 250,
       generationDurationMs: 200,
-      outputTokensPerSecond: 25,
+      outputTokensPerSecond: 20,
+      visibleCharactersPerSecond: 10,
       inputTokens: 10,
       outputTokens: 5,
       reasoningTokens: 2,
@@ -54,27 +63,37 @@ describe("runProviderTextBenchmark", () => {
 
   it("labels tokenizer fallback usage as estimated", async () => {
     const result = await runProviderTextBenchmark(
-      { maxOutputTokens: 64 },
+      { deployment, maxOutputTokens: 64 },
       {
         now: (() => {
           let value = 0
           return () => (value += 100)
         })(),
-        streamTextImpl: () => ({ textStream: chunks(["eight chars"]), usage: Promise.resolve({}) }),
+        streamTextImpl: () => ({
+          finishReason: "stop",
+          textStream: chunks(["eight chars"]),
+          usage: Promise.resolve({}),
+        }),
       }
     )
 
+    expect(result.metrics.visibleCharactersPerSecond).toBeUndefined()
     expect(result.metrics.outputTokens).toBe(3)
+    expect(result.metrics.outputTokensEstimated).toBe(true)
     expect(result.metrics.usageEstimated).toBe(true)
   })
 
   it("fails closed if the versioned diagnostic prompt trips the PII gate", async () => {
     await expect(
       runProviderTextBenchmark(
-        { maxOutputTokens: 64 },
+        { deployment, maxOutputTokens: 64 },
         {
           piiGate: () => false,
-          streamTextImpl: () => ({ textStream: chunks([]), usage: Promise.resolve({}) }),
+          streamTextImpl: () => ({
+            finishReason: "stop",
+            textStream: chunks([]),
+            usage: Promise.resolve({}),
+          }),
         }
       )
     ).rejects.toThrow("PII gate")
@@ -91,19 +110,46 @@ describe("runProviderTextBenchmark", () => {
     })
     afterEach(() => restoreRuntime())
 
+    it.each([
+      [401, "authentication", false],
+      [429, "rate-limited", true],
+    ] as const)(
+      "keeps HTTP %i after a partial answer out of measured throughput",
+      async (statusCode, code, retryable) => {
+        const r = await runProviderTextBenchmark(
+          { deployment, maxOutputTokens: 64 },
+          {
+            streamTextImpl: ({ onError }) => ({
+              textStream: (async function* () {
+                yield "partial"
+                onError({ error: Object.assign(new Error("sensitive"), { statusCode }) })
+              })(),
+              usage: { inputTokens: 3, outputTokens: 2 },
+              finishReason: "error",
+            }),
+          }
+        )
+        expect(r.failure).toMatchObject({ code, retryable, httpStatus: statusCode })
+        expect(r.failure?.message).not.toContain("sensitive")
+        expect(r.metrics.outputTokensPerSecond).toBeUndefined()
+        expect(r.metrics.visibleCharactersPerSecond).toBeUndefined()
+      }
+    )
     it("measures a stream cut off mid-response without leaking an unhandled rejection", async () => {
-      // The SDK's default `onError` logs the stream error.
+      // The terminal observer consumes errors without dumping provider payloads.
       const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
 
       const result = await runProviderTextBenchmark({
         model: truncatedStreamModel(),
+        deployment,
         maxOutputTokens: 64,
       })
       await drainRejectionReports()
 
+      expect(result.failure?.code).toBe("invalid-response")
       expect(result.metrics).not.toHaveProperty("ttftMs")
       expect(result.metrics.usageEstimated).toBe(true)
-      expect(consoleError).toHaveBeenCalled()
+      expect(consoleError).not.toHaveBeenCalled()
       consoleError.mockRestore()
     })
 
@@ -119,12 +165,13 @@ describe("runProviderTextBenchmark", () => {
       }
 
       const result = await runProviderTextBenchmark(
-        { model: abortableStreamModel(), maxOutputTokens: 64, signal: abort.signal },
+        { model: abortableStreamModel(), deployment, maxOutputTokens: 64, signal: abort.signal },
         { now }
       )
       await drainRejectionReports()
 
       expect(abort.signal.aborted).toBe(true)
+      expect(result.failure?.code).toBe("aborted")
       expect(result.metrics.ttftMs).toBe(10)
       expect(result.metrics.usageEstimated).toBe(true)
     })
@@ -156,4 +203,75 @@ describe("runProviderEmbeddingBenchmark", () => {
     })
     expect(result).not.toHaveProperty("embeddings")
   })
+})
+
+it("marks empty streams invalid even if usage was billed", async () => {
+  const r = await runProviderTextBenchmark(
+    { deployment, maxOutputTokens: 8 },
+    {
+      streamTextImpl: () => ({
+        finishReason: "stop",
+        textStream: (async function* () {
+          yield "  "
+        })(),
+        usage: { outputTokens: 42 },
+      }),
+    }
+  )
+  expect(r.failure?.code).toBe("invalid-response")
+  expect(r.metrics.ttftMs).toBeUndefined()
+  expect(r.metrics.outputTokensPerSecond).toBeUndefined()
+  expect(r.metrics.visibleCharactersPerSecond).toBeUndefined()
+})
+it.each(
+  [
+    [],
+    [[1]],
+    Array.from({ length: 8 }, (_, i) => (i === 0 ? [1, 2] : [1])),
+    Array.from({ length: 8 }, () => [NaN]),
+  ].map((embeddings) => ({ embeddings }))
+)("does not count an invalid vector batch as throughput", async ({ embeddings }) => {
+  const r = await runProviderEmbeddingBenchmark({}, { embedManyImpl: async () => ({ embeddings }) })
+  expect(r.failure?.code).toBe("invalid-response")
+  expect(r.metrics.embeddingBatchSize).toBe(embeddings.length)
+  expect(r.metrics.embeddingItemsPerSecond).toBeUndefined()
+  expect(r.metrics.embeddingDimensions).toBeUndefined()
+})
+
+it("counts Unicode code points between visible deltas without the first chunk, reasoning or trailing delay", async () => {
+  const times = [0, 500, 700, 900, 1900]
+  const result = await runProviderTextBenchmark(
+    { deployment, maxOutputTokens: 64 },
+    {
+      now: () => times.shift()!,
+      streamTextImpl: () => ({
+        textStream: chunks(["a large first block", "🍎中", ""]),
+        finishReason: "stop",
+        usage: { outputTokens: 38, inputTokens: 3, outputTokenDetails: { reasoningTokens: 27 } },
+      }),
+    }
+  )
+  expect(result.metrics).toMatchObject({
+    visibleCharactersPerSecond: 10,
+    outputTokensPerSecond: 20,
+    ttftMs: 500,
+  })
+})
+
+it("omits the visible rate when multiple chunks share a timestamp", async () => {
+  const times = [0, 50, 50, 200]
+  const result = await runProviderTextBenchmark(
+    { deployment, maxOutputTokens: 32 },
+    {
+      now: () => times.shift()!,
+      streamTextImpl: () => ({
+        textStream: chunks(["P", "ONG"]),
+        finishReason: "stop",
+        usage: { outputTokens: 2 },
+      }),
+    }
+  )
+  expect(result.metrics.visibleCharactersPerSecond).toBeUndefined()
+  expect(result.metrics.outputTokensPerSecond).toBe(10)
+  expect(result.metrics.outputTokensEstimated).toBeFalsy()
 })

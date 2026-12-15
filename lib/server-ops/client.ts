@@ -106,6 +106,25 @@ export interface OperationEvent {
   message: string
 }
 
+/**
+ * Decode one controller frame.
+ *
+ * Frames that are not operation events (the `controller-error` the SSE endpoint
+ * emits when its event storage is unreachable) are dropped rather than thrown:
+ * the stream itself is still healthy, and killing it would trade a recoverable
+ * storage blip for a full reconnect cycle.
+ */
+export function decodeEvent(name: string | null, data: string): OperationEvent | null {
+  if (name !== null && name !== "operation" && name !== "message") return null
+  try {
+    const parsed = JSON.parse(data) as Partial<OperationEvent>
+    if (typeof parsed.id !== "number" || typeof parsed.operationId !== "string") return null
+    return parsed as OperationEvent
+  } catch {
+    return null
+  }
+}
+
 export class OpsError extends Error {
   readonly name = "OpsError"
 
@@ -352,17 +371,18 @@ export class OpsClient {
    * live event stream, so a reload emptied the history and work started on
    * another device was invisible.
    */
-  async listOperations(options: { targetId?: string; limit?: number } = {}): Promise<Operation[]> {
+  async listOperations(
+    options: { targetId?: string; limit?: number } = {}
+  ): Promise<{ items: Operation[]; lastEventId?: number }> {
     const query = new URLSearchParams()
     if (options.targetId) query.set("targetId", options.targetId)
     if (options.limit !== undefined) {
       query.set("limit", String(Math.min(Math.max(Math.trunc(options.limit), 1), 500)))
     }
     const suffix = query.toString()
-    const response = await this.request<{ items: Operation[] }>(
+    return this.request<{ items: Operation[]; lastEventId?: number }>(
       suffix ? `/v1/operations?${suffix}` : "/v1/operations"
     )
-    return response.items
   }
 
   async getOperation(id: string): Promise<Operation> {
@@ -419,22 +439,31 @@ export class OpsClient {
 
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     let pending = ""
-    while (!options.signal?.aborted) {
-      const { done, value } = await reader.read()
-      if (done) break
-      pending += value
-      let boundary = pending.indexOf("\n\n")
-      while (boundary >= 0) {
-        const frame = pending.slice(0, boundary)
-        pending = pending.slice(boundary + 2)
-        const data = frame
-          .split("\n")
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n")
-        if (data) yield JSON.parse(data) as OperationEvent
-        boundary = pending.indexOf("\n\n")
+    try {
+      while (!options.signal?.aborted) {
+        const { done, value } = await reader.read()
+        if (done) break
+        pending = (pending + value).replace(/\r\n/g, "\n")
+        let boundary: number
+        while ((boundary = pending.indexOf("\n\n")) >= 0) {
+          const lines = pending.slice(0, boundary).split("\n")
+          pending = pending.slice(boundary + 2)
+          const name =
+            lines
+              .findLast((line) => line.startsWith("event:"))
+              ?.slice(6)
+              .trim() ?? null
+          const data = lines
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trimStart())
+            .join("\n")
+          const event = decodeEvent(name, data)
+          if (event) yield event
+        }
       }
+    } finally {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
     }
   }
 

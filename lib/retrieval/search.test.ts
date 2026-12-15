@@ -478,3 +478,51 @@ describe("searchRetrieval — member-ranked domains (D33)", () => {
     expect(result.failedDomains).toEqual([])
   })
 })
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it.each([
+  ["hyde", "rag.hyde"],
+  ["stepback", "rag.step-back"],
+] as const)("reserves %s via the package seam before sending", async (strategy, stage) => {
+  mockReserve.mockResolvedValue({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+  rowsByDomain.project = [row("p1", "pnpm", { vectorCollection: "c_project" })]
+  const runtime = vectorRuntime({
+    getCollectionInfo: async (name) => ({ name, dimension: 3 }),
+    searchByEmbedding: async () => [{ id: "p1", content: "", score: 0.5 }],
+  })
+  const doGenerate = jest.fn()
+  runtime.vector!.expansion = {
+    model: { modelId: "fixture", doGenerate } as never,
+    providerId: "openai",
+    strategy,
+  }
+  runtime.settings = { ...runtime.settings, queryExpansion: { enabled: true, strategy } }
+  const result = await searchRetrieval({
+    query: "pnpm",
+    scopes: { project: {} as never },
+    topK: 5,
+    precomputedEmbedding: [1, 0, 0],
+    runtime,
+    promptScope: { workspaceId: "ws" },
+  })
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({
+      featureId: "retrieval-query-expansion:" + stage,
+      providerId: "openai",
+      modelId: "fixture",
+      workspaceId: "ws",
+    })
+  )
+  expect(doGenerate).not.toHaveBeenCalled()
+  expect(result.hits.map((hit) => hit.row.id)).toEqual(["p1"])
+})

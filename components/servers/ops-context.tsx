@@ -5,10 +5,8 @@
  *
  * Mounted once in `app/(app)/servers/layout.tsx` so the fleet list and the detail
  * route share one client, one event subscription, and — critically — one
- * operation history. The controller exposes no "list operations" endpoint:
- * an operation is only ever learned from the response that queued it or from
- * the live event stream, so an operation discovered on the list route would be
- * lost the moment the user opened a server if each route held its own state.
+ * operation history. The first page of operations supplies the event cursor
+ * so opening a server needs no historical replay.
  *
  * The transport is platform-routed (`lib/server-ops/transport`) because the
  * controller host is user-supplied: the desktop WebView's CSP blocks it, and a
@@ -124,6 +122,7 @@ function tokenKey(localAccountId: string, profileId: string): string {
 function cachedDetail(summary: ServerSummary): ServerDetail {
   return {
     ...summary,
+    health: "unknown",
     targetRevision: 0,
     productionCertified: false,
     certificationIssues: [],
@@ -161,6 +160,11 @@ export function localizedOpsError(
 
 export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
   const t = useTranslations("servers")
+  // A locale change should affect error messages without refetching the fleet.
+  const translate = useRef(t)
+  useEffect(() => {
+    translate.current = t
+  }, [t])
   const localAccountId = useAccountStore((state) => state.unlockedAccountId)
   const [connection, setConnection] = useState<ControllerConnection | null>(null)
   const [connected, setConnected] = useState(false)
@@ -225,18 +229,26 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [localAccountId, connected, connection])
 
-  /**
-   * Fold a page of controller history into the list, newest first.
-   *
-   * The live copy of an operation wins on conflict: the stream reports a
-   * transition the moment it happens, while a page fetched a second earlier can
-   * only be staler.
-   */
+  // The snapshot and live detail reads may finish in either order.
   const mergeOperations = useCallback((incoming: readonly Operation[]) => {
     setOperations((current) => {
-      const known = new Set(current.map((item) => item.id))
-      const merged = [...current, ...incoming.filter((item) => !known.has(item.id))]
-      return merged.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+      const byId = new Map(current.map((item) => [item.id, item]))
+      for (const item of incoming) {
+        const known = byId.get(item.id)
+        if (known) {
+          const delta = Date.parse(item.updatedAt) - Date.parse(known.updatedAt)
+          if (
+            isTerminalOperation(known) ||
+            delta < 0 ||
+            (delta === 0 && !isTerminalOperation(item))
+          )
+            continue
+        }
+        byId.set(item.id, item)
+      }
+      return [...byId.values()].sort(
+        (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
+      )
     })
   }, [])
 
@@ -252,7 +264,16 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [client])
 
-  const refresh = useCallback(async () => {
+  const readSnapshot = useCallback(async () => {
+    if (!client) return
+    const generation = connectionGeneration.current
+    const history = await client.listOperations({ limit: 100 })
+    if (activeClient.current !== client || generation !== connectionGeneration.current) return
+    mergeOperations(history.items)
+    return history.lastEventId
+  }, [client, mergeOperations])
+
+  const refreshFleet = useCallback(async () => {
     if (!client || activeClient.current !== client || !localAccountId || !connection) return
     const generation = connectionGeneration.current
     const isCurrent = () =>
@@ -266,13 +287,6 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       const details = await Promise.all(summaries.map((summary) => client.getServer(summary.id)))
       if (!isCurrent()) return
       setServers(details)
-      // History comes from the controller, so a reload — or another operator's
-      // work — is visible rather than lost with the tab that queued it. Merged
-      // rather than replaced so an operation queued a moment ago, which the
-      // controller may not have returned in this page, is not dropped.
-      const history = await client.listOperations({ limit: 100 }).catch(() => null)
-      if (!isCurrent()) return
-      if (history) mergeOperations(history)
       saveCachedServerList(localStorage, localAccountId, connection.profileId, summaries)
       setOffline(false)
     } catch (error) {
@@ -280,11 +294,18 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       const cached = loadCachedServerList(localStorage, localAccountId, connection.profileId)
       setServers(cached.map(cachedDetail))
       setOffline(true)
-      toast.error(t("errors.refresh"), { description: localizedOpsError(t, error) })
+      toast.error(translate.current("errors.refresh"), {
+        description: localizedOpsError(translate.current, error),
+      })
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [localAccountId, client, connection, mergeOperations, t])
+  }, [localAccountId, client, connection])
+
+  const refresh = useCallback(async () => {
+    // The fleet remains usable when the history endpoint is unavailable.
+    await Promise.all([refreshFleet(), readSnapshot().catch(() => undefined)])
+  }, [refreshFleet, readSnapshot])
 
   useEffect(() => {
     if (!client) return
@@ -292,10 +313,38 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     // Deferred a microtask: `refresh` sets state, and a synchronous setState in
     // an effect body cascades renders.
     void Promise.resolve().then(() => {
-      if (!controller.signal.aborted) void refresh()
+      if (!controller.signal.aborted) void (liveEvents ? refreshFleet() : refresh())
     })
     return () => controller.abort()
-  }, [client, refresh])
+  }, [client, liveEvents, refreshFleet, refresh])
+
+  // Agent health changes independently of operation events. Only poll summaries.
+  useEffect(() => {
+    if (!client) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    const update = async () => {
+      const summaries = await client.listServers().catch(() => null)
+      if (cancelled || activeClient.current !== client) return
+      const latest = new Map(summaries?.map((server) => [server.id, server]))
+      setServers((current) =>
+        current.map((server) => {
+          const summary = latest.get(server.id)
+          return {
+            ...server,
+            health: summary?.health ?? "unknown",
+            lastSeenAt: summary?.lastSeenAt ?? server.lastSeenAt,
+          }
+        })
+      )
+      timer = setTimeout(update, 20000)
+    }
+    timer = setTimeout(update, 20000)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [client])
 
   useEffect(() => {
     if (!client) return
@@ -304,15 +353,26 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
       (next) => !cancelled && setCapabilities(next),
       (error) =>
         !cancelled &&
-        toast.error(t("errors.capabilities"), { description: localizedOpsError(t, error) })
+        toast.error(translate.current("errors.capabilities"), {
+          description: localizedOpsError(translate.current, error),
+        })
     )
     return () => {
       cancelled = true
     }
-  }, [client, t])
+  }, [client])
 
   const recordOperation = useCallback((operation: Operation) => {
-    setOperations((current) => [operation, ...current.filter((item) => item.id !== operation.id)])
+    setOperations((current) => {
+      const known = current.find((item) => item.id === operation.id)
+      if (
+        known &&
+        (isTerminalOperation(known) ||
+          Date.parse(known.updatedAt) > Date.parse(operation.updatedAt))
+      )
+        return current
+      return [operation, ...current.filter((item) => item.id !== operation.id)]
+    })
   }, [])
 
   // Read by the polling fallback, which must see the operation list as it is on
@@ -326,6 +386,11 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     if (!client) return
     const controller = new AbortController()
 
+    const updateTarget = async (id: string) => {
+      const detail = await client.getServer(id).catch(() => null)
+      if (!detail || controller.signal.aborted || activeClient.current !== client) return
+      setServers((current) => current.map((server) => (server.id === id ? detail : server)))
+    }
     if (!liveEvents) {
       void pollOperationUpdates(client, {
         signal: controller.signal,
@@ -333,7 +398,7 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
           operationsRef.current.filter((item) => !isTerminalOperation(item)).map((item) => item.id),
         onOperation: (operation) => {
           recordOperation(operation)
-          if (isTerminalOperation(operation)) void refresh()
+          if (isTerminalOperation(operation)) void updateTarget(operation.targetId)
         },
       })
       return () => controller.abort()
@@ -348,17 +413,17 @@ export function ServerOpsProvider({ children }: { children: React.ReactNode }) {
     })
     void followOperationStream(client, {
       signal: controller.signal,
-      onOperation: (operation) => {
+      readSnapshot,
+      onOperation: (operation, event) => {
         setEventStreamConnected(true)
         recordOperation(operation)
-        // A finished operation is the only thing that can have changed the
-        // fleet's health, release digest, or recovery points.
-        if (isTerminalOperation(operation)) void refresh()
+        // Earlier events may already hydrate to the final state.
+        if (isTerminalOperation(event)) void updateTarget(operation.targetId)
       },
       onError: () => setEventStreamConnected(false),
     })
     return () => controller.abort()
-  }, [client, liveEvents, recordOperation, refresh])
+  }, [client, liveEvents, recordOperation, readSnapshot])
 
   const connect = useCallback(
     async (input: ConnectInput) => {

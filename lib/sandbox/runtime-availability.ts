@@ -119,7 +119,10 @@ function lumeOperationReady(row: SandboxConnectionRow, operation: string): boole
   if (row.config.provider !== "lume" || row.config.contractVersion !== 1) return false
   if (["health", "stop", "delete"].includes(operation)) return Boolean(row.config.resourceId)
   if (!row.config.featureEnabled || row.config.quarantine) return false
-  if (operation === "gui") return row.config.readiness?.gui === true
+  if (operation === "gui")
+    return (
+      row.state === "running" && row.config.readiness?.helper === true && row.config.readiness.gui
+    )
   if (operation === "workspaceRead" || operation === "workspaceExec")
     return row.config.readiness?.helper === true
   return true

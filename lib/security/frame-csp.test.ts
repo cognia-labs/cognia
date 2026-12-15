@@ -65,3 +65,11 @@ describe("injectFrameHead", () => {
     )
   })
 })
+
+it.each(["<!-- <head> -->", "<style><head></style>", '<div title="<head>">'])(
+  "places trusted markup before ambiguous markup %s",
+  (input) => {
+    const out = injectFrameHead(input + "<head></head>", "<base>")
+    expect(out.indexOf("<base>")).toBeLessThan(out.indexOf(input))
+  }
+)

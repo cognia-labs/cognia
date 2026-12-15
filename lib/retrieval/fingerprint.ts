@@ -10,29 +10,55 @@
  */
 
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
+import type { BedrockConnectionSettings } from "@cognia/provider-types"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex } from "@noble/hashes/utils.js"
 import type { RetrievalSettings, VectorBackend } from "@/types/retrieval/settings"
 import { isRetrievalEmbeddingReady } from "./embedding-readiness"
 
 export const KEYWORD_PROFILE_FINGERPRINT = "keyword"
+
+interface EmbeddingSpace {
+  provider: RagEmbeddingProvider
+  model: string
+  baseURL?: string
+  bedrock?: BedrockConnectionSettings
+}
+
+/** Never persist URLs or account details verbatim in index metadata. */
+export function documentEmbeddingSpace(input: EmbeddingSpace) {
+  const { provider, model, bedrock } = input
+  const base = `${provider}::${model}`
+  const endpoint = input.baseURL || bedrock?.baseURL
+  const task = provider === "cohere" ? "search_document" : undefined
+  if (!endpoint && !bedrock && !task) return base
+  const identity = JSON.stringify([
+    endpoint,
+    bedrock?.region,
+    bedrock?.profile,
+    bedrock?.roleArn,
+    task,
+  ])
+  return `${base}@${bytesToHex(sha256(new TextEncoder().encode(identity)))}`
+}
 
 /** The profile the current settings index with, before any vector was written. */
 export function retrievalProfileFingerprint(settings: RetrievalSettings): string {
   if (!isRetrievalEmbeddingReady(settings.embedding)) return KEYWORD_PROFILE_FINGERPRINT
   return vectorProfileFingerprint({
     vectorBackend: settings.storage.vectorBackend,
-    provider: settings.embedding.provider,
-    model: settings.embedding.model,
+    ...settings.embedding,
   })
 }
 
 /** `${backend}:${provider}::${model}`, plus `::${dimensions}` once vectors exist. */
-export function vectorProfileFingerprint(input: {
-  vectorBackend: VectorBackend
-  provider: RagEmbeddingProvider
-  model: string
-  dimensions?: number
-}): string {
-  const base = `${input.vectorBackend}:${input.provider}::${input.model}`
+export function vectorProfileFingerprint(
+  input: EmbeddingSpace & {
+    vectorBackend: VectorBackend
+    dimensions?: number
+  }
+): string {
+  const base = `${input.vectorBackend}:${documentEmbeddingSpace(input)}`
   return input.dimensions === undefined ? base : `${base}::${input.dimensions}`
 }
 
@@ -42,14 +68,13 @@ export function vectorProfileFingerprint(input: {
  */
 export function generationProfileFingerprint(input: {
   vectorBackend: VectorBackend
-  embedding?: { provider: RagEmbeddingProvider; model: string }
+  embedding?: EmbeddingSpace
   dimensions?: number
 }): string {
   if (!input.embedding || input.dimensions === undefined) return KEYWORD_PROFILE_FINGERPRINT
   return vectorProfileFingerprint({
     vectorBackend: input.vectorBackend,
-    provider: input.embedding.provider,
-    model: input.embedding.model,
+    ...input.embedding,
     dimensions: input.dimensions,
   })
 }

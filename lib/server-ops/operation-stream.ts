@@ -10,6 +10,8 @@ interface OperationStreamClient {
 
 export interface FollowOperationStreamOptions {
   signal: AbortSignal
+  /** Load the initial history once, retrying if the snapshot could not be read. */
+  readSnapshot?: () => Promise<number | undefined>
   onOperation: (operation: Operation, event: OperationEvent) => void
   onError?: (error: unknown) => void
   sleep?: (milliseconds: number) => Promise<void>
@@ -23,17 +25,24 @@ export async function followOperationStream(
     options.sleep ??
     ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)))
   let lastEventId: number | undefined
+  let readSnapshot = options.readSnapshot
   let retryDelay = 1000
 
   while (!options.signal.aborted) {
     try {
+      if (readSnapshot) {
+        lastEventId = await readSnapshot()
+        if (options.signal.aborted) return
+        readSnapshot = undefined
+      }
       for await (const event of client.streamEvents({
         lastEventId,
         signal: options.signal,
       })) {
-        lastEventId = event.id
         const operation = await client.getOperation(event.operationId)
+        if (options.signal.aborted) return
         options.onOperation(operation, event)
+        lastEventId = event.id
         retryDelay = 1000
         if (options.signal.aborted) return
       }
@@ -57,7 +66,7 @@ const TERMINAL_STATES: ReadonlySet<Operation["state"]> = new Set([
   "cancelled",
 ])
 
-export function isTerminalOperation(operation: Operation): boolean {
+export function isTerminalOperation(operation: Pick<Operation, "state">): boolean {
   return TERMINAL_STATES.has(operation.state)
 }
 

@@ -1,9 +1,16 @@
+const mockEvents = new Map<string, () => void>()
+jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 import { renderHook, waitFor } from "@testing-library/react"
 jest.mock("@/hooks/automation/use-sandbox-connections", () => ({
   useSandboxConnections: jest.fn(),
 }))
 jest.mock("@/lib/automation/managed-desktop-client", () => ({
   managedDesktopClient: { list: jest.fn(), listConfigs: jest.fn() },
+  subscribeLocalManagedDesktopInventory: (callback: () => void) => {
+    mockEvents.set("monitor", callback)
+    mockEvents.set("qualification", callback)
+    return () => mockEvents.clear()
+  },
   managedDesktopTargetConfig: () => "local-host",
   subscribeManagedDesktopTargetChanges: () => () => {},
 }))
@@ -78,5 +85,29 @@ it("handles a locked-account refusal during synchronous watch setup", async () =
   const { result } = renderHook(useComputerUseTargets)
   await waitFor(() => expect(result.current.failed).toBe(true))
   expect(result.current.managed).toEqual([])
+  expect(api.list).not.toHaveBeenCalled()
+})
+
+it("reloads desktop and qualification changes without remounting", async () => {
+  const { result, unmount } = renderHook(useComputerUseTargets)
+  await waitFor(() => expect(result.current.managed).toHaveLength(2))
+  api.listConfigs.mockResolvedValueOnce([])
+  mockEvents.get("qualification")!()
+  await waitFor(() => expect(result.current.managed[0].enabled).toBe(false))
+  api.list.mockResolvedValueOnce([])
+  mockEvents.get("monitor")!()
+  await waitFor(() => expect(result.current.managed).toHaveLength(0))
+  mockEvents.get("monitor")!()
+  await waitFor(() => expect(result.current.managed).toHaveLength(2))
+  unmount()
+  expect(mockEvents.size).toBe(0)
+})
+
+it("skips managed inventory and binding watchers for workflows", async () => {
+  const { result } = renderHook(() => useComputerUseTargets({ includeManaged: false }))
+  await Promise.resolve()
+  expect(result.current.connections.map((row) => row.id)).toEqual(["gui"])
+  expect(result.current.managed).toEqual([])
+  expect(watchManagedDesktopBindings).not.toHaveBeenCalled()
   expect(api.list).not.toHaveBeenCalled()
 })

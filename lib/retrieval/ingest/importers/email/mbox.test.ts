@@ -83,3 +83,8 @@ describe("detectMbox", () => {
     expect(detectMbox("Just some prose with no From marker.")).toBe(false)
   })
 })
+
+it("ignores unrelated header names and keeps the first subject", () => {
+  const text = "From s@x 0\nconstructor: opaque\nSubject: One\nSubject: Two\n\nBody"
+  expect(parseMbox(text, { twinId: "t1" })[0].text).toContain("# One")
+})

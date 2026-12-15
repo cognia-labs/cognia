@@ -20,6 +20,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -252,9 +253,9 @@ export function ServerFleet({
                 </Button>
               </Empty>
             ) : (
-              <div
+              <Surface
                 className={cn(
-                  "overflow-hidden rounded-lg border border-transparent bg-card shadow-(--card-shadow)",
+                  "overflow-hidden rounded-lg border border-transparent shadow-(--card-shadow)",
                   loading && "opacity-70"
                 )}
               >
@@ -267,7 +268,7 @@ export function ServerFleet({
                     />
                   ))}
                 </div>
-              </div>
+              </Surface>
             )}
           </>
         )}

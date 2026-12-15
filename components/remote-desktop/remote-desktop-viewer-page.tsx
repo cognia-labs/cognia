@@ -138,13 +138,20 @@ function LaunchNotice({
   )
 }
 
-export function RemoteDesktopViewerPage({
-  targetsDeps,
-  sessionDeps,
-}: RemoteDesktopViewerPageProps = {}) {
-  const t = useTranslations("remoteDesktop")
+export function RemoteDesktopViewerPage(props: RemoteDesktopViewerPageProps = {}) {
   const search = useSearchParams()
   const params = useMemo(() => parseRemoteDesktopViewerParams(search), [search])
+  // Drop the old viewer, its callbacks and its lease as a single unit, even
+  // when the App Router reuses the page for a query-only navigation.
+  return <ViewerSession key={JSON.stringify(params)} params={params} {...props} />
+}
+
+function ViewerSession({
+  targetsDeps,
+  sessionDeps,
+  params,
+}: RemoteDesktopViewerPageProps & { params: ReturnType<typeof parseRemoteDesktopViewerParams> }) {
+  const t = useTranslations("remoteDesktop")
   // Only a desktop has a Host of its own; anywhere else a link must name one.
   const reachable = params !== null && (params.host.kind === "remote" || isTauri())
   const host = reachable ? params.host : null
@@ -200,10 +207,15 @@ export function RemoteDesktopViewerPage({
   )
 
   useEffect(() => {
-    if (started.current || !sessionTarget || !provider || !params) return
+    if (!sessionTarget || !provider || !params || !listedOn || loadError) {
+      if (started.current) disconnect()
+      started.current = false
+      return
+    }
+    if (started.current) return
     started.current = true
     open(params.mode)
-  }, [open, params, provider, sessionTarget])
+  }, [disconnect, listedOn, loadError, open, params, provider, sessionTarget])
 
   useEffect(() => {
     const onChange = () => setFullscreen(document.fullscreenElement !== null)

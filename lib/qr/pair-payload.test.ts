@@ -110,6 +110,13 @@ describe("pair payload v4 (relay, ADR-0170)", () => {
       mode: "owner-invitation",
       invitation: payload.invitation,
     }
+    for (const item of [
+      { ...common, base: "file://local" },
+      { ...common, relay: { ...relay, url: "invalid" } },
+      { ...common, relay: { ...relay, room: { ...relay.room, v: 10 } } },
+    ]) {
+      expect(decodePairPayload(encodeRaw(item)).kind).toBe("invalid")
+    }
     expect(
       decodePairPayload(
         encodeRaw({ ...common, relay: { ...relay, mobilePrivateKeyJwk: { kty: "RSA" } } })

@@ -297,3 +297,75 @@ describe("startProviderDiagnosticJob", () => {
     expect(persistedFailure).toBe("timeout")
   })
 })
+
+it("records an invalid-response benchmark as a failed sample even if the request completed", async () => {
+  const recordSample = jest.fn(async (sample) => sample)
+  await startProviderDiagnosticJob(
+    {
+      providerId: "openai",
+      mode: "quick",
+      capability: "text-generation",
+      targets: [target("empty")],
+      unknownCostConfirmed: true,
+    },
+    {
+      executeSample: async () => ({
+        metrics: { totalDurationMs: 1 },
+        failure: { code: "invalid-response", message: "No text", retryable: false },
+      }),
+      recordJob: async (job) => job,
+      recordSample,
+    }
+  )
+  expect(recordSample).toHaveBeenCalledWith(
+    expect.objectContaining({
+      status: "failed",
+      failure: expect.objectContaining({ code: "invalid-response" }),
+    })
+  )
+})
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+jest.mock("@/lib/ai/providers/sidecar-models", () => ({
+  createSidecarLanguageModel: () => ({ modelId: "fixture" }),
+}))
+it("reserves each diagnostic text sample by the original app deployment before the sidecar", async () => {
+  mockReserve.mockResolvedValue({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+  const samples: string[] = []
+  await startProviderDiagnosticJob(
+    {
+      providerId: "openai",
+      mode: "precise",
+      capability: "text-generation",
+      targets: [target("m")],
+      unknownCostConfirmed: true,
+    },
+    {
+      recordJob: async (job) => job,
+      recordSample: async (sample) => {
+        samples.push(sample.status)
+        expect(sample.failure).toMatchObject({ code: "quota", retryable: false })
+        return sample
+      },
+    }
+  )
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({
+      providerId: "openai",
+      modelId: "model-m",
+      featureId: "provider-diagnostics",
+    })
+  )
+  expect(mockReserve).toHaveBeenCalledTimes(1)
+  expect(samples).toEqual(["failed"])
+})

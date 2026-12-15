@@ -54,17 +54,18 @@ export interface ProjectReadingDeps {
   /** The chunks behind `retrieval_search` hits (their row ids are vector document ids). */
   chunksByHit(hits: readonly string[]): ReturnType<typeof getProjectChunksByVectorDocIds>
   /** Rank the scope's files by their best chunk for a query. */
-  rankFiles(query: string): Promise<ReadonlyMap<string, number>>
+  rankFiles(query: string, signal?: AbortSignal): Promise<ReadonlyMap<string, number>>
 }
 
 function defaultDeps(scope: RetrievalScopeMap["project"], agentId?: string): ProjectReadingDeps {
   return {
     listFiles: async (projectId) => (await getDb().projects.get(projectId))?.knowledgeBase ?? [],
     chunksByHit: getProjectChunksByVectorDocIds,
-    rankFiles: async (query) => {
+    rankFiles: async (query, signal) => {
       const result = await searchRetrieval({
         query,
         scopes: { project: scope },
+        ...(signal ? { signal } : {}),
         topK: 50,
         ...(agentId ? { promptScope: { agentId, workspaceId: scope.projectId } } : {}),
       })
@@ -111,6 +112,7 @@ export function createProjectFileReader(
 
   async function resolveRange(request: RetrievalReadRequest) {
     const doc = await snapshot(request.source, request.generationId)
+    request.signal?.throwIfAborted()
     if (
       request.hit === undefined ||
       (request.charStart !== undefined && request.charEnd !== undefined)
@@ -118,6 +120,7 @@ export function createProjectFileReader(
       return { doc, request }
     readingIdentifier(request.hit)
     const [chunk] = await deps.chunksByHit([request.hit])
+    request.signal?.throwIfAborted()
     if (
       !chunk ||
       chunk.projectId !== scope.projectId ||
@@ -145,6 +148,7 @@ export function createProjectFileReader(
 
   return {
     async listSources(request) {
+      request.signal?.throwIfAborted()
       budget.consumeCall()
       const offset = readingNumber(request.offset, 0, 0, 1_000_000)
       const limit = readingNumber(request.limit, 25, 1, 100)
@@ -153,7 +157,9 @@ export function createProjectFileReader(
         (typeof request.query !== "string" || request.query.length > 1_000)
       )
         failReading("invalid_arguments")
-      let listed = (await files()).map((file) => ({
+      const filesInScope = await files()
+      request.signal?.throwIfAborted()
+      let listed = filesInScope.map((file) => ({
         source: file.id,
         ...titleOf(file),
         type: file.type,
@@ -165,7 +171,10 @@ export function createProjectFileReader(
       }))
       let ranked = false
       if (request.query?.trim()) {
-        const scores = await deps.rankFiles(request.query)
+        const scores = request.signal
+          ? await deps.rankFiles(request.query, request.signal)
+          : await deps.rankFiles(request.query)
+        request.signal?.throwIfAborted()
         listed = listed
           .filter((entry) => scores.has(entry.source))
           .map((entry) => ({ ...entry, score: scores.get(entry.source)! }))
@@ -183,10 +192,12 @@ export function createProjectFileReader(
     },
 
     async readOutline(request) {
+      request.signal?.throwIfAborted()
       budget.consumeCall()
       const offset = readingNumber(request.offset, 0, 0, 1_000_000)
       const limit = readingNumber(request.limit, budget.maxOutlineNodes, 1, budget.maxOutlineNodes)
       const doc = await snapshot(request.source, request.generationId)
+      request.signal?.throwIfAborted()
       const nodes = doc.structure.nodes
       return {
         ...identity(doc),
@@ -199,6 +210,7 @@ export function createProjectFileReader(
     },
 
     async read(input) {
+      input.signal?.throwIfAborted()
       budget.consumeCall()
       const maxChars = readingNumber(input.maxChars, budget.maxReadChars, 1, budget.maxReadChars)
       const { doc, request } = await resolveRange(input)
@@ -223,6 +235,7 @@ export function createProjectFileReader(
     },
 
     async locate(input) {
+      input.signal?.throwIfAborted()
       budget.consumeCall()
       const { doc, request } = await resolveRange(input)
       const { start, end, section } = selectRange(doc, request)

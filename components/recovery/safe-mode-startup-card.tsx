@@ -5,6 +5,7 @@ import { useFormatter, useTranslations } from "next-intl"
 import { ChevronDown, ChevronRight, History, Play, RefreshCw, ShieldAlert } from "lucide-react"
 
 import type { PolicyAuditEntry } from "@cognia/logging/startup-policy"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -71,7 +72,8 @@ export function SafeModeStartupCard({
   if (!model && !choiceRequired) return null
 
   return (
-    <section
+    <Surface
+      as="section"
       data-testid="safe-mode-startup"
       aria-labelledby="safe-mode-startup-title"
       className={cn("flex flex-col gap-3.5 p-4 xl:p-5", PANEL_SURFACE)}
@@ -90,7 +92,7 @@ export function SafeModeStartupCard({
       ) : null}
 
       {model?.untrusted ? (
-        <div className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/[0.08] p-3">
+        <Surface className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/[0.08] p-3">
           <p className="text-xs leading-relaxed">{t("untrusted")}</p>
           <Button
             size="sm"
@@ -101,7 +103,7 @@ export function SafeModeStartupCard({
           >
             {t("actions.resetPolicy")}
           </Button>
-        </div>
+        </Surface>
       ) : null}
 
       {(choiceRequired || canSkip) && (
@@ -147,7 +149,7 @@ export function SafeModeStartupCard({
       )}
 
       {model?.safeBoot ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
+        <Surface className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
           <ShieldAlert className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
           <p className="min-w-0 flex-1 text-xs leading-snug">{t("safeBoot")}</p>
           <Button
@@ -159,11 +161,11 @@ export function SafeModeStartupCard({
           >
             {t("actions.leaveSafeBoot")}
           </Button>
-        </div>
+        </Surface>
       ) : null}
 
       {model?.replaysHeld ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
+        <Surface className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2.5">
           <ShieldAlert className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
           <p className="min-w-0 flex-1 text-xs leading-snug">{t("replaysHeld")}</p>
           <Button
@@ -175,7 +177,7 @@ export function SafeModeStartupCard({
           >
             {t("actions.resumeTasks")}
           </Button>
-        </div>
+        </Surface>
       ) : null}
 
       {model && model.suspects.length > 0 ? (
@@ -312,6 +314,6 @@ export function SafeModeStartupCard({
           {t("error", { error: policy.error })}
         </p>
       ) : null}
-    </section>
+    </Surface>
   )
 }

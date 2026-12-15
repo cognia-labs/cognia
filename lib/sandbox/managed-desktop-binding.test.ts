@@ -504,3 +504,26 @@ it("acceptance workspace uses its switch independently of agentControl", async (
     workspaceRead: false,
   })
 })
+
+it.each([1, 10, 50])(
+  "checks authority without reconciling %i stored bindings per call",
+  async (count) => {
+    await bindManagedDesktop(request)
+    const row = rows.get(id)!
+    for (let i = 1; i < count; i++) {
+      const other = "other" + i
+      live.push(delegation({ id: other, desktopId: other }))
+      rows.set(other, { ...row, id: "managed:" + other + ":3" })
+    }
+    jest.clearAllMocks()
+    await requireManagedDesktopDelegation(row, "session")
+    expect(api.listDelegations).toHaveBeenCalledTimes(1)
+    expect(api.listConfigs).not.toHaveBeenCalled()
+    expect(listSandboxConnections).not.toHaveBeenCalled()
+    expect(putSandboxConnection).not.toHaveBeenCalled()
+    live.shift()
+    await expect(requireManagedDesktopDelegation(row, "session")).rejects.toThrow(
+      "managed_delegation_missing"
+    )
+  }
+)

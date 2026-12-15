@@ -120,7 +120,7 @@ export function sanitizeMcpConfig(
   // --- env ---------------------------------------------------------------
   const env = next.env
   if (env && typeof env === "object" && !Array.isArray(env)) {
-    const blanked: Record<string, string> = {}
+    const blanked: Record<string, string> = Object.create(null)
     for (const key of Object.keys(env as Record<string, unknown>)) {
       const secret = looksSecret(key)
       blanked[key] = ""

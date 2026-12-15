@@ -105,7 +105,7 @@ export function decodePairPayload(raw: string): DecodeOutcome {
       throw new Error("oidc payload must not contain invitation")
     }
     const payload: PairPayload = {
-      baseUrl: stringField(value, "base"),
+      baseUrl: endpoint(value, "base", ["http:", "https:"]),
       mode,
       invitation,
       hostId: stringField(value, "host"),
@@ -138,21 +138,37 @@ function numberField(value: Record<string, unknown>, key: string): number {
   return field
 }
 
+function endpoint(value: Record<string, unknown>, key: string, schemes: string[]): string {
+  const raw = stringField(value, key)
+  const url = new URL(raw)
+  if (
+    !schemes.includes(url.protocol) ||
+    !url.hostname ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !/^[a-z]+:\/\//i.test(raw)
+  )
+    throw new Error(`invalid ${key}`)
+  return raw
+}
+
 function relayField(raw: unknown): PairRelay {
   if (!raw || typeof raw !== "object") throw new Error("invalid relay")
   const value = raw as Record<string, unknown>
   const room = value.room
   if (!room || typeof room !== "object") throw new Error("invalid relay room")
   const descriptor = room as Record<string, unknown>
+  if (descriptor.v !== 2) throw new Error("invalid relay room version")
   const jwk = value.mobilePrivateKeyJwk
   if (!jwk || typeof jwk !== "object") throw new Error("invalid relay key")
   const key = jwk as Record<string, unknown>
   if (key.kty !== "EC" || key.crv !== "P-256") throw new Error("invalid relay key")
   for (const part of ["d", "x", "y"]) stringField(key, part)
   return {
-    url: stringField(value, "url"),
+    url: endpoint(value, "url", ["ws:", "wss:"]),
     room: {
-      v: numberField(descriptor, "v") as RoomDescriptor["v"],
+      v: descriptor.v,
       roomId: stringField(descriptor, "roomId"),
       roomNonce: stringField(descriptor, "roomNonce"),
       desktopSigningKey: stringField(descriptor, "desktopSigningKey"),

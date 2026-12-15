@@ -123,8 +123,8 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
     return { keyId, encoded }
   }
 
-  async function readProfileRegistry(): Promise<string[]> {
-    const encoded = await secretStore.load(PROFILE_REGISTRY_KEY)
+  async function readProfileRegistry(key = PROFILE_REGISTRY_KEY): Promise<string[]> {
+    const encoded = await secretStore.load(key)
     if (encoded === null) return []
     let parsed: unknown
     try {
@@ -145,6 +145,22 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
   async function registerProfile(profileId: string): Promise<void> {
     const current = await readProfileRegistry()
     if (!current.includes(profileId)) await writeProfileRegistry([...current, profileId])
+  }
+
+  // KeyringStore cannot enumerate keys. Record every version before writing
+  // material and adopt the previous active version of a legacy profile.
+  function materialIdsKey(profileId: string): string {
+    return "material-ids:" + profileId
+  }
+
+  async function registerMaterial(profileId: string, keyId: string): Promise<void> {
+    if (!profileId.trim() || !keyId.trim()) throw new Error("Profile and key IDs are required")
+    const registry = materialIdsKey(profileId)
+    const ids = new Set(await readProfileRegistry(registry))
+    const previous = await secretStore.load(activeKey(profileId))
+    if (previous) ids.add(previous)
+    ids.add(keyId)
+    await secretStore.save(registry, JSON.stringify([...ids].sort()))
   }
 
   async function restoreSecret(key: string, value: string | null): Promise<void> {
@@ -181,6 +197,7 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
       const keyId = `dek-${now().toString(36)}-${crypto.randomUUID()}`
       const bytes = crypto.getRandomValues(new Uint8Array(32))
       try {
+        await registerMaterial(profileId, keyId)
         await secretStore.save(materialKey(profileId, keyId), bytesToBase64(bytes))
         await secretStore.save(activeKey(profileId), keyId)
         await registerProfile(profileId)
@@ -196,6 +213,8 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
 
     async rotate(profileId: string): Promise<ProfileDekHandle> {
       assertAvailable()
+      const previous = await secretStore.load(activeKey(profileId))
+      if (previous) await registerMaterial(profileId, previous)
       await secretStore.delete(activeKey(profileId))
       return this.getOrCreate(profileId)
     },
@@ -212,6 +231,7 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
         throw new Error("Profile DEK import requires an authenticated pairing transport")
       }
       await importDek(rawKey)
+      await registerMaterial(profileId, keyId)
       await secretStore.save(materialKey(profileId, keyId), bytesToBase64(rawKey))
       await secretStore.save(activeKey(profileId), keyId)
       await registerProfile(profileId)
@@ -303,6 +323,8 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
             const active = activeKey(envelope.profileId)
             await remember(material)
             await remember(active)
+            await remember(materialIdsKey(envelope.profileId))
+            await registerMaterial(envelope.profileId, envelope.keyId)
             await secretStore.save(material, encoded)
             if (options.activate === "always" || (await secretStore.load(active)) === null) {
               await secretStore.save(active, envelope.keyId)
@@ -345,8 +367,12 @@ export function createProfileDekStore(dependencies: ProfileDekStoreDependencies 
     async deleteProfile(profileId: string): Promise<void> {
       assertAvailable()
       const active = await secretStore.load(activeKey(profileId))
-      if (active) await secretStore.delete(materialKey(profileId, active))
+      const registry = materialIdsKey(profileId)
+      const versions = new Set(await readProfileRegistry(registry))
+      if (active) versions.add(active)
+      for (const keyId of versions) await secretStore.delete(materialKey(profileId, keyId))
       await secretStore.delete(activeKey(profileId))
+      await secretStore.delete(registry)
       const profiles = await readProfileRegistry()
       await writeProfileRegistry(profiles.filter((candidate) => candidate !== profileId))
     },

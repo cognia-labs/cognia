@@ -323,14 +323,25 @@ async function openPairedHostTarget(
           }
         : {}),
     }
-    // The run monitor may request a reconnect, always using this fixed config.
-    for (const method of ["reconnectWs", "reconnectRtc"] as const) {
-      const connection = pinned as Transport & Partial<Record<typeof method, () => unknown>>
-      if (connection[method])
+    // Forward live connection / native remote-desktop stream capabilities from
+    // the underlying CompanionTransport so `/pair` Web & Capacitor targets can
+    // open native frame streams instead of falling back to 1 fps RPC polling (C16).
+    for (const method of [
+      "reconnectWs",
+      "reconnectRtc",
+      "getActiveTier",
+      "remoteDesktopSocketUrl",
+      "openRfbDataChannel",
+      "onConnectionStateChange",
+      "onTierChange",
+    ] as const) {
+      const connection = pinned as Transport &
+        Partial<Record<typeof method, (...args: unknown[]) => unknown>>
+      if (typeof connection[method] === "function")
         Object.assign(transport, {
-          [method]: () => {
+          [method]: (...args: unknown[]) => {
             assertCurrent()
-            return connection[method]!()
+            return connection[method]!(...args)
           },
         })
     }

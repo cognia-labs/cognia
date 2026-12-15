@@ -5,7 +5,7 @@
  * * The desktop's own Host: the loopback WebSocket URL the session carries.
  * * A remote Host on a connected HTTPS+WS tier (`ws-lan` / `ws-tunnel`): a
  *   ticketed `/ws/remote-desktop/{sessionId}` URL.
- * * A remote Host on a WebRTC tier (`rtc-direct` / `rtc-relay`): a fresh
+ * * A remote Host on WebRTC or the relay multiplexer: a fresh
  *   `cognia.rfb` datachannel, attached to the session before it is handed
  *   over. The Host answers the attach in text, then sends the RFB banner
  *   straight away; the viewer is created later (after a React render), so the
@@ -74,6 +74,10 @@ export class BufferedRfbChannel implements RemoteDesktopRawChannel {
     channel.onclose = (event) => this.onclose?.(event)
     channel.onerror = (event) => this.onerror?.(event)
     channel.onopen = (event) => this.onopen?.(event)
+  }
+
+  get degradedRfb(): boolean {
+    return "degradedRfb" in this.channel && this.channel.degradedRfb === true
   }
 
   get binaryType(): string {
@@ -206,7 +210,10 @@ export async function openRemoteDesktopStream(
       const url = await transport.remoteDesktopSocketUrl(session.sessionId)
       return { connection: url, close: lease.release }
     }
-    if ((tier === "rtc-direct" || tier === "rtc-relay") && transport.openRfbDataChannel) {
+    if (
+      (tier === "rtc-direct" || tier === "rtc-relay" || tier === "relay") &&
+      transport.openRfbDataChannel
+    ) {
       const raw = transport.openRfbDataChannel()
       if (!raw) throw new RemoteDesktopError("remote_desktop_transport_unavailable")
       const channel = await attachRfbChannel(raw, session.sessionId, deps.attachTimeoutMs)
@@ -218,7 +225,7 @@ export async function openRemoteDesktopStream(
         },
       }
     }
-    // Offline, or only the relay's data lane: neither carries a byte stream.
+    // Offline or lacking an RFB channel factory.
     throw new RemoteDesktopError("remote_desktop_transport_unavailable")
   } catch (error) {
     lease.release()

@@ -165,6 +165,8 @@ export interface RemoteDesktopControlLease {
 export type RemoteDesktopSessionTransport = "loopback" | "companion"
 
 export interface RemoteDesktopSessionOpened {
+  /** Native control only. Older Hosts accept unsequenced input only. */
+  inputReceipts?: boolean
   sessionId: string
   transport: RemoteDesktopSessionTransport
   /** Loopback only: the WebSocket URL carrying a one-shot ticket. Never persist it. */

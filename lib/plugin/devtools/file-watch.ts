@@ -37,6 +37,7 @@
 
 import type { Plugin } from "@/types/plugin"
 import { isTauri } from "@/lib/tauri"
+import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import {
   pluginDevReload,
   type PluginDevReloadResult,
@@ -336,7 +337,7 @@ export async function startPluginFileWatch(
       for (const timer of pending.values()) clearTimeout(timer)
       pending.clear()
       changedDuringReload.clear()
-      unlisten()
+      safeUnlisten(unlisten)
       await deps.stopWatch()
     },
   }

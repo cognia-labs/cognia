@@ -157,6 +157,9 @@ export function useRemoteDesktopSession(
   /** The viewer reported the session ended on its own (server, network). */
   const markEnded = useCallback(
     (error?: RemoteDesktopError) => {
+      // A provider can synchronously report an error and then disconnected.
+      // The first result already closed this session and owns its reason.
+      if (!current.current?.stream) return
       generation.current += 1
       release()
       setState({ status: "ended", error })

@@ -217,10 +217,8 @@ async function reconcileNow(assertActive: () => void): Promise<ManagedDesktopDel
     (item) => item.mode === "acceptance" && item.grantee.kind === "acceptance"
   )
   if (acceptance.length) {
-    const [desktops, configs] = await Promise.all([
-      managedDesktopClient.list(LOCAL),
-      managedDesktopClient.listConfigs(LOCAL),
-    ])
+    const desktops = await managedDesktopClient.list(LOCAL)
+    const configs = configsNow
     assertActive()
     for (const grant of acceptance) {
       const desktop = desktops.find(
@@ -237,6 +235,15 @@ async function reconcileNow(assertActive: () => void): Promise<ManagedDesktopDel
         continue
       const id = managedDesktopConnectionId(desktop.id, desktop.generation)
       const existing = rows.find((row) => row.id === id)
+      // Existing projections are refreshed once in the common loop below.
+      if (
+        existing?.config.provider === "e2b" &&
+        existing.config.providerConfigId === config.id &&
+        existing.config.desktopId === desktop.id &&
+        existing.config.generation === desktop.generation &&
+        existing.state === "running"
+      )
+        continue
       const row = createSandboxConnectionRow({
         id,
         name: desktop.id,
@@ -304,11 +311,12 @@ async function reconcileNow(assertActive: () => void): Promise<ManagedDesktopDel
         workloadIsolationRevision: hostConfig?.workloadIsolationRevision,
         egressEnforcement: hostConfig?.egressEnforcement ?? "unverified",
       }
-      await putSandboxConnection({
-        ...row,
-        config: projection,
-        capabilities: managedDesktopCapabilities(projection),
-      })
+      const capabilities = managedDesktopCapabilities(projection)
+      if (
+        JSON.stringify(config) !== JSON.stringify(projection) ||
+        JSON.stringify(row.capabilities) !== JSON.stringify(capabilities)
+      )
+        await putSandboxConnection({ ...row, config: projection, capabilities })
     }
   }
   assertActive()
@@ -322,7 +330,7 @@ export async function reconcileManagedDesktopBindings(): Promise<ManagedDesktopD
   return serialize(reconcileNow)
 }
 
-/** Mounted by target pickers; runtime checks also reconcile before every managed call. */
+/** Mounted by target pickers; runtime admission reads Host authority independently. */
 export function watchManagedDesktopBindings(
   onError: (error: unknown) => void = () => {}
 ): () => void {
@@ -353,8 +361,20 @@ export async function requireManagedDesktopDelegation(
     row.id !== managedDesktopConnectionId(config.desktopId, config.generation)
   )
     throw missingDelegation()
-  await serialize(async (assertActive) => {
-    const live = await reconcileNow(assertActive)
+  let identity: ReturnType<typeof managedDesktopIdentityScope> | undefined
+  try {
+    identity = managedDesktopIdentityScope(LOCAL)
+    const { assertActive } = identity
+    assertActive()
+    const { delegations } = await managedDesktopClient.listDelegations(LOCAL)
+    assertActive()
+    const live = delegations.filter(
+      (item) =>
+        isLiveManagedDesktopDelegation(item) &&
+        item.desktopId === config.desktopId &&
+        item.desktopGeneration === config.generation &&
+        item.providerConfigId === config.providerConfigId
+    )
     const acceptanceGrants = live.filter(
       (item) => item.mode === "acceptance" && item.grantee.kind === "acceptance"
     )
@@ -371,10 +391,7 @@ export async function requireManagedDesktopDelegation(
     if (
       !live.some(
         (item) =>
-          item.desktopId === config.desktopId &&
-          item.desktopGeneration === config.generation &&
-          item.providerConfigId === config.providerConfigId &&
-          ((item.mode === "acceptance" &&
+          (item.mode === "acceptance" &&
             item.grantee.kind === "acceptance" &&
             runs.some(
               (run) =>
@@ -388,18 +405,20 @@ export async function requireManagedDesktopDelegation(
                 run.desktopGeneration === item.desktopGeneration &&
                 run.providerConfigId === item.providerConfigId
             )) ||
-            (item.mode === "computerUse" &&
-              item.grantee.kind === "session" &&
-              item.grantee.sessionKey === sessionKey) ||
-            (item.grantee.kind === "character" &&
-              !!characterId &&
-              item.grantee.characterId === characterId))
+          (item.mode === "computerUse" &&
+            item.grantee.kind === "session" &&
+            item.grantee.sessionKey === sessionKey) ||
+          (item.grantee.kind === "character" &&
+            !!characterId &&
+            item.grantee.characterId === characterId)
       )
     )
       throw missingDelegation()
     assertActive()
     ensureProjectionWatch()
-  }).catch(() => {
+  } catch {
     throw missingDelegation()
-  })
+  } finally {
+    identity?.dispose()
+  }
 }

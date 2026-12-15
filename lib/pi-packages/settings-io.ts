@@ -131,9 +131,7 @@ export function extractPiPackages(parsed: unknown): {
         (k) => !["source", "autoload", "extensions", "skills", "prompts", "themes"].includes(k)
       )
       if (extra.length > 0) {
-        warnings.push(
-          `Entry "${known.source}" has fields Pi 0.84.1 does not define: ${extra.join(", ")}.`
-        )
+        warnings.push(`Entry "${known.source}" has fields Pi does not define: ${extra.join(", ")}.`)
       }
       packages.push(known)
       continue

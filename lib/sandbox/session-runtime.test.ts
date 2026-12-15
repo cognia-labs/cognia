@@ -326,7 +326,7 @@ const payload = {
 }
 
 test("closing a session stops heartbeat before pending native rebind consent settles", async () => {
-  jest.useFakeTimers()
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   const deps = createDeps()
   const binding = {
     resourceId: "r",
@@ -403,7 +403,7 @@ test("closing a session stops heartbeat before pending native rebind consent set
 })
 
 test("Lume heartbeat renews only live bindings and retires on refusal", async () => {
-  jest.useFakeTimers()
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   const deps = createDeps()
   const binding = {
     resourceId: "r",
@@ -2065,6 +2065,23 @@ describe("OS-tier audit", () => {
       }
     }
 
+    it("passes the turn cancellation signal to the container and refuses pre-aborted calls", async () => {
+      const deps = createDeps()
+      const adapter = containerAdapter()
+      jest.mocked(deps.getContainerAdapter!).mockReturnValue(adapter)
+      const runtime = new SandboxSessionRuntime(deps)
+      const ref = await runtime.bindSession(input)
+      const controller = new AbortController()
+      const signal = controller.signal
+      await runtime.executeSandbox(ref, payload, { signal })
+      expect(adapter.execute).toHaveBeenCalledWith(ref, expect.objectContaining({ signal }))
+      controller.abort(new Error("cancelled by user"))
+      await expect(runtime.executeSandbox(ref, payload, { signal })).rejects.toThrow(
+        "cancelled by user"
+      )
+      expect(adapter.execute).toHaveBeenCalledTimes(1)
+    })
+
     it("requires pre-execution network-off attestation for a marked container command", async () => {
       const deps = createDeps()
       const adapter = { ...containerAdapter(), enforcesNetworkOff: jest.fn(() => false) }
@@ -2402,4 +2419,50 @@ it("R11 unknown refusal does not stick to a clean sandbox binding", async () => 
     runtime.__resetForTesting()
     mockEgressTaint.mockImplementation(async () => ({ verified: true, marks: [] }))
   }
+})
+
+test.each([
+  ["running", false],
+  ["stopped", true],
+] as const)("refuses GUI binding for a %s Lume VM with gui=%s", async (state, gui) => {
+  const deps = createDeps()
+  const resource = {
+    resourceId: "r",
+    generation: 1,
+    bootEpoch: "boot",
+    connectionId: "connection-1",
+    vmName: "owned",
+    state,
+    memoryMb: 8192,
+    readiness: { vm: true, ssh: true, helper: true, gui },
+    quarantine: false,
+  }
+  const api = {
+    diagnose: jest.fn().mockResolvedValue({ enabled: true, resources: [resource] }),
+    bind: jest.fn(),
+  } as unknown as LumeClient
+  deps.getLumeClient = jest.fn(() => api)
+  deps.getConnection.mockResolvedValue({
+    ...runningConnection(),
+    provider: "lume",
+    driver: "cua-driver",
+    config: { provider: "lume", contractVersion: 1, ...resource },
+  } as SandboxConnectionRow)
+  const runtime = new SandboxSessionRuntime(deps)
+  await expect(
+    runtime.bindSession({
+      sessionId: "s",
+      binding: {
+        shellTier: "cua-desktop",
+        computerTarget: "bound",
+        connectionId: resource.connectionId,
+      },
+      policy: null,
+      confine: null,
+      sandboxEnabled: false,
+      computerUseEnabled: true,
+      workspaceRoot: "/workspace",
+    })
+  ).rejects.toThrow()
+  expect(api.bind).not.toHaveBeenCalled()
 })

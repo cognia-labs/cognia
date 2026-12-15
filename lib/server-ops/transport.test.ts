@@ -10,6 +10,7 @@ jest.mock("@/lib/platform/detect", () => ({
   detectPlatform: () => mockDetectPlatform(),
 }))
 jest.mock("@/lib/connectivity/capacitor-http", () => ({
+  ...jest.requireActual("@/lib/connectivity/capacitor-http"),
   getCapacitorHttp: () => mockGetCapacitorHttp(),
 }))
 jest.mock("@/lib/network/proxy-fetch", () => ({

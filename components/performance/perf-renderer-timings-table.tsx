@@ -28,7 +28,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { formatCount, formatMs } from "@/lib/perf/backend/format"
+import { formatCount, formatMs, formatPercent } from "@/lib/perf/backend/format"
+import { viewReadiness } from "@/lib/perf/view-readiness"
 import type { RendererMeasurementEntry } from "@/lib/perf/renderer-collector"
 import {
   summarizeRendererMeasurements,
@@ -36,6 +37,8 @@ import {
 } from "@/lib/perf/renderer-timings"
 import { cn } from "@/lib/utils"
 import { PIN_START, PIN_START_MAX_WIDTH } from "./perf-table-pin"
+
+const OUTCOME_COLUMNS = ["success", "cancelled", "error", "missing"] as const
 
 const CATEGORY_BADGE: Record<RendererTimingCategory, string> = {
   chat: "bg-chart-1/15 text-foreground",
@@ -68,6 +71,7 @@ export function PerfRendererTimingsTable({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [readMeasurements, version, clears]
   )
+  const outcomes = viewReadiness.readOutcomes()
   const visible = category === "all" ? rows : rows.filter((row) => row.category === category)
   const maxP95 = visible.reduce((max, row) => Math.max(max, row.p95Ms), 0)
 
@@ -100,9 +104,10 @@ export function PerfRendererTimingsTable({
             size="sm"
             onClick={() => {
               onClear()
+              viewReadiness.clearOutcomes()
               setClears((count) => count + 1)
             }}
-            disabled={rows.length === 0}
+            disabled={rows.length === 0 && outcomes.length === 0}
             data-testid="perf-renderer-timings-clear"
           >
             <Trash2Icon aria-hidden />
@@ -110,6 +115,40 @@ export function PerfRendererTimingsTable({
           </Button>
         </div>
       </header>
+      {outcomes.length > 0 && (
+        <div className="border-b">
+          <div className="px-4 pt-3">
+            <h3 className="text-sm font-medium">{t("outcomes.title")}</h3>
+            <p className="mt-1 text-xs text-muted-foreground">{t("outcomes.description")}</p>
+          </div>
+          <Table aria-label={t("outcomes.title")}>
+            <TableHeader>
+              <TableRow>
+                <TableHead className={PIN_START}>{t("outcomes.view")}</TableHead>
+                <TableHead className="text-right">{t("outcomes.total")}</TableHead>
+                {OUTCOME_COLUMNS.map((key) => (
+                  <TableHead key={key} className="text-right">
+                    {t(`outcomes.${key}`)}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {outcomes.map((row) => (
+                <TableRow key={row.viewKind} className="tabular-nums">
+                  <TableCell className={PIN_START}>{t(`outcomes.views.${row.viewKind}`)}</TableCell>
+                  <TableCell className="text-right">{formatCount(row.total)}</TableCell>
+                  {OUTCOME_COLUMNS.map((key) => (
+                    <TableCell key={key} className="text-right">
+                      {formatPercent((row[key] / row.total) * 100)}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
       {visible.length === 0 ? (
         <div className="px-4 py-10 text-center" data-testid="perf-renderer-timings-empty">
           <p className="text-sm font-medium">{t("empty")}</p>

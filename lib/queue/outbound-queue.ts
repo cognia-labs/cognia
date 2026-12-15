@@ -211,21 +211,25 @@ const DEFAULT_OPTS: Pick<
   hostStateOperationPollMs: HOST_STATE_OPERATION_POLL_MS,
 }
 
-/**
- * Build the runner. Caller must `kick()` once after construction (e.g. in
- * the boot provider). The runner subscribes to `network` change events
- * itself; consumers don't have to plumb online/offline.
- */
-/**
- * The server's id for a delivered collaboration create, kept on the row so the
- * surface that queued it can open the new record (`createdEntityId`).
- */
-function deliveredCreate(row: MobileOutboundJobRow, result: unknown): { createdEntityId?: string } {
+/** Keep the Host id that lets a queued write follow its authoritative result. */
+function deliveryReference(
+  row: MobileOutboundJobRow,
+  result: unknown
+): { createdEntityId?: string; outboundJobId?: string } {
+  if (row.command === "connector_enqueue_outbound") {
+    const jobId = (result as { jobId?: unknown } | null)?.jobId
+    return typeof jobId === "string" ? { outboundJobId: jobId } : {}
+  }
   if (row.protocol !== "collab-v1" || !row.command.endsWith("_create")) return {}
   const id = (result as { id?: unknown } | null | undefined)?.id
   return typeof id === "string" && id ? { createdEntityId: id } : {}
 }
 
+/**
+ * Build the runner. Caller must `kick()` once after construction (e.g. in
+ * the boot provider). The runner subscribes to `network` change events
+ * itself; consumers don't have to plumb online/offline.
+ */
 export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
   const {
     dispatcher,
@@ -458,7 +462,7 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
         // never retain these for the 24-hour queue history after Host ACK.
         await deleteRow(row.id)
       } else {
-        await markSent(row.id, deliveredCreate(row, result))
+        await markSent(row.id, deliveryReference(row, result))
       }
     } catch (err) {
       if (row.protocol === "collab-v1" && isCollabConflict(err)) {

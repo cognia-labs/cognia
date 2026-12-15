@@ -24,6 +24,7 @@ describe("the retrieval manifest", () => {
     expect(Object.keys(declare).sort()).toEqual([...RETRIEVAL_TOOL_NAMES].sort())
     for (const name of RETRIEVAL_TOOL_NAMES)
       expect(declare[name]).toEqual({ consent: "default", effect: "read" })
+    expect(retrievalModule.tools?.when).toEqual({ requires: ["session"] })
     const { toolFamily } = await retrievalModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

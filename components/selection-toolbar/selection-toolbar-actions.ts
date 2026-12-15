@@ -225,9 +225,9 @@ export const CAPTURE_REGION_ACTION_ID = "captureRegion"
  * Kept out of {@link SELECTION_ACTIONS} on purpose. Those rows act on the
  * selected text and map to the Rust `SelectionToolbarAction` enum; this one
  * ignores the text and calls `region_picker_start`. It joins the built-ins
- * only where the picker is supported (`region_picker_capabilities`) — on Linux
- * it never appears, in the capsule or in Settings (plan D2). It lands in the
- * More menu by default, after the text actions, and can be pinned.
+ * only where the picker is supported (`region_picker_capabilities`) — on
+ * unsupported shells it never appears, in the capsule or in Settings. It lands
+ * in the More menu by default, after the text actions, and can be pinned.
  */
 export const CAPTURE_REGION_ACTION: SelectionActionDescriptor = {
   id: CAPTURE_REGION_ACTION_ID,

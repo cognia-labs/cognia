@@ -24,6 +24,7 @@ import {
   type RecoveryStateV1,
   type RecoverySubsystem,
 } from "@cognia/logging"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -345,7 +346,8 @@ export function SafeModeShell({
               </section>
             ) : null}
 
-            <section
+            <Surface
+              as="section"
               aria-labelledby="safe-mode-checkpoints-title"
               className={cn("overflow-hidden", PANEL_SURFACE)}
             >
@@ -616,7 +618,7 @@ export function SafeModeShell({
                           </div>
 
                           {isExpanded ? (
-                            <div
+                            <Surface
                               className={cn(
                                 "mt-2.5 ml-9 space-y-1.5 rounded-lg border bg-background/75 px-3 py-2.5 text-xs text-muted-foreground",
                                 SUBTLE_BORDER
@@ -636,7 +638,7 @@ export function SafeModeShell({
                                   })}
                                 </p>
                               ) : null}
-                            </div>
+                            </Surface>
                           ) : null}
                         </li>
                       )
@@ -649,7 +651,7 @@ export function SafeModeShell({
                   <p>{t("checkpoints.empty")}</p>
                 </div>
               )}
-            </section>
+            </Surface>
           </div>
         </main>
 

@@ -34,7 +34,7 @@ export function serializeFrameCsp(directives: FrameCspDirectives): string {
 export function injectFrameCsp(html: string, policy: string): string {
   return injectFrameHead(
     html,
-    `<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll('"', "&quot;")}">`
+    `<meta http-equiv="Content-Security-Policy" content="${policy.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`
   )
 }
 
@@ -44,7 +44,12 @@ export function injectFrameCsp(html: string, policy: string): string {
  * script that will run its code — arrives this way.
  */
 export function injectFrameHead(html: string, markup: string): string {
-  return /<head[\s>]/i.test(html)
-    ? html.replace(/<head[^>]*>/i, (tag) => `${tag}${markup}`)
-    : `<!doctype html><html><head>${markup}</head><body>${html}</body></html>`
+  // Splice only into an unambiguous document prefix. Anything else (including
+  // comments, raw text and broken attributes) must follow our own trusted head.
+  const prefix =
+    /^(?:[ \t\n\r\f]*<!doctype[ \t\n\r\f]+html[ \t\n\r\f]*>)?(?:[ \t\n\r\f]*<html(?:[ \t\n\r\f]+[a-z][a-z0-9:._-]*=(?:"[^"<>]*"|'[^'<>]*'))*[ \t\n\r\f]*>)?[ \t\n\r\f]*<head(?:[ \t\n\r\f]+[a-z][a-z0-9:._-]*=(?:"[^"<>]*"|'[^'<>]*'))*[ \t\n\r\f]*>/i.exec(
+      html
+    )
+  if (prefix) return prefix[0] + markup + html.slice(prefix[0].length)
+  return `<!doctype html><html><head>${markup}</head><body>${html}</body></html>`
 }

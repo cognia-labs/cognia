@@ -65,3 +65,25 @@ describe("summarizeProviderDiagnosticSamples", () => {
     ).toThrow("comparable target")
   })
 })
+
+it("summarizes visible rates separately and marks estimated token throughput", () => {
+  const summary = summarizeProviderDiagnosticSamples([
+    sample("a", 100, {
+      metrics: {
+        totalDurationMs: 300,
+        visibleCharactersPerSecond: 4,
+        outputTokensPerSecond: 3,
+        outputTokensEstimated: true,
+      },
+    }),
+    sample("b", 200, {
+      metrics: { totalDurationMs: 300, visibleCharactersPerSecond: 6, outputTokensPerSecond: 7 },
+    }),
+    sample("c", 100, {
+      sampleRole: "warmup",
+      metrics: { totalDurationMs: 300, visibleCharactersPerSecond: 100 },
+    }),
+  ])
+  expect(summary.visibleCharactersPerSecond?.median).toBe(5)
+  expect(summary.outputTokensEstimated).toBe(true)
+})

@@ -35,6 +35,38 @@ beforeEach(() => {
 })
 
 describe("embedRedactedChunks", () => {
+  it("partitions cached document vectors by deployment and dimensions", async () => {
+    mockGenerateEmbeddings
+      .mockResolvedValueOnce({ embeddings: [[1, 2]] })
+      .mockResolvedValueOnce({ embeddings: [[3, 4]] })
+      .mockResolvedValueOnce({ embeddings: [[5]] })
+    const signal = new AbortController().signal
+    const one = {
+      ...baseConfig,
+      provider: "cohere" as const,
+      model: "e",
+      baseURL: "https://one.test",
+      dimensions: 2,
+    }
+    const two = { ...one, baseURL: "https://two.test" }
+    await embedRedactedChunks(["a"], one, signal)
+    await expect(embedRedactedChunks(["a"], two)).resolves.toMatchObject({ embeddings: [[3, 4]] })
+    await expect(embedRedactedChunks(["a"], { ...two, dimensions: 1 })).resolves.toMatchObject({
+      embeddings: [[5]],
+    })
+    await expect(embedRedactedChunks(["a"], one)).resolves.toMatchObject({ embeddings: [[1, 2]] })
+    expect(mockGenerateEmbeddings).toHaveBeenCalledTimes(3)
+    expect(mockGenerateEmbeddings).toHaveBeenNthCalledWith(
+      1,
+      ["a"],
+      expect.objectContaining({
+        abortSignal: signal,
+        dimensions: 2,
+        purpose: "document",
+      }),
+      one.apiKey
+    )
+  })
   it("returns immediately for empty input without calling the upstream", async () => {
     const result = await embedRedactedChunks([], baseConfig)
     expect(result).toEqual({ embeddings: [], tokensUsed: 0 })

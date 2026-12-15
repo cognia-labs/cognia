@@ -7,7 +7,7 @@
  * plugin-hook dispatches with persistence disabled (never calls `load()`).
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => ({
@@ -29,7 +29,7 @@ jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
   applyWorkspaceScheduleRebind: jest.fn(async () => []),
 }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getAllProjects, loadActiveProjectId } from "@/lib/db/projects"
 import { saveSettings } from "@/lib/db/settings"
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
@@ -64,11 +64,9 @@ async function waitForCondition(assertion: () => Promise<void> | void): Promise<
   throw lastError
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   useProjectStore.setState({ projects: [], activeProjectId: null, loaded: false })
 })
 

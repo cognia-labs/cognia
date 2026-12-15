@@ -19,6 +19,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { GitPullRequestIcon, SendIcon, XIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { getSession } from "@/lib/db/sessions"
 import { getSessionPrObservation, setSessionPrFeedback } from "@/lib/db/session-pr-observations"
@@ -68,7 +69,7 @@ export default function ThreadPrCard({ context }: ModuleSlotProps) {
   }
 
   return (
-    <div
+    <Surface
       className="flex w-full flex-col gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs"
       data-testid="thread-pr-card"
     >
@@ -123,6 +124,6 @@ export default function ThreadPrCard({ context }: ModuleSlotProps) {
           </div>
         </div>
       ) : null}
-    </div>
+    </Surface>
   )
 }

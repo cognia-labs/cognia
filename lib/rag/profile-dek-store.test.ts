@@ -150,7 +150,7 @@ describe("ProfileDekStore", () => {
     expect(first.keyId).toBe(second.keyId)
     expect(first.key.extractable).toBe(false)
     expect(first.key.algorithm).toEqual({ name: "AES-GCM", length: 256 })
-    expect(fixture.values.size).toBe(3) // registry + active pointer + versioned key material
+    expect(fixture.values.size).toBe(4) // profile and material registries, pointer and key material
   })
 
   it("accepts paired ciphertext keys only for authenticated protocol v1 clients", async () => {
@@ -180,4 +180,22 @@ describe("ProfileDekStore", () => {
     })
     await expect(store.getOrCreate("profile-1")).resolves.toMatchObject({ keyId: "dek-remote" })
   })
+})
+
+it("removes every rotated and paired version on deletion, including a legacy active key", async () => {
+  const fixture = secretStore()
+  const store = createProfileDekStore({ secretStore: fixture.store, requireUnlocked: () => true })
+  const first = await store.getOrCreate("profile-a")
+  fixture.values.delete("material-ids:profile-a")
+  const second = await store.rotate("profile-a")
+  await store.importPaired("profile-a", "remote", crypto.getRandomValues(new Uint8Array(32)), {
+    authenticated: true,
+    protocolVersion: 1,
+  })
+  const other = await store.getOrCreate("profile-b")
+  await store.deleteProfile("profile-a")
+  for (const id of [first.keyId, second.keyId, "remote"]) {
+    await expect(store.load("profile-a", id)).resolves.toBeNull()
+  }
+  expect(await store.load("profile-b", other.keyId)).not.toBeNull()
 })

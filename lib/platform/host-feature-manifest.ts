@@ -382,6 +382,8 @@ const DEFAULT_LIMITS: HostFeatureLimits = Object.freeze({
  * the same `lib/connectors/inbox-writes/local.ts` code on both.
  */
 export const INBOX_RELAY_HOST_OPERATIONS = Object.freeze([
+  "connector_inbound_recovery_get",
+  "connector_inbound_recovery_resolve",
   "connector_enqueue_outbound",
   "connector_approve_draft",
   "connector_reject_draft",
@@ -748,6 +750,7 @@ export function buildLocalHostFeatureManifest({
         HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
         // And: `session.create.seed` accepts closed `execution` placement choices (F2).
         HOST_STATE_SESSION_EXECUTION_SEED_OPERATION,
+        ...(personPartition ? [] : [HOST_STATE_AI_SDK_MINIMAL_OPERATION]),
       ],
     }
     // Advertised on both hosts that can actually spawn a process. The
@@ -872,6 +875,9 @@ export function buildLocalHostFeatureManifest({
         // verdict must refuse the session rather than start one whose native
         // `edit`/`write`/`bash` tools nothing intercepts.
         "resolve_pi_extension",
+        // Persisted Pi session headers on this Host, needed for listing and
+        // validating `--session-id` resumes on both desktop and headless hosts.
+        "list_pi_sessions",
       ],
     }
     // Lease-backed attach. Its presence is what tells a client that
@@ -1067,7 +1073,11 @@ export function buildLocalHostFeatureManifest({
         "browser_profile_delete",
         "browser_navigate",
         "browser_snapshot",
+        "browser_selection_for_ref",
         "browser_act",
+        "browser_act_at",
+        "browser_download_delete",
+        "browser_download_save",
         "browser_press_key",
         "browser_scroll",
         "browser_evaluate",
@@ -1179,6 +1189,9 @@ export function buildLocalHostFeatureManifest({
     limits: { ...DEFAULT_LIMITS },
   }
 }
+
+/** Capability marker for session.runtime and thread handoff, never a command. */
+export const HOST_STATE_AI_SDK_MINIMAL_OPERATION = "host_state_ai_sdk_minimal"
 
 export const EXTERNAL_AGENT_MODEL_PLAN_OPERATION = "agent_gateway_task_model_plan"
 

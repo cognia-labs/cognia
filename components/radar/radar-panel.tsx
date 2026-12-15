@@ -20,6 +20,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale, useTranslations } from "next-intl"
 import { Loader2Icon, SparklesIcon } from "lucide-react"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -431,7 +432,7 @@ export function RadarPanel() {
               </Button>
             </Field>
 
-            <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+            <Surface className="space-y-2 rounded-md border bg-muted/20 p-3">
               <p className="text-xs font-medium">{t("settings.externalSourcesTitle")}</p>
               <p className="text-xs text-muted-foreground">{t("settings.externalSourcesDesc")}</p>
               <div className="grid gap-2 pt-1 sm:grid-cols-2">
@@ -466,7 +467,7 @@ export function RadarPanel() {
                   )
                 })}
               </div>
-            </div>
+            </Surface>
           </FieldGroup>
         </SettingsBlock>
       </SettingsStack>

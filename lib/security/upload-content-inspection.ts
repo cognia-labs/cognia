@@ -1,3 +1,4 @@
+import { DOMParser } from "@xmldom/xmldom"
 import { Gunzip } from "fflate"
 import { getFilenameExtension } from "@cognia/document/support-matrix"
 
@@ -92,14 +93,41 @@ function assertNotExecutable(bytes: Uint8Array): void {
 }
 
 function assertSafeSvg(bytes: Uint8Array): void {
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes).toLowerCase()
-  if (
-    /<\s*script\b/.test(text) ||
-    /\son[a-z]+\s*=/.test(text) ||
-    /(?:href|src)\s*=\s*["']\s*(?:javascript:|data:text\/html)/.test(text) ||
-    /<\s*(?:foreignobject|iframe|object|embed)\b/.test(text)
-  ) {
+  const refuse = (): never => {
     throw new UploadContentInspectionError("malicious_content")
+  }
+  try {
+    // Parse the same encoding we inspected. Refuse alternate encodings, DTDs
+    // and stylesheet processing instructions before parsing the XML tree.
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    if (
+      text.includes("\0") ||
+      /<!doctype|<\?xml-stylesheet|<\?xml\s[^?]*encoding\s*=\s*["'](?!utf-8["'])/i.test(text)
+    )
+      refuse()
+    const doc = new DOMParser({ onError: refuse }).parseFromString(text, "text/xml")
+    if (doc.documentElement?.localName !== "svg") refuse()
+    const elements = doc.getElementsByTagName("*")
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements.item(i)!
+      const elementName = el.localName ?? refuse()
+      if (/^(?:script|foreignobject|iframe|object|embed|set|animate.*|discard)$/i.test(elementName))
+        refuse()
+      for (let j = 0; j < el.attributes.length; j++) {
+        const attr = el.attributes.item(j)!
+        const attributeName = attr.localName ?? refuse()
+        if (/^on/i.test(attributeName)) refuse()
+        if (
+          /^(?:href|src)$/i.test(attributeName) &&
+          /^(?:javascript:|data:(?!image\/(?:png|jpeg|gif|webp);base64,))/i.test(
+            attr.value.replace(/\s/g, "")
+          )
+        )
+          refuse()
+      }
+    }
+  } catch {
+    refuse()
   }
 }
 
@@ -207,20 +235,27 @@ function tarHeaderChecksumOk(header: Uint8Array): boolean {
 
 /** `path` and `linkpath` from a pax extended header. */
 function paxRecords(data: Uint8Array): Record<string, string> {
-  const records: Record<string, string> = {}
-  const text = new TextDecoder("utf-8").decode(data)
+  const records: Record<string, string> = Object.create(null)
+  const decoder = new TextDecoder("utf-8", { fatal: true })
   let offset = 0
-  while (offset < text.length) {
-    const space = text.indexOf(" ", offset)
-    if (space === -1) break
-    const length = Number.parseInt(text.slice(offset, space), 10)
-    if (!Number.isFinite(length) || length <= 0) {
-      throw new UploadContentInspectionError("unsafe_archive")
+  // PAX lengths include the decimal prefix and newline, in bytes.
+  try {
+    while (offset < data.length) {
+      const space = data.indexOf(0x20, offset)
+      if (space <= offset || space - offset > 7)
+        throw new UploadContentInspectionError("unsafe_archive")
+      const size = decoder.decode(data.subarray(offset, space))
+      const end = offset + Number(size)
+      if (!/^[0-9]+$/.test(size) || end <= space + 2 || end > data.length || data[end - 1] !== 0x0a)
+        throw new UploadContentInspectionError("unsafe_archive")
+      const record = decoder.decode(data.subarray(space + 1, end - 1))
+      const equals = record.indexOf("=")
+      if (equals <= 0) throw new UploadContentInspectionError("unsafe_archive")
+      records[record.slice(0, equals)] = record.slice(equals + 1)
+      offset = end
     }
-    const record = text.slice(space + 1, offset + length - 1)
-    const equals = record.indexOf("=")
-    if (equals > 0) records[record.slice(0, equals)] = record.slice(equals + 1)
-    offset += length
+  } catch {
+    throw new UploadContentInspectionError("unsafe_archive")
   }
   return records
 }

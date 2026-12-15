@@ -390,7 +390,11 @@ export const usePluginStore = create<PluginState>()(
           source,
           path,
           descriptor,
-          resolvedIcon: resolvePluginIcon({ icon: manifest.icon, pluginRoot: path }),
+          resolvedIcon: resolvePluginIcon({
+            icon: manifest.icon,
+            pluginRoot: path,
+            pluginId: manifest.id,
+          }),
           config: existing?.config || manifest.defaultConfig || {},
         }
 
@@ -449,7 +453,11 @@ export const usePluginStore = create<PluginState>()(
             source,
             path,
             descriptor,
-            resolvedIcon: resolvePluginIcon({ icon: manifest.icon, pluginRoot: path }),
+            resolvedIcon: resolvePluginIcon({
+              icon: manifest.icon,
+              pluginRoot: path,
+              pluginId: manifest.id,
+            }),
             config: existing?.config || manifest.defaultConfig || {},
             ...(shouldInstall ? { installedAt: new Date() } : {}),
           }
@@ -1184,7 +1192,11 @@ export const usePluginStore = create<PluginState>()(
                   source,
                   path,
                   descriptor,
-                  resolvedIcon: resolvePluginIcon({ icon: manifest.icon, pluginRoot: path }),
+                  resolvedIcon: resolvePluginIcon({
+                    icon: manifest.icon,
+                    pluginRoot: path,
+                    pluginId: manifest.id,
+                  }),
                   config: (manifest.defaultConfig as Record<string, unknown>) || {},
                   installedAt: new Date(),
                 }
@@ -1197,7 +1209,11 @@ export const usePluginStore = create<PluginState>()(
                 source,
                 path,
                 descriptor,
-                resolvedIcon: resolvePluginIcon({ icon: manifest.icon, pluginRoot: path }),
+                resolvedIcon: resolvePluginIcon({
+                  icon: manifest.icon,
+                  pluginRoot: path,
+                  pluginId: manifest.id,
+                }),
               }
             }
 

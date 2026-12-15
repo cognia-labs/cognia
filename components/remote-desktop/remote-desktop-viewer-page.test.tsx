@@ -93,6 +93,29 @@ afterEach(() => __resetRemoteDesktopProvidersForTests())
 const list = async () => [target]
 
 describe("RemoteDesktopViewerPage", () => {
+  it("drops the old viewer before attaching a new route in the mounted page", async () => {
+    const close = jest.fn().mockResolvedValue(undefined)
+    const open = jest
+      .fn()
+      .mockResolvedValueOnce(session("s1", "control"))
+      .mockResolvedValueOnce(session("s2", "view"))
+    const props = {
+      targetsDeps: { list: async () => [target, { ...target, id: "t2", name: "Library" }] },
+      sessionDeps: { open, close, renew: jest.fn() },
+    }
+    const { rerender } = render(<RemoteDesktopViewerPage {...props} />)
+    await screen.findByTestId("fake-viewer")
+    search = new URLSearchParams("target=t2&binding=b1&mode=view")
+    rerender(<RemoteDesktopViewerPage {...props} />)
+    expect(screen.queryByTestId("fake-viewer")).toBeNull()
+    expect(close).toHaveBeenCalledWith({ kind: "local" }, "s1")
+    expect(await screen.findByTestId("fake-viewer")).toHaveTextContent("/s2")
+    expect(open).toHaveBeenLastCalledWith(
+      { kind: "local" },
+      expect.objectContaining({ targetId: "t2", mode: "view" })
+    )
+  })
+
   it("opens a control session and hands the viewer its URL", async () => {
     const open = jest.fn().mockResolvedValue(session("s1", "control"))
     render(

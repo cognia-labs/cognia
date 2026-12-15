@@ -16,10 +16,19 @@ export interface NativeControlInput {
   action: NativeUiAction
   frameId: string
 }
-export function encodeNativeInput(input: NativeControlInput): Uint8Array<ArrayBuffer> {
+export type NativeInputResult = {
+  sequence: number
+  status: "accepted" | "rejected" | "stale" | "unknown" | "busy"
+}
+export function encodeNativeInput(
+  input: NativeControlInput,
+  sequence?: number
+): Uint8Array<ArrayBuffer> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.frameId))
     invalid()
-  const json = new TextEncoder().encode(JSON.stringify(input))
+  const json = new TextEncoder().encode(
+    JSON.stringify(sequence === undefined ? input : { sequence, input })
+  )
   if (json.length === 0 || json.length > 32 * 1024) invalid()
   const bytes = new Uint8Array(4 + json.length)
   new DataView(bytes.buffer).setUint32(0, json.length)
@@ -101,6 +110,7 @@ export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
 }
 /** Bounded incremental parser, including split headers and coalesced frames. */
 export class NativeFrameDecoder {
+  constructor(private readonly onReceipt?: (result: NativeInputResult) => void) {}
   private pending = new Uint8Array(0)
   push(chunk: Uint8Array): NativeFrame[] {
     if (chunk.byteLength > NATIVE_FRAME_MAX_BYTES) invalid()
@@ -111,6 +121,17 @@ export class NativeFrameDecoder {
     const frames: NativeFrame[] = []
     while (bytes.length - offset >= NATIVE_FRAME_HEADER_BYTES) {
       const remaining = bytes.subarray(offset)
+      // CGIR is a fixed-size native input receipt, never image data.
+      const view = new DataView(remaining.buffer, remaining.byteOffset, NATIVE_FRAME_HEADER_BYTES)
+      if (view.getUint32(0) === 0x43474952) {
+        const sequence = view.getUint32(4)
+        const status = (["accepted", "rejected", "stale", "unknown"] as const)[view.getUint8(8)]
+        if (!sequence || !status || !this.onReceipt || remaining.subarray(9, 64).some(Boolean))
+          invalid()
+        this.onReceipt({ sequence, status })
+        offset += NATIVE_FRAME_HEADER_BYTES
+        continue
+      }
       const header = decodeNativeFrameHeader(remaining)
       const size = NATIVE_FRAME_HEADER_BYTES + header.payloadBytes
       if (remaining.length < size) break

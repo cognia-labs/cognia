@@ -144,6 +144,7 @@ function Probe() {
     <div>
       <span data-testid="connected">{String(ops.connected)}</span>
       <span data-testid="offline">{String(ops.offline)}</span>
+      <span data-testid="health">{ops.servers[0]?.health}</span>
       <span data-testid="servers">{ops.servers.map((server) => server.id).join(",")}</span>
       <span data-testid="operations">{ops.operations.map((item) => item.id).join(",")}</span>
       <span data-testid="states">{ops.operations.map((item) => item.state).join(",")}</span>
@@ -200,7 +201,7 @@ beforeEach(() => {
   })
   client.listServers.mockResolvedValue([summary])
   client.getServer.mockResolvedValue(detail)
-  client.listOperations.mockResolvedValue([])
+  client.listOperations.mockResolvedValue({ items: [], lastEventId: 50000 })
   client.listOperationEvents.mockResolvedValue([])
   client.createBackup.mockResolvedValue(operation)
   client.preflight.mockResolvedValue({ ...operation, id: "op-preflight", kind: "preflight" })
@@ -211,7 +212,9 @@ beforeEach(() => {
   client.validateTarget.mockResolvedValue(undefined)
   client.registerTarget.mockResolvedValue({ ...detail, targetRevision: 4 })
   client.deploy.mockResolvedValue({ ...operation, id: "op-deploy", kind: "deploy" })
-  followOperationStreamMock.mockResolvedValue(undefined)
+  followOperationStreamMock.mockImplementation(async (_, options) => {
+    await options.readSnapshot().catch(options.onError)
+  })
   pollOperationUpdatesMock.mockResolvedValue(undefined)
 })
 
@@ -289,12 +292,30 @@ it("falls back to the offline cache and says so when the controller is unreachab
   expect(screen.getByTestId("servers")).toHaveTextContent("staging")
   // The cache holds summaries only, so nothing it cannot know is invented.
   expect(screen.getByTestId("revision")).toHaveTextContent("0")
+  expect(screen.getByTestId("health")).toHaveTextContent("unknown")
 })
 
 it("follows the live stream where the shell can hold one open", async () => {
   await renderConnected()
   await waitFor(() => expect(followOperationStreamMock).toHaveBeenCalled())
   expect(pollOperationUpdatesMock).not.toHaveBeenCalled()
+})
+
+it("updates only fleet health when heartbeats expire, without fetching every detail", async () => {
+  jest.useFakeTimers()
+  try {
+    await renderConnected()
+    await waitFor(() => expect(screen.getByTestId("health")).toHaveTextContent("healthy"))
+    client.listServers.mockResolvedValue([{ ...summary, health: "unavailable" }])
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(20000)
+    })
+    expect(screen.getByTestId("health")).toHaveTextContent("unavailable")
+    expect(client.getServer).toHaveBeenCalledTimes(1)
+    expect(client.listOperations).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 it("polls instead of pretending to be live on a buffered transport", async () => {
@@ -309,10 +330,13 @@ it("polls instead of pretending to be live on a buffered transport", async () =>
 it("hydrates the operation history from the controller, newest first", async () => {
   // Before `GET /v1/operations` existed, a reload emptied the rail and work
   // started on another device was invisible.
-  client.listOperations.mockResolvedValue([
-    { ...operation, id: "op-old", createdAt: "2026-08-19T09:00:00.000Z" },
-    { ...operation, id: "op-new", createdAt: "2026-08-19T11:00:00.000Z" },
-  ])
+  client.listOperations.mockResolvedValue({
+    items: [
+      { ...operation, id: "op-old", createdAt: "2026-08-19T09:00:00.000Z" },
+      { ...operation, id: "op-new", createdAt: "2026-08-19T11:00:00.000Z" },
+    ],
+    lastEventId: 50000,
+  })
   await renderConnected()
 
   await waitFor(() => expect(screen.getByTestId("operations")).toHaveTextContent("op-new,op-old"))
@@ -320,16 +344,17 @@ it("hydrates the operation history from the controller, newest first", async () 
 
 it("keeps a live operation the history page has not caught up with", async () => {
   const user = userEvent.setup()
-  client.listOperations.mockResolvedValue([])
+  client.listOperations.mockResolvedValue({ items: [], lastEventId: 50000 })
   await renderConnected()
 
   await user.click(screen.getByRole("button", { name: "backup" }))
   await waitFor(() => expect(screen.getByTestId("operations")).toHaveTextContent("op-1"))
 
   // A refresh whose history page predates the queue must not drop it.
-  client.listOperations.mockResolvedValue([
-    { ...operation, id: "op-old", createdAt: "2026-08-19T09:00:00.000Z" },
-  ])
+  client.listOperations.mockResolvedValue({
+    items: [{ ...operation, id: "op-old", createdAt: "2026-08-19T09:00:00.000Z" }],
+    lastEventId: 50000,
+  })
   await user.click(screen.getByRole("button", { name: "refresh" }))
   await waitFor(() => expect(screen.getByTestId("operations")).toHaveTextContent("op-old"))
   expect(screen.getByTestId("operations")).toHaveTextContent("op-1")
@@ -337,7 +362,7 @@ it("keeps a live operation the history page has not caught up with", async () =>
 
 it("prefers the live copy of an operation over the history page's", async () => {
   const user = userEvent.setup()
-  client.listOperations.mockResolvedValue([])
+  client.listOperations.mockResolvedValue({ items: [], lastEventId: 50000 })
   await renderConnected()
 
   await user.click(screen.getByRole("button", { name: "backup" }))
@@ -346,11 +371,30 @@ it("prefers the live copy of an operation over the history page's", async () => 
   // The stream reports a transition the moment it happens; a page fetched a
   // second earlier can only be staler.
   const before = client.listOperations.mock.calls.length
-  client.listOperations.mockResolvedValue([{ ...operation, state: "succeeded" }])
+  client.listOperations.mockResolvedValue({
+    items: [{ ...operation, state: "succeeded", updatedAt: "2026-08-19T09:59:59.000Z" }],
+    lastEventId: 50000,
+  })
   await user.click(screen.getByRole("button", { name: "refresh" }))
   await waitFor(() => expect(client.listOperations.mock.calls.length).toBeGreaterThan(before))
   expect(screen.getByTestId("states")).toHaveTextContent("queued")
 })
+
+it.each(["2026-08-19T10:00:01.000Z", "2026-08-19T10:00:00.000999Z"])(
+  "reconciles a known operation when a refresh returns a newer version at %s",
+  async (updatedAt) => {
+    const user = userEvent.setup()
+    await renderConnected()
+    await user.click(screen.getByRole("button", { name: "backup" }))
+    await waitFor(() => expect(screen.getByTestId("states")).toHaveTextContent("queued"))
+    client.listOperations.mockResolvedValue({
+      items: [{ ...operation, state: "succeeded", updatedAt }],
+      lastEventId: 50000,
+    })
+    await user.click(screen.getByRole("button", { name: "refresh" }))
+    await waitFor(() => expect(screen.getByTestId("states")).toHaveTextContent("succeeded"))
+  }
+)
 
 it("still loads the fleet when the history page fails", async () => {
   // History is context, not the point of the screen — losing it must not make

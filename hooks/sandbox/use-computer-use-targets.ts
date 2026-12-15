@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { useSandboxConnections } from "@/hooks/automation/use-sandbox-connections"
 import {
   managedDesktopClient,
+  subscribeLocalManagedDesktopInventory,
   managedDesktopTargetConfig,
   subscribeManagedDesktopTargetChanges,
   type ManagedDesktopConfigSummary,
@@ -14,12 +15,14 @@ import {
   managedDesktopCapabilities,
   supportsSandboxOperation,
 } from "@/lib/sandbox/connection-capabilities"
+import { projectSandboxConnectionCapabilities } from "@/lib/sandbox/runtime-availability"
+import { isTauri } from "@/lib/tauri"
 import { useAccountStore } from "@/stores/account/account-store"
 
 const LOCAL = { kind: "local" } as const
 
 /** Shared character/composer options. Managed routing is local to this Host. */
-export function useComputerUseTargets() {
+export function useComputerUseTargets({ includeManaged = true } = {}) {
   const { connections } = useSandboxConnections()
   const owner = useAccountStore((state) => state.unlockedAccountId)
   const locked = useAccountStore((state) => state.locked)
@@ -45,36 +48,54 @@ export function useComputerUseTargets() {
   }, [])
 
   useEffect(() => {
+    if (!includeManaged) return
     let active = true
-    let stop: (() => void) | undefined
-    // Watch setup can synchronously refuse while the account is locked.
+    let generation = 0
+    const stops: (() => void)[] = []
+    const refresh = () => {
+      const request = ++generation
+      void load().then(
+        (next) => {
+          if (active && request === generation) setManaged({ ...next, identity })
+        },
+        () => {
+          if (active && request === generation)
+            setManaged({ desktops: [], configs: [], failed: true, identity })
+        }
+      )
+    }
+    // The local binding projection only tracks already delegated desktops.
+    // Listen to the inventory separately, including newly created resources.
     void Promise.resolve()
       .then(() => {
         if (!active) return
-        stop = watchManagedDesktopBindings()
-        return load()
+        stops.push(watchManagedDesktopBindings())
+        stops.push(subscribeLocalManagedDesktopInventory(refresh))
+        refresh()
       })
-      .then(
-        (next) => {
-          if (active && next) setManaged({ ...next, identity })
-        },
-        () => {
-          if (active) setManaged({ desktops: [], configs: [], failed: true, identity })
-        }
-      )
+      .catch(() => {
+        if (active) setManaged({ desktops: [], configs: [], failed: true, identity })
+      })
     return () => {
       active = false
-      stop?.()
+      stops.forEach((stop) => stop())
     }
-  }, [load, identity])
+  }, [load, identity, includeManaged])
 
   return {
     // Managed rows are selected through a fresh human delegation below, never
     // by borrowing another grantee's stored routing id. Remote Hosts are absent.
     connections: connections.filter(
-      (row) => row.provider !== "e2b" && supportsSandboxOperation(row.capabilities, "gui")
+      (row) =>
+        row.provider !== "e2b" &&
+        supportsSandboxOperation(
+          row.provider === "lume"
+            ? projectSandboxConnectionCapabilities(row, isTauri())
+            : row.capabilities,
+          "gui"
+        )
     ),
-    managed: (managed.identity === identity ? managed.desktops : [])
+    managed: (includeManaged && managed.identity === identity ? managed.desktops : [])
       .filter((desktop) => desktop.state === "running")
       .map((desktop) => {
         const config = managed.configs.find((item) => item.id === desktop.providerConfigId)
@@ -86,6 +107,6 @@ export function useComputerUseTargets() {
           }).gui
         return { desktop, enabled }
       }),
-    failed: managed.identity === identity && managed.failed,
+    failed: includeManaged && managed.identity === identity && managed.failed,
   }
 }

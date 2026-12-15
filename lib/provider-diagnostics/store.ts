@@ -238,6 +238,8 @@ export async function exportProviderDiagnosticHistory({
     "ttftMs",
     "totalDurationMs",
     "outputTokensPerSecond",
+    "outputTokensEstimated",
+    "visibleCharactersPerSecond",
     "estimatedCostUsd",
     "failureCode",
   ]
@@ -259,6 +261,8 @@ export async function exportProviderDiagnosticHistory({
         row.metrics?.ttftMs,
         row.metrics?.totalDurationMs,
         row.metrics?.outputTokensPerSecond,
+        row.metrics?.outputTokensEstimated,
+        row.metrics?.visibleCharactersPerSecond,
         row.metrics?.estimatedCostUsd,
         row.failure?.code,
       ]

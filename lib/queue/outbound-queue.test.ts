@@ -56,6 +56,32 @@ describe("createOutboundRunner", () => {
     clearActiveRuntimeTargetContext()
   })
 
+  it("links an accepted Inbox reply to the real Host job", async () => {
+    const id = "client-1"
+    const key = crypto.randomUUID()
+    const call = jest.fn().mockResolvedValue({ jobId: "job-1", messageId: id, reused: false })
+    const runner = createOutboundRunner({ dispatcher: { call }, enforceMobile: false, scope })
+    await getDb().messages.put({
+      id,
+      sessionId: "session-1",
+      role: "user",
+      createdAt: 1,
+      parts: [],
+      metadata: { relayIdempotencyKey: key, relayState: "pending" },
+    })
+    await enqueue({
+      command: "connector_enqueue_outbound",
+      idempotencyKey: key,
+      payload: { sessionId: "session-1", clientMessageId: id },
+    })
+    await runner.kick()
+    await runner.stop()
+    expect((await getDb().messages.get(id))?.metadata).toMatchObject({
+      relayState: "accepted",
+      outboundJobId: "job-1",
+    })
+  })
+
   it("dispatches a pending row and marks it sent", async () => {
     const call = jest.fn().mockResolvedValue({ ok: true })
     const runner = createOutboundRunner({

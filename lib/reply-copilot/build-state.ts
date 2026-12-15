@@ -84,7 +84,13 @@ export function buildCopilotTranscript(
   selfPlatformIds: ReadonlySet<string> = new Set()
 ): CopilotTranscript {
   const usable = rows.filter(
-    (row) => row.role !== "system" && row.metadata?.deletedAt === undefined && textOf(row)
+    (row) =>
+      row.role !== "system" &&
+      row.metadata?.deletedAt === undefined &&
+      (!row.metadata?.relayIdempotencyKey ||
+        row.metadata.outboundJobId ||
+        row.metadata.relayState === "accepted") &&
+      textOf(row)
   )
   const window = usable.slice(-COPILOT_WINDOW)
   const otherSpeakers = new Set<string>()

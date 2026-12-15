@@ -30,6 +30,7 @@ describe("the project-coordinator manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(coordinationModule.tools?.when).toEqual({ requires: ["session", "project"] })
     const { toolFamily } = await coordinationModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

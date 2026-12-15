@@ -37,7 +37,7 @@ import {
   PlatformFetchUnavailableError,
   type PlatformFetchKind,
 } from "@/lib/network/platform-fetch"
-import { OpsError, type OperationEvent, type OpsFetch } from "./client"
+import { decodeEvent, OpsError, type OperationEvent, type OpsFetch } from "./client"
 
 export type OpsTransportKind = PlatformFetchKind
 
@@ -92,25 +92,6 @@ type NativeStreamMessage =
 
 function streamId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `ops-events-${Date.now()}-${Math.random()}`
-}
-
-/**
- * Decode one controller frame.
- *
- * Frames that are not operation events (the `controller-error` the SSE endpoint
- * emits when its event storage is unreachable) are dropped rather than thrown:
- * the stream itself is still healthy, and killing it would trade a recoverable
- * storage blip for a full reconnect cycle.
- */
-function decodeEvent(name: string | null, data: string): OperationEvent | null {
-  if (name !== null && name !== "operation" && name !== "message") return null
-  try {
-    const parsed = JSON.parse(data) as Partial<OperationEvent>
-    if (typeof parsed.id !== "number" || typeof parsed.operationId !== "string") return null
-    return parsed as OperationEvent
-  } catch {
-    return null
-  }
 }
 
 /**

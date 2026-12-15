@@ -14,6 +14,8 @@ export interface ProviderDiagnosticSummary {
   ttftMs?: ProviderMetricSummary
   totalDurationMs?: ProviderMetricSummary
   outputTokensPerSecond?: ProviderMetricSummary
+  outputTokensEstimated?: boolean
+  visibleCharactersPerSecond?: ProviderMetricSummary
   estimatedCostUsd?: ProviderMetricSummary
 }
 
@@ -74,6 +76,14 @@ export function summarizeProviderDiagnosticSamples(
     ttftMs: summarizeMetric(metricValues(successful, "ttftMs")),
     totalDurationMs: summarizeMetric(metricValues(successful, "totalDurationMs")),
     outputTokensPerSecond: summarizeMetric(metricValues(successful, "outputTokensPerSecond")),
+    visibleCharactersPerSecond: summarizeMetric(
+      metricValues(successful, "visibleCharactersPerSecond")
+    ),
+    ...(successful.some(
+      ({ metrics }) => metrics?.outputTokensPerSecond !== undefined && metrics.outputTokensEstimated
+    )
+      ? { outputTokensEstimated: true }
+      : {}),
     estimatedCostUsd: summarizeMetric(metricValues(successful, "estimatedCostUsd")),
   }
 }

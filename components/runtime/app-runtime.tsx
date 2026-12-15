@@ -142,10 +142,6 @@ const ProjectCoordinatorHost = dynamic(
     ),
   { ssr: false }
 )
-const ReportProblemHost = dynamic(
-  () => import("@/components/support/report-problem-host").then((m) => m.ReportProblemHost),
-  { ssr: false }
-)
 const OutboundAskDialog = dynamic(
   () => import("@/components/outbound/outbound-ask-dialog").then((m) => m.OutboundAskDialog),
   { ssr: false }
@@ -164,10 +160,6 @@ const ThreadHandoffInboundPromptProvider = dynamic(
     ),
   { ssr: false }
 )
-const GateModalsHost = dynamic(
-  () => import("@/components/agent/team/gate-modals-host").then((m) => m.GateModalsHost),
-  { ssr: false }
-)
 const WorkflowRunToaster = dynamic(
   () => import("@/components/workflow/runs/workflow-run-toaster").then((m) => m.WorkflowRunToaster),
   { ssr: false }
@@ -182,10 +174,6 @@ const PerfHudMount = dynamic(
 )
 const CaptureMount = dynamic(
   () => import("@/components/capture/capture-mount").then((m) => m.CaptureMount),
-  { ssr: false }
-)
-const AskUserDialog = dynamic(
-  () => import("@/components/chat/ask-user-dialog").then((m) => m.AskUserDialog),
   { ssr: false }
 )
 const SkillRecorderRoot = dynamic(
@@ -224,10 +212,12 @@ export function AppRuntime({
   children,
   shell,
   companionBoot,
+  pendingDialogs,
 }: {
   children: React.ReactNode
   shell: React.ReactNode
   companionBoot: React.ReactNode
+  pendingDialogs: React.ReactNode
 }) {
   return (
     <ThemeProvider
@@ -519,10 +509,7 @@ export function AppRuntime({
                              * center. Additive — it does not intercept the paths
                              * that already surface their own errors. */}
                             <DiagnosticNotifier />
-                            {/* Consumer of `pendingReportRequest` — the tray's
-                             * "Report issue" and `/report` open the unified
-                             * "Report a problem" dialog through here. */}
-                            <ReportProblemHost />
+                            {pendingDialogs}
                             {/* ADR-0239 phase 2b — what an agent is about to
                              * send that the person at this computer decides
                              * (a browser submission to an unlisted site).
@@ -552,15 +539,6 @@ export function AppRuntime({
                              * elsewhere): the owner answers at this machine. */}
                             <CodeServerRelayGrantPrompt />
                             <ThreadHandoffInboundPromptProvider />
-                            {/* Single consumer for every HITL approval gate in
-                             * `usePendingGatesStore` — ADR-0022 team gates
-                             * (budget / deadlock / teammate-fix / replan /
-                             * capability-audit) AND ADR-0045 plan `approval_gate`
-                             * steps. Mounted at the root, not on the team
-                             * workspace page: a gate opened while the user is in
-                             * chat (or anywhere else) must still be answerable,
-                             * or the blocked waiter hangs to its timeout. */}
-                            <GateModalsHost />
                             {/* Global live progress for workflow runs started outside
                              * the editor (library Run button, /workflow chat command,
                              * IM/API). Editor/run-list runs keep their own inline
@@ -588,9 +566,6 @@ export function AppRuntime({
                             {/* Content-capture confirm bubble + clipboard watcher —
                              * self-gates on the capture setting (disabled by default). */}
                             <CaptureMount />
-                            {/* Modal for the agent's `ask_user` tool — self-hides when
-                             * no prompt is pending. */}
-                            <AskUserDialog />
                             {/* ADR-0106 — mounted at the root, not in the Skills panel:
                         the command palette, the `skills.record` shortcut and
                         `/record-skill` all fire on any route. Renders null

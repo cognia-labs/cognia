@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import {
   applyProviderEndpoint,
@@ -14,11 +14,8 @@ import {
 } from "./endpoints"
 
 describe("provider diagnostic endpoints", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    await getDb().open()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("imports only matching read-only CCSwitch endpoints and drops URL secrets", () => {
     expect(
@@ -34,10 +31,6 @@ describe("provider diagnostic endpoints", () => {
         { id: "bad", name: "Claude Bad", kind: "claude", baseUrl: "https://user:pass@bad.example" },
       ])
     ).toEqual(["https://relay.example/v1"])
-  })
-
-  afterEach(async () => {
-    __resetDbForTesting()
   })
 
   it("accepts only explicit sources, removes secrets, and de-duplicates URLs", () => {

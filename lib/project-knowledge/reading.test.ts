@@ -131,3 +131,17 @@ describe("createProjectFileReader", () => {
     expect(listed.sources[0]).not.toHaveProperty("title")
   })
 })
+
+it("aborts between listing and ranking files", async () => {
+  const ctl = new AbortController()
+  const { reader: r, deps } = reader([file()], {
+    listFiles: async () => {
+      ctl.abort()
+      return [file()]
+    },
+  })
+  await expect(r.listSources({ query: "q", signal: ctl.signal })).rejects.toMatchObject({
+    name: "AbortError",
+  })
+  expect(deps.rankFiles).not.toHaveBeenCalled()
+})

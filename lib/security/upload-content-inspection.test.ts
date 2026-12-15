@@ -219,3 +219,34 @@ describe("tar archives (ADR-0224 A11b)", () => {
     expect(code(() => inspect("bomb.tar.gz", bomb))).toBe("unsafe_archive")
   })
 })
+
+it("respects byte counts between multibyte PAX entries", () => {
+  const bytes = tar([
+    { name: "PaxHeader", type: "x", data: "15 comment=文\n11 path=/a\n" },
+    { name: "short" },
+  ])
+  expect(() =>
+    inspectUploadContent({ name: "data.tar", declaredMediaType: "application/x-tar", bytes })
+  ).toThrow("unsafe_archive")
+})
+
+it.each([
+  new TextEncoder().encode("<svg><set /></svg>"),
+  new TextEncoder().encode("<svg><animate /></svg>"),
+  new TextEncoder().encode('<svg onload=""/>'),
+  new TextEncoder().encode('<svg/onload=""/>'),
+  new TextEncoder().encode('<svg><a href="&#106;avascript:" /></svg>'),
+  new Uint8Array(Buffer.from("\ufeff<svg><script/></svg>", "utf16le")),
+])("rejects active or malformed SVG %#", (bytes) => {
+  expect(() =>
+    inspectUploadContent({ name: "image.svg", declaredMediaType: "image/svg+xml", bytes })
+  ).toThrow("malicious_content")
+})
+it("accepts passive SVG with fragment references", () => {
+  const bytes = new TextEncoder().encode(
+    '<svg xmlns="http://www.w3.org/2000/svg"><use href="#icon"/></svg>'
+  )
+  expect(
+    inspectUploadContent({ name: "image.svg", declaredMediaType: "image/svg+xml", bytes }).archive
+  ).toBe(false)
+})

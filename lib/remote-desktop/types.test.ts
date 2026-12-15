@@ -1,6 +1,22 @@
-import type { RemoteDesktopBinding, RemoteDesktopProbeRequest, RemoteDesktopTarget } from "./types"
+import type {
+  RemoteDesktopSessionOpened,
+  RemoteDesktopBinding,
+  RemoteDesktopProbeRequest,
+  RemoteDesktopTarget,
+} from "./types"
 
 describe("remote desktop wire types", () => {
+  it("supports opt-in native input receipts without requiring old Hosts to advertise them", () => {
+    const old: RemoteDesktopSessionOpened = {
+      sessionId: "abc",
+      transport: "companion",
+      mode: "control",
+      expiresAt: 2,
+    }
+    expect(old.inputReceipts).toBeUndefined()
+    const current: RemoteDesktopSessionOpened = { ...old, inputReceipts: true }
+    expect(current.inputReceipts).toBe(true)
+  })
   it("supports native projections while older external target metadata stays optional", () => {
     const external: RemoteDesktopTarget = {
       id: "external",

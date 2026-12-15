@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { useElementAxisSize } from "@/hooks/use-element-axis-size"
 import {
   asRegionPickError,
@@ -95,7 +96,12 @@ function eventPoint(event: { clientX: number; clientY: number }): CssPoint {
   return { x: event.clientX, y: event.clientY }
 }
 
-export function RegionPickerStage({ frame, ended, onFollowCursor, onRelease }: RegionPickerStageProps) {
+export function RegionPickerStage({
+  frame,
+  ended,
+  onFollowCursor,
+  onRelease,
+}: RegionPickerStageProps) {
   const t = useTranslations("regionPicker")
   const { view, url } = frame
   const { sessionId, displayGeneration, display } = view
@@ -250,8 +256,7 @@ export function RegionPickerStage({ frame, ended, onFollowCursor, onRelease }: R
     if (over || event.button !== 0) return
     const target = event.target as HTMLElement
     const grip = (target.closest("[data-grip]") as HTMLElement | null)?.dataset.grip as
-      | Grip
-      | undefined
+      Grip | undefined
     event.currentTarget.setPointerCapture?.(event.pointerId)
     dispatch({ type: "pointerDown", point: eventPoint(event), grip: grip ?? null })
   }
@@ -328,7 +333,9 @@ export function RegionPickerStage({ frame, ended, onFollowCursor, onRelease }: R
               data-testid="region-picker-cutout"
               className={cn(
                 "pointer-events-none absolute",
-                selecting ? "outline-2 outline-primary" : "outline-2 outline-primary/80 outline-dashed"
+                selecting
+                  ? "outline-2 outline-primary"
+                  : "outline-2 outline-primary/80 outline-dashed"
               )}
               style={{
                 left: rect.x,
@@ -339,7 +346,11 @@ export function RegionPickerStage({ frame, ended, onFollowCursor, onRelease }: R
               }}
             />
           ) : (
-            <div aria-hidden className="pointer-events-none absolute inset-0" style={{ background: MASK }} />
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0"
+              style={{ background: MASK }}
+            />
           )}
 
           {selection ? (
@@ -364,12 +375,13 @@ export function RegionPickerStage({ frame, ended, onFollowCursor, onRelease }: R
             ? RESIZE_HANDLES.map((handle: ResizeHandle) => {
                 const at = handlePoint(selection.rect, handle)
                 return (
-                  <div
+                  <Surface
+                    layer="overlay"
                     key={handle}
                     aria-hidden
                     data-grip={handle}
                     data-testid={`region-picker-handle-${handle}`}
-                    className="absolute rounded-[2px] border border-primary bg-background"
+                    className="absolute rounded-xs border border-primary bg-background"
                     style={{
                       left: at.x - HANDLE_SIZE / 2,
                       top: at.y - HANDLE_SIZE / 2,

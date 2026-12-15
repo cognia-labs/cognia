@@ -180,6 +180,7 @@ export function PluginMarketplaceCard({
             <PluginAvatar
               name={entry.name}
               seed={entry.id}
+              pluginId={entry.id}
               icon={entry.icon ?? entry.iconUrl}
               resolvedIcon={entry.resolvedIcon}
               pluginRoot={entry.pluginRoot}

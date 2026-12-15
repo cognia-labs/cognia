@@ -135,3 +135,8 @@ describe("sanitizeMcpConfig", () => {
     expect(original.env).toEqual({ A: "1" })
   })
 })
+
+it("preserves an env key named __proto__ as an own field", () => {
+  const { config } = sanitizeMcpConfig("stdio", { env: { ["__proto__"]: "input" } })
+  expect(config.env).toEqual({ ["__proto__"]: "" })
+})

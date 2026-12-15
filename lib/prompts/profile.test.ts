@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { BRIEF_MODE_PROMPT } from "@/lib/agent/prompts/brief-mode"
 import { DIFFICULTY_JUDGE_PROMPT } from "@/lib/ai/routing/difficulty-judge"
 import {
@@ -19,7 +19,7 @@ import { publishPromptBody, readPromptSlot, shippedBodyDigest } from "./service"
 import { invalidatePromptOverrideSnapshot } from "./snapshot"
 import { resolvePrompt, resolvePromptAsync } from "./resolve"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()

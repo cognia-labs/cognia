@@ -29,6 +29,11 @@ function makeSession(
 }
 
 describe("detectPresetConflicts", () => {
+  it("includes a skill-only conflict before a manual choice", () => {
+    expect(detectPresetConflicts(makePreset({ skillIds: ["B"] }), makeSession(), ["A"])).toEqual([
+      "skillIds",
+    ])
+  })
   it("returns empty when session has no values", () => {
     expect(detectPresetConflicts(makePreset({ model: "claude-x" }), makeSession())).toEqual([])
   })

@@ -10,7 +10,7 @@ import {
   lockAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
 import { resolvePromptAsync } from "./resolve"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   __overridePromptsForTests,
   __setPromptOverrideSnapshotForTests,
@@ -37,7 +37,7 @@ jest.mock("@/lib/db/prompt-overrides", () => {
   }
 })
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()

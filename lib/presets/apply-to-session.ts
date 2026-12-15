@@ -82,15 +82,10 @@ function unionUnique<T>(a: T[] | undefined, b: T[] | undefined): T[] {
  */
 export function detectPresetConflicts(
   preset: SystemPromptPreset,
-  session: Pick<ChatSession, "systemPrompt" | "model" | "permissionMode" | "workingDir">
-): Array<keyof SessionPresetPatch> {
-  const conflicts: Array<keyof SessionPresetPatch> = []
-  if (!isEmpty(preset.content) && !isEmpty(session.systemPrompt)) conflicts.push("systemPrompt")
-  if (!isEmpty(preset.model) && !isEmpty(session.model)) conflicts.push("model")
-  if (!isEmpty(preset.permissionMode) && !isEmpty(session.permissionMode))
-    conflicts.push("permissionMode")
-  if (!isEmpty(preset.workingDir) && !isEmpty(session.workingDir)) conflicts.push("workingDir")
-  return conflicts
+  session: Pick<ChatSession, "systemPrompt" | "model" | "permissionMode" | "workingDir">,
+  sessionSkillIds?: string[]
+): PresetApplicationPlan["conflicts"] {
+  return buildPresetApplicationPlan(preset, session, "fill-empty", { sessionSkillIds }).conflicts
 }
 
 /**

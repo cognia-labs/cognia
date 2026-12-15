@@ -68,6 +68,7 @@ export default defineHostModule({
   // (D12). Reads only; no rule of their own, so they keep the default
   // permission path.
   tools: {
+    when: { requires: ["session"] },
     declare: {
       retrieval_search: { consent: "default", effect: "read" },
       retrieval_list_sources: { consent: "default", effect: "read" },

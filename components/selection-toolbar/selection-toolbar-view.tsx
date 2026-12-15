@@ -24,6 +24,7 @@ import { emitTo, listen } from "@tauri-apps/api/event"
 import { useLocale, useTranslations } from "next-intl"
 import { MoreHorizontalIcon, PuzzleIcon, WandSparklesIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { resolveLucideIcon } from "@/lib/icons/lucide-catalog"
@@ -1095,10 +1096,12 @@ export function SelectionToolbarView() {
         {candidate && (generatedResult || visibleActions.length > 0) ? (
           consent ? (
             <SelectionResultPanelShell geometry={geometry}>
-              <section
+              <Surface
+                as="section"
+                layer="overlay"
                 role="alertdialog"
                 aria-label={tConsent("ariaLabel")}
-                className="pointer-events-auto w-80 space-y-3 rounded-lg border bg-popover p-3 text-popover-foreground"
+                className="pointer-events-auto w-80 space-y-3 rounded-lg border p-3 text-popover-foreground"
               >
                 <p className="text-sm">{consent.reason}</p>
                 <p className="text-xs text-muted-foreground">{consent.pluginId}</p>
@@ -1113,7 +1116,7 @@ export function SelectionToolbarView() {
                     {tConsent("actions.allowSession")}
                   </Button>
                 </div>
-              </section>
+              </Surface>
             </SelectionResultPanelShell>
           ) : generatedResult ? (
             <SelectionResultPanelShell geometry={geometry}>

@@ -113,9 +113,30 @@ export class BrowserVaultRepository {
     return this.db.vaults.get(assertAccountId(localAccountId))
   }
 
-  async put(record: BrowserVaultRecord): Promise<void> {
+  async put(
+    record: BrowserVaultRecord,
+    expected?: BrowserVaultRecord,
+    pending?: EncryptedVaultSecret
+  ): Promise<void> {
     assertAccountId(record.accountId)
-    await this.db.vaults.put(record)
+    // Derivations run outside IndexedDB. Verify the exact snapshot they used
+    // inside the transaction, including quick unlocks, even if timestamps tie.
+    await this.db.transaction("rw", this.db.vaults, this.db.secrets, async () => {
+      if (expected) {
+        const current = await this.db.vaults.get(record.accountId)
+        if (JSON.stringify(current) !== JSON.stringify(expected)) {
+          throw new Error("Browser Vault changed during update")
+        }
+      }
+      await this.db.vaults.put(record)
+      if (pending)
+        await this.db.secrets.put({
+          accountId: record.accountId,
+          name: PENDING_RECOVERY_KEY_SECRET,
+          secret: pending,
+          updatedAt: record.updatedAt,
+        })
+    })
   }
 
   /** Keep the old wrap until the enrollment metadata has durably accepted its replacement. */
@@ -416,11 +437,10 @@ export async function provisionBrowserVault(
     created.session.lock()
     assertVaultActivation(generation)
   }
-  await repository().put(created.record)
-  await created.session.storeSecret(
-    PENDING_RECOVERY_KEY_SECRET,
-    created.recoveryKey,
-    created.record.createdAt
+  await repository().put(
+    created.record,
+    undefined,
+    await created.session.encryptSecret(PENDING_RECOVERY_KEY_SECRET, created.recoveryKey)
   )
   if (activate) {
     activateVaultSession(created.session, generation)
@@ -510,6 +530,8 @@ export async function enrollBrowserVaultQuickUnlock(args: {
   const record = await repository().get(localAccountId)
   if (!record) throw new Error("Browser Vault is not provisioned for this account.")
 
+  validateRecord(record)
+  assertPassword(password)
   const passwordKey = await derivePasswordKeyForRecord(record, password)
   const masterBytes = await unwrapMasterKey(
     record.passwordWrap,
@@ -605,7 +627,7 @@ export async function removeBrowserVaultQuickUnlock(
   if (!record?.quickWraps?.[method]) return
   const next = { ...record.quickWraps }
   delete next[method]
-  await repository().put({ ...record, quickWraps: next, updatedAt: now })
+  await repository().put({ ...record, quickWraps: next, updatedAt: now }, record)
 }
 
 /** Which methods currently have a wrap on this account. */
@@ -646,12 +668,15 @@ export async function changeBrowserVaultPassword(
   newPassword: string,
   now = Date.now()
 ): Promise<void> {
+  assertPassword(newPassword)
+  assertPassword(currentPassword)
   const generation = vaultActivationGeneration
   const wasActiveUnlockedAccount =
     activeBrowserVaultSession?.localAccountId === localAccountId &&
     activeBrowserVaultSession.isUnlocked()
   const current = await repository().get(localAccountId)
   if (!current) throw new Error("Browser Vault is not provisioned for this account.")
+  validateRecord(current)
   const currentPasswordKey = await derivePasswordKeyForRecord(current, currentPassword)
   const masterBytes = await unwrapMasterKey(
     current.passwordWrap,
@@ -671,21 +696,24 @@ export async function changeBrowserVaultPassword(
       await importAesKey(masterBytes, ["encrypt", "decrypt"])
     )
     try {
-      await repository().put({
-        ...current,
-        version: 2,
-        passwordKdf: {
-          algorithm: "Argon2id",
-          version: 0x13,
-          memoryKiB: activeArgon2Parameters.memoryKiB,
-          timeCost: activeArgon2Parameters.timeCost,
-          parallelism: activeArgon2Parameters.parallelism,
-          outputLength: 32,
-          salt: encodeBase64Url(nextSalt),
+      await repository().put(
+        {
+          ...current,
+          version: 2,
+          passwordKdf: {
+            algorithm: "Argon2id",
+            version: 0x13,
+            memoryKiB: activeArgon2Parameters.memoryKiB,
+            timeCost: activeArgon2Parameters.timeCost,
+            parallelism: activeArgon2Parameters.parallelism,
+            outputLength: 32,
+            salt: encodeBase64Url(nextSalt),
+          },
+          passwordWrap,
+          updatedAt: now,
         },
-        passwordWrap,
-        updatedAt: now,
-      })
+        current
+      )
     } catch (error) {
       session.lock()
       throw error
@@ -736,12 +764,15 @@ export async function rotateBrowserVaultRecoveryKey(
     const recoveryKey = encodeBase64Url(recoveryBytes)
     const writerSession = new BrowserVaultSession(localAccountId, masterKey)
     try {
-      await repository().put({
-        ...current,
-        recoveryWrap,
-        updatedAt: now,
-      })
-      await writerSession.storeSecret(PENDING_RECOVERY_KEY_SECRET, recoveryKey, now)
+      await repository().put(
+        {
+          ...current,
+          recoveryWrap,
+          updatedAt: now,
+        },
+        current,
+        await writerSession.encryptSecret(PENDING_RECOVERY_KEY_SECRET, recoveryKey)
+      )
     } finally {
       writerSession.lock()
     }
@@ -797,21 +828,24 @@ export async function resetBrowserVaultPasswordWithRecoveryKey(
         wrapAad(localAccountId, "password")
       )
       assertVaultActivation(generation)
-      await repository().put({
-        ...current,
-        version: 2,
-        passwordKdf: {
-          algorithm: "Argon2id",
-          version: 0x13,
-          memoryKiB: activeArgon2Parameters.memoryKiB,
-          timeCost: activeArgon2Parameters.timeCost,
-          parallelism: activeArgon2Parameters.parallelism,
-          outputLength: 32,
-          salt: encodeBase64Url(nextSalt),
+      await repository().put(
+        {
+          ...current,
+          version: 2,
+          passwordKdf: {
+            algorithm: "Argon2id",
+            version: 0x13,
+            memoryKiB: activeArgon2Parameters.memoryKiB,
+            timeCost: activeArgon2Parameters.timeCost,
+            parallelism: activeArgon2Parameters.parallelism,
+            outputLength: 32,
+            salt: encodeBase64Url(nextSalt),
+          },
+          passwordWrap,
+          updatedAt: now,
         },
-        passwordWrap,
-        updatedAt: now,
-      })
+        current
+      )
     } finally {
       zeroBytes(masterBytes)
     }

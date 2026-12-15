@@ -185,6 +185,7 @@ describe("useRemoteDesktopSession", () => {
     })
     await act(() => result.current.connect("control"))
     act(() => result.current.markEnded(new RemoteDesktopError("remote_desktop_connection_lost")))
+    act(() => result.current.markEnded())
     expect(close).toHaveBeenCalledWith(local, "s3")
     expect(result.current.state).toMatchObject({
       status: "ended",

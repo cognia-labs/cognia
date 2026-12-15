@@ -103,12 +103,13 @@ describe("ingestKnowledgeFile", () => {
     )
   })
 
-  it("native backend embeds the ORIGINAL text (no redaction)", async () => {
+  it("redacts cloud embedding inputs even when storage is native", async () => {
     await ingestKnowledgeFile({ projectId: "p", file: file(), deps: nativeDeps })
     expect(persistMock).toHaveBeenCalledTimes(1)
     const arg = persistMock.mock.calls[0][0]
     const joined = arg.chunks.map((c: { contentRedacted: string }) => c.contentRedacted).join(" ")
-    expect(joined).toContain("alice@example.com")
+    expect(joined).not.toContain("alice@example.com")
+    expect(embedMock.mock.calls[0][0].join(" ")).not.toContain("alice@example.com")
   })
 
   it("cloud backend redacts before embed and reconstructs the displayable original", async () => {

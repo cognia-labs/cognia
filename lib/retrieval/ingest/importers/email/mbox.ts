@@ -100,13 +100,13 @@ function parseHeaders(headerBlock: string): Record<string, string> {
   // Headers may be folded across continuation lines (RFC 2822 §2.2.3 — a
   // continuation line begins with whitespace). Unfold first, then split.
   const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, " ")
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = Object.create(null)
   for (const line of unfolded.split(/\r?\n/)) {
     const colon = line.indexOf(":")
     if (colon <= 0) continue
     const key = line.slice(0, colon).trim().toLowerCase()
     const value = line.slice(colon + 1).trim()
-    if (key && value && !(key in headers)) headers[key] = value
+    if (key && value && !Object.hasOwn(headers, key)) headers[key] = value
   }
   return headers
 }

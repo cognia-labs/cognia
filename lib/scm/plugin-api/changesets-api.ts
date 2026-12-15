@@ -120,11 +120,13 @@ export function pluginChangesetView(changeset: AgentChangeset, rootId: string): 
   }
 }
 
-let host: import("../host").ScmHost | undefined
-
-/** The selected Host's changeset records: the same door the review and publish use. */
+/**
+ * The selected Host's changeset records: resolved per call instead of cached in
+ * a permanent module-level singleton so switching between local and remote
+ * paired Hosts always targets the live host transport.
+ */
 async function scmHost() {
-  return (host ??= (await import("../host")).createScmHost())
+  return (await import("../host")).createScmHost()
 }
 
 export function createChangesetsAPI(pluginId: string): PluginChangesetsAPI {

@@ -379,7 +379,8 @@ describe("OpsClient", () => {
       fetchImpl,
     })
 
-    await client.listOperations()
+    fetchImpl.mockResolvedValueOnce(jsonResponse({ items: [], lastEventId: 50000 }))
+    expect(await client.listOperations()).toEqual({ items: [], lastEventId: 50000 })
     await client.listOperations({ targetId: "tenant/a", limit: 10 })
     await client.listOperations({ limit: 9000 })
     await client.listOperationEvents("op/1")
@@ -433,8 +434,11 @@ describe("OpsClient", () => {
     const first = { id: 2, operationId: "op-1", targetId: "target", state: "executing" }
     const second = { id: 3, operationId: "op-1", targetId: "target", state: "succeeded" }
     const stream = [
-      ": heartbeat\n\n",
-      `id: 2\ndata: ${JSON.stringify(first)}\n\n`,
+      ": heartbeat\r\n\r\n",
+      "event: controller-error\r\ndata: {}\r\n\r\n",
+      "data: invalid\n\n",
+      `id: 2\r\ndata: ${JSON.stringify(first)}\r\n\r`,
+      "\n",
       `id: 3\ndata: ${JSON.stringify(second).slice(0, 20)}`,
       `${JSON.stringify(second).slice(20)}\n\n`,
     ]
