@@ -56,6 +56,26 @@ function handlers(): Omit<CloudSignInScreenProps, "view" | "error" | "busy"> {
 }
 
 describe("CloudSignInScreen", () => {
+  it("offers enrolled recovery even without any social providers", () => {
+    const h = handlers()
+    render(
+      <CloudSignInScreen
+        view={{
+          kind: "official",
+          deployment: officialDeployment({})!,
+          enabledProviders: [],
+          passkeyRecovery: true,
+        }}
+        error={null}
+        busy={false}
+        {...h}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "official.recover" }))
+    expect(h.onOfficialProvider).toHaveBeenCalledWith("passkey")
+    expect(screen.queryByText("official.noProviders")).not.toBeInTheDocument()
+  })
+
   it("presents the official account with its four providers and a lasting offline choice", () => {
     const h = handlers()
     render(
@@ -189,6 +209,8 @@ describe("CloudSignInScreen", () => {
     expect(h.onSubmitCode).toHaveBeenCalledWith("https://cb?code=abc&state=s")
     fireEvent.click(screen.getByRole("button", { name: "cancel" }))
     expect(h.onCancelCode).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
+    expect(h.onContinueOffline).toHaveBeenCalled()
   })
 
   it("lists organizations with role and workspace count and reports the choice", () => {

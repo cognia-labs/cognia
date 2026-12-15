@@ -38,7 +38,7 @@ import type { OfficialDeployment, OfficialSocialProvider } from "@/lib/identity/
 import type { LogtoClientConfig } from "@/lib/logto/client"
 
 export type CloudSignInView =
-  | { kind: "checking" }
+  | { kind: "checking"; canContinueOffline?: boolean }
   | {
       kind: "sign-in"
       deployment: ReadyDeployment
@@ -53,6 +53,7 @@ export type CloudSignInView =
       reauth?: CloudSessionReauthReason
       /** Live enabled providers from `/api/account/config`, when resolved. */
       enabledProviders?: OfficialSocialProvider[]
+      passkeyRecovery?: boolean
     }
   | { kind: "awaiting-code" }
   | { kind: "signing-in"; canContinueOffline?: boolean }
@@ -77,7 +78,7 @@ export interface CloudSignInScreenProps {
   /** Shown once a session exists, so the person knows who they are joining as. */
   personName?: string | null
   onSocial: (provider: SocialProvider) => void
-  onOfficialProvider: (provider: OfficialSocialProvider) => void
+  onOfficialProvider: (provider: OfficialSocialProvider | "passkey") => void
   onLogto: () => void
   onManual: (config: LogtoClientConfig) => void
   onSubmitCode: (pasted: string) => void
@@ -117,6 +118,9 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
                     : "settling"
               )}
             />
+            {view.kind === "checking" && view.canContinueOffline ? (
+              <OfflineButton onClick={props.onContinueOffline} />
+            ) : null}
             {view.kind === "signing-in" && (props.onCancelSignIn || view.canContinueOffline) ? (
               <div className="flex flex-col gap-2">
                 {props.onCancelSignIn ? (
@@ -144,7 +148,10 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
         {view.kind === "official" ? <OfficialBody {...props} view={view} /> : null}
 
         {view.kind === "awaiting-code" ? (
-          <CodeForm busy={busy} onSubmit={props.onSubmitCode} onCancel={props.onCancelCode} />
+          <>
+            <CodeForm busy={busy} onSubmit={props.onSubmitCode} onCancel={props.onCancelCode} />
+            <OfflineButton onClick={props.onContinueOffline} />
+          </>
         ) : null}
 
         {view.kind === "choose" ? (
@@ -457,11 +464,22 @@ function OfficialBody({
             </Button>
           ))}
         </div>
-      ) : (
+      ) : view.passkeyRecovery ? null : (
         <p className="text-sm text-muted-foreground" data-testid="cloud-sign-in-official-empty">
           {t("official.noProviders")}
         </p>
       )}
+      {view.passkeyRecovery ? (
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => onOfficialProvider("passkey")}
+          data-testid="cloud-sign-in-recover"
+        >
+          {t("official.recover")}
+        </Button>
+      ) : null}
       <OfflineButton onClick={onContinueOffline} hint={t("official.offlineHint")} />
       <p className="text-xs text-muted-foreground">{t("official.privacy")}</p>
       <LegalLinks />

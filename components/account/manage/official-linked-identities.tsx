@@ -49,7 +49,8 @@ export interface OfficialLinkedIdentitiesProps {
   deployment: OfficialDeployment
   session: LogtoSession
   localAccountId?: string
-  onChanged?: () => void
+  onLoaded?: (snapshot: OfficialLinkedIdentitiesState) => void
+  onChanged?: (snapshot: OfficialLinkedIdentitiesState) => void
   deps?: OfficialLinkedIdentitiesDeps
 }
 
@@ -70,6 +71,7 @@ export function OfficialLinkedIdentities({
   deployment,
   session,
   localAccountId,
+  onLoaded,
   onChanged,
   deps = {},
 }: OfficialLinkedIdentitiesProps) {
@@ -143,12 +145,13 @@ export function OfficialLinkedIdentities({
       const next = await (depsRef.current.read ?? readOfficialLinkedIdentities)(activeSession)
       if (!mountedRef.current) return
       setState(next)
+      onLoaded?.(next)
     } catch (cause) {
       if (!mountedRef.current) return
       setState(null)
       setReadError(explainRef.current(cause))
     }
-  }, [resolveActiveSession])
+  }, [resolveActiveSession, onLoaded])
 
   useEffect(() => {
     mountedRef.current = true
@@ -203,7 +206,7 @@ export function OfficialLinkedIdentities({
       setState(next)
       setPhase({ kind: "idle" })
       toast.success(t("added", { provider: providerLabel(provider) }))
-      onChanged?.()
+      onChanged?.(next)
     } catch (cause) {
       drivers.abandon?.()
       if (!mountedRef.current) return
@@ -248,7 +251,7 @@ export function OfficialLinkedIdentities({
       setState(next)
       setPhase({ kind: "idle" })
       toast.success(t("removed", { provider: providerLabel(provider) }))
-      onChanged?.()
+      onChanged?.(next)
     } catch (cause) {
       drivers.abandon?.()
       if (!mountedRef.current) return

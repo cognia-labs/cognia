@@ -136,8 +136,11 @@ describe("AccountSyncDataPanel", () => {
     await waitFor(() =>
       expect(engine.setClasses).toHaveBeenCalledWith({ content: false, settings: true })
     )
+    const settings = screen.getByTestId("account-sync-class-settings")
+    await waitFor(() => expect(settings).toBeEnabled())
     engine.setClasses.mockRejectedValueOnce(new Error("not syncing"))
-    fireEvent.click(screen.getByTestId("account-sync-class-settings"))
+    fireEvent.click(settings)
+    expect(engine.setClasses).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("failed(not syncing)"))
   })
 

@@ -43,8 +43,17 @@ const context = {
 function setup() {
   const onDone = jest.fn()
   const onBack = jest.fn()
-  render(<RecoveryKeyForm context={context} account="ada" onDone={onDone} onBack={onBack} />)
-  return { onDone, onBack }
+  const onRecovered = jest.fn()
+  render(
+    <RecoveryKeyForm
+      context={context}
+      account="ada"
+      onDone={onDone}
+      onBack={onBack}
+      onRecovered={onRecovered}
+    />
+  )
+  return { onDone, onBack, onRecovered }
 }
 
 async function submit(value: string) {
@@ -96,8 +105,9 @@ describe("RecoveryKeyForm", () => {
     const prepared = { recoveryKeyText: "NEW" }
     jest.mocked(prepareRecoveryKey).mockResolvedValue(prepared as never)
     jest.mocked(commitRecoveryKey).mockResolvedValue({} as never)
-    const { onDone } = setup()
+    const { onDone, onRecovered } = setup()
     await submit(VALID)
+    expect(onRecovered).toHaveBeenCalledTimes(1)
     await act(async () => fireEvent.click(screen.getByTestId("account-sync-recover-replace")))
     await act(async () => fireEvent.click(screen.getByText("confirm-new-key")))
     expect(commitRecoveryKey).toHaveBeenCalledWith(context, device, prepared)

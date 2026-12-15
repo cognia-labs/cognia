@@ -34,13 +34,14 @@ export const JOIN_POLL_MS = 3_000
 export interface JoinRequestPanelProps {
   context: AccountSyncContext
   onDone: () => void
+  onBack?: () => void
 }
 
 function minutesLeft(expiresAt: number, now: number): number {
   return Math.max(0, Math.ceil((expiresAt - now) / 60_000))
 }
 
-export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
+export function JoinRequestPanel({ context, onDone, onBack }: JoinRequestPanelProps) {
   const t = useTranslations("accountSync")
   const [name, setName] = useState(() => suggestDeviceName())
   const [join, setJoin] = useState<JoinRequest | null>(null)
@@ -48,8 +49,9 @@ export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
   const [now, setNow] = useState(() => Date.now())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const completing = useRef(false)
+  const [completionAttempt, setCompletionAttempt] = useState(0)
   // The translator and the callback take new identities on renders; the poll must not restart with them.
+  const inFlight = useRef<{ join: JoinRequest; read: Promise<JoinProgress> } | null>(null)
   const tRef = useRef(t)
   const onDoneRef = useRef(onDone)
   useEffect(() => {
@@ -70,49 +72,82 @@ export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
     }
   }
 
-  // Polls while a request is open; a phase change (code shown, approved) does not restart it.
-  const open = !!join && progress?.phase !== "ended"
+  // A request has one reader. Once approved only the completion step can run.
+  const polling = progress?.phase === "waiting" || progress?.phase === "code"
   useEffect(() => {
-    if (!join || !open) return
+    if (!join || !polling || busy) return
     let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
       setNow(Date.now())
       try {
-        const next = await pollJoin(context, join)
+        // Reuse a pending read across effect restarts. pollJoin updates the request itself.
+        const read =
+          inFlight.current?.join === join ? inFlight.current.read : pollJoin(context, join)
+        inFlight.current = { join, read }
+        const next = await read.finally(() => {
+          if (inFlight.current?.read === read) inFlight.current = null
+        })
         if (cancelled) return
+        setError(null)
         setProgress(next)
-        if (next.phase === "approved" && !completing.current) {
-          completing.current = true
-          await completeJoin(context, join)
-          if (!cancelled) {
-            toast.success(tRef.current("join.done"))
-            onDoneRef.current()
-          }
-        }
+        if (next.phase === "approved" || next.phase === "ended") return
       } catch (cause) {
-        if (!cancelled) setError(explainSyncError(tRef.current, cause))
+        if (cancelled) return
+        setError(explainSyncError(tRef.current, cause))
       }
+      timer = setTimeout(() => void tick(), JOIN_POLL_MS)
     }
     void tick()
-    const timer = setInterval(() => void tick(), JOIN_POLL_MS)
     return () => {
       cancelled = true
-      clearInterval(timer)
+      clearTimeout(timer)
     }
-  }, [context, join, open])
+  }, [context, join, polling, busy])
+
+  const approved = progress?.phase === "approved"
+  useEffect(() => {
+    if (!join || !approved) return
+    let cancelled = false
+    void completeJoin(context, join).then(
+      () => {
+        if (cancelled) return
+        toast.success(tRef.current("join.done"))
+        onDoneRef.current()
+      },
+      (cause: unknown) => {
+        if (!cancelled) setError(explainSyncError(tRef.current, cause))
+      }
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [context, join, approved, completionAttempt])
 
   const cancel = async () => {
     if (!join) return
+    setBusy(true)
+    setError(null)
     try {
+      // Never wipe the request while a read still needs it. An approval that
+      // landed before the cancel action owns the next transition.
+      if (inFlight.current?.join === join) {
+        const pending = await inFlight.current.read.catch(() => null)
+        if (pending?.phase === "approved" || pending?.phase === "ended") {
+          setProgress(pending)
+          return
+        }
+      }
       await cancelJoin(context, join)
       setProgress({ phase: "ended", reason: "cancelled" })
     } catch (cause) {
       setError(explainSyncError(t, cause))
+    } finally {
+      setBusy(false)
     }
   }
 
   const restart = () => {
-    completing.current = false
     setJoin(null)
     setProgress(null)
     setError(null)
@@ -167,7 +202,19 @@ export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
             {t("join.tryAgain")}
           </Button>
         </div>
-      ) : progress?.phase === "approved" ? (
+      ) : approved && error ? (
+        <Button
+          type="button"
+          size="sm"
+          className="self-start"
+          onClick={() => {
+            setError(null)
+            setCompletionAttempt((attempt) => attempt + 1)
+          }}
+        >
+          {t("section.retry")}
+        </Button>
+      ) : approved ? (
         <p className="flex items-center gap-2 text-sm" role="status">
           <Spinner className="size-3" />
           {t("join.approved")}
@@ -198,6 +245,7 @@ export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
             size="sm"
             variant="ghost"
             className="self-start"
+            disabled={busy}
             onClick={() => void cancel()}
             data-testid="account-sync-join-cancel"
           >
@@ -205,6 +253,18 @@ export function JoinRequestPanel({ context, onDone }: JoinRequestPanelProps) {
           </Button>
         </div>
       )}
+      {onBack && (!join || progress?.phase === "ended" || (approved && error)) ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          className="self-start"
+          onClick={onBack}
+        >
+          {t("recover.back")}
+        </Button>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}

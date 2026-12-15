@@ -46,7 +46,7 @@ function renderWith(deps: OfficialAccountDeletionDeps) {
     <OfficialAccountDeletion
       deployment={deployment}
       session={session}
-      deps={{ drivers, ...deps }}
+      deps={{ drivers, readConfig: async () => ({ providers: [], coolingOffDays: 7 }), ...deps }}
     />
   )
 }
@@ -62,11 +62,11 @@ describe("OfficialAccountDeletion", () => {
     renderWith({ read: jest.fn(async () => ({ status: "none" as const })), confirm })
 
     fireEvent.click(await screen.findByTestId("official-account-deletion-start"))
-    expect(screen.getByTestId("official-account-deletion-backup")).toHaveAttribute(
+    expect(await screen.findByTestId("official-account-deletion-backup")).toHaveAttribute(
       "href",
       "/me/backup"
     )
-    fireEvent.click(screen.getByTestId("official-account-deletion-confirm-button"))
+    fireEvent.click(await screen.findByTestId("official-account-deletion-confirm-button"))
 
     expect(await screen.findByTestId("official-account-deletion-pending")).toBeInTheDocument()
     expect(drivers).toHaveBeenCalledWith(expect.objectContaining({ issuerKind: "oidc" }))
@@ -84,7 +84,7 @@ describe("OfficialAccountDeletion", () => {
     const confirm = jest.fn()
     renderWith({ read: jest.fn(async () => ({ status: "cancelled" as const })), confirm })
     fireEvent.click(await screen.findByTestId("official-account-deletion-start"))
-    fireEvent.click(screen.getByTestId("official-account-deletion-back"))
+    fireEvent.click(await screen.findByTestId("official-account-deletion-back"))
     expect(screen.getByTestId("official-account-deletion-start")).toBeInTheDocument()
     expect(confirm).not.toHaveBeenCalled()
   })
@@ -97,7 +97,7 @@ describe("OfficialAccountDeletion", () => {
       }),
     })
     fireEvent.click(await screen.findByTestId("official-account-deletion-start"))
-    fireEvent.click(screen.getByTestId("official-account-deletion-confirm-button"))
+    fireEvent.click(await screen.findByTestId("official-account-deletion-confirm-button"))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("error.differentPerson"))
     expect(screen.getByTestId("official-account-deletion-confirm")).toBeInTheDocument()
   })
@@ -124,7 +124,7 @@ describe("OfficialAccountDeletion", () => {
       drivers: waitingDrivers as never,
     })
     fireEvent.click(await screen.findByTestId("official-account-deletion-start"))
-    fireEvent.click(screen.getByTestId("official-account-deletion-confirm-button"))
+    fireEvent.click(await screen.findByTestId("official-account-deletion-confirm-button"))
     fireEvent.click(await screen.findByTestId("official-account-deletion-stop"))
     expect(
       await screen.findByTestId("official-account-deletion-confirm-button")
@@ -200,8 +200,8 @@ describe("OfficialAccountDeletion", () => {
       render(<OfficialAccountDeletion deployment={deployment} session={session} />)
       expect(await screen.findByText("description(10)")).toBeInTheDocument()
       fireEvent.click(screen.getByTestId("official-account-deletion-start"))
-      expect(screen.getByText("confirmBody(10)")).toBeInTheDocument()
-      fireEvent.click(screen.getByTestId("official-account-deletion-confirm-button"))
+      expect(await screen.findByText("confirmBody(10)")).toBeInTheDocument()
+      fireEvent.click(await screen.findByTestId("official-account-deletion-confirm-button"))
       fireEvent.click(await screen.findByTestId("official-account-deletion-stop"))
       expect(
         await screen.findByTestId("official-account-deletion-confirm-button")
@@ -244,7 +244,12 @@ describe("OfficialAccountDeletion", () => {
       <OfficialAccountDeletion
         deployment={deployment}
         session={session}
-        deps={{ drivers, read, resolveSession }}
+        deps={{
+          drivers,
+          read,
+          resolveSession,
+          readConfig: async () => ({ providers: [], coolingOffDays: 7 }),
+        }}
       />
     )
     expect(await screen.findByRole("alert")).toHaveTextContent("error.unauthorized")
@@ -285,11 +290,31 @@ describe("OfficialAccountDeletion", () => {
     expect(screen.queryByTestId("official-account-deletion-cancel")).not.toBeInTheDocument()
   })
 
+  it("reloads the policy before showing confirmation even without focus changes", async () => {
+    const read = jest
+      .fn()
+      .mockResolvedValueOnce({ status: "none", coolingOffDays: 10 })
+      .mockResolvedValueOnce({ status: "none", coolingOffDays: 19 })
+    renderWith({ read })
+    fireEvent.click(await screen.findByTestId("official-account-deletion-start"))
+    expect(await screen.findByText("confirmBody(19)")).toBeInTheDocument()
+  })
+
+  it("never promises seven days when neither response carries the policy", async () => {
+    renderWith({ read: async () => ({ status: "none" }), readConfig: async () => null })
+    expect(await screen.findByRole("alert")).toHaveTextContent("error.unknownPeriod")
+    expect(screen.queryByTestId("official-account-deletion-start")).toBeNull()
+  })
+
   it("uses coolingOffDays from runtime config when GET /api/account/deletion omits it", async () => {
+    const readConfig = jest.fn(async () => ({ providers: ["feishu" as const], coolingOffDays: 14 }))
     renderWith({
       read: jest.fn(async () => ({ status: "none" as const })),
-      readConfig: jest.fn(async () => ({ providers: ["feishu" as const], coolingOffDays: 14 })),
+      readConfig,
     })
     expect(await screen.findByText("description(14)")).toBeInTheDocument()
+    expect(readConfig).toHaveBeenCalledWith(deployment, { forceRefresh: true })
+    fireEvent.click(screen.getByTestId("official-account-deletion-start"))
+    expect(await screen.findByText("confirmBody(14)")).toBeInTheDocument()
   })
 })

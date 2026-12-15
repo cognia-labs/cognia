@@ -42,6 +42,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { usePathname } from "next/navigation"
+import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 
 import { extractCallback } from "@/lib/logto/extract-callback"
@@ -76,8 +77,10 @@ import { subscribeDeploymentSource } from "@/lib/identity/deployment-source"
 import {
   recordOfficialPromptDecision,
   shouldOfferOfficialSignIn,
+  shouldShowRecoveryNotice,
 } from "@/lib/identity/official-sign-in-prompt"
 import { signInToOfficialAccount } from "@/lib/identity/personal-sign-in"
+import { latestRecoveryNotice } from "@/lib/identity/official-account-access"
 import { fetchOfficialAccountConfig } from "@/lib/identity/official-account-config"
 import { isOfficialIssuer } from "@/lib/identity/official-deployment"
 import { subscribeCloudSignInRequest } from "@/lib/identity/sign-in-request"
@@ -118,6 +121,7 @@ export interface CloudSignInGateDeps {
   signInOfficial?: typeof signInToOfficialAccount
   /** Fetch live enabled providers for the official deployment. */
   readOfficialConfig?: typeof fetchOfficialAccountConfig
+  readRecoveryNotice?: typeof latestRecoveryNotice
   settle?: typeof settleAfterSignIn
   adopt?: typeof adoptOrganization
   claim?: typeof claimDeployment
@@ -205,7 +209,10 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   const [discoveryEpoch, setDiscoveryEpoch] = useState(0)
   const deploymentRef = useRef<ReadyDeployment | null>(null)
   const officialRef = useRef<OfficialDeployment | null>(null)
-  const officialProvidersRef = useRef<OfficialSocialProvider[] | undefined>(undefined)
+  const officialPromptRef = useRef<{
+    view: Extract<CloudSignInView, { kind: "official" }>
+    firstRun: boolean
+  } | null>(null)
   const sessionRef = useRef<LogtoSession | null>(null)
   // The decision effect reads its collaborators through refs: the deps
   // object, the translator and the settle step all take new identities on
@@ -334,6 +341,31 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
 
   useEffect(() => subscribeDeploymentSource(() => setDiscoveryEpoch((epoch) => epoch + 1)), [])
 
+  // The prompt outlives its provider and paste screens. Remember the intent
+  // until it is answered, including while optional discovery is in flight.
+  const offerOfficial = useCallback(
+    async (view: Extract<CloudSignInView, { kind: "official" }>, fromSettings = false) => {
+      const prompt = { view, firstRun: !fromSettings && !view.reauth }
+      officialPromptRef.current = prompt
+      setError(null)
+      setView({ kind: "checking", canContinueOffline: true })
+      setPhase("screen")
+      const config = await (depsRef.current.readOfficialConfig ?? fetchOfficialAccountConfig)(
+        view.deployment,
+        { forceRefresh: fromSettings }
+      )
+      if (officialPromptRef.current !== prompt) return
+      if (config)
+        prompt.view = {
+          ...view,
+          enabledProviders: config.providers,
+          passkeyRecovery: config.passkeyRecovery,
+        }
+      setView(prompt.view)
+    },
+    []
+  )
+
   // Settings → Account asks for the screen; the gate shows it for the
   // deployment it already discovered, without a reload.
   // A gate that never decided (skipped in development, or still checking)
@@ -354,26 +386,14 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             const official = officialRef.current
             const deployment = deploymentRef.current
             if (!official && !deployment) return
-            if (official) {
-              const runtimeCfg = await (
-                depsRef.current.readOfficialConfig ?? fetchOfficialAccountConfig
-              )(official)
-              if (runtimeCfg) officialProvidersRef.current = runtimeCfg.providers
-            }
-            setError(null)
-            setView(
-              official
-                ? {
-                    kind: "official",
-                    deployment: official,
-                    ...(officialProvidersRef.current !== undefined
-                      ? { enabledProviders: officialProvidersRef.current }
-                      : {}),
-                  }
-                : { kind: "sign-in", deployment: deployment!, canContinueOffline: true }
-            )
             setRequested(true)
-            setPhase("screen")
+            if (official) {
+              await offerOfficial({ kind: "official", deployment: official }, true)
+            } else if (deployment) {
+              setError(null)
+              setView({ kind: "sign-in", deployment, canContinueOffline: true })
+              setPhase("screen")
+            }
           } catch (cause) {
             setError(null)
             setView({
@@ -387,7 +407,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           }
         })()
       }),
-    [localAccountId]
+    [localAccountId, offerOfficial]
   )
 
   // The decision, once per profile, path and chosen deployment. Deferred out
@@ -399,6 +419,41 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
       return
     }
     let cancelled = false
+    const notices = new AbortController()
+    let nextCheck = 0
+    const checkNotice = async (initial?: LogtoSession) => {
+      const official = officialRef.current
+      if (!official || cancelled || Date.now() < nextCheck || document.visibilityState === "hidden")
+        return
+      nextCheck = Date.now() + 60000
+      try {
+        const active = initial
+          ? { status: "active" as const, session: initial }
+          : await (
+              depsRef.current.readState ??
+              ((id: string) => readCloudSessionState({ localAccountId: id }))
+            )(localAccountId)
+        if (
+          cancelled ||
+          active.status !== "active" ||
+          !isOfficialIssuer(active.session.issuer, official)
+        )
+          return
+        const event = await (depsRef.current.readRecoveryNotice ?? latestRecoveryNotice)(
+          active.session,
+          { signal: notices.signal }
+        )
+        if (
+          event &&
+          !cancelled &&
+          shouldShowRecoveryNotice(localAccountId, event.id + "-" + event.at)
+        )
+          toast.info(tRef.current(`official.notice.${event.kind}`))
+      } catch {
+        // A missed foreground notice stays in the issuer’s activity view.
+      }
+    }
+    const resume = () => void checkNotice()
     queueMicrotask(() => {
       void (async () => {
         try {
@@ -428,6 +483,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           if (discovery.status === "official") {
             deploymentRef.current = null
             officialRef.current = discovery.deployment
+            document.addEventListener("visibilitychange", resume)
             // An organization invitation belongs to a self-hosted deployment,
             // never the personal official account: explain instead of silently
             // dropping the user back onto `/` with a stranded token (F18/F41).
@@ -455,6 +511,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
                   : null
             const ours = issuer !== null && isOfficialIssuer(issuer, discovery.deployment)
             if (ours && (state.status === "active" || state.status === "offline")) {
+              if (state.status === "active") void checkNotice(state.session)
               setPhase("pass")
               return
             }
@@ -463,39 +520,18 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
                 setPhase("pass")
                 return
               }
-              const runtimeCfg = await (
-                depsRef.current.readOfficialConfig ?? fetchOfficialAccountConfig
-              )(discovery.deployment)
-              if (cancelled) return
-              if (runtimeCfg) officialProvidersRef.current = runtimeCfg.providers
-              setView({
+              await offerOfficial({
                 kind: "official",
                 deployment: discovery.deployment,
                 reauth: state.reason,
-                ...(officialProvidersRef.current !== undefined
-                  ? { enabledProviders: officialProvidersRef.current }
-                  : {}),
               })
-              setPhase("screen")
               return
             }
             if (!shouldOfferOfficialSignIn(localAccountId)) {
               setPhase("pass")
               return
             }
-            const runtimeCfg = await (
-              depsRef.current.readOfficialConfig ?? fetchOfficialAccountConfig
-            )(discovery.deployment)
-            if (cancelled) return
-            if (runtimeCfg) officialProvidersRef.current = runtimeCfg.providers
-            setView({
-              kind: "official",
-              deployment: discovery.deployment,
-              ...(officialProvidersRef.current !== undefined
-                ? { enabledProviders: officialProvidersRef.current }
-                : {}),
-            })
-            setPhase("screen")
+            await offerOfficial({ kind: "official", deployment: discovery.deployment })
             return
           }
           officialRef.current = null
@@ -597,8 +633,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     })
     return () => {
       cancelled = true
+      notices.abort()
+      document.removeEventListener("visibilitychange", resume)
+      officialPromptRef.current = null
     }
-  }, [loaded, locked, localAccountId, ungated, discoveryEpoch])
+  }, [loaded, locked, localAccountId, ungated, discoveryEpoch, offerOfficial])
 
   const driversFor = useCallback(
     (issuerKind: OidcIssuerKind) => {
@@ -643,16 +682,10 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     drivers?.abandon?.()
     setBusy(false)
     setError(null)
-    const official = officialRef.current
+    const prompt = officialPromptRef.current
     const deployment = deploymentRef.current
-    if (official) {
-      setView({
-        kind: "official",
-        deployment: official,
-        ...(officialProvidersRef.current !== undefined
-          ? { enabledProviders: officialProvidersRef.current }
-          : {}),
-      })
+    if (prompt) {
+      setView(prompt.view)
     } else if (deployment) {
       setView({ kind: "sign-in", deployment, canContinueOffline: true })
     }
@@ -692,9 +725,10 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     }
   }
 
-  const runOfficialSignIn = async (provider: OfficialSocialProvider) => {
-    const deployment = officialRef.current
-    if (!deployment || !localAccountId) return
+  const runOfficialSignIn = async (provider: OfficialSocialProvider | "passkey") => {
+    const prompt = officialPromptRef.current
+    if (!prompt || !localAccountId) return
+    const { deployment } = prompt.view
     setError(null)
     setBusy(true)
     const { drivers, redirectUri, clientKind } = driversFor(deployment.issuerKind)
@@ -708,24 +742,21 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         { redirectUri, clientKind, socialProvider: provider },
         { localAccountId, assertCurrent }
       )
+      if (activeDriversRef.current !== drivers) return
       assertCurrent()
       recordOfficialPromptDecision(localAccountId, "signed-in")
+      if (provider === "passkey") toast.success(t("official.recovered"))
       setBusy(false)
       setPhase("pass")
     } catch (cause) {
+      if (activeDriversRef.current !== drivers) return
       drivers.abandon?.()
       setBusy(false)
       const message = explain(cause)
       setError(message || null)
-      setView({
-        kind: "official",
-        deployment,
-        ...(officialProvidersRef.current !== undefined
-          ? { enabledProviders: officialProvidersRef.current }
-          : {}),
-      })
+      setView(prompt.view)
     } finally {
-      endCodeWait()
+      if (activeDriversRef.current === drivers) endCodeWait()
     }
   }
 
@@ -801,11 +832,12 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           drivers?.abandon?.()
           setBusy(false)
         }
-        if (view.kind === "official" && !view.reauth) {
+        if (officialPromptRef.current?.firstRun) {
           recordOfficialPromptDecision(localAccountId, "offline")
         } else {
           rememberOffline(localAccountId)
         }
+        officialPromptRef.current = null
         setPhase("pass")
       }}
       onChoose={(membership: CollabAccountMembership) =>

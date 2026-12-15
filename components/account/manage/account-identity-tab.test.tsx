@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {
@@ -38,14 +38,20 @@ jest.mock("@/lib/identity/complete-sign-in", () => ({
 import { toast } from "sonner"
 import { tryOpenUrl } from "@/lib/native/opener"
 import { signOutFromLogto } from "@/lib/logto/app-session"
+import { saveDeploymentSource, forgetDeploymentSource } from "@/lib/identity/deployment-source"
 import { completeSignOut } from "@/lib/identity/complete-sign-in"
 import { CLOUD_OFFLINE_KEY_PREFIX } from "@/components/account/cloud-sign-in-gate"
 
 jest.mock("@/components/settings/companion/cloud-deployment-card", () => ({
-  CloudDeploymentCard: (props: { frame?: string; deps?: { localAccountId?: string } }) => (
+  CloudDeploymentCard: (props: {
+    frame?: string
+    manageConnectionOnly?: boolean
+    deps?: { localAccountId?: string }
+  }) => (
     <div
       data-testid="stub-deployment-card"
       data-frame={props.frame}
+      data-connection-only={props.manageConnectionOnly}
       data-account={props.deps?.localAccountId}
     />
   ),
@@ -61,14 +67,35 @@ jest.mock("@/components/account/sync/account-sync-section", () => ({
     <div data-testid="stub-account-sync" data-account={props.account} />
   ),
 }))
+jest.mock("@/components/account/manage/official-account-access", () => ({
+  OfficialAccountAccess: () => <div data-testid="stub-official-access" />,
+}))
 jest.mock("@/components/account/manage/official-account-deletion", () => ({
   OfficialAccountDeletion: (props: { session: { accessToken: string } }) => (
     <div data-testid="stub-official-deletion" data-token={props.session.accessToken} />
   ),
 }))
 jest.mock("@/components/account/manage/official-linked-identities", () => ({
-  OfficialLinkedIdentities: (props: { session: { accessToken: string } }) => (
-    <div data-testid="stub-official-linked-identities" data-token={props.session.accessToken} />
+  OfficialLinkedIdentities: (props: {
+    session: { accessToken: string }
+    onLoaded?: (state: unknown) => void
+    onChanged?: (state: unknown) => void
+  }) => (
+    <div data-testid="stub-official-linked-identities" data-token={props.session.accessToken}>
+      <button onClick={() => props.onLoaded?.({ identities: [{ providerId: "google" }] })}>
+        load links
+      </button>
+      <button
+        onClick={() =>
+          props.onChanged?.({ identities: [{ providerId: "google" }, { providerId: "apple" }] })
+        }
+      >
+        link apple
+      </button>
+      <button onClick={() => props.onChanged?.({ identities: [{ providerId: "apple" }] })}>
+        unlink google
+      </button>
+    </div>
   ),
 }))
 import type { LocalAccountRecord } from "@/lib/accounts/account-types"
@@ -257,6 +284,33 @@ describe("AccountIdentityTab", () => {
     expect(card).toHaveAttribute("data-account", "acct_a")
   })
 
+  it("reloads the single profile snapshot after the deployment changes", async () => {
+    const readState = jest
+      .fn()
+      .mockResolvedValueOnce({ status: "signed-out" })
+      .mockResolvedValueOnce({
+        status: "active",
+        session,
+        identity: { userId: "usr_1", logtoSubject: "s", displayName: "Ada" },
+      })
+    const { unmount } = render(<AccountIdentityTab account={account} deps={deps({ readState })} />)
+    await screen.findByTestId("account-identity-signed-out")
+    expect(screen.getByTestId("stub-deployment-card")).toHaveAttribute(
+      "data-connection-only",
+      "true"
+    )
+    try {
+      act(() => {
+        saveDeploymentSource(account.id, { baseUrl: "https://host" })
+      })
+      expect(await screen.findByTestId("account-identity-person")).toHaveTextContent("Ada")
+      expect(readState).toHaveBeenCalledTimes(2)
+    } finally {
+      unmount()
+      forgetDeploymentSource(account.id)
+    }
+  })
+
   it("keeps the identity when the membership read fails", async () => {
     const d = deps({
       listMemberships: jest.fn(async () => {
@@ -304,8 +358,29 @@ describe("AccountIdentityTab", () => {
       // A self-hosted gateway can still replace the official account.
       expect(screen.getByText("selfHosted")).toBeInTheDocument()
       expect(screen.getByTestId("account-identity-layer-guide")).toBeInTheDocument()
+      expect(screen.getByTestId("stub-official-access")).toBeInTheDocument()
       expect(screen.getByTestId("stub-official-linked-identities")).toBeInTheDocument()
       expect(screen.getByTestId("stub-deployment-card")).toBeInTheDocument()
+    })
+
+    it("uses the server's linked providers after reads and edits without rereading the original session", async () => {
+      const readState = jest.fn(() => activeOfficial())
+      render(
+        <AccountIdentityTab
+          account={account}
+          deps={deps({ discover: discoverOfficial, readState })}
+        />
+      )
+      const summary = await screen.findByTestId("account-identity-linked")
+      expect(screen.getByText("layerGuide.sync")).toBeInTheDocument()
+      expect(screen.getByText("layerGuide.session")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "load links" }))
+      expect(summary).toHaveTextContent(/^google$/)
+      fireEvent.click(screen.getByRole("button", { name: "link apple" }))
+      expect(summary).toHaveTextContent(/^google, apple$/)
+      fireEvent.click(screen.getByRole("button", { name: "unlink google" }))
+      expect(summary).toHaveTextContent(/^apple$/)
+      expect(readState).toHaveBeenCalledTimes(1)
     })
 
     it("asks the gate for its screen instead of reloading", async () => {

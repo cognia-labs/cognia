@@ -32,11 +32,18 @@ export interface RecoveryKeyFormProps {
   account: string
   onDone: () => void
   onBack: () => void
+  onRecovered?: () => void
 }
 
 type Phase = "form" | "offer-replace" | "replacing"
 
-export function RecoveryKeyForm({ context, account, onDone, onBack }: RecoveryKeyFormProps) {
+export function RecoveryKeyForm({
+  context,
+  account,
+  onDone,
+  onBack,
+  onRecovered,
+}: RecoveryKeyFormProps) {
   const t = useTranslations("accountSync")
   // The recovery key is typed here (phone app only: no screenshots, covered
   // in the app switcher).
@@ -62,6 +69,7 @@ export function RecoveryKeyForm({ context, account, onDone, onBack }: RecoveryKe
       setText("")
       toast.success(t("recover.done"))
       setPhase("offer-replace")
+      onRecovered?.()
     } catch (cause) {
       setError(explainSyncError(t, cause))
     } finally {

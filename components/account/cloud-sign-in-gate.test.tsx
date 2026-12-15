@@ -849,6 +849,81 @@ describe("CloudSignInGate with the official account", () => {
     }))
   const personal = { session: {}, identity: {}, identityConflicts: [] } as never
 
+  it.each([false, true])(
+    "allows offline before provider discovery resolves (reauth=%s)",
+    async (reauth) => {
+      let complete!: (value: null) => void
+      const readOfficialConfig = jest.fn(
+        () =>
+          new Promise<null>((resolve) => {
+            complete = resolve
+          })
+      )
+      if (reauth) recordOfficialPromptDecision("acct_a", "signed-in")
+      renderGate(
+        deps({
+          discover: discoverOfficial(),
+          readOfficialConfig,
+          ...(reauth
+            ? {
+                readState: async () => ({
+                  status: "reauth-required" as const,
+                  reason: "expired" as const,
+                  sessionMetadata: {
+                    issuer: official.issuer,
+                    clientId: "cognia-app",
+                    resource: "r",
+                    scopes: [],
+                  },
+                }),
+              }
+            : {}),
+        })
+      )
+      await waitFor(() => expect(readOfficialConfig).toHaveBeenCalled())
+      fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
+      expect(await screen.findByTestId("app")).toBeInTheDocument()
+      await act(async () => complete(null))
+      expect(screen.getByTestId("app")).toBeInTheDocument()
+      expect(readOfficialPromptDecision("acct_a")).toBe(reauth ? "signed-in" : "offline")
+    }
+  )
+
+  it.each(["provider", "paste"])("remembers first-run offline during the %s step", async (step) => {
+    const first = renderGate(
+      deps({
+        discover: discoverOfficial(),
+        profile: "desktop",
+        signInOfficial: async (_deployment, drivers) => {
+          if (step === "paste")
+            await drivers.waitForCode({ state: "st", redirectUri: "x" } as never)
+          return new Promise<never>(() => {})
+        },
+      })
+    )
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-official-github"))
+    if (step === "paste") await screen.findByTestId("cloud-sign-in-code-input")
+    fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(readOfficialPromptDecision("acct_a")).toBe("offline")
+    first.unmount()
+    sessionStorage.clear()
+    renderGate(deps({ discover: discoverOfficial() }))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+  })
+
+  it("rechecks providers on a settings request without overwriting a previous sign-in decision", async () => {
+    recordOfficialPromptDecision("acct_a", "signed-in")
+    const readOfficialConfig = jest.fn(async () => null)
+    renderGate(deps({ discover: discoverOfficial(), readOfficialConfig }))
+    await screen.findByTestId("app")
+    act(() => requestCloudSignIn("acct_a"))
+    await screen.findByTestId("cloud-sign-in-official")
+    expect(readOfficialConfig).toHaveBeenCalledWith(official, { forceRefresh: true })
+    fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
+    expect(readOfficialPromptDecision("acct_a")).toBe("signed-in")
+  })
+
   it("offers the official account once, with its providers and no Logto or advanced form", async () => {
     renderGate(deps({ discover: discoverOfficial() }))
     expect(await screen.findByTestId("cloud-sign-in-official")).toBeInTheDocument()
@@ -941,6 +1016,29 @@ describe("CloudSignInGate with the official account", () => {
     expect(settle).not.toHaveBeenCalled()
   })
 
+  it("reads recovery notices without delaying an active login", async () => {
+    const readRecoveryNotice = jest.fn(async () => ({
+      kind: "passkeyUsed" as const,
+      id: 2,
+      at: "2026-12-13T01:00:00Z",
+    }))
+    renderGate(
+      deps({
+        discover: discoverOfficial(),
+        readRecoveryNotice,
+        readState: async () => ({
+          status: "active" as const,
+          session: officialSession,
+          identity: { userId: "usr_1", logtoSubject: "usr_1" },
+        }),
+      })
+    )
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(readRecoveryNotice).toHaveBeenCalledWith(officialSession, expect.anything())
+    expect(localStorage.getItem("cognia.official-sign-in.decision.acct_a.notice")).toContain(
+      "2026-12-13"
+    )
+  })
   it("passes an official session kept while the issuer is unreachable", async () => {
     renderGate(
       deps({
@@ -1091,6 +1189,29 @@ describe("CloudSignInGate with the official account", () => {
     fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
     expect(await screen.findByTestId("app")).toBeInTheDocument()
     expect(readOfficialPromptDecision("acct_a")).toBe("signed-in")
+  })
+
+  it("recovers with the regular personal PKCE flow", async () => {
+    const signInOfficial = jest.fn(async () => personal)
+    renderGate(
+      deps({
+        discover: discoverOfficial(),
+        readOfficialConfig: async () => ({
+          providers: [],
+          coolingOffDays: 7,
+          passkeyRecovery: true,
+        }),
+        signInOfficial,
+      })
+    )
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-recover"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(signInOfficial).toHaveBeenCalledWith(
+      official,
+      expect.anything(),
+      expect.objectContaining({ socialProvider: "passkey" }),
+      expect.anything()
+    )
   })
 
   it("filters official provider buttons using live /api/account/config discovery", async () => {

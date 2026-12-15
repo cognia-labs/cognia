@@ -83,9 +83,15 @@ export function AccountGate({ children }: AccountGateProps) {
   const recoverySaved = pendingRecoveryKey !== null && savedRecoveryKey === pendingRecoveryKey
   const { copied, isCopying, copy } = useCopy({ scope: "account recovery key" })
 
+  const [unlockTargetId, setUnlockTargetId] = useState<string | null>(null)
+  if (!locked && unlockTargetId !== null) setUnlockTargetId(null)
   const targetAccount = useMemo(
-    () => activeAccount ?? accounts[0] ?? null,
-    [accounts, activeAccount]
+    () =>
+      accounts.find((account) => account.id === unlockTargetId) ??
+      activeAccount ??
+      accounts[0] ??
+      null,
+    [accounts, activeAccount, unlockTargetId]
   )
   const visibleError = actionError ?? storeError
   const visibleErrorCode =
@@ -390,6 +396,23 @@ export function AccountGate({ children }: AccountGateProps) {
         setSubmitting(false)
       }
     }
+    const otherProfiles = accounts.length > 1 && (
+      <div className="flex flex-col gap-2">
+        <p className="text-sm text-muted-foreground">{t("switchAccountLabel")}</p>
+        {accounts
+          .filter((account) => account.id !== targetAccount.id)
+          .map((account) => (
+            <Button
+              key={account.id}
+              variant="outline"
+              disabled={submitting}
+              onClick={() => setUnlockTargetId(account.id)}
+            >
+              {account.displayName}
+            </Button>
+          ))}
+      </div>
+    )
     if (workspaceUnopenable) {
       return (
         <GateShell localAccountId={targetAccount.id}>
@@ -416,6 +439,7 @@ export function AccountGate({ children }: AccountGateProps) {
             >
               {t("openLocalWorkspace")}
             </Button>
+            {otherProfiles}
             {workspaceResetDialog}
           </section>
         </GateShell>
@@ -436,6 +460,7 @@ export function AccountGate({ children }: AccountGateProps) {
           >
             {t(credentialStoreBlocked ? "allowCredentialStoreAccess" : "openLocalWorkspace")}
           </Button>
+          {otherProfiles}
         </section>
       </GateShell>
     )
@@ -464,6 +489,7 @@ export function AccountGate({ children }: AccountGateProps) {
           usesBrowserVault={usesBrowserVault()}
           supportsRememberOnDevice={isDeviceUnlockSupported()}
           autoUnlockFailure={autoUnlockFailure}
+          onSelectAccount={setUnlockTargetId}
           onUnlock={unlockAccount}
           onRecoveryUnlock={unlockAccountWithRecoveryKey}
           onQuickUnlock={unlockAccountWithQuickMethod}

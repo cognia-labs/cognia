@@ -14,6 +14,7 @@
 import { useId, useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -71,7 +72,7 @@ export function RememberOnDeviceControl({ account }: RememberOnDeviceControlProp
 
   return (
     <div className="flex flex-col gap-2" data-testid="account-remember-on-device">
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 p-2.5">
+      <Surface className="flex items-center justify-between gap-2 rounded-lg border border-transparent bg-muted/50 p-2.5">
         <div className="min-w-0">
           <Label htmlFor={switchId} className="text-xs font-medium">
             {t("rememberOnDeviceLabel")}
@@ -87,7 +88,7 @@ export function RememberOnDeviceControl({ account }: RememberOnDeviceControlProp
           data-testid="account-remember-on-device-switch"
           onCheckedChange={onToggle}
         />
-      </div>
+      </Surface>
       {confirming && !enabled && (
         <form className="flex flex-col gap-2" onSubmit={onConfirm}>
           <Label htmlFor={passwordId}>{t("rememberOnDevicePasswordLabel")}</Label>

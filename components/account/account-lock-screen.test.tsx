@@ -348,8 +348,10 @@ describe("account selection", () => {
   })
 
   it("moves focus to the password after picking an account", async () => {
-    renderScreen({ accounts: [ALPHA, BETA] })
+    const onSelectAccount = jest.fn()
+    renderScreen({ accounts: [ALPHA, BETA], onSelectAccount })
     pickAccount("Beta")
+    expect(onSelectAccount).toHaveBeenCalledWith(BETA.id)
     expect(screen.getByTestId("account-lock-screen-picker")).toHaveAccessibleName(
       "switchAccountTrigger:Beta"
     )

@@ -123,6 +123,7 @@ const ERROR_KEY: Record<AccountUnlockErrorCode, string> = {
 export interface AccountLockScreenProps {
   accounts: LocalAccountRecord[]
   activeAccountId: string | null
+  onSelectAccount?: (localAccountId: string) => void
   onUnlock: (
     localAccountId: string,
     password: string,
@@ -197,6 +198,7 @@ type Mode = "password" | "recovery" | "quick"
 export function AccountLockScreen({
   accounts,
   activeAccountId,
+  onSelectAccount,
   onUnlock,
   onRecoveryUnlock,
   supportsRecoveryKey,
@@ -543,6 +545,7 @@ export function AccountLockScreen({
                         onSelect={() => {
                           pickedFromMenu.current = true
                           setSelectedId(candidate.id)
+                          onSelectAccount?.(candidate.id)
                         }}
                       >
                         <AvatarBadge
@@ -657,7 +660,7 @@ export function AccountLockScreen({
           )}
 
           {offerRemember && (
-            <div className="flex items-start gap-3 rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3">
+            <Surface className="flex items-start gap-3 rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3">
               <Checkbox
                 id={rememberId}
                 checked={rememberOnDevice}
@@ -674,7 +677,7 @@ export function AccountLockScreen({
                   {t("rememberOnDeviceHelp")}
                 </p>
               </div>
-            </div>
+            </Surface>
           )}
 
           {!submitting && visibleError && (

@@ -6,7 +6,7 @@
  * Three states, read from the identity Worker:
  *
  * - nothing pending: "Delete account" opens an inline confirmation that says
- *   what goes (the account and its linked sign-ins, after 7 days) and what
+ *   what goes (the account and its linked sign-ins, after the configured period) and what
  *   stays (everything on this device), and offers a backup first. Confirming
  *   asks the person to sign in again; the request is made with that fresh
  *   sign-in (`confirmAccountDeletion`).
@@ -29,7 +29,6 @@ import { readCloudSessionState } from "@/lib/identity/cloud-session"
 import { fetchOfficialAccountConfig } from "@/lib/identity/official-account-config"
 import {
   AccountDeletionError,
-  DEFAULT_DELETION_COOLING_OFF_DAYS,
   cancelAccountDeletion,
   confirmAccountDeletion,
   readAccountDeletion,
@@ -77,7 +76,7 @@ export function OfficialAccountDeletion({
 }: OfficialAccountDeletionProps) {
   const t = useTranslations("account.identity.deletion")
   const [state, setState] = useState<OfficialDeletionState | null>(null)
-  const [configCoolingDays, setConfigCoolingDays] = useState<number | null>(null)
+  const loadId = useRef(0)
   const [readError, setReadError] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>("idle")
   const signInWait = useRef<AbortController | null>(null)
@@ -112,6 +111,8 @@ export function OfficialAccountDeletion({
         if (cause.code === "different-person") return t("error.differentPerson")
         if (cause.code === "stale-sign-in") return t("error.staleSignIn")
         if (cause.code === "unauthorized") return t("error.unauthorized")
+        if (cause.code === "unknown-period") return t("error.unknownPeriod")
+        if (cause.code === "period-changed") return t("error.periodChanged")
         if (cause.code === "in-progress") return t("error.inProgress")
       }
       return t("error.generic", { message: cause instanceof Error ? cause.message : String(cause) })
@@ -125,23 +126,39 @@ export function OfficialAccountDeletion({
   useEffect(() => {
     explainRef.current = explain
   })
+  const withPeriod = useCallback(
+    async (next: OfficialDeletionState) => {
+      if (
+        next.coolingOffDays !== undefined ||
+        next.status === "pending" ||
+        next.status === "purging"
+      )
+        return next
+      const config = await (depsRef.current.readConfig ?? fetchOfficialAccountConfig)(deployment, {
+        forceRefresh: true,
+      })
+      if (config?.coolingOffDays === undefined)
+        throw new AccountDeletionError("unknown-period", "Deletion window unavailable")
+      return { ...next, coolingOffDays: config.coolingOffDays }
+    },
+    [deployment]
+  )
   const load = useCallback(async () => {
+    const id = ++loadId.current
     setReadError(null)
+    setState(null)
     try {
       const activeSession = await resolveActiveSession()
       const next = await (depsRef.current.read ?? readAccountDeletion)(activeSession)
-      if (!mountedRef.current) return
-      setState(next)
-      if (next.coolingOffDays === undefined) {
-        const cfg = await (depsRef.current.readConfig ?? fetchOfficialAccountConfig)(deployment)
-        if (mountedRef.current && cfg) setConfigCoolingDays(cfg.coolingOffDays)
-      }
+      if (!mountedRef.current || id !== loadId.current) return
+      const resolved = await withPeriod(next)
+      if (mountedRef.current && id === loadId.current) setState(resolved)
     } catch (cause) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || id !== loadId.current) return
       setState(null)
       setReadError(explainRef.current(cause))
     }
-  }, [deployment, resolveActiveSession])
+  }, [withPeriod, resolveActiveSession])
 
   useEffect(() => {
     mountedRef.current = true
@@ -185,6 +202,7 @@ export function OfficialAccountDeletion({
         activeSession,
         {
           signal: controller.signal,
+          expectedCoolingOffDays: state?.coolingOffDays,
           assertActive: async (expectedSub) => {
             assertProfileScope?.()
             if (!mountedRef.current) {
@@ -212,12 +230,14 @@ export function OfficialAccountDeletion({
         toast.success(t("requested"))
       } else {
         toast.error(t("error.notScheduled"))
+        void load()
       }
     } catch (cause) {
       drivers.abandon?.()
       if (!mountedRef.current) return
       setPhase("confirming")
       if (!isCancel(cause)) toast.error(explain(cause))
+      if (cause instanceof AccountDeletionError && cause.code === "period-changed") void load()
     } finally {
       if (signInWait.current === controller) {
         signInWait.current = null
@@ -231,7 +251,9 @@ export function OfficialAccountDeletion({
       const activeSession = await resolveActiveSession()
       const next = await (depsRef.current.cancel ?? cancelAccountDeletion)(activeSession)
       if (!mountedRef.current) return
-      setState(next)
+      const resolved = await withPeriod(next)
+      if (!mountedRef.current) return
+      setState(resolved)
       if (next.status === "cancelled") {
         toast.success(t("cancelled"))
       } else if (next.status === "none") {
@@ -242,16 +264,16 @@ export function OfficialAccountDeletion({
     } catch (cause) {
       if (!mountedRef.current) return
       toast.error(explain(cause))
-      if (cause instanceof AccountDeletionError && cause.code === "in-progress") {
+      if (
+        cause instanceof AccountDeletionError &&
+        (cause.code === "in-progress" || cause.code === "unknown-period")
+      ) {
         void load()
       }
     } finally {
       if (mountedRef.current) setPhase("idle")
     }
   }
-
-  const coolingOffDays =
-    state?.coolingOffDays ?? configCoolingDays ?? DEFAULT_DELETION_COOLING_OFF_DAYS
 
   return (
     <section
@@ -309,17 +331,22 @@ export function OfficialAccountDeletion({
             {t("cancel")}
           </Button>
         </div>
+      ) : state.coolingOffDays === undefined ? (
+        <p role="alert">{t("error.unknownPeriod")}</p>
       ) : phase === "idle" ? (
         <div className="flex flex-col gap-2">
           <p className="text-xs text-muted-foreground">
-            {t("description", { days: coolingOffDays })}
+            {t("description", { days: state.coolingOffDays })}
           </p>
           <Button
             type="button"
             size="sm"
             variant="destructive"
             className="self-start"
-            onClick={() => setPhase("confirming")}
+            onClick={() => {
+              setPhase("confirming")
+              void load()
+            }}
             data-testid="official-account-deletion-start"
           >
             <Trash2Icon data-icon="inline-start" />
@@ -328,7 +355,7 @@ export function OfficialAccountDeletion({
         </div>
       ) : (
         <div className="flex flex-col gap-2" data-testid="official-account-deletion-confirm">
-          <p className="text-sm">{t("confirmBody", { days: coolingOffDays })}</p>
+          <p className="text-sm">{t("confirmBody", { days: state.coolingOffDays })}</p>
           <p className="text-xs text-muted-foreground">{t("confirmLocal")}</p>
           <Button asChild size="sm" variant="outline" className="self-start">
             <Link href="/me/backup" data-testid="official-account-deletion-backup">

@@ -25,6 +25,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
@@ -330,7 +331,7 @@ function AccountQuickUnlockSettings({
           })}
         </div>
       ) : (
-        <div
+        <Surface
           className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
           data-testid="quick-unlock-draft"
         >
@@ -418,7 +419,7 @@ function AccountQuickUnlockSettings({
           >
             {t("cancel")}
           </Button>
-        </div>
+        </Surface>
       )}
 
       {draft.kind === "idle" && error && (

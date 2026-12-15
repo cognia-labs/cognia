@@ -72,12 +72,14 @@ describe("OfficialLinkedIdentities", () => {
       canUnlink: true,
     }
     const link = jest.fn(async () => afterLinkState)
+    const onLoaded = jest.fn()
     const onChanged = jest.fn()
 
     render(
       <OfficialLinkedIdentities
         deployment={deployment}
         session={session}
+        onLoaded={onLoaded}
         onChanged={onChanged}
         deps={{ drivers, read: jest.fn(async () => singleState), link }}
       />
@@ -85,6 +87,7 @@ describe("OfficialLinkedIdentities", () => {
 
     expect(await screen.findByTestId("official-only-method-badge")).toBeInTheDocument()
     expect(screen.getByTestId("official-last-method-hint")).toBeInTheDocument()
+    expect(onLoaded).toHaveBeenCalledWith(singleState)
     expect(screen.queryByTestId("official-unlink-feishu")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("official-link-github"))
@@ -99,6 +102,7 @@ describe("OfficialLinkedIdentities", () => {
     )
     expect(toast.success).toHaveBeenCalledWith("added(github)")
     expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(onChanged).toHaveBeenCalledWith(afterLinkState)
   })
 
   it("unlinks a secondary provider and surfaces cross-account conflict errors cleanly", async () => {
@@ -127,6 +131,7 @@ describe("OfficialLinkedIdentities", () => {
       ] as OfficialLinkedIdentitiesState["availableProviders"],
       canUnlink: false,
     }))
+    const onChanged = jest.fn()
     const link = jest.fn(async () => {
       throw new OfficialIdentityLinkError("identity-already-linked", "taken")
     })
@@ -135,6 +140,7 @@ describe("OfficialLinkedIdentities", () => {
       <OfficialLinkedIdentities
         deployment={deployment}
         session={session}
+        onChanged={onChanged}
         deps={{
           drivers,
           read: jest.fn(async () => twoState),
@@ -150,5 +156,8 @@ describe("OfficialLinkedIdentities", () => {
     fireEvent.click(screen.getByTestId("official-unlink-github"))
     expect(await screen.findByTestId("official-only-method-badge")).toBeInTheDocument()
     expect(toast.success).toHaveBeenCalledWith("removed(github)")
+    expect(onChanged).toHaveBeenCalledWith(
+      expect.objectContaining({ identities: [twoState.identities[0]] })
+    )
   })
 })

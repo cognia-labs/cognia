@@ -32,7 +32,7 @@ export interface AccountSyncSectionProps {
   account: string
 }
 
-type JoinMode = "choose" | "approval" | "recovery-key"
+type JoinMode = "choose" | "approval" | "recovery-key" | "recovered"
 
 export function AccountSyncSection({ account }: AccountSyncSectionProps) {
   const t = useTranslations("accountSync")
@@ -55,12 +55,13 @@ export function AccountSyncSection({ account }: AccountSyncSectionProps) {
 
   const joinChooser = context ? (
     joinMode === "approval" ? (
-      <JoinRequestPanel context={context} onDone={refresh} />
-    ) : joinMode === "recovery-key" ? (
+      <JoinRequestPanel context={context} onDone={refresh} onBack={() => setJoinMode("choose")} />
+    ) : joinMode === "recovery-key" || joinMode === "recovered" ? (
       <RecoveryKeyForm
         context={context}
         account={account}
         onDone={refresh}
+        onRecovered={() => setJoinMode("recovered")}
         onBack={() => setJoinMode("choose")}
       />
     ) : (
@@ -137,33 +138,37 @@ export function AccountSyncSection({ account }: AccountSyncSectionProps) {
         )
       break
     case "enrolled":
-      body = context ? (
-        <div className="flex flex-col gap-3">
-          {incoming.length > 0 ? (
-            <Alert data-testid="account-sync-waiting">
-              <AlertDescription className="flex items-center justify-between gap-2">
-                <span>{t("devices.waiting", { count: incoming.length })}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => openApproval(incoming[0]!.requestId)}
-                  data-testid="account-sync-review"
-                >
-                  {t("devices.review")}
-                </Button>
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <AccountSyncDataPanel />
-          <SyncDeviceList
-            context={context}
-            device={view.device}
-            registry={view.registry}
-            account={account}
-            onChanged={requestRefresh}
-          />
-        </div>
-      ) : null
+      // Enrollment finishes before the optional replacement is confirmed.
+      body =
+        joinMode === "recovered" ? (
+          joinChooser
+        ) : context ? (
+          <div className="flex flex-col gap-3">
+            {incoming.length > 0 ? (
+              <Alert data-testid="account-sync-waiting">
+                <AlertDescription className="flex items-center justify-between gap-2">
+                  <span>{t("devices.waiting", { count: incoming.length })}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => openApproval(incoming[0]!.requestId)}
+                    data-testid="account-sync-review"
+                  >
+                    {t("devices.review")}
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            <AccountSyncDataPanel />
+            <SyncDeviceList
+              context={context}
+              device={view.device}
+              registry={view.registry}
+              account={account}
+              onChanged={requestRefresh}
+            />
+          </div>
+        ) : null
       break
   }
 

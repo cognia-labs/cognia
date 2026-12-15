@@ -114,7 +114,9 @@ export const DEV_LOCAL_ACCOUNT_DISPLAY_NAME = "Developer"
 export function isDevLocalAccountEnabled(): boolean {
   if (typeof window === "undefined") return false
   if (isAccountGateForced()) return false
-  return process.env.NODE_ENV === "development"
+  // Playwright provisions its own disposable account. Mixing the two
+  // profiles breaks the first reload of a dev-served E2E journey.
+  return process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_E2E !== "1"
 }
 
 /**

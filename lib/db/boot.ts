@@ -4,7 +4,13 @@ import { createMutex } from "@cognia/primitives"
 import { restorePluginTables } from "@/lib/plugin/dexie/bridge"
 import { getBuiltinPluginDexieManifests } from "@/lib/plugin/dexie/builtin-manifests"
 import { toNamespacedTableName } from "@/lib/plugin/dexie/namespace"
-import { getDb, recreateActiveDatabaseForSchemaUpgrade, type CogniaDB, whenSeeded } from "./schema"
+import {
+  CURRENT_SCHEMA,
+  getDb,
+  recreateActiveDatabaseForSchemaUpgrade,
+  type CogniaDB,
+  whenSeeded,
+} from "./schema"
 import { assertStorageLayoutSupported, writeStorageLayoutMarker } from "./storage-layout"
 import { ensureSessionListReady } from "./session-list"
 
@@ -26,6 +32,7 @@ export interface DatabaseBootDependencies {
     options?: {
       registerMissing?: boolean
       requiredStoreNames?: readonly string[]
+      retiredStoreNames?: readonly string[]
       recreateDatabase?: () => CogniaDB
     }
   ) => Promise<string[]>
@@ -51,6 +58,11 @@ const defaultDependencies: DatabaseBootDependencies = {
 }
 
 const bootByDatabase = new WeakMap<CogniaDB, Promise<DatabaseBootResult>>()
+// Only explicit schema removals are authoritative. An undeclared store may
+// hold a disabled plugin's data or belong to a newer build.
+const retiredStoreNames = Object.keys(CURRENT_SCHEMA).filter(
+  (name) => CURRENT_SCHEMA[name] === null
+)
 const bootMutexByDatabaseName = new Map<string, ReturnType<typeof createMutex>>()
 const DATABASE_BOOT_LOCK_PREFIX = "cognia-database-boot:"
 
@@ -111,6 +123,7 @@ export function ensureActiveDatabaseReady(
       {
         registerMissing: true,
         requiredStoreNames,
+        retiredStoreNames,
         recreateDatabase: dependencies.recreateDatabase,
       }
     )
@@ -151,6 +164,12 @@ export function assertPluginSchemaReady(
 
   const dexieTables = new Set(database.tables.map((table) => table.name))
   const nativeTables = new Set(Array.from(backend.objectStoreNames))
+  const retired = retiredStoreNames.filter((name) => nativeTables.has(name))
+  if (retired.length) {
+    throw new Error(
+      `Database ${database.name} still contains retired stores: ${retired.join(", ")}`
+    )
+  }
   const missing: string[] = []
   for (const [pluginId, dexie] of manifests) {
     for (const table of dexie.tables) {

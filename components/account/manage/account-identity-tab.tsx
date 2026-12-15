@@ -23,6 +23,7 @@ import { useTranslations } from "next-intl"
 import { CloudIcon, LogInIcon, LogOutIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -30,6 +31,8 @@ import { type CollabAccountMembership } from "@/lib/collab/client"
 import { sessionMatchesDeployment, type CloudSessionState } from "@/lib/identity/cloud-session"
 import { completeSignOut } from "@/lib/identity/complete-sign-in"
 import { type DeploymentDiscovery } from "@/lib/identity/deployment-discovery"
+import { subscribeDeploymentSource } from "@/lib/identity/deployment-source"
+import type { OfficialLinkedIdentitiesState } from "@/lib/identity/official-linked-identities"
 import { issuerIdentities } from "@/lib/identity/issuer-identities"
 import { isOfficialIssuer } from "@/lib/identity/official-deployment"
 import { externalProviderFor } from "@/lib/identity/link-signed-in-identities"
@@ -49,6 +52,7 @@ import {
 import { tryOpenUrl } from "@/lib/native/opener"
 import { forgetOfflineChoice } from "@/components/account/cloud-sign-in-gate"
 import { CloudDeploymentCard } from "@/components/settings/companion/cloud-deployment-card"
+import { OfficialAccountAccess } from "@/components/account/manage/official-account-access"
 import { OfficialAccountDeletion } from "@/components/account/manage/official-account-deletion"
 import { OfficialLinkedIdentities } from "@/components/account/manage/official-linked-identities"
 import { AccountSyncSection } from "@/components/account/sync/account-sync-section"
@@ -95,6 +99,10 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
     (store) => store.unlockedAccountId ?? store.activeAccountId
   )
   const [state, setState] = useState<CloudSessionState | null>(null)
+  const [methodRevision, setMethodRevision] = useState(0)
+  const onMethodsChanged = useCallback(() => setMethodRevision((value) => value + 1), [])
+  const [linkedState, setLinkedState] = useState<OfficialLinkedIdentitiesState | null>(null)
+  const pendingLoad = useRef<Promise<OrgSwitchSnapshot> | null>(null)
   const [discovery, setDiscovery] = useState<DeploymentDiscovery | null>(null)
   const [memberships, setMemberships] = useState<CollabAccountMembership[] | null>(null)
   const [membershipsError, setMembershipsError] = useState<string | null>(null)
@@ -108,21 +116,37 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
   })
 
   const load = useCallback(async () => {
+    const request = loadOrgSwitchSnapshot(account.id, depsRef.current)
+    pendingLoad.current = request
     setLoadError(null)
     try {
-      const snapshot = await loadOrgSwitchSnapshot(account.id, depsRef.current)
+      const snapshot = await request
+      if (request !== pendingLoad.current) return
+      const previous = snapshotRef.current?.state
+      if (
+        previous?.status !== "active" ||
+        snapshot.state.status !== "active" ||
+        previous.session !== snapshot.state.session
+      )
+        setLinkedState(null)
       snapshotRef.current = snapshot
       setState(snapshot.state)
       setDiscovery(snapshot.discovery)
       setMemberships(snapshot.memberships)
       setMembershipsError(snapshot.membershipsError)
     } catch (cause) {
+      if (request !== pendingLoad.current) return
       setLoadError(cause instanceof Error ? cause.message : String(cause))
     }
   }, [account.id])
 
   useEffect(() => {
     queueMicrotask(() => void load())
+    const unsubscribe = subscribeDeploymentSource(() => void load())
+    return () => {
+      unsubscribe()
+      pendingLoad.current = null
+    }
   }, [load])
 
   const switchTo = async (membership: CollabAccountMembership) => {
@@ -240,15 +264,14 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
       state.status === "reauth-required" ||
       state.status === "error" ||
       foreignActiveSession)
-  const linked = officialSession
-    ? issuerIdentities(officialSession).map((identity) => {
-        const provider = externalProviderFor(identity.provider) ?? identity.provider
-        return {
-          key: `${identity.provider}:${identity.tenant ?? ""}:${identity.subject}`,
-          label: provider === "lark" ? "feishu" : provider,
-        }
-      })
-    : []
+  const linked = linkedState
+    ? linkedState.identities.map(({ providerId }) => providerId)
+    : officialSession
+      ? issuerIdentities(officialSession).map((identity) => {
+          const provider = externalProviderFor(identity.provider) ?? identity.provider
+          return provider === "lark" ? "feishu" : provider
+        })
+      : []
 
   return (
     <div
@@ -267,13 +290,15 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
       </div>
 
       {official ? (
-        <div
+        <Surface
           className="flex flex-col gap-1 rounded-md border border-dashed bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground"
           data-testid="account-identity-layer-guide"
         >
           <p>{t("layerGuide.local")}</p>
           <p>{t("layerGuide.cloud")}</p>
-        </div>
+          <p>{t("layerGuide.sync")}</p>
+          {officialSession && <p>{t("layerGuide.session")}</p>}
+        </Surface>
       ) : null}
 
       {state.status === "active" ? (
@@ -288,9 +313,7 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
               <dd className="text-xs" data-testid="account-identity-linked">
                 {linked.length > 0
                   ? linked
-                      .map((identity) =>
-                        tProvider.has(identity.label) ? tProvider(identity.label) : identity.label
-                      )
+                      .map((label) => (tProvider.has(label) ? tProvider(label) : label))
                       .join(", ")
                   : t("linkedNone")}
               </dd>
@@ -417,12 +440,27 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
       </div>
 
       {isServedProfile && official && officialSession ? (
-        <OfficialLinkedIdentities
-          deployment={official}
-          session={officialSession}
-          localAccountId={account.id}
-          onChanged={() => void load()}
-        />
+        <>
+          <OfficialAccountAccess
+            key={[
+              account.id,
+              official.issuer,
+              state.status === "active" ? state.identity.userId : "",
+            ].join("|")}
+            deployment={official}
+            session={officialSession}
+            localAccountId={account.id}
+            onMethodsChanged={onMethodsChanged}
+          />
+          <OfficialLinkedIdentities
+            key={methodRevision}
+            deployment={official}
+            session={officialSession}
+            localAccountId={account.id}
+            onLoaded={setLinkedState}
+            onChanged={setLinkedState}
+          />
+        </>
       ) : null}
 
       {isServedProfile && official && officialSession && state.status === "active" ? (
@@ -452,7 +490,12 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
                 ? t("deploymentSection")
                 : t("noDeployment")}
           </h4>
-          <CloudDeploymentCard frame="plain" deps={{ localAccountId: account.id }} />
+          <CloudDeploymentCard
+            key={account.id}
+            frame="plain"
+            manageConnectionOnly
+            deps={{ localAccountId: account.id }}
+          />
         </section>
       ) : null}
     </div>

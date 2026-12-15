@@ -811,6 +811,28 @@ describe("device-managed workspace screen", () => {
     )
   }
 
+  it.each(["unknown", "vault-not-provisioned"] as const)(
+    "can unlock a different profile without resetting the device after %s",
+    async (errorCode) => {
+      const second = account("acct_second", "Second person")
+      setGateState({
+        accounts: [device, second],
+        activeAccountId: device.id,
+        locked: true,
+        error: "The local workspace could not open.",
+        errorCode,
+      })
+      renderGate()
+      fireEvent.click(screen.getByRole("button", { name: "Second person" }))
+      expect(screen.getByText("unlockTitle:Second person")).toBeInTheDocument()
+      expect(mockUnlockAccount).not.toHaveBeenCalled()
+      fireEvent.change(screen.getByLabelText("passwordLabel"), { target: { value: "fixture" } })
+      fireEvent.click(screen.getByRole("button", { name: "unlockAccount" }))
+      await waitFor(() => expect(mockUnlockAccount).toHaveBeenCalledWith(second.id, "fixture"))
+      expect(mockResetDeviceWorkspace).not.toHaveBeenCalled()
+    }
+  )
+
   it("restores the device account's saved dark mode before opening it", () => {
     localStorage.setItem("cognia-account-other-profile:theme", "system")
     localStorage.setItem("cognia-account-acct_desktop_local_workspace:theme", "dark")

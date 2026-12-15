@@ -54,6 +54,7 @@ describe("database boot coordination", () => {
     expect(restorePluginSchema).toHaveBeenCalledWith(expect.any(Function), new Map(), {
       registerMissing: true,
       requiredStoreNames: ["settings", "plugins"],
+      retiredStoreNames: expect.arrayContaining(["opticalArchives", "agentCanonicalSessions"]),
       recreateDatabase,
     })
     expect(order).toEqual(["lock", "open", "restore", "projection", "seed", "unlock"])
@@ -187,6 +188,21 @@ describe("collectPersistedPluginDexieManifests", () => {
 })
 
 describe("assertPluginSchemaReady", () => {
+  it("refuses to seed when a retired core store is still present physically", () => {
+    const database = {
+      name: "retired-core",
+      verno: 280,
+      tables: [],
+      backendDB: () => ({
+        version: 2800,
+        objectStoreNames: ["opticalArchives", "plugin:opticalArchives"],
+      }),
+    }
+    expect(() => assertPluginSchemaReady(database as never, new Map())).toThrow("opticalArchives")
+    database.backendDB = () => ({ version: 2800, objectStoreNames: ["plugin:opticalArchives"] })
+    expect(() => assertPluginSchemaReady(database as never, new Map())).not.toThrow()
+  })
+
   it("rejects a declaration missing from the Dexie or native schema", () => {
     const database = {
       name: "cognia-schema-check",

@@ -11,10 +11,22 @@ jest.mock("./join-request-panel", () => ({
   JoinRequestPanel: () => <div data-testid="stub-join" />,
 }))
 jest.mock("./recovery-key-form", () => ({
-  RecoveryKeyForm: ({ onBack }: { onBack: () => void }) => (
-    <button data-testid="stub-recover" onClick={onBack}>
-      back
-    </button>
+  RecoveryKeyForm: ({
+    onBack,
+    onRecovered,
+    onDone,
+  }: {
+    onBack: () => void
+    onRecovered: () => void
+    onDone: () => void
+  }) => (
+    <>
+      <button onClick={onRecovered}>ready</button>
+      <button onClick={onDone}>finish</button>
+      <button data-testid="stub-recover" onClick={onBack}>
+        back
+      </button>
+    </>
   ),
 }))
 jest.mock("./account-sync-data-panel", () => ({
@@ -24,7 +36,7 @@ jest.mock("./sync-device-list", () => ({
   SyncDeviceList: () => <div data-testid="stub-device-list" />,
 }))
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import type { AccountSyncContext } from "@/lib/account-sync/enrollment/context"
 import type { IncomingRequest } from "@/lib/account-sync/enrollment/approve"
@@ -47,6 +59,24 @@ function show(
 beforeEach(() => useAccountSyncStore.getState().reset())
 
 describe("AccountSyncSection", () => {
+  it("retains an open replacement until the user finishes, even after enrollment is reported", () => {
+    show({ kind: "not-enrolled", space: "ready", registry: null })
+    fireEvent.click(screen.getByTestId("account-sync-choose-recovery"))
+    fireEvent.click(screen.getByRole("button", { name: "ready" }))
+    act(() =>
+      useAccountSyncStore.getState().applyPoll(
+        {
+          view: { kind: "enrolled", device: {} as never, registry: {} as never },
+          incoming: [],
+        },
+        context,
+        1
+      )
+    )
+    expect(screen.queryByTestId("stub-device-list")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "finish" }))
+    expect(screen.getByTestId("stub-device-list")).toBeInTheDocument()
+  })
   it("is absent when the build has no account sync", () => {
     jest.mocked(accountSyncEnabled).mockReturnValueOnce(false)
     const { container } = show({ kind: "signed-out" })

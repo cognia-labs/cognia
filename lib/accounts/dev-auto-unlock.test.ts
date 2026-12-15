@@ -123,6 +123,13 @@ describe("isAccountGateForced", () => {
 })
 
 describe("dev local account", () => {
+  it("leaves the account lifecycle to the dedicated browser fixture during dev E2E", () => {
+    setNodeEnv("development")
+    setE2E("1")
+    expect(isDevAutoUnlockEnabled()).toBe(true)
+    expect(isDevLocalAccountEnabled()).toBe(false)
+  })
+
   it("is enabled while the dev server is serving the page", () => {
     setNodeEnv("development")
     expect(isDevLocalAccountEnabled()).toBe(true)
