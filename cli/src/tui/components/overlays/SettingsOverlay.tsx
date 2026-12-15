@@ -21,6 +21,7 @@ import { useCliTranslations } from "../../i18n"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
 import { windowList, windowListWithinRows } from "../list-window"
+import { clampWrappedText } from "../overlay-layout"
 import { fitToWidth, stringWidth } from "../../markdown/width"
 import { absoluteTopLeft } from "../../input/element-position"
 import { parseMouseEvent } from "../../input/mouse"
@@ -645,14 +646,15 @@ export function SettingsOverlay({
         </Text>
       ) : null}
       {/* Help strip: unavailable / disabledReason takes precedence over description. */}
-      {showDescription && helpText ? (
-        <Text
-          color={hasAlert ? theme.warning : theme.muted}
-          wrap={wrapDescription ? "wrap" : "truncate-end"}
-        >
-          {`  ${helpText}`}
-        </Text>
-      ) : null}
+      {showDescription && helpText
+        ? // Clamped to the rows the list budget reserved for it: a longer
+          // description must not push the panel's border and title off screen.
+          clampWrappedText(helpText, innerWidth - 2, descriptionRows).map((line, i) => (
+            <Text key={i} color={hasAlert ? theme.warning : theme.muted} wrap="truncate-end">
+              {`  ${line}`}
+            </Text>
+          ))
+        : null}
       <Text color={editing || searchOpen ? theme.accent : theme.muted} wrap="truncate-end">
         {t(
           editing

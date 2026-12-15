@@ -1,5 +1,7 @@
 import { DEFAULT_COLUMNS } from "../hooks/useTerminalSize"
+import { stringWidth } from "../markdown/width"
 import {
+  clampWrappedText,
   wrappedRows,
   windowByRowHeights,
   windowByWrappedRows,
@@ -43,6 +45,34 @@ describe("wrappedRows", () => {
     expect(wrappedRows("中中中", 4)).toBe(2)
     expect(wrappedRows("👩‍💻👩‍💻", 2)).toBe(2)
     expect(wrappedRows("e\u0301e\u0301", 2)).toBe(1)
+  })
+})
+
+describe("clampWrappedText", () => {
+  it("word-wraps within the width and keeps everything that fits", () => {
+    expect(clampWrappedText("one two three four", 9, 3)).toEqual(["one two", "three", "four"])
+    expect(clampWrappedText("  spaced   out  ", 20, 2)).toEqual(["spaced out"])
+  })
+
+  it("cuts to the row budget and marks the cut with an ellipsis", () => {
+    const lines = clampWrappedText("alpha beta gamma delta epsilon zeta", 11, 2)
+    expect(lines).toEqual(["alpha beta", "gamma delt…"])
+    for (const line of clampWrappedText("x".repeat(50), 8, 2)) {
+      expect(line.length).toBeLessThanOrEqual(8)
+    }
+    expect(clampWrappedText("x".repeat(50), 8, 2)[1]).toMatch(/…$/)
+  })
+
+  it("breaks CJK text and over-wide words at cell boundaries", () => {
+    const lines = clampWrappedText("在提交中添加署名行以便历史记录显示作者", 10, 3)
+    expect(lines.length).toBe(3)
+    for (const line of lines) expect(stringWidth(line)).toBeLessThanOrEqual(10)
+    expect(clampWrappedText("a supercalifragilistic b", 8, 5)).toEqual([
+      "a",
+      "supercal",
+      "ifragili",
+      "stic b",
+    ])
   })
 })
 

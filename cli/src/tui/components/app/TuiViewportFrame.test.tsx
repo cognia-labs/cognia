@@ -61,11 +61,18 @@ describe("TuiViewportFrame", () => {
   })
 })
 
-it("docks compact fullscreen panels directly above the footer in real Yoga", () => {
+/**
+ * Run `script` against the real Ink renderer and Yoga layout, with the
+ * production frame and settings panel bundled the way the CLI ships them. In
+ * scope: `React`, `renderToString`, `Box`, `Text`, `assert`, `text(value)`,
+ * `frame(overrides)` (a fullscreen TuiViewportFrame over a FOOTER row) and
+ * `settings(options)` (a docked settings panel, laid out and checked).
+ */
+function runRealYoga(script: string): string {
   const dir = mkdtempSync(join(process.cwd(), "node_modules/.overlay-dock-"))
   const outfile = join(dir, "frame.mjs")
   try {
-    const output = execFileSync(
+    return execFileSync(
       process.execPath,
       [
         "--input-type=module",
@@ -77,6 +84,50 @@ it("docks compact fullscreen panels directly above the footer in real Yoga", () 
       const {TuiViewportFrame,SettingsOverlay}=await import(${JSON.stringify(outfile)});
       const text=value=>React.createElement(Text,null,value);
       const frame=over=>React.createElement(TuiViewportFrame,{columns:40,rows:12,fullscreen:true,overlayOpen:true,transcript:text('TRANSCRIPT'),overlays:text('PANEL'),bottom:text('FOOTER'),...over});
+      // Settings docked above the footer. The panel reserves TWO rows for the
+      // focused row's description once it is 12+ rows tall (SettingsOverlay
+      // \`descriptionRows\`), so its list window does not change between a row
+      // with a one-line description and one with a two-line description. A
+      // one-line description leaves the second reserved row unused: the panel is
+      // then one row shorter than its region and, docked at the bottom, starts
+      // one row down. Below 12 rows only one description row is reserved.
+      const SHORT='Selected setting description';
+      const TWO_LINE='A description long enough to wrap onto exactly two lines of the settings panel at this width, no more.';
+      const settings=({columns,rows,count,index,description,modified=false})=>{
+        const sections=[{id:'advanced',title:'Advanced',rows:Array.from({length:count},(_,i)=>({id:String(i),label:'Setting '+i,value:'value',description,control:{type:'readonly'},...(modified&&i===index?{modified:true}:{})}))}];
+        const panel=React.createElement(SettingsOverlay,{sections,section:0,index,width:columns,viewportRows:rows-1,onMoveRow:()=>{},onSwitchSection:()=>{},onAdjust:()=>{},onToggle:()=>{},onActivate:()=>{},onClose:()=>{}});
+        const output=renderToString(frame({columns,rows,overlays:panel}),{columns}).split('\\n');
+        const shown=output.join('\\n');
+        // Whatever the description, the panel stays inside its region: the
+        // bottom border sits on the row above the footer and nothing is clipped.
+        assert.equal(output.length,rows,shown);
+        assert.ok(output[rows-2].startsWith('╰'),shown);
+        assert.equal(output[rows-1].trim(),'FOOTER',shown);
+        assert.equal(output.filter(row=>row.includes('Settings')).length,1,shown);
+        const top=output.findIndex(row=>row.startsWith('╭'));
+        assert.ok(top>=0,shown);
+        for(const row of output.slice(0,top)) assert.equal(row.trim(),'',shown);
+        for(const row of output) assert.ok(row.length<=columns,shown);
+        const focused=output.filter(row=>row.includes('❯'));
+        assert.equal(focused.length,1,shown);
+        assert.ok(focused[0].includes('❯ Setting '+index+' '),shown);
+        const listed=output.flatMap(row=>{const m=/^│ [❯ ] Setting (\\d+) /u.exec(row);return m?[Number(m[1])]:[]});
+        const indicators=output.filter(row=>/^│ +[↑↓] \\d+ more/u.test(row)).length;
+        return {output,shown,top,focused:focused[0],listed,indicators};
+      };
+
+      ${script}
+    `,
+      ],
+      { encoding: "utf8", timeout: 30000 }
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it("docks compact fullscreen panels directly above the footer in real Yoga", () => {
+  const output = runRealYoga(`
       const compact=renderToString(frame({}),{columns:40}).split('\\n');
       assert.equal(compact.length,12,compact.join('\\n'));
       assert.equal(compact[10].trim(),'PANEL'); assert.equal(compact[11].trim(),'FOOTER');
@@ -86,24 +137,64 @@ it("docks compact fullscreen panels directly above the footer in real Yoga", () 
       assert.ok(inline[0].includes('TRANSCRIPT'));assert.equal(inline[10].trim(),'APPROVAL');assert.equal(inline[11].trim(),'FOOTER');
       const native=renderToString(frame({fullscreen:false}),{columns:40});
       assert.equal(native,'TRANSCRIPT\\nPANEL\\nFOOTER');
-      for(const [columns,rows,count,index] of [[40,12,60,0],[80,24,60,30],[80,24,3,0]]) {
-        const sections=[{id:'advanced',title:'Advanced',rows:Array.from({length:count},(_,i)=>({id:String(i),label:'Setting '+i,value:'value',description:'Selected setting description',control:{type:'readonly'}}))}];
-        const panel=React.createElement(SettingsOverlay,{sections,section:0,index,width:columns,viewportRows:rows-1,onMoveRow:()=>{},onSwitchSection:()=>{},onAdjust:()=>{},onToggle:()=>{},onActivate:()=>{},onClose:()=>{}});
-        const output=renderToString(frame({columns,rows,overlays:panel}),{columns}).split('\\n');
-        assert.equal(output.length,rows,output.join('\\n'));
-        assert.ok(output[rows-2].includes('╰'),output.join('\\n'));
-        assert.equal(output[rows-1].trim(),'FOOTER');
-        if(count>rows) assert.ok(output[0].includes('╭'),output.join('\\n'));
+      // A long list on a short panel: one description row, the panel fills its region.
+      const small=settings({columns:40,rows:12,count:60,index:0,description:SHORT});
+      assert.equal(small.top,0,small.shown);
+      assert.deepEqual(small.listed,[0,1,2,3],small.shown);
+
+      // A long list on a tall panel with a one-line description: the unused
+      // reserved row is the blank row above the panel.
+      const short=settings({columns:80,rows:24,count:60,index:30,description:SHORT,modified:true});
+      assert.equal(short.top,1,short.shown);
+      // The selected, modified row: marker, label, the modified dot, then the value.
+      assert.match(short.focused,/^│ ❯ Setting 30 •value +│$/u,short.shown);
+      // List and indicators fill the budget: 23 rows less border, title, tabs,
+      // footer and the two reserved description rows.
+      assert.equal(short.listed.length+short.indicators,23-7,short.shown);
+      assert.deepEqual(short.listed,Array.from({length:14},(_,i)=>23+i),short.shown);
+
+      // The same list with a two-line description: the reserved rows are both
+      // used, the panel fills its region, and the window has not moved.
+      const long=settings({columns:80,rows:24,count:60,index:30,description:TWO_LINE});
+      assert.equal(long.top,0,long.shown);
+      assert.deepEqual(long.listed,short.listed,long.shown);
+      assert.match(long.focused,/^│ ❯ Setting 30  value +│$/u,long.shown);
+
+      // A list shorter than the panel: no indicators, the panel only as tall as it needs.
+      const few=settings({columns:80,rows:24,count:3,index:0,description:SHORT});
+      assert.deepEqual(few.listed,[0,1,2],few.shown);
+      assert.equal(few.indicators,0,few.shown);
+      assert.equal(few.top,24-2-(3+5),few.shown);
+
+      // Resizing the same panel state keeps every invariant at every size and
+      // keeps the selection on screen; the top row follows the reserved-row rule.
+      for(const [columns,rows,expectedTop] of [[100,30,1],[60,16,1],[36,13,1],[40,12,0]]) {
+        const resized=settings({columns,rows,count:60,index:30,description:SHORT,modified:true});
+        assert.equal(resized.top,expectedTop,resized.shown);
+        assert.ok(resized.listed.includes(30),resized.shown);
+        assert.equal(resized.listed.length+resized.indicators,rows-1-(rows-1>=12?7:6),resized.shown);
       }
-      console.log('4 real Yoga layouts passed; 3 settings layouts passed');
-    `,
-      ],
-      { encoding: "utf8", timeout: 30000 }
-    )
-    expect(output).toContain("4 real Yoga layouts passed")
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+      console.log('4 real Yoga layouts passed; settings layouts passed');
+  `)
+  expect(output).toContain("4 real Yoga layouts passed; settings layouts passed")
+})
+
+it("keeps a settings panel inside its region when the focused description wraps past two rows", () => {
+  // Two rows are reserved for the description; a real description (~100
+  // characters) on a 40-column panel wraps to three. The panel must still fit:
+  // its top border and title stay on screen rather than being clipped off the
+  // top of the docking region.
+  const output = runRealYoga(`
+      const description='Add a Co-authored-by trailer naming Cognia to commits it creates, so the history shows who wrote them.';
+      for(const [columns,rows] of [[40,24],[80,24]]) {
+        const laidOut=settings({columns,rows,count:60,index:30,description:columns===40?description:description+' '+description});
+        assert.ok(laidOut.top>=0,laidOut.shown);
+        assert.ok(laidOut.output[laidOut.top+1].includes('Settings'),laidOut.shown);
+        assert.ok(laidOut.listed.includes(30),laidOut.shown);
+      }
+      console.log('long descriptions fit');
+  `)
+  expect(output).toContain("long descriptions fit")
 })
 
 it("keeps inline approvals beside the transcript rather than using the fullscreen docking region", () => {

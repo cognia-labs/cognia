@@ -1,5 +1,6 @@
 import { DEFAULT_COLUMNS } from "../hooks/useTerminalSize"
-import { stringWidth } from "../markdown/width"
+import { stringWidth, truncateToWidth } from "../markdown/width"
+import { wrapTerminalText } from "../render/terminal-block"
 
 /** Worst-case list chrome: border, title, two scroll hints, and footer. */
 export const OVERLAY_CHROME_ROWS = 6
@@ -48,6 +49,37 @@ export function wrappedRows(label: string, width: number): number {
     rows += Math.max(1, Math.ceil(stringWidth(line) / width))
   }
   return Math.max(1, rows)
+}
+
+/**
+ * Word-wrap `text` to `width` columns and keep at most `rows` lines, ending the
+ * last kept line with `…` when text was cut. A word wider than a line (or a run
+ * of CJK, which has no spaces) breaks at cell boundaries. For help strips that
+ * have a fixed row budget: Ink's own `wrap="wrap"` has no row cap, so an extra
+ * wrapped row pushes the whole panel past its region.
+ */
+export function clampWrappedText(text: string, width: number, rows: number): string[] {
+  const columns = Math.max(1, Math.floor(width))
+  const lines: string[] = []
+  let line = ""
+  for (const word of text.replace(/\s+/g, " ").trim().split(" ")) {
+    if (!word) continue
+    const joined = line ? `${line} ${word}` : word
+    if (stringWidth(joined) <= columns) {
+      line = joined
+      continue
+    }
+    if (line) lines.push(line)
+    const pieces = stringWidth(word) > columns ? wrapTerminalText(word, columns) : [word]
+    lines.push(...pieces.slice(0, -1))
+    line = pieces[pieces.length - 1] ?? ""
+  }
+  if (line) lines.push(line)
+  const limit = Math.max(1, Math.floor(rows))
+  if (lines.length <= limit) return lines
+  const kept = lines.slice(0, limit)
+  kept[limit - 1] = truncateToWidth(`${kept[limit - 1]} …`, columns)
+  return kept
 }
 
 export interface WrappedWindow {
