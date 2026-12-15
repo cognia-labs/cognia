@@ -2,6 +2,18 @@ import { render, screen, waitFor } from "@testing-library/react"
 import { Component, type ReactNode } from "react"
 import WorkflowEditorPage from "./page"
 
+const mockReadyCanvas = jest.fn()
+jest.mock("@/lib/perf/view-readiness", () => ({
+  viewReadiness: {
+    begin: () => ({
+      settle: (outcome: string) => {
+        if (outcome === "ready")
+          mockReadyCanvas(document.querySelector('[data-testid="canvas"]')?.textContent)
+      },
+    }),
+  },
+}))
+
 const mockGet = jest.fn()
 const mockPlaybook = jest.fn((): string | null => null)
 const mockNotFound = jest.fn(() => {
@@ -18,8 +30,21 @@ jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => false }))
 jest.mock("@/lib/playbooks/derived-workflow", () => ({ loadFreshWorkflow: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { warning: jest.fn(), error: jest.fn() } }))
 jest.mock("@/components/workflow/editor/canvas", () => ({
-  WorkflowEditorCanvas: ({ workflow }: { workflow: { id: string } }) => (
-    <div data-testid="canvas">{workflow.id}</div>
+  WorkflowEditorCanvas: ({
+    workflow,
+    onReady,
+  }: {
+    workflow: { id: string }
+    onReady: () => void
+  }) => (
+    <div
+      data-testid="canvas"
+      ref={(node) => {
+        if (node) onReady()
+      }}
+    >
+      {workflow.id}
+    </div>
   ),
 }))
 jest.mock("@/components/workflow/editor/playbook-workflow-opener", () => ({
@@ -63,6 +88,7 @@ test("renders the canvas for the workflow id from ?id=", async () => {
   })
   render(<WorkflowEditorPage />)
   await waitFor(() => expect(screen.getByTestId("canvas")).toHaveTextContent("wf-123"))
+  expect(mockReadyCanvas).toHaveBeenCalledWith("wf-123")
   expect(getWorkflow).toHaveBeenCalledWith("wf-123")
   expect(toast.warning).not.toHaveBeenCalled()
 })

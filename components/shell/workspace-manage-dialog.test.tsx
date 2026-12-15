@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import "fake-indexeddb/auto"
 import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
@@ -144,6 +145,10 @@ jest.mock("@/lib/db/mobile-outbound-queue", () => ({
 
 jest.mock("@/lib/workspace/rebind-workspace-schedules", () => ({
   planWorkspaceScheduleRebind: (...a: unknown[]) => planSchedulesMock(...a),
+  previewWorkspaceSchedules: async (id: string, ids: string[]) => ({
+    detach: await planSchedulesMock(id, "detach", ids),
+    "delete-data": await planSchedulesMock(id, "delete-data", ids),
+  }),
   applyWorkspaceScheduleRebind: (...a: unknown[]) => applySchedulesMock(...a),
 }))
 
@@ -184,7 +189,7 @@ const uninstallAppsMock = jest.fn(async (_installs: unknown[]) => undefined)
 jest.mock("@/components/artifacts/installed-apps-deletion", () => ({
   InstalledAppsDeletionNotice: ({ installs }: { installs: { displayName: string }[] }) =>
     installs.length ? <p>{`uninstalls ${installs.map((i) => i.displayName).join(", ")}`}</p> : null,
-  useInstalledAppsAffected: (query: unknown) => {
+  useInstalledAppsPreview: (query: unknown) => {
     appQueries.push(query)
     return query ? installedAppsRef.current : []
   },
@@ -624,13 +629,40 @@ describe("WorkspaceManageDialog", () => {
     // The destructive option only appears once the confirm is armed.
     expect(screen.queryByRole("button", { name: "confirmDelete" })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "confirmDelete" }))
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("deleted"))
     expect(useProjectStore.getState().projects.map((p) => p.id)).toEqual(["project-default"])
     expect(removals.at(-1)?.[1]).toBe("delete-data")
   })
 
-  it("uninstalls the Artifact Apps only when deleting the data, before the delete (ADR-0261)", async () => {
+  it("waits for the affected conversations before accepting a destructive confirmation", async () => {
+    renderEditing()
+    listWorkspaceSessionsMock.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByTestId("workspace-delete"))
+    expect(screen.getByTestId("workspace-delete-data")).toBeDisabled()
+    expect(screen.getByTestId("workspace-delete-cancel")).toBeEnabled()
+  })
+
+  it("keeps installed apps when deletion is refused before contents", async () => {
+    installedAppsRef.current = [{ installId: "i1", displayName: "Note" }]
+    uninstallAppsMock.mockClear()
+    try {
+      const { id } = renderEditing()
+      listWorkspaceSessionsMock.mockResolvedValue([{ id: "busy", projectId: id }, { id: "loose" }])
+      hasActiveSessionMock.mockReturnValue(true)
+      await act(async () => fireEvent.click(screen.getByTestId("workspace-delete")))
+      await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
+      await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
+      expect(toastError).toHaveBeenCalledWith("deleteRunning")
+      expect(uninstallAppsMock).not.toHaveBeenCalled()
+      expect(planSchedulesMock.mock.calls.flat(3)).not.toContain("loose")
+    } finally {
+      installedAppsRef.current = []
+    }
+  })
+
+  it("passes only the confirmed app ids to the removal after showing the notice (ADR-0261)", async () => {
     const order: string[] = []
     const remove = jest.fn(async (_id: string, mode?: string): Promise<undefined> => {
       order.push(`delete:${mode}`)
@@ -645,10 +677,12 @@ describe("WorkspaceManageDialog", () => {
       const { id } = renderEditing()
       expect(appQueries.at(-1)).toBeNull()
       fireEvent.click(screen.getByTestId("workspace-delete"))
-      expect(screen.getByText("uninstalls Todo app")).toBeInTheDocument()
+      expect(await screen.findByText("uninstalls Todo app")).toBeInTheDocument()
       expect(appQueries.at(-1)).toMatchObject({ projectId: id })
+      await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
       await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
-      expect(order).toEqual(["uninstall", "delete:delete-data"])
+      expect(remove).toHaveBeenCalledWith(id, "delete-data", ["i1"])
+      expect(order).toEqual(["delete:delete-data"])
     } finally {
       installedAppsRef.current = []
       uninstallAppsMock.mockReset()
@@ -749,6 +783,7 @@ describe("WorkspaceManageDialog", () => {
 
     expect(screen.getByTestId("workspace-removal-incomplete")).toHaveTextContent("titleDelete")
     expect(screen.getByTestId("workspace-removal-done")).toHaveTextContent("done")
+    expect(screen.queryByTestId("workspace-delete")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-removal-left")).toHaveTextContent("left")
     expect(screen.getByTestId("workspace-removal-failure")).toHaveTextContent("failure")
 
@@ -775,6 +810,7 @@ describe("WorkspaceManageDialog", () => {
       assertIssueRunsMock.mockRejectedValue(new IssueRunActiveError("i1", "r1"))
 
       fireEvent.click(screen.getByTestId("workspace-delete"))
+      await waitFor(() => expect(screen.getByTestId(button)).toBeEnabled())
       await act(async () => fireEvent.click(screen.getByTestId(button)))
 
       expect(assertIssueRunsMock).toHaveBeenCalledWith(id)
@@ -812,6 +848,7 @@ describe("WorkspaceManageDialog", () => {
     useProjectStore.setState({ deleteProject: remove })
     renderEditing()
     fireEvent.click(screen.getByTestId("workspace-delete"))
+    await waitFor(() => expect(screen.getByTestId("workspace-delete-data")).toBeEnabled())
     await act(async () => fireEvent.click(screen.getByTestId("workspace-delete-data")))
     expect(screen.getByTestId("workspace-delete")).toBeDisabled()
     expect(screen.getByTestId("workspace-delete-data")).toBeDisabled()

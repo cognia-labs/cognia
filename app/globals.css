@@ -6,6 +6,11 @@
 
 /* Plugin utilities ship in each release stylesheet, independent of this checkout. */
 @source not "../plugins";
+/* Keep documentation and test fixture tokens out of the exported stylesheet. */
+@source not "../docs";
+@source not "../tests";
+@source not "../**/*.test.ts";
+@source not "../**/*.test.tsx";
 @source "../node_modules/streamdown/dist/*.js";
 @source "../node_modules/@streamdown/code/dist/*.js";
 @source "../node_modules/@streamdown/cjk/dist/*.js";
@@ -3543,92 +3548,6 @@ html[data-shell-view-transition-shrink~="cognia-terminal-outlet-end"]::view-tran
     color: var(--muted-foreground);
     user-select: none;
   }
-}
-
-/* Mobile pair-page radar — `<ScanRadar>` renders three concentric rings that
- * pulse outward in a staggered sonar sweep while the LAN scan runs, with the
- * centre WiFi badge breathing in time. The animation is paused when the radar
- * is idle and respects the global reduce-motion guard above (which collapses
- * all keyframes to a static stroke). */
-@keyframes pair-radar-pulse {
-  0% {
-    transform: scale(0.78);
-    opacity: 0.7;
-  }
-  70% {
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.5);
-    opacity: 0;
-  }
-}
-
-.pair-radar-ring--active {
-  animation: pair-radar-pulse 2.4s cubic-bezier(0.32, 0.72, 0, 1) infinite;
-}
-
-/* Staggered launch so the three rings read as a continuous sweep rather than
- * one thick band. */
-.pair-radar-ring--active.pair-radar-ring--d1 {
-  animation-delay: 0.5s;
-}
-
-.pair-radar-ring--active.pair-radar-ring--d2 {
-  animation-delay: 1s;
-}
-
-/* Centre badge breathing — gentle scale + halo that pulses in sync with the
- * rings so the icon feels alive without adding a second spinner. */
-@keyframes pair-radar-core {
-  0%,
-  100% {
-    transform: scale(1);
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--primary) 22%, transparent);
-  }
-  50% {
-    transform: scale(1.06);
-    box-shadow: 0 0 0 7px color-mix(in oklch, var(--primary) 0%, transparent);
-  }
-}
-
-.pair-radar-core--active {
-  animation: pair-radar-core 2.4s ease-in-out infinite;
-}
-
-/* Workflow editor — Spotlight search result pulse. Brief ring highlight on
- * the node the user jumped to. Auto-clears after 3s via the store's
- * `pulseNode(id, 3000)` timer; the static `ring-4 ring-primary` fallback
- * for reduced-motion preserves visual locatability without animation. */
-@keyframes spotlight-pulse-ring {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 oklch(var(--primary) / 0.55);
-  }
-  50% {
-    box-shadow: 0 0 0 8px oklch(var(--primary) / 0);
-  }
-}
-
-.animate-pulse-ring {
-  animation: spotlight-pulse-ring 1.2s ease-out infinite;
-}
-
-/* Workflow editor — Connection-preview handle pulse. Compatible target
- * handles emit a subtle outward ring while the user is dragging an edge
- * from a source handle. Gated by the perf tier (reduced → static ring). */
-@keyframes pulse-handle {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 oklch(var(--primary) / 0.55);
-  }
-  50% {
-    box-shadow: 0 0 0 6px oklch(var(--primary) / 0);
-  }
-}
-
-.animate-pulse-handle {
-  animation: pulse-handle 1.2s ease-out infinite;
 }
 
 /* ---------------------------------------------------------------------------

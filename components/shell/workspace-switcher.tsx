@@ -118,7 +118,7 @@ export function WorkspaceSwitcher({ variant = "rail", className }: WorkspaceSwit
                   aria-label={triggerLabel}
                   data-testid="workspace-switcher"
                   className={cn(
-                    "size-10 rounded-2xl text-muted-foreground transition-all hover:rounded-xl hover:text-foreground",
+                    "size-10 rounded-stage text-muted-foreground transition-all hover:rounded-panel hover:text-foreground",
                     className
                   )}
                 >
@@ -146,7 +146,7 @@ export function WorkspaceSwitcher({ variant = "rail", className }: WorkspaceSwit
           collisionPadding={8}
           aria-label={t("switchTitle")}
           className={cn(
-            "flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border-border/70 p-1.5 shadow-lg",
+            "flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border-border/70 p-1.5 shadow-(--elevation-2)",
             variant === "rail" ? "w-72" : "w-80"
           )}
         >
@@ -182,7 +182,7 @@ export function WorkspaceBadge({ className }: { className?: string }) {
       title={active?.name ?? t("none")}
       data-testid="workspace-badge"
       className={cn(
-        "flex size-10 items-center justify-center rounded-2xl text-muted-foreground",
+        "flex size-10 items-center justify-center rounded-stage text-muted-foreground",
         className
       )}
     >

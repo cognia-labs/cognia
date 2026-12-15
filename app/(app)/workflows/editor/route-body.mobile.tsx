@@ -6,7 +6,7 @@ import type { RouteBodyProps } from "./route-body"
 export default function RouteBody(props: RouteBodyProps) {
   return (
     <div className="min-h-0 w-full flex-1 overflow-hidden">
-      <MobileWorkflowEditor workflow={props.workflow} />
+      <MobileWorkflowEditor workflow={props.workflow} onReady={props.onReady} />
     </div>
   )
 }

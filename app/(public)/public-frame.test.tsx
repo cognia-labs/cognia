@@ -24,6 +24,7 @@ const mockMarkStartupReactReady = jest.fn()
 jest.mock("@/lib/boot/startup-recovery", () => ({
   markStartupReactReady: () => mockMarkStartupReactReady(),
 }))
+let mockBlocked = false
 const mockMessageScopes: Array<string | undefined> = []
 jest.mock("@/components/providers/full-messages-gate", () => ({
   FullMessagesGate: ({
@@ -37,6 +38,7 @@ jest.mock("@/components/providers/full-messages-gate", () => ({
   }) => {
     mockOrder.push(`messages:${fallback === null ? "silent" : "visible"}`)
     mockMessageScopes.push(scope)
+    if (mockBlocked) return null
     return <>{children}</>
   },
 }))
@@ -44,6 +46,7 @@ jest.mock("@/components/providers/full-messages-gate", () => ({
 import { PublicFrame } from "./public-frame"
 
 beforeEach(() => {
+  mockBlocked = false
   mockThemeProps.length = 0
   mockOrder.length = 0
   mockMessageScopes.length = 0
@@ -65,9 +68,7 @@ it("renders the document with the theme, its messages, tooltips and toasts", () 
     defaultTheme: "system",
     enableSystem: true,
   })
-  // The boot locale first, then the route's catalog, with no loader painted
-  // over a document whose scoped catalog arrives in one small chunk.
-  expect(mockOrder).toEqual(["locale", "messages:silent"])
+  expect(mockOrder).toEqual(["locale", "messages:visible"])
   expect(mockMarkStartupReactReady).toHaveBeenCalledTimes(1)
 })
 
@@ -97,4 +98,11 @@ it("loads neither the application runtime nor an account gate", () => {
   jest.dontMock("@/components/runtime/app-runtime")
   jest.dontMock("@/components/account/account-gate")
   expect(loaded).toEqual([])
+})
+
+it("keeps recovery active while the catalog is pending", () => {
+  mockBlocked = true
+  render(<PublicFrame>pending</PublicFrame>)
+  expect(mockOrder).toContain("messages:visible")
+  expect(mockMarkStartupReactReady).not.toHaveBeenCalled()
 })

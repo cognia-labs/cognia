@@ -2,6 +2,7 @@ import { PlatformCompanionBoot } from "@/components/providers/platform-companion
 import { AppRuntime } from "@/components/runtime/app-runtime"
 import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
 import { PlatformShell } from "@/components/shell/platform-shell"
+import { PendingDialogsHost } from "@/components/shell/pending-dialogs-host"
 
 /**
  * The application around a route: the runtime (accounts, settings, plugins,
@@ -22,6 +23,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   return (
     <AppRuntime
       companionBoot={<PlatformCompanionBoot />}
+      pendingDialogs={<PendingDialogsHost />}
       shell={
         <PlatformShell>
           <SurfaceAvailabilityBoundary>{children}</SurfaceAvailabilityBoundary>

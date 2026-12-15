@@ -39,7 +39,11 @@ function WorkflowEditorInner() {
   )
   const searchParams = useSearchParams()
   const id = searchParams.get("id")
-  const [workflow, setWorkflow] = useState<WorkflowRow | null | undefined>(undefined)
+  const [loaded, setLoaded] = useState<{
+    id: string
+    workflow: WorkflowRow | null
+    onReady?: () => void
+  }>()
 
   // `?template=<id>` (Discover's "Open" on a workflow template): captured once
   // for the editor to open that template's slot form, then dropped from the
@@ -64,20 +68,19 @@ function WorkflowEditorInner() {
       .then((fresh) => {
         if (cancelled) return
         if (fresh.status === "not-found") {
-          readiness.settle("empty", { waitForFrame: false })
-          return setWorkflow(null)
+          readiness.settle("error")
+          return setLoaded({ id, workflow: null })
         }
         if (fresh.status === "source-unavailable") {
           warnSourceUnavailable(fresh.workflow.derivedFrom?.skillId ?? fresh.workflow.id)
         }
-        setWorkflow(fresh.workflow)
-        readiness.settle("ready")
+        setLoaded({ id, workflow: fresh.workflow, onReady: () => readiness.settle("ready") })
       })
       .catch((err) => {
         if (cancelled) return
         readiness.settle("error", { waitForFrame: false })
         reportLoadFailure(err)
-        setWorkflow(null)
+        setLoaded({ id, workflow: null })
       })
     return () => {
       cancelled = true
@@ -96,17 +99,18 @@ function WorkflowEditorInner() {
     notFound()
   }
 
-  if (workflow === undefined) {
+  if (loaded?.id !== id) {
     return <EditorLoadingSkeleton />
   }
 
-  if (workflow === null) {
+  if (loaded.workflow === null) {
     notFound()
   }
 
   return (
     <RouteBody
-      workflow={workflow}
+      workflow={loaded.workflow}
+      onReady={loaded.onReady}
       initialTemplateId={initialTemplateId}
       initialReproRunId={initialReproRunId}
     />

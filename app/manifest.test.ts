@@ -1,10 +1,21 @@
-import manifest, { dynamic } from "./manifest"
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { MetadataRoute } from "next"
 
-describe("manifest()", () => {
-  it('opts into force-static so output: "export" can pre-render it', () => {
-    // Next.js 16 fails the build under `output: "export"` if a metadata
-    // route doesn't declare a static rendering mode.
-    expect(dynamic).toBe("force-static")
+/**
+ * Icons live under `public/icons/` (192/512 standard + 512 maskable),
+ * derived from the full-bleed portrait in `src-tauri/icons/icon.png`.
+ * The maskable variant adds its own opaque safe area.
+ * The Apple Touch Icon is served via the Next.js `app/apple-icon.png`
+ * file convention and the favicon via `app/favicon.ico`.
+ */
+const file = join(process.cwd(), "public/manifest.webmanifest")
+const manifest = (): MetadataRoute.Manifest => JSON.parse(readFileSync(file, "utf8"))
+
+describe("Web App Manifest", () => {
+  it("is served directly from public without compiling an on-demand metadata route", () => {
+    expect(existsSync(file)).toBe(true)
+    expect(existsSync(join(process.cwd(), "app/manifest.ts"))).toBe(false)
   })
 
   it("returns a complete MetadataRoute.Manifest with PWA-installable shape", () => {

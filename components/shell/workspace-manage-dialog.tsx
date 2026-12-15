@@ -61,7 +61,7 @@ import { listWorkspaceSessions } from "@/lib/db/sessions"
 import { IssueRunActiveError } from "@/lib/db/issue-runs"
 import type { ProjectRemovalMode } from "@/lib/db/project-scope"
 import {
-  planWorkspaceScheduleRebind,
+  previewWorkspaceSchedules,
   type ScheduleRebindStep,
 } from "@/lib/workspace/rebind-workspace-schedules"
 import {
@@ -85,8 +85,7 @@ import { isHostTrusted } from "@/lib/workspace/host-trust"
 import { revokeWorkspaceRoot, trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
 import {
   InstalledAppsDeletionNotice,
-  useInstalledAppsAffected,
-  useUninstallAppsBeforeDeletion,
+  useInstalledAppsPreview,
 } from "@/components/artifacts/installed-apps-deletion"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import type { Project } from "@/types"
@@ -546,28 +545,37 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }
 
   // What "delete data" would uninstall, asked only while the delete is armed.
-  const confirmingSessionIds = useClientLiveQuery<string[]>(
-    async () =>
-      confirmingDelete && editing
-        ? (await listWorkspaceSessions(editing.id)).map((session) => session.id)
-        : [],
-    [confirmingDelete, editing?.id],
-    []
+  const contentsDone = removal?.done.includes("contents") ?? false
+  const confirmingId = confirmingDelete && !contentsDone ? (editing?.id ?? null) : null
+  const preview = useClientLiveQuery(
+    async () => {
+      if (!confirmingId) return null
+      const sessions = await listWorkspaceSessions(confirmingId).catch(() => null)
+      if (!sessions) return { projectId: confirmingId, sessionIds: null }
+      return {
+        projectId: confirmingId,
+        sessionIds: sessions
+          .filter((session) => session.projectId === confirmingId)
+          .map((session) => session.id),
+      }
+    },
+    [confirmingId],
+    null
   )
-  const installedAppsAffected = useInstalledAppsAffected(
-    confirmingDelete && editing
-      ? { projectId: editing.id, sessionIds: confirmingSessionIds ?? [] }
-      : null
-  )
-  const uninstallAppsBeforeDeletion = useUninstallAppsBeforeDeletion()
+  const currentPreview = preview?.projectId === confirmingId ? preview : null
+  const selection = currentPreview?.sessionIds
+    ? { projectId: currentPreview.projectId, sessionIds: currentPreview.sessionIds }
+    : null
+  const apps = useInstalledAppsPreview(selection)
+  const installedAppsAffected = apps ?? []
+  const previewFailed = currentPreview?.sessionIds === null || apps === null
 
   // What removing does to the workspace's schedules, in each mode, shown in
   // the armed confirm before anything is removed (F09).
   // Keyed by the workspace and conversations it was planned for, so a plan
   // never shows under another selection or after the confirm is disarmed.
-  const confirmingId = confirmingDelete ? (editing?.id ?? null) : null
-  const sessionKey = (confirmingSessionIds ?? []).join("\n")
-  const planKey = confirmingId ? `${confirmingId}\n${sessionKey}` : null
+  const sessionKey = (selection?.sessionIds ?? []).join("\n")
+  const planKey = selection ? `${confirmingId}\n${sessionKey}` : null
   const [plannedSchedules, setPlannedSchedules] = useState<{
     key: string
     plans: Record<ProjectRemovalMode, ScheduleRebindStep[]>
@@ -577,14 +585,9 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     if (!confirmingId || !planKey) return
     let cancelled = false
     const sessionIds = sessionKey ? sessionKey.split("\n") : []
-    void Promise.all([
-      planWorkspaceScheduleRebind(confirmingId, "detach", sessionIds),
-      planWorkspaceScheduleRebind(confirmingId, "delete-data", sessionIds),
-    ])
-      .then(([detach, deleteData]) => {
-        if (!cancelled) {
-          setPlannedSchedules({ key: planKey, plans: { detach, "delete-data": deleteData } })
-        }
+    void previewWorkspaceSchedules(confirmingId, sessionIds)
+      .then((plans) => {
+        if (!cancelled) setPlannedSchedules({ key: planKey, plans })
       })
       .catch((error: unknown) => {
         // The confirm still works without the list; it just cannot show it.
@@ -600,13 +603,9 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     const id = editing.id
     setDeleting(true)
     try {
-      // Either mode deletes the workspace's issues and their runs, and the
-      // store refuses the removal while a conversation runs, an agent is on an
-      // issue or a handoff holds a conversation (the catch below says which).
-      // Deleting the data deletes the workspace's artifacts; the apps that
-      // run them are uninstalled first, as the confirm said (ADR-0261 §7).
-      if (mode === "delete-data") await uninstallAppsBeforeDeletion(installedAppsAffected)
-      const outcome = await removeWorkspaceRow(id, mode)
+      const confirmed =
+        mode === "delete-data" ? installedAppsAffected.map((app) => app.installId) : []
+      const outcome = await removeWorkspaceRow(id, mode, confirmed)
       setConfirmingDelete(false)
       // Sent to a Host, the workspace leaves this list when the Host has
       // removed it and table sync says so (F13).
@@ -622,7 +621,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
         remote > 0 ? t("removedRemoteSchedules", { count: remote }) : null,
         missing > 0 ? t("removedMissingSchedules", { count: missing }) : null,
       ].filter((note): note is string => note !== null)
-      const done = t(mode === "detach" ? "detached" : "deleted")
+      const done = t((outcome.summary?.mode ?? mode) === "detach" ? "detached" : "deleted")
       if (notes.length > 0) toast.success(done, { description: notes.join(" ") })
       else toast.success(done)
     } catch (err) {
@@ -858,7 +857,11 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                     <RemovalIncompleteNote
                       marker={removal}
                       busy={deleting}
-                      onRetry={() => void removeWorkspace(removal.mode)}
+                      onRetry={() => {
+                        if (!contentsDone && removal.mode === "delete-data")
+                          setConfirmingDelete(true)
+                        else void removeWorkspace(removal.mode)
+                      }}
                     />
                   ) : null}
                   {editing?.isArchived ? (
@@ -1297,7 +1300,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                         {editing.isArchived ? t("unarchive") : t("archive")}
                       </Button>
                     ) : null}
-                    {editing && !isDefault ? (
+                    {editing && !isDefault && !contentsDone ? (
                       confirmingDelete ? (
                         /*
                           Armed, the two destructive readings and the way out
@@ -1330,7 +1333,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                             size="sm"
                             className="h-7"
                             onClick={handleDeleteWithData}
-                            disabled={deleting}
+                            disabled={deleting || !selection || !apps}
                             data-testid="workspace-delete-data"
                           >
                             {t("confirmDelete")}
@@ -1346,6 +1349,15 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
                           >
                             {t("cancelDelete")}
                           </Button>
+                          {previewFailed ? (
+                            <span role="alert" className="text-xs text-destructive">
+                              {t("previewFailed")}
+                            </span>
+                          ) : !selection || !apps ? (
+                            <span role="status" className="text-xs text-muted-foreground">
+                              {t("previewLoading")}
+                            </span>
+                          ) : null}
                           <InstalledAppsDeletionNotice
                             installs={installedAppsAffected}
                             variant="inline"
@@ -1465,7 +1477,7 @@ function RemovalIncompleteNote({
     ...marker.residue.map((step) => t(`residue.${step}`)),
   ]
   return (
-    <div
+    <Surface
       role="status"
       className="mx-4 mt-4 space-y-1.5 rounded-control border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs"
       data-testid="workspace-removal-incomplete"
@@ -1505,7 +1517,7 @@ function RemovalIncompleteNote({
       >
         {t("retry")}
       </Button>
-    </div>
+    </Surface>
   )
 }
 

@@ -28,12 +28,6 @@ export function PublicFrame({
   /** Explicit scoped catalog for pages whose pathname is not in ROUTE_SCOPES (e.g. root 404). */
   scope?: RouteMessageScope
 }) {
-  // Public routes do not mount AccountStoreInitializer, so cancel the inline
-  // startup-recovery watchdog once React hydrates this frame.
-  useEffect(() => {
-    markStartupReactReady()
-  }, [])
-
   return (
     <ThemeProvider
       attribute="class"
@@ -43,7 +37,8 @@ export function PublicFrame({
       scriptProps={{ suppressHydrationWarning: true }}
     >
       <PublicDocumentLocaleGate>
-        <FullMessagesGate fallback={null} scope={scope}>
+        <FullMessagesGate scope={scope}>
+          <Ready />
           <TooltipProvider>
             {children}
             <Toaster />
@@ -52,4 +47,12 @@ export function PublicFrame({
       </PublicDocumentLocaleGate>
     </ThemeProvider>
   )
+}
+
+// Keep the startup watchdog until the document can actually mount.
+function Ready() {
+  useEffect(() => {
+    markStartupReactReady()
+  }, [])
+  return null
 }

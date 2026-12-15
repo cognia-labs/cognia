@@ -3,6 +3,9 @@ jest.mock("@/components/runtime/app-runtime", () => ({
     return null
   },
 }))
+jest.mock("@/components/shell/pending-dialogs-host", () => ({
+  PendingDialogsHost: () => null,
+}))
 jest.mock("@/components/shell/platform-shell", () => ({
   PlatformShell: function PlatformShell() {
     return null
@@ -23,6 +26,7 @@ import { PlatformCompanionBoot } from "@/components/providers/platform-companion
 import { AppRuntime } from "@/components/runtime/app-runtime"
 import { SurfaceAvailabilityBoundary } from "@/components/runtime/surface-availability-boundary"
 import { PlatformShell } from "@/components/shell/platform-shell"
+import { PendingDialogsHost } from "@/components/shell/pending-dialogs-host"
 import { AppFrame } from "./app-frame"
 
 describe("AppFrame", () => {
@@ -31,6 +35,7 @@ describe("AppFrame", () => {
     const tree = AppFrame({ children: page })
     expect(tree.type).toBe(AppRuntime)
     expect(tree.props.children).toBe(page)
+    expect(tree.props.pendingDialogs.type).toBe(PendingDialogsHost)
   })
 
   // The platform shell is the shell layer's, which the foundation runtime may

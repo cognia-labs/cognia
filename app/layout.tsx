@@ -21,6 +21,9 @@ import "./globals.css"
 
 export const metadata: Metadata = {
   title: "Cognia",
+  // Keep this static. A metadata route triggers another dev compilation and
+  // a hot update while the first page is still loading its async chunks.
+  manifest: "/manifest.webmanifest",
   description: "Local-first AI companion — chat, workflows, twin, and connectors.",
   // iOS "Add to Home Screen": pre-16.4 Safari reads these meta tags instead of
   // the web app manifest. `capable` + icon (app/apple-icon.png convention)

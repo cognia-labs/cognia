@@ -38,6 +38,7 @@ describe("RootLayout", () => {
   it("exports metadata used by Next.js", () => {
     expect(metadata).toMatchObject({
       title: "Cognia",
+      manifest: "/manifest.webmanifest",
       description: "Local-first AI companion — chat, workflows, twin, and connectors.",
     })
   })
