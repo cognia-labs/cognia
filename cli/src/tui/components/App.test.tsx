@@ -560,7 +560,7 @@ describe("App", () => {
     expect(occurrences()).toBe(before + 1)
   })
 
-  it("forks the conversation when an edited earlier message is submitted", async () => {
+  it("cuts the conversation in place when that is chosen for an edited earlier message", async () => {
     const { create, prompts } = fakeSession("answer")
     const { container } = render(<App config={config} sessionId="ses1" createSession={create} />)
     // Two turns.
@@ -581,16 +581,23 @@ describe("App", () => {
     act(() => __fireInput("", { escape: true }))
     act(() => __fireInput("", { upArrow: true }))
     act(() => __fireInput("", { return: true }))
-    // Edit the loaded text and resubmit → forks at the first user message,
-    // discarding the second turn, then sends the edited prompt.
+    // Edit the loaded text and resubmit: the edit first says what it replaces.
     type(" edited")
+    submit()
+    await waitFor(() =>
+      expect(container.textContent).toContain(
+        "Edit message #1/2: replaces it, its reply and 1 later turn"
+      )
+    )
+    // Choose the in-place cut: it drops the second turn, then sends the edit.
+    act(() => __fireInput("", { downArrow: true }))
     await act(async () => {
       submit()
       await Promise.resolve()
       await Promise.resolve()
     })
     await waitFor(() => expect(prompts[prompts.length - 1]).toContain("edited"))
-    // The discarded turn is gone from the transcript after the fork.
+    // The discarded turn is gone from the transcript after the cut.
     await waitFor(() => expect(container.textContent).not.toContain("second question"))
   })
 
@@ -607,14 +614,12 @@ describe("App", () => {
     act(() => __fireInput("", { escape: true }))
     act(() => __fireInput("", { escape: true }))
     await waitFor(() => expect(container.textContent).toContain("Editing message #1/1"))
-    // Commit → editing status shows 0 later turns discarded.
+    // Commit → editing status says the edit replaces 0 later turns.
     act(() => __fireInput("", { return: true }))
-    await waitFor(() =>
-      expect(container.textContent).toContain("0 later turn(s) will be discarded")
-    )
+    await waitFor(() => expect(container.textContent).toContain("replaces it and 0 later turn(s)"))
     // Esc cancels the edit: status line and loaded text both clear.
     act(() => __fireInput("", { escape: true }))
-    await waitFor(() => expect(container.textContent).not.toContain("will be discarded"))
+    await waitFor(() => expect(container.textContent).not.toContain("fork a new session or cut"))
   })
 
   it("abandons a pending edit when a slash command is submitted instead", async () => {
@@ -630,7 +635,7 @@ describe("App", () => {
     act(() => __fireInput("", { escape: true }))
     act(() => __fireInput("", { escape: true }))
     act(() => __fireInput("", { return: true }))
-    await waitFor(() => expect(container.textContent).toContain("will be discarded"))
+    await waitFor(() => expect(container.textContent).toContain("fork a new session or cut"))
     // Clear the loaded text (Ctrl+U) and submit a command instead → edit abandoned.
     act(() => __fireInput("u", { ctrl: true }))
     type("/help")
@@ -638,7 +643,7 @@ describe("App", () => {
       submit()
       await Promise.resolve()
     })
-    await waitFor(() => expect(container.textContent).not.toContain("will be discarded"))
+    await waitFor(() => expect(container.textContent).not.toContain("fork a new session or cut"))
   })
 
   it("copies the last assistant reply to the clipboard on Ctrl+P", async () => {

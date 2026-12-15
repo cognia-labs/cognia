@@ -1,8 +1,10 @@
 import React from "react"
-import { act, render } from "@testing-library/react"
+import { act, render, waitFor } from "@testing-library/react"
 import type { Key } from "ink"
 import { CliI18nProvider, type CliLocale } from "../i18n"
+import type { SessionBodySearcher } from "../runtime/session-body-index"
 import type { SidebarSession } from "../runtime/sidebar-catalog"
+import type { SessionBodyMatch } from "../state/types"
 import { SessionSidebar, type SidebarControls } from "./SessionSidebar"
 
 const sessions: SidebarSession[] = [
@@ -26,7 +28,7 @@ const sessions: SidebarSession[] = [
   },
 ]
 
-function mount(locale: CliLocale = "en", rows = 22) {
+function mount(locale: CliLocale = "en", rows = 22, searchBodies?: SessionBodySearcher) {
   const controls = React.createRef<SidebarControls>()
   const events = {
     onEdit: jest.fn(),
@@ -51,6 +53,7 @@ function mount(locale: CliLocale = "en", rows = 22) {
           folded={folded}
           onFold={onFold}
           {...events}
+          searchBodies={searchBodies}
           controls={controls}
           sessions={items}
           activeId="a"
@@ -343,4 +346,121 @@ it("jumps only to another local waiting pane, even when archived and folded", ()
   update([sessions[0], { ...sessions[1], remote: true }])
   key("w")
   expect(onSelect).toHaveBeenCalledTimes(1)
+})
+
+describe("finding a session by what was said (G02)", () => {
+  const said: Record<string, string> = {
+    a: "make the button blue",
+    c: "Error: connect ECONNREFUSED 127.0.0.1:5432",
+    d: "archived ECONNREFUSED too",
+  }
+  // Answers like the real index: the sessions it is given that said the query.
+  const searcher = () =>
+    jest.fn<ReturnType<SessionBodySearcher>, Parameters<SessionBodySearcher>>(
+      async (query, ids) => {
+        const matches: SessionBodyMatch[] = ids
+          .filter((id) => said[id]?.toLowerCase().includes(query))
+          .map((sessionId) => {
+            const snippet = said[sessionId]!
+            return {
+              sessionId,
+              count: sessionId === "c" ? 3 : 1,
+              at: new Date(2026, 2, 3).getTime(),
+              snippet,
+              column: snippet.toLowerCase().indexOf(query),
+              length: query.length,
+              cutBefore: false,
+              cutAfter: false,
+            }
+          })
+        return { query, matches, scanned: ids.length, total: ids.length, done: true }
+      }
+    )
+
+  it("lists only the sessions that said it, previews the match and opens at it", async () => {
+    const search = searcher()
+    const { key, text, onSelect } = mount("en", 22, search)
+    key("/")
+    expect(text()).toContain("Tab Messages")
+    key("econnrefused")
+    expect(text()).toContain("No matching sessions")
+
+    key("", { tab: true })
+    expect(text()).toContain("Messages /econnrefused")
+    await waitFor(() => expect(text()).toContain("ECONNREFUSED"))
+    expect(text()).toContain("Charlie")
+    expect(text()).toContain("Mar 3 · 3×")
+    expect(text()).not.toContain("Alpha")
+    // Archived sessions stay out of the All tab's search.
+    expect(search.mock.calls.at(-1)![1]).toEqual(["a", "b", "c"])
+    expect(text()).toContain("1 found")
+
+    key("", { return: true })
+    expect(onSelect).toHaveBeenCalledWith("c", "econnrefused")
+  })
+
+  it("searches the Archived tab's sessions there, and previews even in compact mode", async () => {
+    const search = searcher()
+    const { key, text, onSelect } = mount("en", 22, search)
+    key("c")
+    key("", { tab: true })
+    key("", { tab: true })
+    key("", { tab: true })
+    expect(text()).toContain("Archived 1")
+    key("/")
+    key("econn")
+    key("", { tab: true })
+    // The preview keeps the match in view: a third of the row before it, at most.
+    await waitFor(() => expect(text()).toContain("…rchived ECONNREFUSED too"))
+    expect(text()).toContain("Delta")
+    expect(search.mock.calls.at(-1)![1]).toEqual(["d"])
+    key("", { return: true })
+    expect(onSelect).toHaveBeenCalledWith("d", "econn")
+  })
+
+  it("maps clicks to both lines of a hit in compact mode", async () => {
+    const { key, mouse, text, onSelect } = mount("en", 22, searcher())
+    key("c")
+    key("/")
+    key("on")
+    key("", { tab: true })
+    await waitFor(() => expect(text()).toContain("Error: connect"))
+    expect(text()).toContain("the button blue")
+    // Rows: /one, Alpha, its preview, /two, Charlie, its preview.
+    mouse(7)
+    expect(onSelect).toHaveBeenCalledWith("c", "on")
+  })
+
+  it("asks for a longer query, says when nothing matches and goes back to titles", async () => {
+    const { key, text, onSelect } = mount("en", 22, searcher())
+    key("/")
+    key("", { tab: true })
+    key("e")
+    expect(text()).toContain("Type at least 2 characters")
+    expect(text()).toContain("Type 2+ characters")
+    key("xit 137")
+    await waitFor(() => expect(text()).toContain("No messages match"))
+
+    key("", { tab: true })
+    expect(text()).toContain("Search /exit 137")
+    for (let i = 0; i < "exit 137".length; i++) key("", { backspace: true })
+    key("bravo")
+    key("", { return: true })
+    expect(onSelect).toHaveBeenCalledWith("b")
+  })
+
+  it("keeps Find on titles without a searcher, and lists the shortcut in help when it has one", () => {
+    const plain = mount()
+    plain.key("/")
+    plain.key("", { tab: true })
+    expect(plain.text()).toContain("Search /")
+    expect(plain.text()).toContain("Enter Apply · Esc Cancel")
+    plain.key("", { escape: true })
+    plain.key("?")
+    expect(plain.text()).not.toContain("Search what was said")
+
+    const searching = mount("en", 30, searcher())
+    searching.key("?")
+    expect(searching.text()).toContain("/ then Tab Search what was said")
+  })
 })

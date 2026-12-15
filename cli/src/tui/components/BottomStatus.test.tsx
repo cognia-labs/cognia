@@ -152,6 +152,49 @@ describe("BottomStatus", () => {
     expect(text).toContain("↑ 编辑 · /queue 管理")
   })
 
+  it("localizes the run-state chips, status line and hints (G05)", () => {
+    const zh = (ui: React.ReactElement) =>
+      render(<CliI18nProvider locale="zh-CN">{ui}</CliI18nProvider>).container.textContent ?? ""
+    const chips = zh(
+      <BottomStatus
+        turnStatus="streaming"
+        since={Date.now()}
+        lastActivityAt={Date.now() - 11_000}
+        verbose
+        backgroundSubagents={2}
+        interruptedBackgroundSubagents={1}
+        pendingBackgroundResults={1}
+        copilot={{ name: "Nightly report" }}
+      />
+    )
+    expect(chips).toContain("详情")
+    expect(chips).toContain("⧗ 后台 2")
+    expect(chips).toContain("! 后台中断 1")
+    expect(chips).toContain("↩ 1 个后台结果待送达")
+    expect(chips).toContain("副驾驶：Nightly report")
+    expect(chips).toContain("esc 中断")
+    expect(chips).toContain("正在等待 API 响应")
+    expect(chips).not.toMatch(/bg|esc to|Waiting for/)
+
+    const pill = zh(
+      <BottomStatus
+        turnStatus="idle"
+        activity={{ kind: "loop", label: "poll", turns: 3, status: "running" }}
+      />
+    )
+    expect(pill).toContain("第 3 轮")
+    expect(pill).toContain("esc 取消")
+
+    expect(zh(<BottomStatus turnStatus="idle" backtrackArmed />)).toContain(
+      "再按 esc 编辑上一条消息"
+    )
+  })
+
+  it("shows a single queued background result in the singular", () => {
+    const { container } = render(<BottomStatus turnStatus="idle" pendingBackgroundResults={1} />)
+    expect(container.textContent ?? "").toContain("↩ 1 bg result queued")
+  })
+
   it("shows the run-state chips (sub-agent, background, interrupted, copilot, verbose)", () => {
     const { container } = render(
       <BottomStatus

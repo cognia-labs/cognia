@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { realTranscriptFs, type TranscriptFs } from "../../../agent/transcript"
 import { forkTranscript } from "../../../agent/transcript-cut"
 import { fsReader, resolveConfig } from "../../../config/load"
 import { isTrusted } from "../../../config/trusted-folders"
@@ -74,6 +75,8 @@ export function useSessionWorkspace(
   /** Which pane shows each session, sessionId → paneKey. */
   const [ids] = useState(() => new Map<string, string>())
   const [catalog] = useState(() => createSidebarCatalog(home, persistent))
+  /** A message-text search hit waiting for its session to come on screen (G02). */
+  const [findOnOpen, setFindOnOpen] = useState<{ sessionId: string; query: string }>()
   const [listeners] = useState(() => new Set<() => void>())
   const refresh = useCallback(() => listeners.forEach((notify) => notify()), [listeners])
   useEffect(() => () => catalog.close(), [catalog])
@@ -194,6 +197,8 @@ export function useSessionWorkspace(
     owners,
     ids,
     catalog,
+    findOnOpen,
+    setFindOnOpen,
     listeners,
     refresh,
     open,
@@ -204,6 +209,14 @@ export function useSessionWorkspace(
 }
 
 export type Workspace = ReturnType<typeof useSessionWorkspace>
+
+/** How a fork branches off its source (see `forkSession`). */
+export interface SessionBranch {
+  /** Carry only the first this-many user turns of the source. All of them when omitted. */
+  keepUserTurns?: number
+  /** Send this in the new session once it has opened. */
+  prompt?: string
+}
 
 export function useSessionSidebar({
   workspace,
@@ -217,6 +230,7 @@ export function useSessionSidebar({
   mintId,
   shortcut,
   onCopyId,
+  transcriptFs = realTranscriptFs,
 }: {
   workspace: Workspace
   paneKey: string
@@ -229,6 +243,8 @@ export function useSessionSidebar({
   mintId: () => string
   shortcut: string
   onCopyId: (id: string) => void
+  /** Where the sessions keep their transcripts: the in-memory store under `--no-session`. */
+  transcriptFs?: TranscriptFs
 }) {
   const { home, owners, ids, catalog, listeners, refresh, open, size, syncTerminal } = workspace
   const { sessionId, config, phase } = state
@@ -300,9 +316,14 @@ export function useSessionSidebar({
     [config.sidebar, dispatch, paneKey, persist, syncTerminal, t, width]
   )
 
-  const selectSession = (id: string) => {
+  const selectSession = (id: string, find?: string) => {
     setFocus(false)
+    // Found by what was said: the find bar lands on it once it is on screen.
+    const landOn = () => {
+      if (find) workspace.setFindOnOpen({ sessionId: id, query: find })
+    }
     if (ids.has(id)) {
+      landOn()
       open(id, config)
       return
     }
@@ -312,6 +333,7 @@ export function useSessionSidebar({
       return
     }
     try {
+      landOn()
       open(id, config, item.workspace ?? cwd)
     } catch (error) {
       dispatch({
@@ -345,40 +367,72 @@ export function useSessionSidebar({
     refresh()
   }
 
-  const forkSession = (id: string) => {
-    const nextId = mintId()
-    const source = catalog.lookup(id)
-    let forked: ReturnType<typeof forkTranscript>
-    try {
-      forked = forkTranscript(home, id, nextId)
-    } catch (error) {
-      dispatch({
-        type: "NOTICE",
-        severity: "error",
-        message: t("sidebar.forkFailed", {
-          detail: error instanceof Error ? error.message : String(error),
-        }),
-      })
-      return
-    }
-    if (!forked.ok) {
-      dispatch({
-        type: "NOTICE",
-        severity: "error",
-        message:
-          forked.reason === "native-entry-missing"
-            ? t("sidebar.forkNativeEntryMissing")
-            : forked.reason === "empty"
-              ? t("sidebar.forkEmpty")
-              : t("sidebar.forkFailed", { detail: nextId }),
-      })
-      return
-    }
-    setFocus(false)
-    // Opened in the source's project and replayed, like opening the source.
-    open(nextId, config, source.workspace ?? cwd)
-    refresh()
-  }
+  /**
+   * Branch session `id` into a new session and open it in a pane of its own.
+   * The source is only read: its transcript, its pane and its runtime
+   * conversation stay as they are. `keepUserTurns` carries only the history
+   * before that user turn (an edited earlier message branches off right before
+   * itself), and `prompt` is sent in the new session once it has opened. Says
+   * why when the session cannot be branched; returns whether a pane opened.
+   */
+  const forkSession = useCallback(
+    (id: string, branch: SessionBranch = {}): boolean => {
+      const nextId = mintId()
+      const source = catalog.lookup(id)
+      let forked: ReturnType<typeof forkTranscript>
+      try {
+        forked = forkTranscript(home, id, nextId, transcriptFs, branch.keepUserTurns)
+      } catch (error) {
+        dispatch({
+          type: "NOTICE",
+          severity: "error",
+          message: t("sidebar.forkFailed", {
+            detail: error instanceof Error ? error.message : String(error),
+          }),
+        })
+        return false
+      }
+      // A branch before the first message carries no history: the new session
+      // simply starts with the prompt, with nothing to replay.
+      const fresh = !forked.ok && forked.reason === "empty" && branch.keepUserTurns === 0
+      if (!forked.ok && !fresh) {
+        dispatch({
+          type: "NOTICE",
+          severity: "error",
+          message:
+            forked.reason === "native-entry-missing"
+              ? t("sidebar.forkNativeEntryMissing")
+              : forked.reason === "empty"
+                ? t("sidebar.forkEmpty")
+                : t("sidebar.forkFailed", { detail: nextId }),
+        })
+        return false
+      }
+      setFocus(false)
+      // Opened in the source's project and replayed, like opening the source.
+      if (fresh) open(nextId, config, undefined, branch.prompt)
+      else open(nextId, config, source.workspace ?? cwd, branch.prompt)
+      refresh()
+      return true
+    },
+    [catalog, config, cwd, dispatch, home, mintId, open, refresh, t, transcriptFs]
+  )
+
+  // A message-text hit asked for this session: hand its query to the find bar
+  // once the session is in front with its conversation loaded (a resume
+  // lands its cells after the pane opens).
+  const { findOnOpen, setFindOnOpen } = workspace
+  const pendingFind =
+    findOnOpen?.sessionId === sessionId &&
+    active &&
+    state.cells.some((cell) => cell.kind !== "notice")
+      ? findOnOpen.query
+      : undefined
+  const requestFind = useCallback(
+    (id: string, query: string) => setFindOnOpen({ sessionId: id, query }),
+    [setFindOnOpen]
+  )
+  const clearFind = useCallback(() => setFindOnOpen(undefined), [setFindOnOpen])
 
   const panel = visible ? (
     <CatalogSidebar
@@ -414,7 +468,7 @@ export function useSessionSidebar({
         refresh()
       }}
       onDelete={(id) => void deleteSession(id)}
-      onFork={forkSession}
+      onFork={(id) => void forkSession(id)}
       onClosePane={(id) => {
         void workspace.closePane(id)
       }}
@@ -432,6 +486,16 @@ export function useSessionSidebar({
      * transcript.
      */
     lookup: catalog.lookup,
+    /** Branch a session into a new pane, leaving the source as it is (`forkSession`). */
+    fork: forkSession,
+    /** Search what past sessions said (G02); absent when no sessions are saved. */
+    searchBodies: catalog.searchBodies,
+    /** Ask for the find bar to land on `query` once `id` is on screen (G02). */
+    findOnOpen: requestFind,
+    /** The query a message-text hit left for this pane's find bar, until taken. */
+    pendingFind,
+    /** Take `pendingFind`: the find bar has it now. */
+    clearFind,
     controls,
     setFocus,
     width: visible ? width : 0,
@@ -479,5 +543,5 @@ function CatalogSidebar({
       clearInterval(timer)
     }
   }, [catalog, listeners])
-  return <SessionSidebar {...props} sessions={sessions} />
+  return <SessionSidebar {...props} sessions={sessions} searchBodies={catalog.searchBodies} />
 }

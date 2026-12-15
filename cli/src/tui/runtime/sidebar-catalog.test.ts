@@ -5,6 +5,10 @@ import path from "node:path"
 
 import { createSessionStore } from "../../agent/session-store/store"
 import { appendTranscript, realTranscriptFs, sessionTranscriptPath } from "../../agent/transcript"
+import {
+  __resetSessionBodyIndexForTesting,
+  __sessionBodyCacheCharsForTesting,
+} from "./session-body-index"
 import { createSidebarCatalog, type SidebarSession } from "./sidebar-catalog"
 
 let home: string
@@ -257,4 +261,25 @@ it("rescans in the background with the same rows a synchronous scan gives (B03)"
   controller.abort()
   await expect(catalog.refresh(controller.signal)).rejects.toThrow()
   catalog.close()
+})
+
+it("searches what saved sessions said, and forgets a deleted session's text (G02)", async () => {
+  appendTranscript(home, "kept", { role: "user", content: "deploy is green", ts: 1 })
+  appendTranscript(home, "gone", { role: "user", content: "the build died with ENOSPC", ts: 2 })
+  const catalog = createSidebarCatalog(home)
+  try {
+    const found = await catalog.searchBodies!("enospc", ["gone"])
+    expect(found.matches.map((match) => match.sessionId)).toEqual(["gone"])
+    expect(__sessionBodyCacheCharsForTesting(home)).toBeGreaterThan(0)
+
+    expect(catalog.delete("gone")).toEqual({ ok: true })
+    // The deleted conversation's text does not linger in memory either.
+    expect(__sessionBodyCacheCharsForTesting(home)).toBe(0)
+    expect((await catalog.searchBodies!("enospc", ["kept", "gone"])).matches).toEqual([])
+    // A home that keeps no sessions offers no message-text search.
+    expect(createSidebarCatalog(home, false).searchBodies).toBeUndefined()
+  } finally {
+    catalog.close()
+    __resetSessionBodyIndexForTesting()
+  }
 })

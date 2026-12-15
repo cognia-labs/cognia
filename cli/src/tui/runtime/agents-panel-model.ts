@@ -19,6 +19,10 @@ import { bareToolName } from "../markdown/diff"
 import { toolDisplayName, toolIconKey, type ToolIconKey } from "../format/tools"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import type { InflightSubagentRow } from "../format/subagent"
+import type { createCliTranslator } from "../i18n"
+
+/** A `cliUiCommon` translator; the live tree's phrases are user-facing. */
+type CommonTranslator = ReturnType<typeof createCliTranslator>
 
 /** A row's lifecycle state — identical union to {@link BackgroundTaskStatus}. */
 export type AgentRowStatus = BackgroundTaskStatus
@@ -277,17 +281,18 @@ export function formatTokenCount(tokens: number): string {
 
 type ActivityBucketKey = "search" | "read" | "edit" | "terminal" | "web"
 
-/** Ordered verb buckets for the live activity phrase. */
-const ACTIVITY_BUCKETS: ReadonlyArray<{
-  key: ActivityBucketKey
-  phrase: (n: number) => string
-}> = [
-  { key: "search", phrase: (n) => `searching for ${n} pattern${n === 1 ? "" : "s"}` },
-  { key: "read", phrase: (n) => `reading ${n} file${n === 1 ? "" : "s"}` },
-  { key: "edit", phrase: (n) => `editing ${n} file${n === 1 ? "" : "s"}` },
-  { key: "terminal", phrase: (n) => `running ${n} command${n === 1 ? "" : "s"}` },
-  { key: "web", phrase: (n) => `fetching ${n} page${n === 1 ? "" : "s"}` },
-]
+/** Ordered verb buckets for the live activity phrase (`status.activity.<key>One|Many`). */
+const ACTIVITY_BUCKETS: readonly ActivityBucketKey[] = ["search", "read", "edit", "terminal", "web"]
+
+/** `<key>One` for a single item, `<key>Many` with `{count}` otherwise. */
+function countPhrase(
+  t: CommonTranslator,
+  key: string,
+  count: number,
+  params: Record<string, string | number> = {}
+): string {
+  return count === 1 ? t(`${key}One`, params) : t(`${key}Many`, { ...params, count })
+}
 
 /** Map shared `toolIconKey` buckets into the live activity verbs. */
 const ICON_TO_ACTIVITY_BUCKET: Partial<Record<ToolIconKey, ActivityBucketKey>> = {
@@ -324,14 +329,14 @@ function activityBucketFor(toolName: string): ActivityBucketKey | undefined {
  * currently-running tools into verb buckets; with none running it falls back to
  * the tail of the timeline (thinking / responding / working).
  */
-export function liveAgentActivity(entry: SubagentLiveEntry): string {
-  const running = entry.tools.filter((t) => t.status === "running")
+export function liveAgentActivity(entry: SubagentLiveEntry, t: CommonTranslator): string {
+  const running = entry.tools.filter((tool) => tool.status === "running")
   if (running.length === 0) {
     const last = entry.timeline[entry.timeline.length - 1]
-    if (!last) return "Starting…"
-    if (last.kind === "thinking") return "Thinking…"
-    if (last.kind === "text") return "Responding…"
-    return "Working…"
+    if (!last) return t("status.activity.starting")
+    if (last.kind === "thinking") return t("status.activity.thinking")
+    if (last.kind === "text") return t("status.activity.responding")
+    return t("status.activity.working")
   }
   const counts = new Map<ActivityBucketKey, number>()
   const other: string[] = []
@@ -341,13 +346,17 @@ export function liveAgentActivity(entry: SubagentLiveEntry): string {
     else other.push(toolDisplayName(tool.name))
   }
   const parts = ACTIVITY_BUCKETS.flatMap((bucket) => {
-    const n = counts.get(bucket.key)
-    return n ? [bucket.phrase(n)] : []
+    const n = counts.get(bucket)
+    return n ? [countPhrase(t, `status.activity.${bucket}`, n)] : []
   })
   if (other.length > 0) {
-    parts.push(other.length === 1 ? `using ${other[0]}` : `using ${other.length} tools`)
+    parts.push(
+      other.length === 1
+        ? t("status.activity.usingTool", { name: other[0] ?? "" })
+        : t("status.activity.usingTools", { count: other.length })
+    )
   }
-  const joined = parts.join(", ")
+  const joined = parts.join(t("status.activity.separator"))
   return joined.charAt(0).toUpperCase() + joined.slice(1) + "…"
 }
 
@@ -373,7 +382,10 @@ export interface LiveAgentTreeRow {
  * children directly beneath it with `depth` bumped for the indent. A child
  * whose parent is not running (settled early, evicted) re-roots at depth 0.
  */
-export function buildLiveAgentTreeRows(entries: SubagentLiveEntry[]): LiveAgentTreeRow[] {
+export function buildLiveAgentTreeRows(
+  entries: SubagentLiveEntry[],
+  t: CommonTranslator
+): LiveAgentTreeRow[] {
   const running = entries
     .filter((e) => e.status === "running")
     .sort((a, b) => a.startedAt - b.startedAt)
@@ -401,8 +413,10 @@ export function buildLiveAgentTreeRows(entries: SubagentLiveEntry[]): LiveAgentT
       name: entry.name,
       task: entry.task,
       depth,
-      stats: `${uses} tool use${uses === 1 ? "" : "s"} · ${exact ? "" : "~"}${formatTokenCount(tokens)} tokens`,
-      activity: liveAgentActivity(entry),
+      stats: countPhrase(t, "status.agentStats", uses, {
+        tokens: `${exact ? "" : "~"}${formatTokenCount(tokens)}`,
+      }),
+      activity: liveAgentActivity(entry, t),
       ...(entry.color ? { color: entry.color } : {}),
     })
     for (const child of children.get(entry.liveId) ?? []) visit(child, depth + 1)

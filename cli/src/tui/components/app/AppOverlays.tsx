@@ -59,6 +59,8 @@ import { AskUserDialog } from "../overlays/AskUserDialog"
 import { FormOverlay } from "../overlays/FormOverlay"
 import { ProviderKeyOverlay } from "../overlays/ProviderKeyOverlay"
 import { SettingsOverlay } from "../overlays/SettingsOverlay"
+import { SessionsOverlay } from "../overlays/SessionsOverlay"
+import type { SessionBodySearcher } from "../../runtime/session-body-index"
 import { cycleSubagentModel, cycleSubagentProvider } from "../../runtime/subagent-models-model"
 import { catalogModelIds } from "@/lib/ai/model-options"
 import { formatModelOptionLabel, modelInfoHint } from "../model-options"
@@ -69,7 +71,6 @@ import {
   filterProviderOptions,
   filterQuickActions,
   filterSelectItems,
-  filterSessionItems,
 } from "../../state/overlay-search"
 import { collectProviderOptions, type ProviderOption } from "../../commands/provider-options"
 import {
@@ -122,6 +123,12 @@ import type { AskUserOverlayApi } from "../../hooks/use-ask-user-overlay"
 import type { PlanDecision } from "../../runtime/plan"
 import type { SteerQueue } from "./use-steer-queue"
 import type { SettingsRow, SettingsApplyTarget } from "../../runtime/settings-sections"
+import {
+  EDIT_BRANCH_CHOICES,
+  type EditBranchChoice,
+  type PendingEdit,
+} from "../../runtime/edit-branch"
+import { userMessageStats } from "./app-helpers"
 
 export interface AppOverlaysProps {
   state: TuiState
@@ -146,6 +153,11 @@ export interface AppOverlaysProps {
   applySubagentModelEdit: (agentId: string, override: SubagentModelOverride | null) => void
   applyHistorySearch: (query: string, fromIndex: number) => void
   doResume: (id: string) => void
+  /** Search what past sessions said from `/sessions` (G02); absent when no
+   * sessions are saved, and the picker then filters titles only. */
+  searchSessionBodies?: SessionBodySearcher
+  /** Land the find bar on `query` once session `sessionId` is on screen (G02). */
+  findOnOpen?: (sessionId: string, query: string) => void
   runCommandLine: (line: string) => void
   submitForm: () => void
   onPlanDecision: (decision: PlanDecision) => void
@@ -156,11 +168,14 @@ export interface AppOverlaysProps {
   copyClipboard?: (text: string) => Promise<CopyResult>
   /** Edits to the `btw` queue; the `/queue` panel goes through these, never the reducer. */
   steerQueue: Pick<SteerQueue, "recall" | "remove" | "clear">
+  /** Carry out where an edited earlier message goes (`applyEditBranch`); Esc keeps editing. */
+  onEditBranch: (choice: EditBranchChoice, edit: PendingEdit) => void
 }
 
 export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
   const t = useCliTranslations("cliUiCommon")
   const commandText = useCliTranslations("cliUiCommands")
+  const rewindText = useCliTranslations("cliUiRewind")
   const {
     state,
     dispatch,
@@ -765,37 +780,17 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
             />
           )
         })()}
-      {state.overlay.kind === "sessions" &&
-        (() => {
-          const all = state.overlay.items
-          const query = state.overlay.query ?? ""
-          const filtered = filterSessionItems(all, query)
-          // Lazy search: short lists stay chrome-free, but typing always
-          // filters — the 🔎 row appears with the first typed character.
-          const searchable = all.length >= SEARCHABLE_MIN || query.length > 0
-          return (
-            <SelectList
-              title="Resume session"
-              items={filtered.map((s) => ({ label: s.title, hint: `${s.turns} turns` }))}
-              index={state.overlay.index}
-              width={columns}
-              maxRows={itemRows}
-              query={query}
-              searchRowVisible={searchable}
-              searchPlaceholder="type to filter sessions"
-              emptyHint="no sessions match"
-              onQueryChange={(q) => dispatch({ type: "OVERLAY_QUERY", query: q })}
-              onMove={(delta) => dispatch({ type: "OVERLAY_MOVE", delta })}
-              onSelect={(i) => {
-                const picked = filtered[i]
-                if (!picked) return
-                dispatch({ type: "OVERLAY_CLOSE" })
-                doResume(picked.sessionId)
-              }}
-              onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
-            />
-          )
-        })()}
+      {state.overlay.kind === "sessions" && (
+        <SessionsOverlay
+          overlay={state.overlay}
+          dispatch={dispatch}
+          width={columns}
+          maxRows={itemRows}
+          searchBodies={props.searchSessionBodies}
+          onResume={doResume}
+          onFind={props.findOnOpen}
+        />
+      )}
       {state.overlay.kind === "select" &&
         (() => {
           const o = state.overlay
@@ -824,6 +819,42 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
                   runCommandLine(`/${o.onSelectCommand} ${item.id}`.trim())
               }}
               onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
+            />
+          )
+        })()}
+      {state.overlay.kind === "editBranch" &&
+        (() => {
+          // Say what the edit replaces before anything changes, then let the
+          // user choose whether it does so in a new session or in this one.
+          const o = state.overlay
+          const edit: PendingEdit = { target: o.target, text: o.text }
+          const { pos, total, later } = userMessageStats(state.cells, o.target)
+          const titleKey =
+            later === 0
+              ? "editBranch.titleLast"
+              : later === 1
+                ? "editBranch.titleOne"
+                : "editBranch.titleMany"
+          const choose = (choice: EditBranchChoice) => {
+            dispatch({ type: "OVERLAY_CLOSE" })
+            props.onEditBranch(choice, edit)
+          }
+          return (
+            <SelectList
+              title={rewindText(titleKey, { position: pos, total, later })}
+              items={EDIT_BRANCH_CHOICES.map((choice) => ({
+                label: rewindText(`editBranch.${choice}`),
+                hint: rewindText(`editBranch.${choice}Hint`),
+              }))}
+              index={o.index}
+              width={columns}
+              maxRows={itemRows}
+              onMove={(delta) => dispatch({ type: "OVERLAY_MOVE", delta })}
+              onSelect={(i) => {
+                const choice = EDIT_BRANCH_CHOICES[i]
+                if (choice) choose(choice)
+              }}
+              onCancel={() => choose("keep")}
             />
           )
         })()}

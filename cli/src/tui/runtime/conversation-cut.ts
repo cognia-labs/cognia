@@ -2,9 +2,8 @@
  * Where a conversation can be cut, in the terms the session transcript uses.
  *
  * `/rewind` and edit-and-resend drop every turn from some point on. The cut is
- * defined by the persisted transcript, never by the cells on screen: a resumed
- * view holds no tool cells, and a turn that failed before it was written has a
- * user cell but no transcript entry. So each user cell carries `turn`, the
+ * defined by the persisted transcript, never by the cells on screen: a turn that
+ * failed before it was written has a user cell but no transcript entry. So each user cell carries `turn`, the
  * number of user entries the transcript held when its turn began, and a
  * checkpoint records the same number. Cutting at `n` keeps the transcript's
  * first `n` user entries (and what followed them), and shows the cells before
@@ -18,7 +17,7 @@ import {
   type TranscriptFs,
 } from "../../agent/transcript"
 import { cutTranscript, planTranscriptCut } from "../../agent/transcript-cut"
-import { transcriptToCells } from "../format/transcript"
+import { transcriptToCells, type TranscriptReplayOptions } from "../format/transcript"
 import type { Cell } from "../state/types"
 
 /** The complete lines of a transcript already counted, per store and file. */
@@ -117,9 +116,10 @@ export function cutConversation(
   sessionId: string,
   userTurns: number,
   cells: readonly Cell[],
+  replay: TranscriptReplayOptions,
   fsx: TranscriptFs = realTranscriptFs
 ): Cell[] | null {
   const cut = cutTranscript(home, sessionId, userTurns, fsx)
   if (!cut.ok) return null
-  return cellsBefore(cells, userTurns) ?? transcriptToCells(cut.entries)
+  return cellsBefore(cells, userTurns) ?? transcriptToCells(cut.entries, replay)
 }

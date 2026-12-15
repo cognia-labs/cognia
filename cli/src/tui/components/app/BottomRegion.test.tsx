@@ -162,7 +162,7 @@ describe("BottomRegion", () => {
       editTarget: { index: 0 },
     })
     const { container } = wrap(<BottomRegion {...baseProps({ state })} />)
-    expect(container.textContent).toContain("later turn(s) will be discarded")
+    expect(container.textContent).toContain("later turn(s); on send, fork a new session or cut")
   })
 
   it("hides the composer when an overlay is open", () => {

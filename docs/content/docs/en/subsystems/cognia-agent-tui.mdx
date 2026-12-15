@@ -127,6 +127,10 @@ and show the current match's collapsed tool output expanded.
 The former whole-transcript renderer and its `COGNIA_TUI_RENDERER=legacy`
 switch have been removed. `/transcript` opens the
 complete searchable/copyable transcript in either layout.
+The reply still streaming is virtualized the same way: `StreamingReplyBlock`
+lays it out into exactly the block the committed cell becomes, re-wrapping only
+its open tail, and only rows near the viewport are mounted. Rows it adds below a
+scrolled-up reader count toward "· N new", and its commit does not move the view.
 
 ### Messages typed while a turn runs
 
@@ -151,6 +155,22 @@ Every known canonical event has an explicit transcript, status, overlay, or audi
 classification; future events render a redacted unsupported-event notice. `/doctor`
 reports renderer, cache/window, timing, and terminal capability degradation without
 prompts, paths, or payloads.
+Its "Input and output timing" section (`runtime/render-diagnostics.ts`) shows
+input-to-echo latency, input queue depth, key handling, Markdown, disk-read and
+terminal-write times, and long event-loop tasks attributed to the phase that
+caused them. The recorder accepts only numbers and fixed phase names.
+
+### Resume, edits and finding past sessions
+
+Resume and `/rewind` rebuild the view from the stored provider messages
+(`format/transcript-replay.ts`): step text, settled tool cards and attachment
+names come back, and a localized marker says when a reply's steps were not saved
+(Claude Agent SDK and external-agent rows keep only text). Submitting an edit of
+an earlier message first says what it replaces, then offers to fork into a new
+session that keeps the original (the default), cut this session in place, or
+keep editing. In the sidebar's Find and in `/sessions`, Tab switches from titles
+to message text: the search covers what a resume would show, is cached per file
+revision, and opening a hit lands the find bar on the match.
 
 ### Terminal smoke matrix
 

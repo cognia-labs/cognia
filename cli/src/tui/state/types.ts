@@ -392,6 +392,40 @@ export interface SessionSummary {
 }
 
 /**
+ * A past session whose saved conversation holds a message-text query (G02):
+ * its first match, previewed, and how many lines match. Counted the way
+ * Ctrl+F counts (one per matching line), over the text a resume replays.
+ */
+export interface SessionBodyMatch {
+  sessionId: string
+  /** Matching lines in the session. */
+  count: number
+  /** When the message holding the first match was written (epoch ms). */
+  at: number
+  /** Sanitized text around the first match, from the line it is on. */
+  snippet: string
+  /** Where the match starts in `snippet`, and how long it is there. */
+  column: number
+  length: number
+  /** Whether that line goes on before / after `snippet`. */
+  cutBefore: boolean
+  cutAfter: boolean
+}
+
+/** One message-text search's results, as far as it has got (G02). */
+export interface SessionBodyResults {
+  /** The normalized query these matches answer. A list keeps showing them
+   * until the next query's first results arrive. */
+  query: string
+  /** At most one per session, in the order the sessions were listed. */
+  matches: SessionBodyMatch[]
+  /** Sessions searched so far, of `total`. */
+  scanned: number
+  total: number
+  done: boolean
+}
+
+/**
  * A resolvable auto-install for the missing agent binary, surfaced on the
  * `"connect-failed"` page when the failure is a missing command AND an
  * officially-supported install method is available on this machine. Absent when
@@ -692,7 +726,14 @@ export type Overlay =
         returnToSettings?: { section: number; index: number }
       }
     }
-  | { kind: "sessions"; items: SessionSummary[]; index: number; query?: string }
+  | {
+      kind: "sessions"
+      items: SessionSummary[]
+      index: number
+      query?: string
+      /** Present while the picker searches what was said instead of titles (G02). */
+      body?: SessionBodyResults
+    }
   | { kind: "usage" }
   // Subscription limits/usage panel (`/limits`, alias `/subscription`). Renders
   // Claude-Code-style utilization bars across every configured subscription
@@ -890,6 +931,12 @@ export type Overlay =
   // through the shared SelectList like `select`. The list can run to dozens of
   // commands, so the 🔎 search row is always on.
   | { kind: "quickActions"; rows: QuickActionRow[]; index: number; query?: string }
+  // Where an edited earlier message goes (`runtime/edit-branch`). Opened when
+  // the edit is submitted, before anything changes: it says what the edit
+  // replaces and offers a fork that keeps this conversation, a cut in place, or
+  // more editing. `target` is the edited user cell's index in `cells`, `text`
+  // the edited message, `index` the highlighted choice.
+  | { kind: "editBranch"; target: number; text: string; index: number }
 
 /** One row of the `/menu` command center. Picking it runs {@link command}. */
 export interface QuickActionRow {
@@ -1136,8 +1183,9 @@ export interface TuiState {
    * message currently highlighted for editing. Absent when not selecting. */
   backtrack?: { index: number }
   /** Committed edit target: the index in `cells` of the user message whose text
-   * is loaded in the composer. Submitting forks the conversation here, discarding
-   * every later turn. Absent when not editing. */
+   * is loaded in the composer. Submitting asks whether the edit forks a new
+   * session from here or cuts this one back (the `editBranch` overlay). Absent
+   * when not editing. */
   editTarget?: { index: number }
   /** Active transient toasts (newest last), capped to the most recent few. Shown
    * above the composer and auto-expired by {@link useToastExpiry}. */
@@ -1420,6 +1468,12 @@ export type TuiAction =
   // `sessions`, `inspect`, `quickActions`, `provider`). Resets the highlight to
   // the top of the freshly-filtered list; no-op for any other overlay kind.
   | { type: "OVERLAY_QUERY"; query: string }
+  // `/sessions`: switch between filtering titles and searching what was said
+  // in each session (G02). Either way the highlight returns to the top.
+  | { type: "SESSIONS_BODY_TOGGLE" }
+  // `/sessions`: the message-text search's latest results. No-op unless the
+  // picker is open and searching message text.
+  | { type: "SESSIONS_BODY_RESULTS"; results: SessionBodyResults }
   // Edit the inline provider key prompt (no-op unless the `providerKey` overlay
   // is open). Typing clears any prior validation error.
   | { type: "OVERLAY_PROVIDER_KEY_INPUT"; value: string }

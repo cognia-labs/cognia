@@ -20,6 +20,7 @@ import { emitDesktopNotification } from "../../notify-desktop"
 import type { CompletionSignal } from "../../state/types"
 import type { MouseMode } from "../../../config/schema"
 import { baseName, RESIZE_DEBOUNCE_MS } from "./app-helpers"
+import { createCliTranslator, type CliLocale } from "../../i18n"
 
 /** Resize-event surface the repaint effect needs off the Ink stdout. */
 interface ResizeStdout {
@@ -76,6 +77,9 @@ export interface TerminalChromeOptions {
   lastCompletion: CompletionSignal | undefined
   /** Injected clock (deterministic under test) for the bell's elapsed-time gate. */
   now: () => number
+  /** UI locale for the desktop-notification text. The window title stays ASCII
+   * by design (see `computeTitle`); OS notification centres render any script. */
+  locale: CliLocale | undefined
 }
 
 /**
@@ -107,7 +111,9 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     terminalFocused,
     lastCompletion,
     now,
+    locale,
   } = opts
+  const t = useMemo(() => createCliTranslator(locale, "cliUiCommon"), [locale])
 
   // Tracks whether the alternate screen is already active. Seeded from
   // `altScreenPreEntered` so the effect knows when `mount.tsx` already entered +
@@ -199,7 +205,7 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     if (!shouldRing) return
     emitCompletionBell(titleSink, titleEnv)
     if (desktopNotifyEnabled && terminalFocused !== true) {
-      const title = c.status === "error" ? "cognia — error" : "cognia"
+      const title = c.status === "error" ? t("notify.errorTitle") : "cognia"
       emitDesktopNotification(title, c.label, titleSink, titleEnv)
     }
   }, [
@@ -210,6 +216,7 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     now,
     titleSink,
     titleEnv,
+    t,
   ])
 
   // Notify on awaitingInput rising edge (permission approval or AskUserDialog
@@ -222,14 +229,9 @@ export function useTerminalChrome(opts: TerminalChromeOptions): void {
     if (terminalFocused === true) return
     emitCompletionBell(titleSink, titleEnv)
     if (desktopNotifyEnabled) {
-      emitDesktopNotification(
-        "cognia — input needed",
-        "Waiting for approval or response",
-        titleSink,
-        titleEnv
-      )
+      emitDesktopNotification(t("notify.inputTitle"), t("notify.inputBody"), titleSink, titleEnv)
     }
-  }, [awaitingInput, notifyEnabled, desktopNotifyEnabled, terminalFocused, titleSink, titleEnv])
+  }, [awaitingInput, notifyEnabled, desktopNotifyEnabled, terminalFocused, titleSink, titleEnv, t])
 
   // Terminal resize recovery (scrollback mode only). `<Static>` wrote the
   // transcript into the scrollback at the OLD width; on resize Ink reflows its

@@ -17,6 +17,7 @@ import { z } from "zod"
 
 import { iterStoredTranscript, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
 import type { SessionSummary } from "../state/types"
+import { measurePhase } from "../runtime/render-diagnostics"
 
 export type ReadDir = (dir: string) => string[]
 
@@ -52,7 +53,11 @@ function cacheFor(dir: string): SummaryCache {
     try {
       stored =
         indexSchema.safeParse(
-          JSON.parse(fs.readFileSync(path.join(dir, SUMMARY_INDEX_FILE), "utf8"))
+          JSON.parse(
+            measurePhase("diskRead", () =>
+              fs.readFileSync(path.join(dir, SUMMARY_INDEX_FILE), "utf8")
+            )
+          )
         ).data ?? {}
     } catch {
       // No index yet, or an unreadable one: every transcript is read once.
@@ -78,6 +83,16 @@ function saveIndex(dir: string, cache: SummaryCache): void {
 /** Forget the in-process caches (tests simulate a fresh process). */
 export function __resetSessionSummariesForTesting(): void {
   caches.clear()
+}
+
+/**
+ * A transcript file's revision: inode, size and change time. An append, a
+ * rewrite and a replacement each change it, so anything derived from the file
+ * stays valid while its revision holds. Throws when the file is gone.
+ */
+export function transcriptRevision(file: string): string {
+  const stat = measurePhase("diskRead", () => fs.statSync(file, { bigint: true }))
+  return [stat.ino, stat.size, stat.ctimeNs].join(":")
 }
 
 export function titleFrom(content: string): string {
@@ -106,13 +121,27 @@ export async function listSessionsAsync(
   deps: SessionsListDeps,
   signal?: AbortSignal
 ): Promise<SessionSummary[]> {
-  const scan = scanSessions(home, deps)
+  return runSliced(scanSessions(home, deps), signal)
+}
+
+/**
+ * Drive a scan that yields between units of work, handing the event loop back
+ * once a slice has held it for {@link SCAN_SLICE_MS}. `onSlice` runs just
+ * before each hand-back (a caller reports progress there). Rejects with the
+ * signal's reason once aborted.
+ */
+export async function runSliced<T>(
+  scan: Generator<void, T>,
+  signal?: AbortSignal,
+  onSlice?: () => void
+): Promise<T> {
   let sliceStart = performance.now()
   for (;;) {
     signal?.throwIfAborted()
     const step = scan.next()
     if (step.done) return step.value
     if (performance.now() - sliceStart >= SCAN_SLICE_MS) {
+      onSlice?.()
       await new Promise<void>((resume) => setImmediate(resume))
       sliceStart = performance.now()
     }
@@ -124,7 +153,7 @@ function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, Se
   const dir = path.join(home, SESSIONS_DIR)
   let files: string[]
   try {
-    files = deps.readdir(dir)
+    files = measurePhase("diskRead", () => deps.readdir(dir))
   } catch {
     return []
   }
@@ -150,8 +179,7 @@ function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, Se
     let sawAny = false
     try {
       if (cache) {
-        const stat = fs.statSync(path.join(dir, file), { bigint: true })
-        revision = [stat.ino, stat.size, stat.ctimeNs].join(":")
+        revision = transcriptRevision(path.join(dir, file))
         const cached = cache.get(file)
         if (cached?.revision === revision) {
           summaries.push(cached.summary)

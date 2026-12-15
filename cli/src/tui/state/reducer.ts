@@ -31,7 +31,7 @@ import {
   filterProviderOptions,
   filterQuickActions,
   filterSelectItems,
-  filterSessionItems,
+  sessionOverlayRows,
 } from "./overlay-search"
 import { compactTodoCalls, foldTodoCalls, isTodoTool, isTodoWriteTool } from "../format/tools"
 import { formatCompactBoundary } from "../format/compaction"
@@ -54,6 +54,7 @@ import {
   planBodyFromExitInput,
   PLAN_APPROVAL_CHOICES,
 } from "../runtime/plan"
+import { EDIT_BRANCH_CHOICES } from "../runtime/edit-branch"
 import type { ModelPricing } from "@cognia/provider-types/provider"
 import type {
   Cell,
@@ -503,8 +504,9 @@ function overlayLength(overlay: Overlay): number | null {
       return overlay.sections[overlay.section]?.rows.length ?? 0
     case "sessions":
       // Searchable overlays navigate the FILTERED view (same reason as `model`),
-      // so the length must reflect the active typeahead query.
-      return filterSessionItems(overlay.items, overlay.query ?? "").length
+      // so the length must reflect the active typeahead query — or, while it
+      // searches what was said, the sessions that search matched.
+      return sessionOverlayRows(overlay).length
     case "select":
       return filterSelectItems(overlay.items, overlay.query ?? "").length
     case "inspect":
@@ -513,6 +515,8 @@ function overlayLength(overlay: Overlay): number | null {
       return filterQuickActions(overlay.rows, overlay.query ?? "").length
     case "plan":
       return PLAN_APPROVAL_CHOICES.length
+    case "editBranch":
+      return EDIT_BRANCH_CHOICES.length
     default:
       return null
   }
@@ -1907,6 +1911,28 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       return setOverlayQuery(state, action.query, MODEL_QUERY_OVERLAY_KINDS)
     case "OVERLAY_QUERY":
       return setOverlayQuery(state, action.query, GENERIC_QUERY_OVERLAY_KINDS)
+    case "SESSIONS_BODY_TOGGLE": {
+      if (state.overlay.kind !== "sessions") return state
+      const { body, ...picker } = state.overlay
+      return {
+        ...state,
+        overlay: body
+          ? { ...picker, index: 0 }
+          : {
+              ...picker,
+              index: 0,
+              body: { query: "", matches: [], scanned: 0, total: 0, done: false },
+            },
+      }
+    }
+    case "SESSIONS_BODY_RESULTS": {
+      if (state.overlay.kind !== "sessions" || !state.overlay.body) return state
+      const overlay = { ...state.overlay, body: action.results }
+      // Results for the same query only grow below the highlight; a new
+      // query's results start over from the top (typing reset the index).
+      const last = Math.max(0, sessionOverlayRows(overlay).length - 1)
+      return { ...state, overlay: { ...overlay, index: Math.min(overlay.index, last) } }
+    }
     case "OVERLAY_PROVIDER_KEY_INPUT": {
       if (state.overlay.kind !== "providerKey") return state
       // Typing clears any prior validation error so the hint isn't stale.

@@ -201,7 +201,7 @@ function BottomStatusImpl({
   useEffect(() => {
     if (!treePolling) return
     const read = () => {
-      const rows = buildLiveAgentTreeRows(getLiveEntries(sessionId))
+      const rows = buildLiveAgentTreeRows(getLiveEntries(sessionId), t)
       const sig = rows
         .map((r) => `${r.liveId} ${r.depth} ${r.name} ${r.stats} ${r.activity}`)
         .join("\n")
@@ -215,7 +215,7 @@ function BottomStatusImpl({
       clearTimeout(seed)
       stop()
     }
-  }, [treePolling, sessionId, getLiveEntries])
+  }, [treePolling, sessionId, getLiveEntries, t])
   const visibleTree = React.useMemo(
     () => (suppressAgentTree ? [] : treeRows.slice(0, TREE_MAX_AGENTS)),
     [suppressAgentTree, treeRows]
@@ -244,7 +244,7 @@ function BottomStatusImpl({
   if (verbose)
     chips.push(
       <Text key="verbose" color={theme.accent}>
-        detail
+        {t("status.detail")}
       </Text>
     )
   if (steerQueue.length > 0)
@@ -256,7 +256,7 @@ function BottomStatusImpl({
   if (copilot)
     chips.push(
       <Text key="copilot" color={theme.info}>
-        ⚙ copilot: {copilot.name} (/workflow exit)
+        {t("status.copilot", { name: copilot.name })}
       </Text>
     )
   // The coarse `◆ name×N` chip is the fallback for dispatch channels that
@@ -271,19 +271,21 @@ function BottomStatusImpl({
   if (backgroundSubagents > 0)
     chips.push(
       <Text key="bg" color={theme.info}>
-        ⧗ {backgroundSubagents} bg
+        {t("status.backgroundRunning", { count: backgroundSubagents })}
       </Text>
     )
   if (interruptedBackgroundSubagents > 0)
     chips.push(
       <Text key="bgint" color={theme.warning}>
-        ! {interruptedBackgroundSubagents} bg interrupted
+        {t("status.backgroundInterrupted", { count: interruptedBackgroundSubagents })}
       </Text>
     )
   if (pendingBackgroundResults > 0)
     chips.push(
       <Text key="bgpending" color={theme.secondary}>
-        ↩ {pendingBackgroundResults} bg result{pendingBackgroundResults > 1 ? "s" : ""} queued
+        {pendingBackgroundResults === 1
+          ? t("status.backgroundResultOne")
+          : t("status.backgroundResultMany", { count: pendingBackgroundResults })}
       </Text>
     )
 
@@ -317,9 +319,9 @@ function BottomStatusImpl({
           {typeof activity.turns === "number" && typeof activity.max === "number"
             ? ` · ${progressBar(activity.turns, activity.max)} ${activity.turns}/${activity.max}`
             : typeof activity.turns === "number"
-              ? ` · turn ${activity.turns}`
+              ? ` · ${t("status.activityTurn", { turns: activity.turns })}`
               : ""}
-          {activity.note ? ` · ${activity.note}` : ""} · esc to cancel
+          {activity.note ? ` · ${activity.note}` : ""} · {t("status.escCancel")}
         </Text>
       ) : null}
 
@@ -332,7 +334,7 @@ function BottomStatusImpl({
           ) : null}
           <WorkingIndicator turnStatus={turnStatus} compacting={compacting} />
           {compacting && turnActivity?.detail ? ` · ${turnActivity.detail}` : ""}
-          {elapsed ? ` · ${elapsed}` : ""} · esc to interrupt
+          {elapsed ? ` · ${elapsed}` : ""} · {t("status.escInterrupt")}
         </Text>
       ) : null}
 
@@ -350,7 +352,9 @@ function BottomStatusImpl({
 
       {stalled ? (
         <Text color={theme.muted} dimColor>
-          {"  ⏳ Waiting for API response · "}
+          {"  "}
+          {t("status.waitingApi")}
+          {" · "}
           {formatElapsed(stalledMs)}
         </Text>
       ) : null}
@@ -365,9 +369,11 @@ function BottomStatusImpl({
       {visibleTree.length > 0 ? (
         <Box ref={treeBoxRef} flexDirection="column" flexShrink={0}>
           <Text color={theme.secondary}>
-            Running {treeRows.length} agent{treeRows.length === 1 ? "" : "s"}…{" "}
+            {treeRows.length === 1
+              ? t("status.agentsRunningOne")
+              : t("status.agentsRunningMany", { count: treeRows.length })}{" "}
             <Text color={theme.muted} dimColor>
-              (ctrl+b to manage · click a row to watch)
+              {t("status.agentsHint")}
             </Text>
           </Text>
           {visibleTree.map((row, i) => {
@@ -406,7 +412,7 @@ function BottomStatusImpl({
           {hiddenTree > 0 ? (
             <Text color={theme.muted} dimColor>
               {" └ … "}
-              {hiddenTree} more — ctrl+b
+              {t("status.agentsMore", { count: hiddenTree })}
             </Text>
           ) : null}
         </Box>
@@ -446,7 +452,8 @@ function BottomStatusImpl({
 
       {backtrackArmed && !busy ? (
         <Text color={theme.muted} dimColor>
-          {"  esc again to edit last message"}
+          {"  "}
+          {t("status.backtrackHint")}
         </Text>
       ) : null}
     </Box>

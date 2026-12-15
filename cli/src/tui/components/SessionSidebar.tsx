@@ -2,10 +2,20 @@ import React, { useImperativeHandle, useMemo, useState } from "react"
 import { Box, Text, type Key } from "ink"
 
 import { shortenCwd } from "../format/usage"
+import { useSessionBodySearch } from "../hooks/useSessionBodySearch"
 import { useCliLocale, useCliTranslations } from "../i18n"
 import { fitToWidth, stringWidth, truncateToWidth } from "../markdown/width"
 import { sanitizeTerminalText, wrapTerminalText } from "../render/terminal-block"
+import {
+  BODY_QUERY_MIN,
+  bodyNeedleReady,
+  bodySearchNeedle,
+  fitSnippet,
+  formatHitWhen,
+  type SessionBodySearcher,
+} from "../runtime/session-body-index"
 import type { SidebarSession } from "../runtime/sidebar-catalog"
+import type { SessionBodyMatch, SessionBodyResults } from "../state/types"
 import { previousGraphemeBoundary } from "../text/graphemes"
 import { useTheme } from "../theme/context"
 import { useScreenReader } from "../render/context"
@@ -34,7 +44,12 @@ interface SessionSidebarProps {
   focused: boolean
   shortcut: string
   onFocus: (focus: boolean) => void
-  onSelect: (sessionId: string) => void
+  /** Open a session; `find` is the message-text query it was found by, for
+   * the find bar to land on once the session is on screen. */
+  onSelect: (sessionId: string, find?: string) => void
+  /** Search what the listed sessions said (G02). Without it, Find matches
+   * titles, projects, branches and ids only. */
+  searchBodies?: SessionBodySearcher
   onNew: () => void
   onBack: () => void
   onEdit: (
@@ -122,8 +137,10 @@ export function SessionSidebar({
   onClosePane,
   onClose,
   controls,
+  searchBodies,
 }: SessionSidebarProps) {
   const t = useCliTranslations("cliUiCommon")
+  const ts = useCliTranslations("cliUiSessionSearch")
   const locale = useCliLocale()
   const theme = useTheme()
   const screenReader = useScreenReader()
@@ -131,8 +148,11 @@ export function SessionSidebar({
   const [page, setPage] = useState<{ id?: string; top: number }>()
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string }>()
   const [cursor, setCursor] = useState<string>()
-  const [editor, setEditor] = useState<{ id?: string; value: string }>()
+  // A rename (`id`) or Find; Find with `body` searches what was said (G02).
+  const [editor, setEditor] = useState<{ id?: string; value: string; body?: boolean }>()
   const query = editor && !editor.id ? editor.value : ""
+  const bodyMode = Boolean(searchBodies && editor && !editor.id && editor.body)
+  const needle = bodySearchNeedle(query)
   const filter = filters[tab]
   const tabs = useMemo(() => {
     const all = sessions.filter((item) => !item.archived)
@@ -148,13 +168,34 @@ export function SessionSidebar({
       ),
     }
   }, [sessions])
+  // A message-text search covers the sessions this tab lists, archived ones
+  // only on the Archived tab.
+  const scope = tabs[filter]
+  const scopeIds = useMemo(() => scope.map((item) => item.sessionId), [scope])
+  const [body, setBody] = useState<SessionBodyResults>()
+  useSessionBodySearch({
+    search: searchBodies,
+    query,
+    sessionIds: scopeIds,
+    enabled: bodyMode,
+    onResults: setBody,
+  })
+  const hits = useMemo(
+    () =>
+      bodyMode
+        ? new Map((body?.matches ?? []).map((match) => [match.sessionId, match]))
+        : undefined,
+    [bodyMode, body]
+  )
   const list = useMemo<Row[]>(() => {
-    const matches = filterRowsByQuery(tabs[filter], query, (item) =>
-      [item.title, item.workspace, item.branch, item.sessionId].join(" ")
-    )
+    const matches = hits
+      ? scope.filter((item) => hits.has(item.sessionId))
+      : filterRowsByQuery(scope, query, (item) =>
+          [item.title, item.workspace, item.branch, item.sessionId].join(" ")
+        )
     if (recent) return [...matches].sort((a, b) => b.updatedAt - a.updatedAt).map(sessionRow)
     return projectRows(matches, query ? undefined : folded)
-  }, [tabs, filter, query, folded, recent])
+  }, [scope, hits, query, folded, recent])
   // Track the highlighted ID rather than an index as live sessions reorder.
   const target = (focused && cursor) || "session:" + activeId
   let index = list.findIndex((row) => row.id === target)
@@ -168,13 +209,17 @@ export function SessionSidebar({
 
   const columns = width - 2
   const bodyRows = rows - 5
-  const height = (row: Row) => (!compact && "session" in row ? 2 : 1)
+  // A message-text hit always shows its preview line, even in compact mode.
+  const height = (row: Row) => ((!compact || bodyMode) && "session" in row ? 2 : 1)
   const statusLabel = (item: SidebarSession) =>
     t(item.status === "working" ? "working" : "sidebar." + item.status)
   const inspected = page?.id ? sessions.find((item) => item.sessionId === page.id) : undefined
   function pageContent() {
     if (!page) return []
-    if (!page.id) return helpRows.map((name) => t("sidebar." + name))
+    if (!page.id) {
+      const help = helpRows.map((name) => t("sidebar." + name))
+      return searchBodies ? [...help, ts("sidebar.help")] : help
+    }
     if (!inspected) return [t("sidebar.unavailable")]
     const tags = [
       statusLabel(inspected),
@@ -226,7 +271,9 @@ export function SessionSidebar({
     if ("session" in row) {
       if (!recent && folded.has(row.workspace)) toggle(row.workspace, false)
       setCursor(row.id)
-      onSelect(row.session.sessionId)
+      // Every row a message-text search lists holds the query.
+      if (bodyMode) onSelect(row.session.sessionId, query.trim())
+      else onSelect(row.session.sessionId)
     } else toggle(row.workspace, Boolean(query) || !folded.has(row.workspace))
   }
   function switchTab(next: number) {
@@ -257,7 +304,13 @@ export function SessionSidebar({
         if (!editor.id && current) activate(current)
         else setEditor(undefined)
       } else if (!editor.id && (key.upArrow || key.downArrow)) move(key.upArrow ? -1 : 1)
-      else if (!key.ctrl && !key.meta && !key.tab) {
+      else if (!editor.id && key.tab && searchBodies) {
+        // Switch Find between titles and what was said; a fresh search
+        // starts with no results rather than another query's.
+        setEditor({ ...editor, body: !editor.body })
+        setBody(undefined)
+        setCursor(undefined)
+      } else if (!key.ctrl && !key.meta && !key.tab) {
         const text = editor.value
         const value =
           key.backspace || key.delete
@@ -334,7 +387,7 @@ export function SessionSidebar({
     } else if (y === 1) switchTab(moveIndex(tab, 1, filters.length))
     else if (y === 2) {
       if (!editor && unreadLabel && x >= columns - stringWidth(unreadLabel)) toggleUnread()
-      else setEditor({ value: query })
+      else setEditor({ value: query, ...(editor?.body ? { body: true } : {}) })
     } else {
       let top = 3
       for (const row of visible) {
@@ -356,6 +409,33 @@ export function SessionSidebar({
     ready: theme.statusDone,
     inactive: theme.muted,
     locked: theme.secondary,
+  }
+  /** When a message-text hit was said, and how many lines match, for the
+   * title line; the narrow panel gives the preview a line of its own. */
+  function hitMeta(match: SessionBodyMatch) {
+    const when = formatHitWhen(match.at, locale)
+    return match.count > 1 ? ts("sidebar.hitsMeta", { when, count: match.count }) : when
+  }
+  const searching = bodyMode && (!body || !body.done || body.query !== needle)
+  const emptyText = !bodyMode
+    ? t("sidebar.empty")
+    : !bodyNeedleReady(needle)
+      ? ts("tooShort", { min: BODY_QUERY_MIN })
+      : searching
+        ? ts("searching")
+        : ts("noMatches")
+  function findHint() {
+    if (!searchBodies) return t("sidebar.cancel")
+    if (!bodyMode) return ts("sidebar.findHint")
+    if (!bodyNeedleReady(needle)) return ts("sidebar.shortHint", { min: BODY_QUERY_MIN })
+    if (searching) {
+      const current = body?.query === needle ? body : undefined
+      return ts("sidebar.searchingHint", {
+        scanned: current?.scanned ?? 0,
+        total: current?.total || scope.length,
+      })
+    }
+    return ts("sidebar.foundHint", { count: list.filter((row) => "session" in row).length })
   }
   const mode = recent ? "recent" : compact ? "compactMode" : "project"
   const hint = session ? (session.archived ? "restore" : "manage") : "group"
@@ -395,7 +475,9 @@ export function SessionSidebar({
         </Text>
       ) : editor ? (
         <Text color={theme.accent} wrap="truncate-start">
-          {editor.id ? t("sidebar.rename") + " " : t("sidebar.search") + " /"}
+          {editor.id
+            ? t("sidebar.rename") + " "
+            : (bodyMode ? ts("messages") : t("sidebar.search")) + " /"}
           {editor.value}▏
         </Text>
       ) : (
@@ -413,7 +495,7 @@ export function SessionSidebar({
           ))
         ) : (
           <>
-            {visible.length === 0 && <Text color={theme.muted}>{t("sidebar.empty")}</Text>}
+            {visible.length === 0 && <Text color={theme.muted}>{emptyText}</Text>}
             {visible.map((row) => {
               const selected = row === current && focused
               if (!("session" in row)) {
@@ -431,6 +513,8 @@ export function SessionSidebar({
                 )
               }
               const item = row.session
+              const match = hits?.get(item.sessionId)
+              const meta = match ? hitMeta(match) : ""
               const active = item.sessionId === activeId
               const detail = [
                 statusLabel(item),
@@ -451,12 +535,23 @@ export function SessionSidebar({
                     <Text color={statusColor[item.status]}>
                       {item.pinned ? "★ " : item.status === "inactive" ? "○ " : "● "}
                     </Text>
-                    {fitToWidth(oneLine(item.title), columns - 4)}
+                    {match ? (
+                      <>
+                        {fitToWidth(oneLine(item.title), columns - 5 - stringWidth(meta))}
+                        <Text color={theme.muted}>{" " + meta}</Text>
+                      </>
+                    ) : (
+                      fitToWidth(oneLine(item.title), columns - 4)
+                    )}
                   </Text>
-                  {!compact && (
-                    <Text color={theme.muted}>
-                      {"    " + truncateToWidth(oneLine(detail), columns - 4)}
-                    </Text>
+                  {match ? (
+                    <Text color={theme.muted}>{"    " + fitSnippet(match, columns - 4)}</Text>
+                  ) : (
+                    !compact && (
+                      <Text color={theme.muted}>
+                        {"    " + truncateToWidth(oneLine(detail), columns - 4)}
+                      </Text>
+                    )
                   )}
                 </React.Fragment>
               )
@@ -481,7 +576,9 @@ export function SessionSidebar({
             : pendingDelete
               ? t("sidebar.confirmDelete", { title: oneLine(pendingDelete.title) })
               : editor
-                ? t("sidebar.cancel")
+                ? editor.id
+                  ? t("sidebar.cancel")
+                  : findHint()
                 : t("sidebar." + hint),
           columns
         )}

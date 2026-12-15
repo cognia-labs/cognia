@@ -13,6 +13,8 @@
  * dispatcher, notice sink, id validators) so it unit-tests without disk/db/model.
  */
 
+import { createCliTranslator, type CliLocale } from "../i18n"
+
 /** Matches one mention token, `@skill:<id>` or `@agent:<id>` (id is non-space). */
 const MENTION_TOKEN = /@(skill|agent):(\S+)/g
 
@@ -34,6 +36,8 @@ export interface MentionPreprocessDeps {
   skillIdsByToken: () => Promise<Map<string, string>>
   /** The set of valid agent ids (for validating `@agent:` tokens). */
   knownAgentIds: () => Promise<Set<string>>
+  /** UI locale for the notices. */
+  locale: CliLocale | undefined
 }
 
 export interface PreprocessResult {
@@ -107,6 +111,7 @@ export async function preprocessMentions(
   text: string,
   deps: MentionPreprocessDeps
 ): Promise<PreprocessResult> {
+  const t = createCliTranslator(deps.locale, "cliUiCommon")
   const enabledSkills: string[] = []
   const tokens = [...text.matchAll(MENTION_TOKEN)]
   const idsOf = (kind: MentionKind) => [
@@ -124,7 +129,7 @@ export async function preprocessMentions(
         await deps.setSkillEnabled(id)
         enabledSkills.push(id)
       } else {
-        deps.notice(`Unknown skill "${token}" — ignored. Try /skill to list available skills.`)
+        deps.notice(t("mention.unknownSkill", { token }))
       }
     }
   }
@@ -141,7 +146,7 @@ export async function preprocessMentions(
   const blocks = new Map<string, string>()
   for (const id of agentIds) {
     if (!knownAgents.has(id)) {
-      deps.notice(`Unknown agent "${id}" — ignored. Try /agents to list available subagents.`)
+      deps.notice(t("mention.unknownAgent", { id }))
       continue
     }
     let block: string

@@ -2114,6 +2114,18 @@ describe("tuiReducer", () => {
     expect(s.overlay.kind).toBe("none")
   })
 
+  it("OVERLAY_MOVE walks the edit-branch choices and keeps the pending edit (G04)", () => {
+    let s = reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "editBranch", target: 2, text: "edited", index: 0 },
+    })
+    // Three choices: fork, cut, keep editing.
+    s = reduce(s, { type: "OVERLAY_MOVE", delta: 1 })
+    expect(s.overlay).toEqual({ kind: "editBranch", target: 2, text: "edited", index: 1 })
+    s = reduce(s, { type: "OVERLAY_MOVE", delta: -2 })
+    expect(s.overlay).toEqual({ kind: "editBranch", target: 2, text: "edited", index: 2 })
+  })
+
   it("OVERLAY_SET_INDEX clamps to the list bounds and no-ops for non-lists", () => {
     let s = reduce(base(), {
       type: "OVERLAY_OPEN",
@@ -4253,4 +4265,73 @@ it("appends cancelled queued input while preserving the human draft", () => {
   )
   expect(state.input.buffer.lines.join("\n")).toContain("existing\n\ncancelled")
   expect(Object.values(state.input.pastes)).toContain('@"/tmp/restored.png"')
+})
+
+describe("tuiReducer — /sessions message-text search (G02)", () => {
+  const picker = (): TuiState =>
+    reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "sessions",
+        items: [
+          { sessionId: "1", title: "login bug", turns: 1, updatedAt: 3 },
+          { sessionId: "2", title: "dark mode", turns: 1, updatedAt: 2 },
+          { sessionId: "3", title: "build", turns: 1, updatedAt: 1 },
+        ],
+        index: 2,
+        query: "build",
+      },
+    })
+  const hit = (sessionId: string) => ({
+    sessionId,
+    count: 1,
+    at: 1,
+    snippet: "ECONNREFUSED",
+    column: 0,
+    length: 12,
+    cutBefore: false,
+    cutAfter: false,
+  })
+  const results = (...ids: string[]) => ({
+    query: "econnrefused",
+    matches: ids.map(hit),
+    scanned: 3,
+    total: 3,
+    done: true,
+  })
+
+  it("switches between titles and message text, back to the top each time", () => {
+    const on = reduce(picker(), { type: "SESSIONS_BODY_TOGGLE" })
+    expect(on.overlay).toMatchObject({
+      kind: "sessions",
+      index: 0,
+      query: "build",
+      body: { matches: [], done: false },
+    })
+    const off = reduce(on, { type: "SESSIONS_BODY_TOGGLE" })
+    expect(off.overlay).toMatchObject({ kind: "sessions", index: 0, query: "build" })
+    expect(off.overlay).not.toHaveProperty("body")
+  })
+
+  it("navigates the sessions the search matched, not the title matches", () => {
+    let state = reduce(
+      picker(),
+      { type: "SESSIONS_BODY_TOGGLE" },
+      { type: "SESSIONS_BODY_RESULTS", results: results("2", "1") }
+    )
+    state = reduce(state, { type: "OVERLAY_MOVE", delta: 1 })
+    expect((state.overlay as { index: number }).index).toBe(1)
+    state = reduce(state, { type: "OVERLAY_SET_INDEX", index: 9 })
+    expect((state.overlay as { index: number }).index).toBe(1)
+    // Fewer matches pull the highlight back onto a listed row.
+    state = reduce(state, { type: "SESSIONS_BODY_RESULTS", results: results("3") })
+    expect((state.overlay as { index: number }).index).toBe(0)
+  })
+
+  it("ignores results once the search is off or the picker has closed", () => {
+    const titles = picker()
+    expect(reduce(titles, { type: "SESSIONS_BODY_RESULTS", results: results("1") })).toBe(titles)
+    const closed = reduce(base(), { type: "SESSIONS_BODY_TOGGLE" })
+    expect(closed.overlay.kind).toBe("none")
+  })
 })

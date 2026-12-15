@@ -229,8 +229,10 @@ export interface AgentSessionApi {
   recoverPartialPatch(recoveryId: string): Promise<void>
   /**
    * Drop the user turn at `cells[index]` and everything after it, re-minting the
-   * session under the same id. Drives edit-and-resend. Files are not reverted.
-   * Resolves whether the conversation was cut; when it was not, a notice says why.
+   * session under the same id. Drives the in-place cut of edit-and-resend; its
+   * default, a fork into a new session that keeps this one, is the sidebar's
+   * (`runtime/edit-branch`). Files are not reverted. Resolves whether the
+   * conversation was cut; when it was not, a notice says why.
    */
   forkConversationAt(index: number, cells: Cell[]): Promise<boolean>
   /** Enter Workflow Copilot mode: subsequent `send`s route to a dedicated
@@ -1678,7 +1680,17 @@ export function useAgentSession({
       const home = resolveHome(process.env, os.homedir())
       await dropSession()
       clearExternalLink(home, sid)
-      const kept = cutConversation(home, sid, userTurns, cells, transcriptFs)
+      const kept = cutConversation(
+        home,
+        sid,
+        userTurns,
+        cells,
+        {
+          t: createCliTranslator(configRef.current.locale, "cliUiReplay"),
+          collapseTools: configRef.current.render?.collapseToolsByDefault !== false,
+        },
+        transcriptFs
+      )
       if (kept) checkpoint.store.detachFrom(sid, userTurns)
       sessionRef.current = createBoundSession(sid)
       dispatch({ type: "RESET", sessionId: sid })

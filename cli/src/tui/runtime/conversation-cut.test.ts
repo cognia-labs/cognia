@@ -6,6 +6,7 @@ import {
   type TranscriptFs,
 } from "../../agent/transcript"
 import type { Cell } from "../state/types"
+import { createCliTranslator } from "../i18n"
 
 import {
   cellsBefore,
@@ -13,6 +14,8 @@ import {
   cutConversation,
   persistedUserTurns,
 } from "./conversation-cut"
+
+const replay = { t: createCliTranslator("en", "cliUiReplay"), collapseTools: true }
 
 const user = (id: string, turn?: number): Cell =>
   turn === undefined ? { id, kind: "user", text: id } : { id, kind: "user", text: id, turn }
@@ -59,9 +62,9 @@ describe("conversation cut", () => {
 
   it("keeps screen and transcript at the same point after a restart (R06)", () => {
     const fsx = seed()
-    // The view was rebuilt from disk: no tool cells, positions from the transcript.
+    // The view was rebuilt from disk: positions come from the transcript.
     const live = [user("Q1", 0), tool, reply("A1"), user("Q2", 1), reply("A2")]
-    expect(cutConversation("/home", "s1", 1, live, fsx)!.map((c) => c.id)).toEqual([
+    expect(cutConversation("/home", "s1", 1, live, replay, fsx)!.map((c) => c.id)).toEqual([
       "Q1",
       "tool",
       "A1",
@@ -82,17 +85,23 @@ describe("conversation cut", () => {
     )
     appendTranscript("/home", "s1", { role: "user", content: "Q2" }, fsx, 1)
     expect(conversationCuttable("/home", "s1", 1, fsx)).toBe(false)
-    expect(cutConversation("/home", "s1", 1, [user("Q1", 0), reply("A1")], fsx)).toBeNull()
+    expect(cutConversation("/home", "s1", 1, [user("Q1", 0), reply("A1")], replay, fsx)).toBeNull()
     expect(readTranscript("/home", "s1", fsx).map((e) => e.content)).toEqual(["Q1", "A1", "Q2"])
     expect(conversationCuttable("/home", "s1", 0, fsx)).toBe(true)
   })
 
   it("rebuilds the view from the cut transcript when the view cannot be cut", () => {
     const fsx = seed()
-    const cells = cutConversation("/home", "s1", 1, [user("host"), reply("x")], fsx)
+    const cells = cutConversation("/home", "s1", 1, [user("host"), reply("x")], replay, fsx)
     expect(cells).toEqual([
       { id: "r0", kind: "user", text: "Q1", turn: 0 },
-      { id: "r1", kind: "assistant", raw: "A1" },
+      {
+        id: "r1",
+        kind: "notice",
+        message: "This reply was saved without its tool steps; only its text is shown.",
+        compactMessage: "Steps not saved",
+      },
+      { id: "r1.1", kind: "assistant", raw: "A1" },
     ])
   })
 })

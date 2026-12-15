@@ -33,6 +33,7 @@ function makeDeps(over: Partial<MentionPreprocessDeps> = {}): MentionPreprocessD
         ["cite", "skill_cite"],
       ]),
     knownAgentIds: async () => new Set(["code-reviewer", "researcher"]),
+    locale: undefined,
     ...over,
   }
 }
@@ -59,6 +60,15 @@ describe("preprocessMentions", () => {
     const out = await preprocessMentions("@skill:skill_cite a @skill:skill_cite b", deps)
     expect(deps.enabled).toEqual(["skill_cite"])
     expect(out.prompt).toBe("a b")
+  })
+
+  it("localizes the unknown-mention notices (G05)", async () => {
+    const deps = makeDeps({ locale: "zh-CN" })
+    await preprocessMentions("@skill:bogus @agent:ghost hi", deps)
+    expect(deps.notices).toEqual([
+      "未知技能“bogus”，已忽略。可用 /skill 查看可用技能。",
+      "未知子代理“ghost”，已忽略。可用 /agents 查看可用子代理。",
+    ])
   })
 
   it("warns on an unknown skill and leaves nothing enabled", async () => {

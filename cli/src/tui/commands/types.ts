@@ -166,8 +166,9 @@ export type CommandEffect =
   | { kind: "flag"; key: BooleanFlagKey; value: boolean }
   /** Rebind (or reset) a keyboard chord (`/keybind <action> <spec>`). An empty
    * `spec` resets the action to its default. App persists via `setKeybindings`
-   * and live-merges into `config.keybindings`. */
-  | { kind: "keybind"; action: string; spec: string }
+   * and live-merges into `config.keybindings`. `warning` rides along with the
+   * saved notice (a chord some terminals cannot send). */
+  | { kind: "keybind"; action: string; spec: string; warning?: string }
   /** Persist + live-apply an output-style change (`/output-style`). Re-resolves
    * SendOptions so the next turn uses the new system prompt. */
   | { kind: "outputStyle"; style: OutputStyle }

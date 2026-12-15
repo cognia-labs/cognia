@@ -15,6 +15,12 @@ import { realCredentialsFs, writeAtomicFile } from "../../config/credentials"
 import { listSessions, listSessionsAsync } from "../components/sessions-list"
 import type { SessionSummary } from "../state/types"
 import { createCheckpointStore, realCheckpointFs } from "./checkpoint-store"
+import { measurePhase } from "./render-diagnostics"
+import {
+  forgetSessionBody,
+  searchSessionBodies,
+  type SessionBodySearcher,
+} from "./session-body-index"
 
 const edits = z.object({
   title: z.string().optional(),
@@ -51,7 +57,7 @@ export type SidebarDeleteResult =
 
 function readJson<T>(file: string, schema: z.ZodType<T>): T | undefined {
   try {
-    const raw = disk.readFile(file)
+    const raw = measurePhase("diskRead", () => disk.readFile(file))
     if (raw === null) return
     return schema.safeParse(JSON.parse(raw)).data
   } catch {
@@ -133,7 +139,7 @@ export function createSidebarCatalog(home: string, persistent = true) {
   /** The sessions the other live terminals on this host show, by id. */
   function peerSessions(): Map<string, SidebarSession> {
     const rows = new Map<string, SidebarSession>()
-    for (const name of disk.readdir(peers)) {
+    for (const name of measurePhase("diskRead", () => disk.readdir(peers))) {
       const file = path.join(peers, name)
       if (!name.endsWith(".json") || file === ownFile) continue
       const peer = readJson(file, presence)
@@ -193,7 +199,15 @@ export function createSidebarCatalog(home: string, persistent = true) {
       )
   }
 
+  // Only saved sessions have text to search; a home that keeps none
+  // (`--no-session`, tests) offers no message-text search.
+  const searchBodies: SessionBodySearcher | undefined = persistent
+    ? (query, sessionIds, options) => searchSessionBodies(home, query, sessionIds, options)
+    : undefined
+
   return {
+    /** Search what the listed sessions said (G02); absent when nothing is saved. */
+    searchBodies,
     // Local notifications merge into the previous disk scan. Only opening,
     // selecting history and the visible panel's timer read other terminals.
     list(scan = true): SidebarSession[] {
@@ -280,6 +294,7 @@ export function createSidebarCatalog(home: string, persistent = true) {
         }
         fs.rmSync(sessionTranscriptPath(home, id), { force: true })
         fs.rmSync(externalLinkPath(home, id), { force: true })
+        forgetSessionBody(home, id)
         createCheckpointStore({ home, fs: realCheckpointFs }).forget(id)
       } catch (error) {
         return {

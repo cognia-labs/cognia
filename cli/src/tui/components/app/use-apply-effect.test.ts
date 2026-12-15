@@ -766,6 +766,47 @@ describe("useApplyEffect", () => {
     })
   })
 
+  describe("localized notices (G05)", () => {
+    const zhDeps = () =>
+      buildDeps({
+        state: createInitialState({ ...config, locale: "zh-CN" }, "s1", true, []),
+      })
+    const messages = (deps: ApplyEffectDeps): string[] =>
+      (deps.dispatch as jest.Mock).mock.calls
+        .map((c) => c[0])
+        .filter((a: { type: string }) => a.type === "NOTICE")
+        .map((a: { message: string }) => a.message)
+
+    it("speaks the CLI language for sandbox, selection and loop control notices", () => {
+      const deps = zhDeps()
+      run(deps)({ kind: "sandboxControl", action: "status" })
+      expect(messages(deps)[0]).toMatch(/^沙箱：(开启|关闭) · 层级：/)
+      const english = buildDeps()
+      run(english)({ kind: "sandboxControl", action: "status" })
+      expect(messages(english)[0]).toMatch(/^Sandbox: (on|off) · tier: /)
+      run(deps)({ kind: "loopControl", action: "pause" })
+      return Promise.resolve().then(() => {
+        expect(messages(deps).some((m) => m.includes("本会话没有进行中的循环运行"))).toBe(true)
+      })
+    })
+
+    it("appends the save warning to the keybinding notice (T25)", () => {
+      const deps = buildDeps()
+      run(deps)({
+        kind: "keybind",
+        action: "inspect",
+        spec: "ctrl+j",
+        warning: "Ctrl+J works only in terminals with the kitty keyboard protocol",
+      })
+      expect(messages(deps)).toContain(
+        "Bound inspect to ctrl+j.\nCtrl+J works only in terminals with the kitty keyboard protocol"
+      )
+      const quiet = buildDeps()
+      run(quiet)({ kind: "keybind", action: "inspect", spec: "ctrl+n" })
+      expect(messages(quiet)).toContain("Bound inspect to ctrl+n.")
+    })
+  })
+
   describe("permissionMode", () => {
     const notices = (deps: ApplyEffectDeps): string[] =>
       (deps.dispatch as jest.Mock).mock.calls

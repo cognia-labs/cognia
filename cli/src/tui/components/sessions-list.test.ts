@@ -4,6 +4,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import { appendTranscript } from "../../agent/transcript"
+import { resetRenderDiagnostics, snapshotRenderDiagnostics } from "../runtime/render-diagnostics"
 import path from "node:path"
 
 import type { TranscriptEntry, TranscriptFs } from "../../agent/transcript"
@@ -11,7 +12,9 @@ import {
   __resetSessionSummariesForTesting,
   listSessions,
   listSessionsAsync,
+  runSliced,
   SUMMARY_INDEX_FILE,
+  transcriptRevision,
 } from "./sessions-list"
 
 const data: Record<string, TranscriptEntry[]> = {
@@ -36,6 +39,19 @@ const transcriptFs: TranscriptFs = {
 }
 
 describe("listSessions", () => {
+  it("times its directory, index and stat reads as disk reads for /doctor (G06)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
+    try {
+      appendTranscript(home, "s", data.ses1[0])
+      resetRenderDiagnostics()
+      listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+      expect(snapshotRenderDiagnostics().phases.diskReadMs?.count).toBeGreaterThanOrEqual(3)
+    } finally {
+      resetRenderDiagnostics()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("reuses unchanged real summaries and invalidates on append and deletion", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
     const read = () => listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
@@ -228,6 +244,41 @@ describe("listSessionsAsync (B03)", () => {
       const controller = new AbortController()
       controller.abort()
       await expect(listSessionsAsync(home, { readdir }, controller.signal)).rejects.toThrow()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("runSliced", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it("tells the caller each time it hands the event loop back, and returns the scan's value", async () => {
+    let clock = 0
+    jest.spyOn(performance, "now").mockImplementation(() => (clock += 5))
+    function* scan(): Generator<void, string> {
+      for (let i = 0; i < 4; i++) yield
+      return "done"
+    }
+    const onSlice = jest.fn()
+    await expect(runSliced(scan(), undefined, onSlice)).resolves.toBe("done")
+    // Every other step crosses the 8 ms slice.
+    expect(onSlice).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("transcriptRevision", () => {
+  it("changes when a transcript grows and throws once it is gone", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-revision-"))
+    try {
+      appendTranscript(home, "r", data.ses1[0])
+      const file = path.join(home, "sessions", "r.jsonl")
+      const first = transcriptRevision(file)
+      expect(transcriptRevision(file)).toBe(first)
+      appendTranscript(home, "r", data.ses1[1])
+      expect(transcriptRevision(file)).not.toBe(first)
+      fs.unlinkSync(file)
+      expect(() => transcriptRevision(file)).toThrow()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }

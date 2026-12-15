@@ -76,11 +76,11 @@ import type { SelectionController } from "../../selection/selection-controller"
  */
 const MCP_OPTION_MUTATING_ACTIONS = new Set(["add", "remove", "toggle", "enable", "disable"])
 
-/** What each `/select` mode does, in one line — the notice after a switch. */
+/** The `cliUiEffects` key of each `/select` mode's one-line notice after a switch. */
 const SELECTION_NOTICES: Record<SelectionMode, string> = {
-  off: "Selection: off — the terminal's own selection is back in charge.",
-  manual: "Selection: manual — drag to highlight, then copy with the copy-selection chord.",
-  "auto-copy": "Selection: auto-copy — a drag copies itself the moment you let go.",
+  off: "selection.off",
+  manual: "selection.manual",
+  "auto-copy": "selection.autoCopy",
 }
 
 export interface ApplyEffectDeps {
@@ -263,6 +263,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
   return useCallback(
     (effect: CommandEffect) => {
       const notice = (message: string) => dispatch({ type: "NOTICE", message })
+      const t = createCliTranslator(state.config.locale, "cliUiEffects")
       const launchDriven = (
         next: DrivenEffect,
         resume = false,
@@ -270,7 +271,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       ) => {
         const current = drivenJob.current
         if (current || (getRuntimeAbort() && !getRuntimeAbort()!.signal.aborted)) {
-          notice("A foreground run already exists; pause, resume, or stop it first.")
+          notice(t("runExists"))
           return
         }
         const controller = new AbortController()
@@ -332,7 +333,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             emit({
               type: "ACTIVITY_END",
               status: "error",
-              summary: `Run failed: ${errorMessage(error)}`,
+              summary: t("runFailed", { error: errorMessage(error) }),
             })
           })
           .finally(() => {
@@ -356,7 +357,15 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             launchDriven({ kind: "goalRun", objective: "" }, true)
           } else {
             notice(
-              `No ${action === "resume" ? "paused" : "active"} ${kind === "loop" ? "loop" : "goal"} run in this session.`
+              t(
+                action === "resume"
+                  ? kind === "loop"
+                    ? "noPausedLoop"
+                    : "noPausedGoal"
+                  : kind === "loop"
+                    ? "noActiveLoop"
+                    : "noActiveGoal"
+              )
             )
           }
           return
@@ -366,7 +375,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             job.disposition !== "paused" &&
             !(job.disposition === "running" && job.controller.signal.aborted)
           ) {
-            notice("Run is not paused.")
+            notice(t("runNotPaused"))
             return
           }
           job.disposition = "resuming"
@@ -375,7 +384,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           const other = getRuntimeAbort()
           if (other && other !== job.controller && !other.signal.aborted) {
             job.disposition = "paused"
-            notice("Another foreground action is running; finish it before resuming.")
+            notice(t("otherForeground"))
             return
           }
           drivenJob.current = null
@@ -383,11 +392,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           return
         }
         if (action === "pause" && job.disposition !== "running") {
-          notice("Run is already paused or changing state.")
+          notice(t("runChanging"))
           return
         }
         if (job.disposition === "stopped") {
-          notice("Run is already stopping.")
+          notice(t("runStopping"))
           return
         }
         job.disposition = action === "pause" ? "paused" : "stopped"
@@ -431,7 +440,17 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
         }
         if (drivenJob.current !== job) return
         if (action === "stop" && drivenJob.current === job) drivenJob.current = null
-        notice(`${kind === "loop" ? "Loop" : "Goal"} ${action === "pause" ? "paused" : "stopped"}.`)
+        notice(
+          t(
+            kind === "loop"
+              ? action === "pause"
+                ? "loopPaused"
+                : "loopStopped"
+              : action === "pause"
+                ? "goalPaused"
+                : "goalStopped"
+          )
+        )
         persistDb()
       }
 
@@ -523,7 +542,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (!pushHandoff) {
             dispatch({
               type: "NOTICE",
-              message: "No running Cognia desktop found — open the app, then retry.",
+              message: t("handoffNoDesktop"),
               severity: "warn",
             })
             break
@@ -532,16 +551,14 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             .then((ok) =>
               dispatch({
                 type: "NOTICE",
-                message: ok
-                  ? "Pushed this session to the desktop app."
-                  : "No running Cognia desktop found — open the app, then retry.",
+                message: ok ? t("handoffPushed") : t("handoffNoDesktop"),
                 ...(ok ? {} : { severity: "warn" as const }),
               })
             )
             .catch((error: unknown) =>
               dispatch({
                 type: "NOTICE",
-                message: `Handoff failed: ${errorMessage(error)}`,
+                message: t("handoffFailed", { error: errorMessage(error) }),
                 severity: "error",
               })
             )
@@ -786,7 +803,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (state.turnStatus !== "idle") {
             dispatch({
               type: "NOTICE",
-              message: "Finish or stop the current turn before reloading.",
+              message: t("reloadBusy"),
             })
             break
           }
@@ -796,20 +813,20 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               await (agent.reloadHooks ? agent.reloadHooks() : agent.invalidate())
               dispatch({
                 type: "NOTICE",
-                message: `Reloaded hooks, mention caches, and ${count} custom command${count === 1 ? "" : "s"}.`,
+                message: t(count === 1 ? "reloadedOne" : "reloadedMany", { count }),
               })
             })
             .catch((err: unknown) => {
               dispatch({
                 type: "NOTICE",
-                message: `Reload failed: ${errorMessage(err)}`,
+                message: t("reloadFailed", { error: errorMessage(err) }),
               })
             })
           break
         }
         case "renameSession": {
           deps.renameSession?.(effect.title)
-          dispatch({ type: "NOTICE", message: `Session renamed to "${effect.title}".` })
+          dispatch({ type: "NOTICE", message: t("renamed", { title: effect.title }) })
           break
         }
         case "sandboxControl": {
@@ -818,7 +835,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             const net = cur.policy?.network ?? "off"
             dispatch({
               type: "NOTICE",
-              message: `Sandbox: ${cur.enabled !== false ? "on" : "off"} · tier: ${cur.tier ?? "os"} · network: ${net}`,
+              message: t("sandboxStatus", {
+                state: t(cur.enabled !== false ? "on" : "off"),
+                tier: cur.tier ?? "os",
+                network: net,
+              }),
             })
             break
           }
@@ -828,7 +849,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (invalidate) agent.invalidate(patch)
           dispatch({
             type: "NOTICE",
-            message: `Sandbox ${nextEnabled ? "enabled" : "disabled"} for this session.`,
+            message: t(nextEnabled ? "sandboxEnabled" : "sandboxDisabled"),
           })
           break
         }
@@ -889,12 +910,12 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // The registry owns the success notice; only the miss needs a message
           // (the run settled between the picker opening and the choice).
           if (!killBash(effect.id)) {
-            dispatch({ type: "NOTICE", message: "That command is no longer running." })
+            dispatch({ type: "NOTICE", message: t("commandGone") })
           }
           break
         case "bashForeground":
           if (!foregroundBash(effect.id)) {
-            dispatch({ type: "NOTICE", message: "That command is no longer running." })
+            dispatch({ type: "NOTICE", message: t("commandGone") })
           }
           break
         case "analyzeBash": {
@@ -903,7 +924,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // a second /analyze doesn't re-debug a stale failure.
           const failure = takeLastFailedBash()
           if (!failure) {
-            dispatch({ type: "NOTICE", message: "No failed command to analyze." })
+            dispatch({ type: "NOTICE", message: t("noFailedCommand") })
             break
           }
           void primeCliPromptContext(state.config.cwd, home).then((promptContext) =>
@@ -933,7 +954,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           )
           dispatch({ type: "SET_STATUS_BAR", statusBar: effect.patch })
           if (!persisted) {
-            dispatch({ type: "NOTICE", message: "Status bar updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.statusBar") })
           }
           break
         }
@@ -943,7 +964,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           const { persisted } = applyMascotPatch(home, state.config, effect.patch, persistMascot)
           dispatch({ type: "SET_MASCOT", mascot: effect.patch })
           if (!persisted) {
-            dispatch({ type: "NOTICE", message: "Mascot updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.mascot") })
           }
           break
         }
@@ -965,8 +986,8 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             dispatch({
               type: "NOTICE",
               message: ok
-                ? `Opened ${effect.file} in ${editor.displayName}`
-                : `Couldn't open ${editor.displayName} — file: ${abs}`,
+                ? t("editorOpened", { file: effect.file, editor: editor.displayName })
+                : t("editorOpenFailed", { editor: editor.displayName, file: abs }),
             })
           )
           break
@@ -985,9 +1006,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           dispatch({ type: "SET_EDITOR", editor: { command: effect.command } })
           try {
             persistEditor(home, { command: effect.command })
-            dispatch({ type: "NOTICE", message: `Editor: ${effect.command}` })
+            dispatch({ type: "NOTICE", message: t("editor", { command: effect.command }) })
           } catch {
-            dispatch({ type: "NOTICE", message: "Editor updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.editor") })
           }
           break
         case "gitDiff": {
@@ -1031,9 +1052,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           dispatch({ type: "SET_THEME", theme: effect.theme })
           dispatch({
             type: "NOTICE",
-            message: persisted
-              ? `Theme: ${effect.theme}`
-              : "Theme updated (couldn't save to config).",
+            message: persisted ? t("theme", { theme: effect.theme }) : t("unsaved.theme"),
           })
           repaintScrollback()
           break
@@ -1050,10 +1069,10 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           )
           dispatch({ type: "SET_OUTPUT_STYLE", style: effect.style })
           if (!persisted) {
-            dispatch({ type: "NOTICE", message: "Output style updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.outputStyle") })
           }
           if (invalidate) agent.invalidate(patch)
-          dispatch({ type: "NOTICE", message: `Output style: ${effect.style}` })
+          dispatch({ type: "NOTICE", message: t("outputStyle", { style: effect.style }) })
           break
         }
         case "permissionMode": {
@@ -1094,7 +1113,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           ) {
             dispatch({
               type: "NOTICE",
-              message: "Permission mode updated (couldn't save to config).",
+              message: t("unsaved.permissionMode"),
             })
           }
           void agent.switchMode(plan.mode)
@@ -1108,7 +1127,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (effective !== plan.mode) {
             dispatch({
               type: "NOTICE",
-              message: `${state.backendCapabilities?.backend ?? "This backend"} can't enforce ${plan.mode} — it runs under ${effective} instead.`,
+              message: t("permissionClamped", {
+                backend: state.backendCapabilities?.backend ?? t("thisBackend"),
+                mode: plan.mode,
+                effective,
+              }),
             })
           }
           break
@@ -1123,11 +1146,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               if (request !== modeRequest.current) return
               for (const { message } of diagnostics) notice(message)
               if (!persist("agentMode", mode.id)) {
-                notice("Agent mode updated (couldn't save to config).")
+                notice(t("unsaved.agentMode"))
               }
-              notice(
-                mode.id === "general" ? "Agent mode: none (plain chat)" : `Agent mode: ${mode.id}`
-              )
+              notice(mode.id === "general" ? t("agentModeNone") : t("agentMode", { mode: mode.id }))
             })
             .catch((error: unknown) => {
               if (request === modeRequest.current) notice(errorMessage(error))
@@ -1146,9 +1167,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // still degrades to scrollback on a non-TTY terminal.
           dispatch({ type: "SET_LAYOUT", layout: effect.mode })
           if (!persist("layout", effect.mode)) {
-            dispatch({ type: "NOTICE", message: "Layout updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.layout") })
           } else {
-            dispatch({ type: "NOTICE", message: `Layout: ${effect.mode}` })
+            dispatch({ type: "NOTICE", message: t("layout", { mode: effect.mode }) })
           }
           break
         case "backend": {
@@ -1167,13 +1188,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               markBackendSwitchPending?.(null)
               reclaimBackend()
               if (!persist("agentBackend", effect.backend)) {
-                notice(`Backend: ${effect.backend} (couldn't save to config)`)
+                notice(t("unsaved.backend", { backend: effect.backend }))
               }
-              notice(
-                `Switched from ${previous} to ${effect.backend}. Previous messages are in /sessions.`
-              )
+              notice(t("backendSwitched", { previous, backend: effect.backend }))
             })
-            .catch((error: unknown) => notice(`Backend switch failed: ${errorMessage(error)}`))
+            .catch((error: unknown) => notice(t("backendFailed", { error: errorMessage(error) })))
           trackRuntimeWork?.(work)
           break
         }
@@ -1187,14 +1206,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           dispatch({ type: "SET_MOUSE", mode: effect.mode })
           if (fullscreen) applyMouseMode(effect.mode, screen, { drag: selecting })
           if (!persist("mouse", effect.mode)) {
-            dispatch({ type: "NOTICE", message: "Mouse mode updated (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.mouse") })
           } else {
             dispatch({
               type: "NOTICE",
-              message:
-                effect.mode === "select"
-                  ? "Mouse: select — drag to select text; PgUp/PgDn to scroll."
-                  : "Mouse: scroll — wheel scrolls; Shift+drag to select text.",
+              message: t(effect.mode === "select" ? "mouse.select" : "mouse.scroll"),
             })
           }
           break
@@ -1213,7 +1229,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (mouse !== configuredMouse) {
             dispatch({ type: "SET_MOUSE", mode: mouse })
             if (!persist("mouse", mouse)) {
-              dispatch({ type: "NOTICE", message: "Mouse mode updated (couldn't save to config)." })
+              dispatch({ type: "NOTICE", message: t("unsaved.mouse") })
             }
           }
           dispatch({ type: "SET_SELECTION", mode: effect.mode })
@@ -1222,10 +1238,10 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           if (!persist("selection", effect.mode)) {
             dispatch({
               type: "NOTICE",
-              message: "Selection mode updated (couldn't save to config).",
+              message: t("unsaved.selection"),
             })
           } else {
-            dispatch({ type: "NOTICE", message: SELECTION_NOTICES[effect.mode] })
+            dispatch({ type: "NOTICE", message: t(SELECTION_NOTICES[effect.mode]) })
           }
           break
         }
@@ -1241,10 +1257,10 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             })
             setConfigValue(home, "theme", `custom:${slug}`)
           } catch {
-            dispatch({ type: "NOTICE", message: "Custom theme applied (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.customTheme") })
           }
           dispatch({ type: "SET_THEME", theme: `custom:${slug}` })
-          dispatch({ type: "NOTICE", message: `Applied custom theme (${slug}).` })
+          dispatch({ type: "NOTICE", message: t("themeApplied", { slug }) })
           repaintScrollback()
           break
         }
@@ -1285,13 +1301,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             effect.value
           )
           if (!persisted) {
-            dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.setting") })
           }
           dispatch({ type: "SET_CONFIG_PATCH", patch })
           if (invalidate) agent.invalidate(patch)
           dispatch({
             type: "NOTICE",
-            message: `${effect.key} ${effect.value ? "enabled" : "disabled"}.`,
+            message: t(effect.value ? "flagEnabled" : "flagDisabled", { key: effect.key }),
           })
           break
         }
@@ -1305,17 +1321,22 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               const next = { ...state.config.keybindings }
               delete next[action]
               dispatch({ type: "SET_CONFIG_PATCH", patch: { keybindings: next } })
-              dispatch({ type: "NOTICE", message: `Reset ${action} to its default key.` })
+              dispatch({ type: "NOTICE", message: t("keybindReset", { action }) })
             } else {
               setKeybindings(home, { [action]: effect.spec })
               dispatch({
                 type: "SET_CONFIG_PATCH",
                 patch: { keybindings: { ...state.config.keybindings, [action]: effect.spec } },
               })
-              dispatch({ type: "NOTICE", message: `Bound ${action} to ${effect.spec}.` })
+              dispatch({
+                type: "NOTICE",
+                message: [t("keybindBound", { action, key: effect.spec }), effect.warning]
+                  .filter(Boolean)
+                  .join("\n"),
+              })
             }
           } catch {
-            dispatch({ type: "NOTICE", message: "Keybinding changed (couldn't save to config)." })
+            dispatch({ type: "NOTICE", message: t("unsaved.keybinding") })
           }
           break
         }
@@ -1325,7 +1346,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           break
         case "loopControl":
           void controlDriven("loop", effect.action).catch((error: unknown) =>
-            notice(`Loop control failed: ${errorMessage(error)}`)
+            notice(t("loopControlFailed", { error: errorMessage(error) }))
           )
           break
         case "fixRun": {
@@ -1358,7 +1379,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               ((action === "pause" || action === "stop") && drivenJob.current)
             ) {
               void controlDriven("goalRun", action).catch((error: unknown) =>
-                notice(`Goal control failed: ${errorMessage(error)}`)
+                notice(t("goalControlFailed", { error: errorMessage(error) }))
               )
               break
             }
@@ -1397,13 +1418,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
                 dispatch({
                   type: "TURN_ERROR",
                   message: err.message,
-                  title: "Database restore failed",
+                  title: t("dbRestoreFailed"),
                 })
                 return
               }
               dispatch({
                 type: "NOTICE",
-                message: `Runtime error: ${errorMessage(err)}`,
+                message: t("runtimeError", { error: errorMessage(err) }),
               })
             })
             .finally(() => {
@@ -1455,7 +1476,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             } catch (error) {
               dispatch({
                 type: "NOTICE",
-                message: `Plan refinement failed: ${errorMessage(error)}`,
+                message: t("planRefineFailed", { error: errorMessage(error) }),
               })
             }
           })()

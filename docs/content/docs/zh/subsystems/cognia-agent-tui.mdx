@@ -84,13 +84,19 @@ TUI 有两种布局模型,由 `config.layout` 选择,并可经 **`/layout`** 运
 
 `fullscreen` 现通过与宽度相关的 `TerminalBlock` 和前缀和 block index 渲染，只挂载可见 cell 以及上下各两个 viewport 的 overscan。viewport 以 cell id 与 cell 内行号锚定，因此 resize 校正和流式追加不会拉走已向上滚动的读者；`End` 或 `G` 会恢复 follow-tail。旧的整段 transcript renderer 及其 `COGNIA_TUI_RENDERER=legacy` 开关已删除。`/transcript` 在两种布局中都可打开完整、可搜索、可复制的记录。
 
+仍在流式输出的回复也以同样方式虚拟化：`StreamingReplyBlock` 把它排成与提交后 cell 完全相同的 block，只重排尚未结束的尾部，并且只挂载 viewport 附近的行。读者向上滚动时，回复新增的行计入“· N new”，回复提交时视图也不会跳动。
+
 ### 回合进行中输入的消息
 
 回合(或 goal/loop 运行)进行中发送的消息，在后端支持 `session.steer` 时直接送达当前回合；否则进入队列，在下一个回合边界合并为一条 `btw` 提示发送。结果按输入顺序生效，`/clear` 或切换会话会丢弃队列。队列显示在输入框上方。输入框为空时按 `↑` 会把最新一条排队消息撤回到输入框编辑；`/queue` 列出全部排队消息，可编辑(`Enter`)、删除(`d`)或清空(`c`)。队列由 `useSteerQueue` 持有，reducer 只做镜像。
 
 终端 chrome 分成四档：完整（100 列及以上）、缩略（60–99）、紧凑（40–59），以及 tiny（低于 40 列或 12 行）。tiny 会移除非必要 banner/mascot 行，并把 viewport 让给 overlay，同时保留 permission/activity 状态与 composer 路径。native scrollback resize 重绘默认只回放最近 10,000 个渲染行，由 `render.terminalResizeReplayMaxRows` 控制；设为 `0` 可取消上限，但不会截断 session 数据。
 
-canonical `content-part` envelope 可承载 sources、文件 metadata、A2UI surface、artifact/canvas 引用和 custom fallback，持久日志不保存 binary body。每个已知 canonical event 都明确归入 transcript、status、overlay 或 audit；未来事件会显示脱敏的 unsupported-event 提示。`/doctor` 会报告 renderer、cache/window、耗时计数器和终端能力降级，不记录 prompt、path 或 payload。
+canonical `content-part` envelope 可承载 sources、文件 metadata、A2UI surface、artifact/canvas 引用和 custom fallback，持久日志不保存 binary body。每个已知 canonical event 都明确归入 transcript、status、overlay 或 audit；未来事件会显示脱敏的 unsupported-event 提示。`/doctor` 会报告 renderer、cache/window、耗时计数器和终端能力降级，不记录 prompt、path 或 payload。其中的“输入与输出耗时”一节（`runtime/render-diagnostics.ts`）显示按键到回显的延迟、输入队列深度、按键处理、Markdown、磁盘读取和终端写入耗时，以及按成因阶段归类的长事件循环任务。记录器只接受数字和固定的阶段名。
+
+### 恢复、编辑与查找历史会话
+
+恢复会话与 `/rewind` 会根据保存的 provider 消息重建视图（`format/transcript-replay.ts`）：步骤文字、已结束的工具卡片和附件名称都会回来；某条回复的步骤没有保存时（Claude Agent SDK 与外部代理只保存文字），会显示一条本地化标记。提交对早先消息的编辑时，会先说明它将替换什么，再让你选择：分叉为保留原会话的新会话（默认）、原地截断本会话，或继续编辑。在侧边栏的查找和 `/sessions` 中，按 Tab 可从标题切换到消息正文：搜索范围与恢复后看到的内容一致，按文件版本缓存，打开命中结果后查找栏会定位到匹配处。
 
 ### 终端 smoke 矩阵
 

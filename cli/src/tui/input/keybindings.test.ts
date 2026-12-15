@@ -5,6 +5,7 @@ import {
   DEFAULT_KEYBINDINGS,
   KEYBINDABLE_ACTIONS,
   findKeybindingConflict,
+  legacyAliasedStep,
   formatKeySpec,
   matchKeySpec,
   parseKeySequence,
@@ -284,6 +285,22 @@ describe("resolveChordEvent (leader chords)", () => {
     expect(b.agentsPanel).toBe("ctrl+x a")
     // Ctrl+B no longer triggers the panel once rebound to the sequence.
     expect(resolveChordEvent(b, "b", { ctrl: true }, null)).toEqual({ kind: "none" })
+  })
+})
+
+describe("legacyAliasedStep (T25)", () => {
+  it("names the step a legacy terminal sends as another key", () => {
+    expect(legacyAliasedStep("ctrl+j")).toEqual({ key: "Ctrl+J", sentAs: "enter" })
+    expect(legacyAliasedStep("ctrl+m")).toEqual({ key: "Ctrl+M", sentAs: "enter" })
+    expect(legacyAliasedStep("ctrl+i")).toEqual({ key: "Ctrl+I", sentAs: "tab" })
+    expect(legacyAliasedStep("ctrl+x ctrl+h")).toEqual({ key: "Ctrl+H", sentAs: "backspace" })
+    expect(legacyAliasedStep("ctrl+[")).toEqual({ key: "Ctrl+[", sentAs: "escape" })
+  })
+
+  it("leaves every other chord alone", () => {
+    for (const spec of ["ctrl+n", "alt+j", "ctrl+alt+j", "j", "ctrl+x n", "not a key"]) {
+      expect(legacyAliasedStep(spec)).toBeUndefined()
+    }
   })
 })
 

@@ -183,7 +183,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
       {/* Backtrack-to-edit status: while selecting, the composer is inert and
           ↑/↓ choose a message (shown as #position/total so it reads even in
           scrollback mode, where the transcript can't highlight the cell); once
-          a target is committed, warn how many later turns the edit discards. */}
+          a target is committed, say how many later turns the edit replaces. */}
       {state.backtrack &&
         (() => {
           const { pos, total } = userMessageStats(state.cells, state.backtrack.index)

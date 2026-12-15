@@ -327,6 +327,33 @@ function isReservedStep(step: ParsedKeySpec): boolean {
   return step.ctrl && step.key === "c"
 }
 
+/** What a terminal without the kitty keyboard protocol sends for these Ctrl chords. */
+const LEGACY_ALIASES: Record<string, "enter" | "tab" | "backspace" | "escape"> = {
+  j: "enter",
+  m: "enter",
+  i: "tab",
+  h: "backspace",
+  "[": "escape",
+}
+
+/**
+ * The first step of `spec` that a legacy terminal sends as another key, if any.
+ * Ctrl+J/M, Ctrl+I, Ctrl+H and Ctrl+[ share their bytes with Enter, Tab,
+ * Backspace and Esc unless the terminal speaks the kitty keyboard protocol, so a
+ * binding on them works only there. It stays allowed (it is reachable on those
+ * terminals); `/keybind` warns when it is saved.
+ */
+export function legacyAliasedStep(
+  spec: string
+): { key: string; sentAs: "enter" | "tab" | "backspace" | "escape" } | undefined {
+  const steps = spec.trim().split(/\s+/).filter(Boolean)
+  const parsed = parseKeySequence(spec)
+  if (!parsed) return undefined
+  const index = parsed.findIndex((step) => step.ctrl && !step.meta && step.key in LEGACY_ALIASES)
+  if (index < 0) return undefined
+  return { key: formatKeySpec(steps[index]!), sentAs: LEGACY_ALIASES[parsed[index]!.key]! }
+}
+
 /** Why a key spec cannot be bound to an action (see {@link findKeybindingConflict}). */
 export type KeybindingConflict =
   /** A step is a key the TUI consumes before any binding. */

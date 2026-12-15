@@ -51,6 +51,7 @@ function baseOpts(over: Partial<TerminalChromeOptions> = {}): TerminalChromeOpti
     desktopNotifyEnabled: false,
     lastCompletion: undefined,
     now: () => 0,
+    locale: undefined,
     ...over,
   }
 }
@@ -252,6 +253,40 @@ describe("useTerminalChrome — terminal focus gating (T26)", () => {
     expect(notifyDesktopMod.emitDesktopNotification).toHaveBeenCalledWith(
       "cognia — input needed",
       "Waiting for approval or response",
+      titleSink,
+      undefined
+    )
+  })
+
+  it("localizes the desktop notification text (G05)", () => {
+    const { rerender } = renderHook((p: TerminalChromeOptions) => useTerminalChrome(p), {
+      initialProps: baseOpts({ notifyEnabled: true, desktopNotifyEnabled: true, locale: "zh-CN" }),
+    })
+    rerender(
+      baseOpts({
+        notifyEnabled: true,
+        desktopNotifyEnabled: true,
+        locale: "zh-CN",
+        awaitingInput: true,
+      })
+    )
+    expect(notifyDesktopMod.emitDesktopNotification).toHaveBeenCalledWith(
+      "cognia — 需要你的输入",
+      "正在等待批准或回复",
+      titleSink,
+      undefined
+    )
+    rerender(
+      baseOpts({
+        notifyEnabled: true,
+        desktopNotifyEnabled: true,
+        locale: "zh-CN",
+        lastCompletion: { kind: "turn", status: "error", label: "boom" },
+      })
+    )
+    expect(notifyDesktopMod.emitDesktopNotification).toHaveBeenLastCalledWith(
+      "cognia — 出错",
+      "boom",
       titleSink,
       undefined
     )

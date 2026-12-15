@@ -82,6 +82,7 @@ function propsFor(
     mcpPanelDeps: () => ({ dispatch, roots: ["/work"], home: "/home" }) as McpDeps,
     clearLogs: jest.fn(),
     steerQueue: { recall: jest.fn(() => false), remove: jest.fn(() => false), clear: jest.fn() },
+    onEditBranch: jest.fn(),
     ...over,
   }
 }
@@ -881,6 +882,61 @@ describe("AppOverlays", () => {
     )
     expect(container.textContent ?? "").toContain("Delete?")
   })
+
+  describe("edit branch choice (G04)", () => {
+    const cells: TuiState["cells"] = [
+      { id: "u1", kind: "user", text: "first", turn: 0 },
+      { id: "a1", kind: "assistant", raw: "one" },
+      { id: "u2", kind: "user", text: "second", turn: 1 },
+      { id: "a2", kind: "assistant", raw: "two" },
+      { id: "u3", kind: "user", text: "third", turn: 2 },
+    ]
+    const edit = { target: 0, text: "first, edited" }
+
+    function renderChoice() {
+      const initial: TuiState = {
+        ...createInitialState(config, "s1", true, []),
+        cells,
+        editTarget: { index: 0 },
+        overlay: { kind: "editBranch", ...edit, index: 0 },
+      }
+      const onEditBranch = jest.fn()
+      const view = renderWithReducer(initial, () => ({ onEditBranch }))
+      return { ...view, onEditBranch }
+    }
+
+    it("states what the edit replaces before offering fork, cut or more editing", () => {
+      const { container } = renderChoice()
+      const text = container.textContent ?? ""
+      expect(text).toContain("Edit message #1/3: replaces it, its reply and 2 later turns")
+      expect(text).toContain("Fork into a new session")
+      expect(text).toContain("keeps this conversation as it is")
+      expect(text).toContain("Cut this session here")
+      expect(text).toContain("Keep editing")
+    })
+
+    it("forks by default, closing the overlay first", () => {
+      const { latest, onEditBranch } = renderChoice()
+      fireKey("", { return: true })
+      expect(latest.state.overlay.kind).toBe("none")
+      expect(onEditBranch).toHaveBeenCalledWith("fork", edit)
+    })
+
+    it("cuts in place only when that row is chosen", () => {
+      const { latest, onEditBranch } = renderChoice()
+      fireKey("", { downArrow: true })
+      expect(latest.state.overlay).toMatchObject({ kind: "editBranch", index: 1 })
+      fireKey("", { return: true })
+      expect(onEditBranch).toHaveBeenCalledWith("cut", edit)
+    })
+
+    it("keeps editing on Esc", () => {
+      const { latest, onEditBranch } = renderChoice()
+      fireKey("", { escape: true })
+      expect(latest.state.overlay.kind).toBe("none")
+      expect(onEditBranch).toHaveBeenCalledWith("keep", edit)
+    })
+  })
 })
 
 function fireKey(input: string, k?: Record<string, boolean>) {
@@ -1204,4 +1260,63 @@ it("updates a bash output document as its source emits output and exits", () => 
   rerender(<AppOverlays {...props} />)
   expect(container.textContent).toContain("last output")
   expect(container.textContent).toContain("exit 0")
+})
+
+describe("AppOverlays — /sessions finds a session by what was said (G02)", () => {
+  beforeEach(() => __resetInk())
+
+  it("searches through the injected searcher and resumes at the match", async () => {
+    const searchSessionBodies = jest.fn(async (query: string, ids: readonly string[]) => ({
+      query,
+      matches: ids
+        .filter((id) => id === "db")
+        .map((sessionId) => ({
+          sessionId,
+          count: 1,
+          at: Date.now(),
+          snippet: "connect ECONNREFUSED 127.0.0.1",
+          column: 8,
+          length: 12,
+          cutBefore: false,
+          cutAfter: false,
+        })),
+      scanned: ids.length,
+      total: ids.length,
+      done: true,
+    }))
+    const findOnOpen = jest.fn()
+    const doResume = jest.fn()
+    const initial: TuiState = {
+      ...createInitialState(config, "s1", true, []),
+      overlay: {
+        kind: "sessions",
+        items: [
+          { sessionId: "ui", title: "Make the button blue", turns: 1, updatedAt: 2 },
+          { sessionId: "db", title: "Dev server will not start", turns: 2, updatedAt: 1 },
+        ],
+        index: 0,
+      },
+    }
+    const { container, latest } = renderWithReducer(initial, () => ({
+      searchSessionBodies,
+      findOnOpen,
+      doResume,
+    }))
+    expect(container.textContent).toContain("Resume session")
+
+    act(() => __fireInput("", { tab: true }))
+    for (const char of "econn") act(() => __fireInput(char, {}))
+    await waitFor(() => expect(container.textContent).toContain("ECONNREFUSED"))
+    expect(searchSessionBodies).toHaveBeenLastCalledWith(
+      "econn",
+      ["ui", "db"],
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(container.textContent).not.toContain("Make the button blue")
+
+    act(() => __fireInput("", { return: true }))
+    expect(findOnOpen).toHaveBeenCalledWith("db", "econn")
+    expect(doResume).toHaveBeenCalledWith("db")
+    expect(latest.state.overlay.kind).toBe("none")
+  })
 })

@@ -14,6 +14,7 @@ import {
   type AgentPanelSources,
 } from "./agents-panel-model"
 import { stringWidth } from "../markdown/width"
+import { createCliTranslator } from "../i18n"
 import type { BackgroundTaskJournalRecord } from "@/lib/background-tasks/registry-core"
 import type { CliBackgroundRunInfo } from "../../agent/subagent-background-tasks"
 import type { SubagentLiveEntry } from "../../agent/subagent-live-output"
@@ -63,6 +64,8 @@ const sources = (over: Partial<AgentPanelSources>): AgentPanelSources => ({
   journalRecords: [],
   ...over,
 })
+
+const en = createCliTranslator("en", "cliUiCommon")
 
 describe("buildAgentPanelRows", () => {
   it("lists in-turn dispatches above background rows", () => {
@@ -286,63 +289,77 @@ describe("liveAgentActivity", () => {
         tool("bash"),
       ],
     })
-    expect(liveAgentActivity(entry)).toBe(
+    expect(liveAgentActivity(entry, en)).toBe(
       "Searching for 3 patterns, reading 1 file, running 1 command…"
     )
   })
 
   it("covers the edit / fetch buckets and the many-unknown-tools fallback", () => {
     expect(
-      liveAgentActivity(liveEntry({ tools: [tool("edit"), tool("write"), tool("webfetch")] }))
+      liveAgentActivity(liveEntry({ tools: [tool("edit"), tool("write"), tool("webfetch")] }), en)
     ).toBe("Editing 2 files, fetching 1 page…")
-    expect(liveAgentActivity(liveEntry({ tools: [tool("mystery_a"), tool("mystery_b")] }))).toBe(
-      "Using 2 tools…"
-    )
+    expect(
+      liveAgentActivity(liveEntry({ tools: [tool("mystery_a"), tool("mystery_b")] }), en)
+    ).toBe("Using 2 tools…")
   })
 
   it("strips tool namespaces before bucketing and names unknown tools", () => {
     const entry = liveEntry({
       tools: [tool("mcp__cognia-tools__read"), tool("mcp__codegraph__codegraph_node")],
     })
-    expect(liveAgentActivity(entry)).toBe("Reading 1 file, using codegraph:codegraph_node…")
+    expect(liveAgentActivity(entry, en)).toBe("Reading 1 file, using codegraph:codegraph_node…")
   })
 
   it("falls back to the timeline tail when no tool is running", () => {
-    expect(liveAgentActivity(liveEntry({}))).toBe("Starting…")
-    expect(liveAgentActivity(liveEntry({ timeline: [{ kind: "thinking", text: "hmm" }] }))).toBe(
-      "Thinking…"
-    )
-    expect(liveAgentActivity(liveEntry({ timeline: [{ kind: "text", text: "so" }] }))).toBe(
+    expect(liveAgentActivity(liveEntry({}), en)).toBe("Starting…")
+    expect(
+      liveAgentActivity(liveEntry({ timeline: [{ kind: "thinking", text: "hmm" }] }), en)
+    ).toBe("Thinking…")
+    expect(liveAgentActivity(liveEntry({ timeline: [{ kind: "text", text: "so" }] }), en)).toBe(
       "Responding…"
     )
     expect(
       liveAgentActivity(
-        liveEntry({ timeline: [{ kind: "tool", name: "read", summary: "", status: "done" }] })
+        liveEntry({ timeline: [{ kind: "tool", name: "read", summary: "", status: "done" }] }),
+        en
       )
     ).toBe("Working…")
+  })
+
+  it("localizes the activity phrase and the tree stats (G05)", () => {
+    const zh = createCliTranslator("zh-CN", "cliUiCommon")
+    expect(
+      liveAgentActivity(liveEntry({ tools: [tool("grep"), tool("read"), tool("mystery")] }), zh)
+    ).toBe("搜索 1 个模式，读取 1 个文件，使用 mystery…")
+    expect(liveAgentActivity(liveEntry({}), zh)).toBe("正在启动…")
+    const [row] = buildLiveAgentTreeRows([liveEntry({ toolUseCount: 3, usageTokens: 2_000 })], zh)
+    expect(row?.stats).toBe("3 次工具调用 · 2.0k tokens")
   })
 })
 
 describe("buildLiveAgentTreeRows", () => {
   it("lists running entries oldest-first with a stats header + activity line", () => {
-    const rows = buildLiveAgentTreeRows([
-      liveEntry({
-        liveId: "b",
-        name: "Finder: Sidecar",
-        startedAt: 2_000,
-        toolUseCount: 13,
-        usageTokens: 130_800,
-      }),
-      liveEntry({
-        liveId: "a",
-        name: "Finder: Rust",
-        startedAt: 1_000,
-        toolUseCount: 1,
-        approxChars: 4_000,
-        tools: [{ name: "grep", status: "running" }],
-      }),
-      liveEntry({ liveId: "settled", status: "done" }),
-    ])
+    const rows = buildLiveAgentTreeRows(
+      [
+        liveEntry({
+          liveId: "b",
+          name: "Finder: Sidecar",
+          startedAt: 2_000,
+          toolUseCount: 13,
+          usageTokens: 130_800,
+        }),
+        liveEntry({
+          liveId: "a",
+          name: "Finder: Rust",
+          startedAt: 1_000,
+          toolUseCount: 1,
+          approxChars: 4_000,
+          tools: [{ name: "grep", status: "running" }],
+        }),
+        liveEntry({ liveId: "settled", status: "done" }),
+      ],
+      en
+    )
     expect(rows.map((r) => r.liveId)).toEqual(["a", "b"])
     expect(rows[0].name).toBe("Finder: Rust")
     expect(rows[0].depth).toBe(0)
@@ -352,13 +369,16 @@ describe("buildLiveAgentTreeRows", () => {
   })
 
   it("nests children depth-first under their parent with bumped depth", () => {
-    const rows = buildLiveAgentTreeRows([
-      // Deliberately unordered input; grandchild → child → other root → root.
-      liveEntry({ liveId: "grand", parentLiveId: "child", startedAt: 4_000 }),
-      liveEntry({ liveId: "child", parentLiveId: "root", startedAt: 3_000 }),
-      liveEntry({ liveId: "other", startedAt: 2_000 }),
-      liveEntry({ liveId: "root", startedAt: 1_000 }),
-    ])
+    const rows = buildLiveAgentTreeRows(
+      [
+        // Deliberately unordered input; grandchild → child → other root → root.
+        liveEntry({ liveId: "grand", parentLiveId: "child", startedAt: 4_000 }),
+        liveEntry({ liveId: "child", parentLiveId: "root", startedAt: 3_000 }),
+        liveEntry({ liveId: "other", startedAt: 2_000 }),
+        liveEntry({ liveId: "root", startedAt: 1_000 }),
+      ],
+      en
+    )
     expect(rows.map((r) => `${r.liveId}:${r.depth}`)).toEqual([
       "root:0",
       "child:1",
@@ -368,18 +388,24 @@ describe("buildLiveAgentTreeRows", () => {
   })
 
   it("re-roots a running child whose parent is not running", () => {
-    const rows = buildLiveAgentTreeRows([
-      liveEntry({ liveId: "orphan", parentLiveId: "settled-parent", startedAt: 2_000 }),
-      liveEntry({ liveId: "settled-parent", status: "done", startedAt: 1_000 }),
-    ])
+    const rows = buildLiveAgentTreeRows(
+      [
+        liveEntry({ liveId: "orphan", parentLiveId: "settled-parent", startedAt: 2_000 }),
+        liveEntry({ liveId: "settled-parent", status: "done", startedAt: 1_000 }),
+      ],
+      en
+    )
     expect(rows.map((r) => `${r.liveId}:${r.depth}`)).toEqual(["orphan:0"])
   })
 
   it("surfaces mutually-parented entries flat instead of dropping them", () => {
-    const rows = buildLiveAgentTreeRows([
-      liveEntry({ liveId: "x", parentLiveId: "y", startedAt: 1_000 }),
-      liveEntry({ liveId: "y", parentLiveId: "x", startedAt: 2_000 }),
-    ])
+    const rows = buildLiveAgentTreeRows(
+      [
+        liveEntry({ liveId: "x", parentLiveId: "y", startedAt: 1_000 }),
+        liveEntry({ liveId: "y", parentLiveId: "x", startedAt: 2_000 }),
+      ],
+      en
+    )
     expect(rows.map((r) => r.liveId).sort()).toEqual(["x", "y"])
   })
 })
@@ -570,14 +596,16 @@ describe("display colour propagation", () => {
       sources({ live: [liveEntry({ liveId: "live-c", color: "purple" })] })
     )
     expect(rows[0]).toMatchObject({ liveId: "live-c", color: "purple" })
-    const tree = buildLiveAgentTreeRows([liveEntry({ liveId: "live-c", color: "purple" })])
+    const tree = buildLiveAgentTreeRows([liveEntry({ liveId: "live-c", color: "purple" })], en)
     expect(tree[0]).toMatchObject({ liveId: "live-c", color: "purple" })
   })
 
   it("leaves the colour key off rows whose entry declared none", () => {
     const rows = buildAgentPanelRows(sources({ live: [liveEntry({ liveId: "live-n" })] }))
     expect(rows[0]).not.toHaveProperty("color")
-    expect(buildLiveAgentTreeRows([liveEntry({ liveId: "live-n" })])[0]).not.toHaveProperty("color")
+    expect(buildLiveAgentTreeRows([liveEntry({ liveId: "live-n" })], en)[0]).not.toHaveProperty(
+      "color"
+    )
   })
 })
 
@@ -620,9 +648,9 @@ describe("running badge animation and token estimate markers", () => {
     expect(exact).not.toContain("~")
     const rows = buildAgentPanelRows(sources({ live: [liveEntry({ approxChars: 8_000 })] }))
     expect(rows[0]).toMatchObject({ tokens: 2_000, tokensExact: false })
-    const tree = buildLiveAgentTreeRows([liveEntry({ approxChars: 8_000 })])
+    const tree = buildLiveAgentTreeRows([liveEntry({ approxChars: 8_000 })], en)
     expect(tree[0].stats).toContain("~2.0k tokens")
-    const exactTree = buildLiveAgentTreeRows([liveEntry({ usageTokens: 2_000 })])
+    const exactTree = buildLiveAgentTreeRows([liveEntry({ usageTokens: 2_000 })], en)
     expect(exactTree[0].stats).toContain(" 2.0k tokens")
     expect(exactTree[0].stats).not.toContain("~")
   })

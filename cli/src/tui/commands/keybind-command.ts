@@ -18,6 +18,7 @@ import {
   KEYBINDABLE_ACTIONS,
   KEYBINDING_LABELS,
   findKeybindingConflict,
+  legacyAliasedStep,
   formatKeySpec,
   parseKeySequence,
   resolveKeybindings,
@@ -135,7 +136,20 @@ export function keybindHandler(ctx: CommandContext): CommandEffect {
       message: t("keybind.refused", { reason: describeConflict(conflict, t), next }),
     }
   }
-  return { kind: "keybind", action, spec }
+  const legacy = legacyAliasedStep(spec)
+  return {
+    kind: "keybind",
+    action,
+    spec,
+    ...(legacy
+      ? {
+          warning: t("keybind.legacyAlias", {
+            key: legacy.key,
+            sentAs: t(`keybind.sentAs.${legacy.sentAs}`),
+          }),
+        }
+      : {}),
+  }
 }
 
 export const KEYBIND_COMMANDS: CommandDescriptor[] = [

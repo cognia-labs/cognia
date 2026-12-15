@@ -44,11 +44,22 @@ describe("keybindHandler", () => {
   })
 
   it("rebinds an action to a valid spec", () => {
-    expect(keybindHandler(ctx("inspect ctrl+j"))).toEqual({
+    expect(keybindHandler(ctx("inspect ctrl+n"))).toEqual({
       kind: "keybind",
       action: "inspect",
-      spec: "ctrl+j",
+      spec: "ctrl+n",
     })
+  })
+
+  it("saves a chord legacy terminals send as another key, with a warning (T25)", () => {
+    const effect = keybindHandler(ctx("inspect ctrl+j"))
+    expect(effect).toMatchObject({ kind: "keybind", action: "inspect", spec: "ctrl+j" })
+    if (effect.kind !== "keybind") throw new Error("expected keybind")
+    expect(effect.warning).toBe(
+      "Ctrl+J works only in terminals with the kitty keyboard protocol; other terminals send it as Enter."
+    )
+    const second = keybindHandler(ctx("inspect ctrl+x ctrl+h"))
+    expect(second.kind === "keybind" && second.warning).toContain("Backspace")
   })
 
   it("resets an action with `default`/`reset` (empty spec)", () => {

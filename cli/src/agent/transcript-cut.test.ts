@@ -130,6 +130,26 @@ describe("forkTranscript", () => {
     expect(files.get(source)).toBe(before)
   })
 
+  it("branches off before an edited turn, leaving the source whole (G04)", () => {
+    const before = lines([
+      user("Q1", 1),
+      reply("A1", 2, native("entry-1")),
+      user("Q2", 3),
+      reply("A2", 4, native("entry-2")),
+    ])
+    const { fsx, files } = memFs({ [source]: before })
+    // Editing Q2 (the user turn at position 1) keeps only what came before it.
+    expect(forkTranscript(HOME, "s", "f", fsx, 1)).toEqual({ ok: true, entries: 2 })
+    const forked = readTranscript(HOME, "f", fsx, "stored")
+    expect(forked.map((entry) => entry.content)).toEqual(["Q1", "A1"])
+    // The fork resumes the native session after the reply before the edit.
+    expect(forked[1]!.meta?.runtimeHistory).toMatchObject({ resumeAt: "entry-1" })
+    expect(files.get(source)).toBe(before)
+    // Editing the first message keeps nothing, and writes nothing.
+    expect(forkTranscript(HOME, "s", "g", fsx, 0)).toEqual({ ok: false, reason: "empty" })
+    expect(files.has(`${HOME}/sessions/g.jsonl`)).toBe(false)
+  })
+
   it("keeps an AI SDK provider snapshot exactly as the source saved it", () => {
     const snapshot = { version: 1, runtime: "ai-sdk", messages: [{ role: "user", content: "Q1" }] }
     const { fsx } = memFs({ [source]: lines([user("Q1", 1), reply("A1", 2, snapshot)]) })

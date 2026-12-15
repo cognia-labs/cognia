@@ -8,9 +8,16 @@ import {
   filterQuickActions,
   filterSelectItems,
   filterSessionItems,
+  sessionOverlayRows,
 } from "./overlay-search"
 import type { ProviderOption } from "../commands/provider-options"
-import type { InspectItem, QuickActionRow, SelectItem, SessionSummary } from "./types"
+import type {
+  InspectItem,
+  QuickActionRow,
+  SelectItem,
+  SessionBodyMatch,
+  SessionSummary,
+} from "./types"
 
 describe("SEARCHABLE_MIN", () => {
   it("is a small positive threshold", () => {
@@ -44,6 +51,49 @@ describe("filterSessionItems", () => {
   ]
   it("matches against the title", () => {
     expect(filterSessionItems(items, "dark").map((s) => s.sessionId)).toEqual(["2"])
+  })
+})
+
+describe("sessionOverlayRows", () => {
+  const items: SessionSummary[] = [
+    { sessionId: "1", title: "Fix the login bug", turns: 4, updatedAt: 3 },
+    { sessionId: "2", title: "Add dark mode", turns: 2, updatedAt: 2 },
+    { sessionId: "3", title: "Tune the build", turns: 1, updatedAt: 1 },
+  ]
+  const hit = (sessionId: string): SessionBodyMatch => ({
+    sessionId,
+    count: 1,
+    at: 1,
+    snippet: "ECONNREFUSED",
+    column: 0,
+    length: 12,
+    cutBefore: false,
+    cutAfter: false,
+  })
+
+  it("lists title matches while the picker filters titles", () => {
+    expect(sessionOverlayRows({ items, query: "dark" })).toEqual([{ session: items[1] }])
+  })
+
+  it("lists the sessions a message-text search matched, in its order, never the titles", () => {
+    const rows = sessionOverlayRows({
+      items,
+      query: "dark",
+      body: {
+        query: "econnrefused",
+        matches: [hit("3"), hit("1"), hit("gone")],
+        scanned: 3,
+        total: 3,
+        done: true,
+      },
+    })
+    expect(rows.map((row) => row.session.sessionId)).toEqual(["3", "1"])
+    expect(rows[0]!.match).toEqual(hit("3"))
+  })
+
+  it("lists nothing while a message-text search has found nothing yet", () => {
+    const body = { query: "", matches: [], scanned: 0, total: 0, done: false }
+    expect(sessionOverlayRows({ items, body })).toEqual([])
   })
 })
 

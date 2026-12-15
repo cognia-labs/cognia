@@ -7,7 +7,14 @@
  */
 import { filterRowsByQuery } from "../components/select-list-state"
 import type { ProviderOption } from "../commands/provider-options"
-import type { InspectItem, QuickActionRow, SelectItem, SessionSummary } from "./types"
+import type {
+  InspectItem,
+  QuickActionRow,
+  SelectItem,
+  SessionBodyMatch,
+  SessionBodyResults,
+  SessionSummary,
+} from "./types"
 
 /**
  * Lists at or above this length get a 🔎 search row; shorter ones stay plain to
@@ -20,6 +27,35 @@ export const filterSelectItems = (items: SelectItem[], query: string): SelectIte
 
 export const filterSessionItems = (items: SessionSummary[], query: string): SessionSummary[] =>
   filterRowsByQuery(items, query, (s) => s.title)
+
+/** One row of the `/sessions` picker: a session, and its message-text match
+ * while the picker searches what was said (G02). */
+export interface SessionOverlayRow {
+  session: SessionSummary
+  match?: SessionBodyMatch
+}
+
+/**
+ * The `/sessions` rows as listed: title matches, or — while it searches what
+ * was said — the sessions the latest message-text results matched, in their
+ * order. A match for a session the picker does not list is never shown.
+ */
+export function sessionOverlayRows(overlay: {
+  items: SessionSummary[]
+  query?: string
+  body?: SessionBodyResults
+}): SessionOverlayRow[] {
+  if (!overlay.body) {
+    return filterSessionItems(overlay.items, overlay.query ?? "").map((session) => ({ session }))
+  }
+  const byId = new Map(overlay.items.map((session) => [session.sessionId, session]))
+  const rows: SessionOverlayRow[] = []
+  for (const match of overlay.body.matches) {
+    const session = byId.get(match.sessionId)
+    if (session) rows.push({ session, match })
+  }
+  return rows
+}
 
 export const filterInspectItems = (items: InspectItem[], query: string): InspectItem[] =>
   filterRowsByQuery(items, query, (it) => `${it.label} ${it.summary ?? ""}`)

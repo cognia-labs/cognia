@@ -365,3 +365,83 @@ describe("App session lifecycle", () => {
     expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual([["saved", { workspace: alt }]])
   })
 })
+
+describe("editing an earlier message (G04)", () => {
+  /** Two saved turns, resumed so each user cell knows its transcript turn. */
+  async function editSecondMessage() {
+    appendTranscript(home, "one", { role: "user", content: "first-question" })
+    appendTranscript(home, "one", { role: "assistant", content: "first-answer" })
+    appendTranscript(home, "one", { role: "user", content: "second-question" })
+    appendTranscript(home, "one", { role: "assistant", content: "second-answer" })
+    const app = setup({ initialCommand: "/resume one" })
+    await waitFor(() => expect(app.container.textContent).toContain("second-answer"))
+    // Double-Esc selects the last message, Enter loads it for editing.
+    act(() => __fireInput("", { escape: true }))
+    act(() => __fireInput("", { escape: true }))
+    act(() => __fireInput("", { return: true }))
+    type(" edited")
+    submit()
+    await waitFor(() =>
+      expect(app.container.textContent).toContain("Edit message #2/2: replaces it and its reply")
+    )
+    // Nothing changed yet: no prompt sent, the transcript is whole.
+    expect(app.prompts).toEqual([])
+    expect(readTranscript(home, "one")).toHaveLength(4)
+    return app
+  }
+
+  it("forks by default: the edit runs in a new session and the original stays whole", async () => {
+    const app = await editSecondMessage()
+    submit()
+    await waitFor(() => expect(app.prompts).toContainEqual(["two", "second-question edited"]))
+    expect(readTranscript(home, "two").map((entry) => entry.content)).toEqual([
+      "first-question",
+      "first-answer",
+    ])
+    expect(readTranscript(home, "one")).toHaveLength(4)
+    expect(app.prompts.some(([id]) => id === "one")).toBe(false)
+  })
+
+  it("cuts this session in place when that is chosen", async () => {
+    const app = await editSecondMessage()
+    act(() => __fireInput("", { downArrow: true }))
+    submit()
+    await waitFor(() => expect(app.prompts).toContainEqual(["one", "second-question edited"]))
+    expect(readTranscript(home, "one").map((entry) => entry.content)).toEqual([
+      "first-question",
+      "first-answer",
+    ])
+    expect(fs.existsSync(path.join(home, "sessions", "two.jsonl"))).toBe(false)
+  })
+
+  it("Esc keeps editing with the text back in the composer", async () => {
+    const app = await editSecondMessage()
+    act(() => __fireInput("", { escape: true }))
+    await waitFor(() =>
+      expect(app.container.textContent).not.toContain("Edit message #2/2: replaces")
+    )
+    expect(app.container.textContent).toContain("second-question edited")
+    expect(app.prompts).toEqual([])
+    expect(readTranscript(home, "one")).toHaveLength(4)
+  })
+
+  it("forks an incognito session in memory only", async () => {
+    const tx = createTransientTranscriptFs()
+    appendTranscript(home, "one", { role: "user", content: "first-question" }, tx)
+    appendTranscript(home, "one", { role: "assistant", content: "first-answer" }, tx)
+    appendTranscript(home, "one", { role: "user", content: "second-question" }, tx)
+    appendTranscript(home, "one", { role: "assistant", content: "second-answer" }, tx)
+    const app = setup({ initialCommand: "/resume one", transcriptFs: tx, ephemeral: true })
+    await waitFor(() => expect(app.container.textContent).toContain("second-answer"))
+    act(() => __fireInput("", { escape: true }))
+    act(() => __fireInput("", { escape: true }))
+    act(() => __fireInput("", { return: true }))
+    type(" edited")
+    submit()
+    await waitFor(() => expect(app.container.textContent).toContain("Fork into a new session"))
+    submit()
+    await waitFor(() => expect(app.prompts).toContainEqual(["two", "second-question edited"]))
+    expect(readTranscript(home, "two", tx)).toHaveLength(2)
+    expect(fs.existsSync(path.join(home, "sessions"))).toBe(false)
+  })
+})

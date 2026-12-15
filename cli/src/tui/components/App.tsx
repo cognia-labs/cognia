@@ -31,6 +31,13 @@ import { type TitleStream, type TitleEnv } from "../terminal-title"
 import { ThemeProvider } from "../theme/context"
 import { CliI18nProvider, createCliTranslator } from "../i18n"
 import { loadGitDiff } from "../runtime/git-diff"
+import { measurePhase } from "../runtime/render-diagnostics"
+import {
+  applyEditBranch,
+  openEditBranch,
+  type EditBranchChoice,
+  type PendingEdit,
+} from "../runtime/edit-branch"
 import { RenderPrefsProvider } from "../render/context"
 import { GraphicsSinkProvider, type GraphicsTokenRegistry } from "../render/graphics-sink"
 import { resolveTheme } from "../theme/resolve"
@@ -630,6 +637,12 @@ function SessionPane({
   const effortRequestRef = useRef(0)
   const [state, reducerDispatch] = useReducer(tuiReducer, undefined, () =>
     createInitialState(config, sessionId, trusted, initialHistory)
+  )
+  // App-level notices (connection, plan, backend, draft editor) share the
+  // apply-effect namespace.
+  const te = useMemo(
+    () => createCliTranslator(state.config.locale, "cliUiEffects"),
+    [state.config.locale]
   )
   // `btw` messages typed while a turn runs, and the turn-boundary drain that
   // delivers them. Both belong to the conversation on screen: a RESET drops them.
@@ -1239,11 +1252,11 @@ function SessionPane({
       dispatch({
         type: "TOAST_PUSH",
         severity: "error",
-        message: `${source}: ${msg.slice(0, 120)} (see ~/.cognia/logs/crash.log)`,
+        message: te("app.fault", { source, error: msg.slice(0, 120) }),
       })
     })
     return () => onRegisterFaultSink(null)
-  }, [active, onRegisterFaultSink, dispatch])
+  }, [active, onRegisterFaultSink, dispatch, te])
 
   // Poll the OS clipboard so the composer can advertise the paste-image chord
   // only while the terminal is focused and no modal owns input (P04/P08).
@@ -1284,10 +1297,10 @@ function SessionPane({
       agent.invalidate()
       dispatch({
         type: "NOTICE",
-        message: `Skill "${id}" ${enabled ? "enabled" : "disabled"} for this session.`,
+        message: te(enabled ? "app.skillEnabled" : "app.skillDisabled", { id }),
       })
     },
-    [agent, dispatch, home]
+    [agent, dispatch, home, te]
   )
   // Whether the composer popup currently owns input — read by the wheel handler
   // so the transcript doesn't scroll while the popup is being wheel-scrolled.
@@ -1581,6 +1594,7 @@ function SessionPane({
     fullscreen,
     persist,
     mintId,
+    transcriptFs,
     shortcut: keybindings.sidebar,
     onCopyId: (id) =>
       copyWithNotice({ copyClipboard, dispatch, notices }, id, t("sidebar.copiedId"), "TOAST_PUSH"),
@@ -1704,6 +1718,7 @@ function SessionPane({
     terminalFocused,
     lastCompletion: state.lastCompletion,
     now,
+    locale: state.config.locale,
   })
 
   // In-app drag-to-select over the captured frame. Held in a ref (never in
@@ -1845,7 +1860,7 @@ function SessionPane({
       }
       const agentId = connectionRef.current?.agentId
       if (!agentId) {
-        dispatch({ type: "NOTICE", message: "The agent is not connected yet." })
+        dispatch({ type: "NOTICE", message: te("app.notConnected") })
         return
       }
       const isAcp = caps.protocol === "acp"
@@ -1894,7 +1909,7 @@ function SessionPane({
     if (options.length === 0) {
       dispatch({
         type: "NOTICE",
-        message: "No models configured. Set one with `cognia-agent config set model <id>`.",
+        message: te("app.noModels", { placeholder: "<id>" }),
       })
       return
     }
@@ -1907,6 +1922,7 @@ function SessionPane({
     syncAndRefreshModelOverlay,
     listExternalModels,
     agent,
+    te,
   ])
 
   // Open the `/think` slider. The ladder it offers is not a constant: an
@@ -1922,7 +1938,7 @@ function SessionPane({
       }
       const agentId = connectionRef.current?.agentId
       if (!agentId) {
-        dispatch({ type: "NOTICE", message: "The agent is not connected yet." })
+        dispatch({ type: "NOTICE", message: te("app.notConnected") })
         return
       }
       const requestId = ++effortRequestRef.current
@@ -1942,7 +1958,9 @@ function SessionPane({
           if (levels !== null && levels.length === 0) {
             dispatch({
               type: "NOTICE",
-              message: `${activeModel ?? "The current model"} does not offer thinking levels on ${caps.backend}.`,
+              message: activeModel
+                ? te("app.noThinkingLevels", { model: activeModel, backend: caps.backend })
+                : te("app.noThinkingLevelsCurrent", { backend: caps.backend }),
             })
             return
           }
@@ -1960,7 +1978,7 @@ function SessionPane({
           if (!isCurrentRequest()) return
           dispatch({
             type: "NOTICE",
-            message: `Could not read ${caps.backend}'s thinking levels.`,
+            message: te("app.thinkingLevelsFailed", { backend: caps.backend }),
           })
         }
       )
@@ -1973,7 +1991,7 @@ function SessionPane({
         ...deriveEffortSliderState(state.config.thinkingLevel),
       },
     })
-  }, [state.backendCapabilities, state.config.thinkingLevel, activeModel, dispatch, agent])
+  }, [state.backendCapabilities, state.config.thinkingLevel, activeModel, dispatch, agent, te])
 
   // When a plan-mode turn proposes a plan (the reducer captured it as
   // `lastPlan`), persist it to `~/.cognia/plans` and open the approval prompt —
@@ -1993,7 +2011,7 @@ function SessionPane({
     } catch {
       savedTo = undefined
     }
-    if (savedTo) dispatch({ type: "NOTICE", message: `Plan saved to ${savedTo}` })
+    if (savedTo) dispatch({ type: "NOTICE", message: te("app.planSaved", { path: savedTo }) })
     dispatch({
       type: "OVERLAY_OPEN",
       overlay: {
@@ -2004,7 +2022,7 @@ function SessionPane({
         ...(plan.prevRaw ? { prevPlan: plan.prevRaw } : {}),
       },
     })
-  }, [state.lastPlan, state.sessionId, home, persistPlan, dispatch])
+  }, [state.lastPlan, state.sessionId, home, persistPlan, dispatch, te])
 
   // Bridge `state.copilot` (driven by the COPILOT_* actions the runtime
   // controller dispatches) to the agent session: entering routes `send` to a
@@ -2180,12 +2198,15 @@ function SessionPane({
           if (!persistRef.current("agentBackend", connection.backend)) {
             dispatch({
               type: "NOTICE",
-              message: `Backend: ${connection.backend} (couldn't save to config)`,
+              message: te("app.backendUnsaved", { backend: connection.backend }),
             })
           }
           dispatch({
             type: "NOTICE",
-            message: `Switched from ${pending.previous} to ${connection.backend}. Previous messages are in /sessions.`,
+            message: te("app.backendSwitchedFrom", {
+              previous: pending.previous,
+              backend: connection.backend,
+            }),
           })
         } else if (pending) {
           pendingBackendPersistRef.current = null
@@ -2228,7 +2249,7 @@ function SessionPane({
     // The config is read through `liveConfigRef`, deliberately keeping it out of
     // the deps: the effect must fire once per ENTRY into the connecting phase,
     // not on every unrelated config change while a connect is in flight.
-  }, [state.phase, connectBackendFn, resolveInstallOptionFn, sessionId, dispatch])
+  }, [state.phase, connectBackendFn, resolveInstallOptionFn, sessionId, dispatch, te])
 
   // Esc during the connect: reclaim whatever the in-flight connect may have
   // registered under the stable id (the connect writes `connectionRef` only on
@@ -2248,9 +2269,9 @@ function SessionPane({
     setFailureIndex(0)
     dispatch({
       type: "BACKEND_CONNECT_FAIL",
-      failure: { kind: "handshake", stage: "launch", message: "Connection cancelled." },
+      failure: { kind: "handshake", stage: "launch", message: te("app.connectionCancelled") },
     })
-  }, [dispatch])
+  }, [dispatch, te])
 
   // Reclaim the external agent process on unmount. The controller — not the
   // session — owns the process it started, so exiting without this orphans the
@@ -2403,7 +2424,7 @@ function SessionPane({
             else
               dispatch({
                 type: "NOTICE",
-                message: "Plan unchanged. Review it, then choose how to proceed.",
+                message: te("app.planUnchanged"),
               })
             return
           }
@@ -2429,7 +2450,7 @@ function SessionPane({
         } catch (err) {
           dispatch({
             type: "NOTICE",
-            message: `Plan action failed: ${errorMessage(err)}`,
+            message: te("app.planActionFailed", { error: errorMessage(err) }),
           })
         } finally {
           planDecisionBusy.current = false
@@ -2451,6 +2472,7 @@ function SessionPane({
       home,
       suspendTerminal,
       openInEditorFn,
+      te,
     ]
   )
 
@@ -2458,7 +2480,8 @@ function SessionPane({
   // and archived sessions left out the way the sidebar's "All" view leaves
   // them out (they stay reachable from its Archived tab and `/resume <id>`).
   const readSessions = useMemo(() => {
-    const fsRead: ReadDir = readdir ?? ((dir) => fs.readdirSync(dir))
+    const fsRead: ReadDir =
+      readdir ?? ((dir) => measurePhase("diskRead", () => fs.readdirSync(dir)))
     return () => {
       const presentation = workspace.catalog.presentation()
       return listSessions(home, { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) })
@@ -2520,7 +2543,10 @@ function SessionPane({
         // Stream the transcript straight into cells — materializing the
         // entries array first would keep a second copy of the whole history
         // resident during the replay (the resume-memory fix this mirrors).
-        const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs))
+        const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs), {
+          t: createCliTranslator(liveConfigRef.current.locale, "cliUiReplay"),
+          collapseTools: liveConfigRef.current.render?.collapseToolsByDefault !== false,
+        })
         if (cells.length === 0) {
           dispatch({ type: "NOTICE", message: t("resume.notFound", { id }) })
           return { kind: "failed" }
@@ -2662,6 +2688,20 @@ function SessionPane({
     [applyEffect, state]
   )
 
+  // G02: a session opened from a message-text hit lands on the match: the find
+  // bar takes the query (fullscreen), or `/search` lists its hits.
+  const { pendingFind, clearFind } = sidebar
+  useEffect(() => {
+    if (pendingFind === undefined) return
+    clearFind()
+    if (fullscreen) {
+      cursor.open()
+      cursor.setQuery(pendingFind)
+    } else runCommandLine(`/search ${pendingFind}`)
+    // Runs once per request; `cursor` and `runCommandLine` change every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingFind])
+
   // Recovery actions on the connect-failure page. Defined after `runCommandLine`
   // so the `/doctor` route can reuse the normal command path.
   const onBackendFailureAction = useCallback(
@@ -2696,10 +2736,19 @@ function SessionPane({
             // re-probes and proceeds to the handshake.
             dispatch({ type: "BACKEND_CONNECT_RETRY", backend })
           } else {
-            const exit = result.exitCode === null ? "" : ` (exit ${result.exitCode})`
             dispatch({
               type: "BACKEND_INSTALL_FAIL",
-              message: `Couldn't install ${option.name}${exit} — try \`${option.method.display}\` manually.`,
+              message:
+                result.exitCode === null
+                  ? te("app.installFailed", {
+                      name: option.name,
+                      command: option.method.display,
+                    })
+                  : te("app.installFailedExit", {
+                      name: option.name,
+                      code: result.exitCode,
+                      command: option.method.display,
+                    }),
             })
           }
         })
@@ -2727,7 +2776,7 @@ function SessionPane({
       })
       if (action === "doctor") runCommandLine("/doctor")
     },
-    [dispatch, doExit, runCommandLine, runInstallFn]
+    [dispatch, doExit, runCommandLine, runInstallFn, te]
   )
 
   const cancelBackendInstall = useCallback(() => {
@@ -2775,6 +2824,7 @@ function SessionPane({
   const runMentionPreprocess = useCallback(
     (text: string) =>
       preprocessMentions(text, {
+        locale: state.config.locale,
         setSkillEnabled: (id) => {
           if (persistSkillEnabled) {
             persistSkillEnabled(id)
@@ -2813,11 +2863,19 @@ function SessionPane({
               sessionId: state.sessionId,
             })
             const result = await runAgent(match.def, prompt, { cwd: state.config.cwd })
-            dispatch({ type: "ACTIVITY_END", status: "done", summary: `Subagent "${id}" done` })
+            dispatch({
+              type: "ACTIVITY_END",
+              status: "done",
+              summary: te("app.subagentDone", { id }),
+            })
             return { text: result.text, ok: true }
           } catch (err) {
             const message = errorMessage(err)
-            dispatch({ type: "ACTIVITY_END", status: "error", summary: `Subagent "${id}" failed` })
+            dispatch({
+              type: "ACTIVITY_END",
+              status: "error",
+              summary: te("app.subagentFailed", { id }),
+            })
             return { text: message, ok: false }
           }
         },
@@ -2841,8 +2899,10 @@ function SessionPane({
       state.config.cwd,
       state.config.externalSkills,
       state.config.skillDirs,
+      state.config.locale,
       osHome,
       mentionProviders,
+      te,
     ]
   )
 
@@ -2932,28 +2992,20 @@ function SessionPane({
       // message always snaps back to the live turn even if the user had scrolled
       // up to read history. No-op in scrollback mode.
       scrollReset()
-      // Editing a prior message: fork the conversation at the target (drop it and
-      // every later turn), then send the edited text as a fresh turn. Only a plain
-      // message edits — submitting a `/command` or `!bash` instead abandons the
-      // pending edit (clear the target so its stale index can't fork a later send).
+      // Editing a prior message: say what the edit replaces and ask where it
+      // goes (a new session that keeps this one, or a cut of this one) before
+      // anything changes (`runtime/edit-branch`). Only a plain message edits —
+      // submitting a `/command` or `!bash` instead abandons the pending edit
+      // (clear the target so its stale index can't apply to a later send).
       const editTarget = state.editTarget
       if (editTarget) {
         if (!text.startsWith("/") && parseBang(text) === null) {
-          const cells = state.cells
-          void (async () => {
-            // Send only once the conversation was really cut there; otherwise
-            // the edit would land after the very turn it means to replace.
-            if (!(await agent.forkConversationAt(editTarget.index, cells))) {
-              dispatch({ type: "EDIT_CLEAR" })
-              dispatch({ type: "INPUT_SET", buffer: bufferFromText(text) })
-              return
-            }
-            dispatch({
-              type: "NOTICE",
-              message: createCliTranslator(state.config.locale, "cliUiRewind")("edited"),
-            })
-            await sendThenDrainSteer(text)
-          })()
+          openEditBranch(
+            state.cells,
+            { target: editTarget.index, text },
+            dispatch,
+            state.config.locale
+          )
           return
         }
         dispatch({ type: "EDIT_CLEAR" })
@@ -3051,6 +3103,31 @@ function SessionPane({
       runBash,
       busy,
       sendCopilot,
+    ]
+  )
+
+  // The choice made in the edit-branch overlay: fork into a new pane that
+  // keeps this conversation, cut this one in place, or keep editing.
+  const onEditBranch = useCallback(
+    (choice: EditBranchChoice, edit: PendingEdit) => {
+      void applyEditBranch(choice, edit, {
+        cells: state.cells,
+        sessionId: state.sessionId,
+        locale: state.config.locale,
+        dispatch,
+        fork: sidebar.fork,
+        cut: (index, cells) => agent.forkConversationAt(index, cells),
+        send: sendThenDrainSteer,
+      })
+    },
+    [
+      agent,
+      dispatch,
+      sendThenDrainSteer,
+      sidebar.fork,
+      state.cells,
+      state.config.locale,
+      state.sessionId,
     ]
   )
 
@@ -3304,7 +3381,7 @@ function SessionPane({
       try {
         setSubagentModel(home, agentId, override)
       } catch {
-        dispatch({ type: "NOTICE", message: "Setting changed (couldn't save to config)." })
+        dispatch({ type: "NOTICE", message: te("app.settingUnsaved") })
       }
       dispatch({ type: "SET_CONFIG_PATCH", patch })
       agent.invalidate(patch)
@@ -3317,7 +3394,7 @@ function SessionPane({
         },
       })
     },
-    [state.overlay, state.config, dispatch, agent, home]
+    [state.overlay, state.config, dispatch, agent, home, te]
   )
 
   // Reverse-history-search handlers. The pure `searchHistory` matcher scans the
@@ -3348,11 +3425,11 @@ function SessionPane({
   const pasteClipboardImage = useCallback(async () => {
     const result = await readClipboardImage()
     if (!result) {
-      dispatch({ type: "NOTICE", message: "No image in clipboard" })
+      dispatch({ type: "NOTICE", message: te("app.noClipboardImage") })
       return
     }
     dispatch({ type: "INPUT_ADD_IMAGES", paths: [result.path] })
-  }, [dispatch, readClipboardImage])
+  }, [dispatch, readClipboardImage, te])
 
   const abortRuntime = useCallback(() => {
     if (runtimeAbort.current) {
@@ -3445,7 +3522,7 @@ function SessionPane({
       } catch (err) {
         dispatch({
           type: "NOTICE",
-          message: `Couldn't create temp draft file: ${errorMessage(err)}`,
+          message: te("app.draftFileFailed", { error: errorMessage(err) }),
         })
         return
       }
@@ -3456,7 +3533,7 @@ function SessionPane({
           if (!ok) {
             dispatch({
               type: "NOTICE",
-              message: `Couldn't open ${editor.displayName} to edit the draft.`,
+              message: te("app.draftEditorFailed", { editor: editor.displayName }),
             })
             return
           }
@@ -3724,6 +3801,8 @@ function SessionPane({
       applySubagentModelEdit={applySubagentModelEdit}
       applyHistorySearch={applyHistorySearch}
       doResume={doResume}
+      searchSessionBodies={sidebar.searchBodies}
+      findOnOpen={sidebar.findOnOpen}
       runCommandLine={runCommandLine}
       submitForm={submitForm}
       onPlanDecision={onPlanDecision}
@@ -3732,6 +3811,7 @@ function SessionPane({
       clearLogs={clearLogs}
       copyClipboard={copyClipboard}
       steerQueue={steerQueue}
+      onEditBranch={onEditBranch}
     />
   )
 
