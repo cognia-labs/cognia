@@ -184,7 +184,7 @@
     "connecting": "Connecting…",
     "edit": "Edit in Settings",
     "lightweightWorkspace": {
-      "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+      "badge": "No Sandbox · Shell-Equivalent · Needs This Desktop Connected",
       "title": "Lightweight SSH workspace",
       "open": "Open as workspace…",
       "description": "Open a folder on this machine as a workspace: its files over SFTP, a terminal in the folder, and a conversation whose built-in agent works there through its SSH workspace tools. Nothing is installed on the machine, and a folder you have not trusted stays read-only.",

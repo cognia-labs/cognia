@@ -447,3 +447,51 @@ effect mounted in the main window):
 - **Desktop only.** The entry points are disabled, with the reason, on web and
   mobile and while a remote Host is active, because the turns would run on
   that Host rather than on this desktop.
+
+## 2026-12-15 amendment — `!`, Stop and the remaining gates in a Lightweight SSH Workspace
+
+- **`!` runs on the host.** A `!` line in a bound conversation never runs on
+  this desktop. It runs on the SSH host, in the remote root, under the host's
+  login shell inside `cd -- <root> && (…)`, through the facade's `personStart`
+  (`lib/shell-intelligence/ssh-shell-run.ts`). It is the person typing, as in
+  the SSH terminal tab, so Workspace Trust does not gate it and it runs in a
+  restricted folder too; its working directory is still confined to the root.
+  `personExec` and `personStart` are the only facade calls that skip trust,
+  and only the composer's `!` path reaches them. The agent's
+  `ssh_workspace_exec` keeps the trust gate.
+- **A remote `!` is a job.** `crates/cognia-terminal/src/ssh_exec_job.rs`
+  (`ssh_exec_job_start`, `_list`, `_read`, `_wait` and `ssh_exec_cancel`, read
+  through `lib/terminal/ssh-exec-jobs.ts`) is the remote twin of a Host job. Its
+  output streams into the card from a bounded ring read by byte offset (the
+  last 1 MiB; the card shows the last 64 KiB, as for a Host job). "Move to
+  background" works as for a local job, and the Job Center lists it. It has no
+  timeout and the Host supervisor's per-conversation and global limits. The
+  registry lives in this app: a reloaded window picks the card back up, while
+  another device, or this one after the app restarted, shows it detached.
+- **Stop.** The command runs without a terminal. Stop sends the SSH `signal`
+  request `TERM` (RFC 4254 §6.9), waits 3 s for the host to report the end,
+  sends `KILL`, waits 2 s more, then closes the channel. A stop the host
+  confirmed is reported as stopped. Any other stop is reported as unconfirmed:
+  closing the channel of a command with no terminal does not signal it, so
+  sshd keeps the process, which runs until it next writes output or ends. The
+  opt-in system OpenSSH transport cannot send a `signal` request, so its Stop
+  is always unconfirmed. The one-shot `ssh_exec_command` behind
+  `ssh_workspace_exec` runs on the same engine, so a cancelled agent call stops
+  its command the same way.
+- **Badge.** For that reason the badge no longer says "Stops on Disconnect".
+  It reads **No Sandbox · Shell-Equivalent · Needs This Desktop Connected**: the
+  workspace works only through this desktop's connection, and nothing promises
+  that a remote command ends with it.
+- **Completion.** `!` completion (`lib/shell-intelligence/ssh-completion.ts`)
+  offers the remote folder's paths through the facade's confined `list`, plus
+  the shell builtins and the in-repo CLI specs. It offers nothing from this
+  desktop, and never runs a command on the host to look up its `$PATH`.
+- **Network fence.** A module tool declaration can say `network: true`. The
+  four `ssh_workspace_*` tools do, so a personal-egress-fenced turn has none of
+  them, reads included: every call leaves this desktop.
+- **Schedules and IM.** The task scheduler refuses a task that targets a bound
+  conversation when it is created, updated or imported
+  (`SSH_WORKSPACE_UNSCHEDULABLE`, `lib/scheduler/ssh-workspace-schedule.ts`),
+  and so does the agent's `schedule.*` preflight, before anyone is asked to
+  confirm. The executor still refuses such a run. IM `/resume` refuses to link
+  a bound conversation to a channel.

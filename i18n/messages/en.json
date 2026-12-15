@@ -18470,7 +18470,7 @@
       "forwardsLoopback": "Both ends always bind 127.0.0.1. A forward reachable from the network would turn one machine into an open relay for the other.",
       "forwardsNone": "No forwarding rules.",
       "lightweightWorkspace": {
-        "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+        "badge": "No Sandbox · Shell-Equivalent · Needs This Desktop Connected",
         "blocked": {
           "chainBroken": "A jump host this machine goes through is missing, so a workspace cannot reach it.",
           "incomplete": "This host is dialed from another Host, or its name, address or user is missing, so it cannot back a workspace.",
@@ -69999,7 +69999,7 @@
       "unknownHost": "This SSH host is no longer saved."
     },
     "sshWorkspace": {
-      "badge": "No Sandbox · Shell-Equivalent · Stops on Disconnect",
+      "badge": "No Sandbox · Shell-Equivalent · Needs This Desktop Connected",
       "children": {
         "externalSubagentRefused": "The subagent \"{subagent}\" was not started. This conversation works in a folder on another machine over SSH, and that subagent runs on an external agent, which would work on this computer instead. Use a built-in subagent: it works in the same remote folder.",
         "fusionEngineRoleRefused": "This Router + Fusion role was not run. The conversation works in a folder on another machine over SSH, and an engine role reads files with this computer's tools. Use provider deployments for this conversation's roles.",

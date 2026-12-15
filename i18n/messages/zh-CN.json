@@ -18470,7 +18470,7 @@
       "forwardsLoopback": "两端始终绑定 127.0.0.1。可从网络访问的转发会把一台机器变成另一台机器的开放中继。",
       "forwardsNone": "没有转发规则。",
       "lightweightWorkspace": {
-        "badge": "无沙箱 · 等价于远程 Shell · 断线即停",
+        "badge": "无沙箱 · 等同 Shell · 需本桌面保持连接",
         "blocked": {
           "chainBroken": "此机器需要经过的跳板主机缺失，工作区无法到达它。",
           "incomplete": "此主机由另一台 Host 拨号，或缺少名称、地址或用户名，因此不能用作工作区。",
@@ -69999,7 +69999,7 @@
       "unknownHost": "此 SSH 主机已不在已保存列表中。"
     },
     "sshWorkspace": {
-      "badge": "无沙箱 · 等同 Shell · 断开即停止",
+      "badge": "无沙箱 · 等同 Shell · 需本桌面保持连接",
       "children": {
         "externalSubagentRefused": "未启动子智能体“{subagent}”。此对话通过 SSH 在另一台机器上的文件夹中工作，而该子智能体运行在外部智能体上，会改为在这台电脑上工作。请使用内置子智能体，它会在同一个远程文件夹中工作。",
         "fusionEngineRoleRefused": "未运行此 Router + Fusion 角色。此对话通过 SSH 在另一台机器上的文件夹中工作，而引擎角色会用这台电脑的工具读取文件。请为此对话的角色使用服务商部署。",

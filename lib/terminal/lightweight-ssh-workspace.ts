@@ -37,7 +37,10 @@
  *
  * # Honesty about what this is (D1.2)
  *
- * Badged **No Sandbox · Shell-Equivalent · Stops on Disconnect**. Offline
+ * Badged **No Sandbox · Shell-Equivalent · Needs This Desktop Connected**: the
+ * workspace works only through this desktop's SSH connection. It does not
+ * promise that a command stops on disconnect: one started without a terminal
+ * can run on until it next writes output (`ssh_exec_job.rs`). Offline
  * runs, OS or container sandboxes, bots, schedules and external CLIs need a
  * Cognia Host on the machine, and the surfaces that would offer them say so
  * and offer the installer (`cognia-host-installer`).
