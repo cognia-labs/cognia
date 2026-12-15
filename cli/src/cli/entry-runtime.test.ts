@@ -86,6 +86,64 @@ describe("withCliProductionEnvironment", () => {
   })
 })
 
+describe("loadCliReactRuntime", () => {
+  /**
+   * The shipped order: the entry window (whose graph already evaluates
+   * `react`), then a lazily imported command whose graph reaches
+   * `react/jsx-runtime` with NODE_ENV restored to unset, then the TUI loading
+   * Ink inside its own production window. Without the pin the JSX runtime is
+   * the development build and the first frame throws
+   * "dispatcher.getOwner is not a function".
+   */
+  function renderAfterLazyJsxImport(pin: boolean) {
+    const env = { ...process.env }
+    Reflect.deleteProperty(env, "NODE_ENV")
+    return spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      const runtime = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, "entry-runtime.ts")).href)});
+      const {createRequire} = await import("node:module");
+      const nativeRequire = createRequire(${JSON.stringify(path.join(__dirname, "../../package.json"))});
+      await runtime.withCliProductionEnvironment(async () => {
+        await import(nativeRequire.resolve("react"));
+        if (${pin}) await runtime.loadCliReactRuntime();
+      });
+      const {jsx} = await import(nativeRequire.resolve("react/jsx-runtime"));
+      const {render, Text} = await runtime.withCliProductionEnvironment(() => import(nativeRequire.resolve("ink")));
+      const {PassThrough} = await import("node:stream");
+      const stdout = new PassThrough(); stdout.columns = 80; stdout.rows = 24; stdout.isTTY = true;
+      let frame = ""; stdout.on("data", (chunk) => { frame += chunk });
+      function Probe() { return jsx(Text, {children: "rendered"}) }
+      const instance = render(jsx(Probe, {}), {
+        stdout, stderr: stdout, stdin: new PassThrough(), exitOnCtrlC: false, patchConsole: false,
+      });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      instance.unmount(); await instance.waitUntilExit().catch(() => {});
+      console.log(JSON.stringify({rendered: frame.includes("rendered"), crashed: frame.includes("getOwner is not a function"), mode: String(process.env.NODE_ENV)}));
+    `,
+      ],
+      { env, encoding: "utf8", timeout: 15000 }
+    )
+  }
+
+  it("keeps the JSX runtime on the reconciler's build when a command imports it outside the window", () => {
+    const result = renderAfterLazyJsxImport(true)
+    expect(result.error).toBeUndefined()
+    if (result.status !== 0) throw new Error(result.stderr)
+    expect(JSON.parse(result.stdout)).toEqual({ rendered: true, crashed: false, mode: "undefined" })
+  })
+
+  it("reproduces the mixed-build crash the pin prevents", () => {
+    const result = renderAfterLazyJsxImport(false)
+    expect(result.error).toBeUndefined()
+    if (result.status !== 0) throw new Error(result.stderr)
+    expect(JSON.parse(result.stdout)).toEqual({ rendered: false, crashed: true, mode: "undefined" })
+  })
+})
+
 describe("normalizeProcessExitCode", () => {
   it("normalizes Node's numeric-string exit code without hiding invalid values", () => {
     expect(normalizeProcessExitCode(undefined)).toBe(0)

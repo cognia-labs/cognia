@@ -21,6 +21,25 @@ export async function withCliProductionEnvironment<T>(
   }
 }
 
+/**
+ * Fix the build mode of React's runtime entry points for the whole process.
+ *
+ * `react` and `react/jsx-runtime` choose their development or production
+ * build when first evaluated, from `NODE_ENV` at that moment. Commands are
+ * imported lazily, after `withCliProductionEnvironment` has restored the
+ * ambient environment, and a command's static graph can reach
+ * `react/jsx-runtime` through shared UI code long before the TUI loads Ink's
+ * reconciler inside its own production window. The first frame then ran
+ * development JSX against the production reconciler and crashed with
+ * "dispatcher.getOwner is not a function". Call this inside the entry window,
+ * before any command module loads, so every later importer gets the same build
+ * the reconciler will.
+ */
+export async function loadCliReactRuntime(): Promise<void> {
+  await import("react")
+  await import("react/jsx-runtime")
+}
+
 /** Convert Node's permissive exit-code property into the CLI's numeric contract. */
 export function normalizeProcessExitCode(exitCode: EntrypointProcess["exitCode"]): number {
   if (exitCode == null) return 0

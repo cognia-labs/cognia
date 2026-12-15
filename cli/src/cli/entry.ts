@@ -16,6 +16,7 @@ import { BUILTIN_HOOK_FLAG, selectRole } from "./role"
 import {
   withCliProductionEnvironment,
   installClosedPipeHandler,
+  loadCliReactRuntime,
   normalizeProcessExitCode,
   runProcessEntrypoint,
 } from "./entry-runtime"
@@ -86,6 +87,10 @@ async function boot(): Promise<number> {
     // keep Node's default — their stdout IS a protocol wire, so a dead consumer
     // SHOULD surface as a process failure to the supervisor.
     installClosedPipeHandler(process)
+
+    // React's build mode is decided by whichever module evaluates it first;
+    // decide it here, under the production default, for every lazy command.
+    await loadCliReactRuntime()
 
     // Before the preamble, and before anything from `@/lib`: this process owns a
     // process table and nothing in the shared graph can tell by looking. Without

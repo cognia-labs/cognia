@@ -10,8 +10,12 @@
  */
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
+import * as pty from "node-pty"
+import { nodePtyAvailable } from "../tui/pty/node-pty-harness"
+import { TerminalScreen } from "../tui/pty/terminal-screen"
 
 const REPO_ROOT = path.resolve(__dirname, "../../..")
 let BUNDLE = path.join(REPO_ROOT, "cli/dist/cognia-agent.mjs")
@@ -116,6 +120,272 @@ describe("cognia-agent bundle", () => {
     const result = run(["definitely-not-a-command"])
     expect(result.status).toBe(2)
     expect(result.stderr).toContain("unknown command")
+  })
+
+  /**
+   * The interactive TUI, started the way a user starts it.
+   *
+   * The PTY scenario suites drive a fixture App and the packaged coding loop
+   * pins NODE_ENV=test, so neither loads modules in the order the executable
+   * does. With NODE_ENV unset (every real shell) a lazily imported command
+   * evaluated React's development JSX runtime before the TUI loaded the
+   * production reconciler, and the first frame crashed.
+   */
+  describe("interactive terminal", () => {
+    async function firstScreen(mode: string | undefined): Promise<string> {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-bundle-tty-"))
+      const geometry = { columns: 100, rows: 30 }
+      const screen = new TerminalScreen(geometry)
+      const env: Record<string, string> = {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        USERPROFILE: home,
+        COGNIA_HOME: path.join(home, ".cognia"),
+        TERM: "xterm-256color",
+        NO_COLOR: "1",
+      }
+      if (mode !== undefined) env.NODE_ENV = mode
+      let raw = ""
+      let closed = false
+      const terminal = pty.spawn(process.execPath, [BUNDLE, "chat"], {
+        name: "xterm-256color",
+        cols: geometry.columns,
+        rows: geometry.rows,
+        cwd: home,
+        env,
+      })
+      terminal.onData((data) => {
+        raw += data
+        screen.write(data)
+      })
+      terminal.onExit(() => {
+        closed = true
+      })
+      try {
+        const deadline = Date.now() + 45_000
+        while (!screen.flatText().includes("Do you trust")) {
+          if (closed || Date.now() > deadline || raw.includes("ERROR")) break
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        return `${screen.flatText()}\n${raw}`
+      } finally {
+        if (!closed) terminal.kill()
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+    }
+
+    it.each([undefined, "development", "production"])(
+      "reaches the first screen with NODE_ENV=%s",
+      async (mode) => {
+        if (!nodePtyAvailable()) throw new Error("node-pty is required for the TTY bundle test")
+        const output = await firstScreen(mode)
+        expect(output).not.toContain("getOwner")
+        expect(output).toContain("Do you trust")
+      }
+    )
+  })
+
+  /**
+   * Whole conversations through the shipped entry, against a local
+   * OpenAI-compatible server: what a user's `--no-session` turn leaves on disk,
+   * and whether `--resume` shows the saved conversation. The in-process PTY
+   * fixture mounts App directly and cannot see either.
+   */
+  describe("conversation through the shipped entry", () => {
+    const REPLY = "OFFLINE_TUI_ANSWER"
+
+    async function withModelServer<T>(run: (baseURL: string) => Promise<T>): Promise<T> {
+      const server = http.createServer(async (req, res) => {
+        for await (const _chunk of req) {
+          // Drain the request body; the reply does not depend on it.
+        }
+        const chunk = (payload: object) =>
+          `data: ${JSON.stringify({
+            id: "test-completion",
+            created: 10,
+            object: "chat.completion.chunk",
+            model: "local-test",
+            choices: [{ index: 0, ...payload }],
+          })}\n\n`
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+        res.end(
+          chunk({ delta: { role: "assistant", content: REPLY }, finish_reason: null }) +
+            chunk({ delta: {}, finish_reason: "stop" }) +
+            "data: [DONE]\n\n"
+        )
+      })
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+      try {
+        const address = server.address() as { port: number }
+        return await run(`http://127.0.0.1:${address.port}/v1`)
+      } finally {
+        server.closeAllConnections()
+        server.close()
+      }
+    }
+
+    async function driveChat(
+      args: string[],
+      setup: (home: string) => void,
+      steps: (io: {
+        screen: TerminalScreen
+        write: (data: string) => void
+        waitFor: (pattern: RegExp, ms?: number) => Promise<boolean>
+      }) => Promise<void>
+    ): Promise<{ cogniaHome: string; dir: string; text: string }> {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-bundle-chat-")))
+      const cogniaHome = path.join(dir, "cli")
+      const workspace = path.join(dir, "workspace")
+      for (const folder of [cogniaHome, workspace, path.join(dir, "user")])
+        fs.mkdirSync(folder, { recursive: true })
+      setup(cogniaHome)
+      return withModelServer(async (baseURL) => {
+        fs.writeFileSync(
+          path.join(cogniaHome, "config.json"),
+          JSON.stringify({
+            provider: "tui-local",
+            model: "local-test",
+            agentBackend: "builtin",
+            locale: "en",
+            externalSkills: false,
+            permissionMode: "default",
+            layout: "fullscreen",
+            providers: {
+              "tui-local": {
+                protocol: "openai",
+                model: "local-test",
+                baseURL,
+                contextWindow: 128000,
+              },
+            },
+          })
+        )
+        const screen = new TerminalScreen({ columns: 128, rows: 30 })
+        let closed = false
+        const terminal = pty.spawn(
+          process.execPath,
+          [BUNDLE, "chat", ...args, "--backend", "builtin", "--cwd", workspace],
+          {
+            name: "xterm-256color",
+            cols: 128,
+            rows: 30,
+            cwd: workspace,
+            env: {
+              PATH: process.env.PATH ?? "",
+              HOME: path.join(dir, "user"),
+              USERPROFILE: path.join(dir, "user"),
+              TERM: "xterm-256color",
+              LANG: "en_US.UTF-8",
+              COGNIA_HOME: cogniaHome,
+              COGNIA_LOCALE: "en",
+              COGNIA_EXTERNAL_SKILLS: "0",
+              COGNIA_API_KEY: "synthetic",
+              COGNIA_PROVIDER: "tui-local",
+            },
+          }
+        )
+        terminal.onData((data) => screen.write(data))
+        const exited = new Promise<void>((resolve) =>
+          terminal.onExit(() => {
+            closed = true
+            resolve()
+          })
+        )
+        const waitFor = async (pattern: RegExp, ms = 20_000) => {
+          const deadline = Date.now() + ms
+          while (!closed && !pattern.test(screen.flatText()) && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 60))
+          return pattern.test(screen.flatText())
+        }
+        try {
+          if (
+            (await waitFor(/Do you trust|Ask, run/, 45_000)) &&
+            /Do you trust/.test(screen.flatText())
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 250))
+            terminal.write("\r")
+          }
+          await steps({ screen, write: (data) => terminal.write(data), waitFor })
+          const text = screen.flatText()
+          terminal.write("\x03")
+          await new Promise((resolve) => setTimeout(resolve, 150))
+          if (!closed) terminal.write("\x03")
+          return { cogniaHome, dir, text }
+        } finally {
+          // Inspect the home only once the process stopped writing to it.
+          const stopped = await Promise.race([
+            exited.then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+          ])
+          if (!stopped) {
+            terminal.kill()
+            await exited
+          }
+        }
+      })
+    }
+
+    function filesContaining(root: string, needle: string): string[] {
+      if (!fs.existsSync(root)) return []
+      return fs
+        .readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.join(entry.parentPath, entry.name))
+        .filter(
+          (file) => fs.statSync(file).size < 2_000_000 && fs.readFileSync(file).includes(needle)
+        )
+    }
+
+    it("leaves nothing of a --no-session conversation on disk (T02)", async () => {
+      if (!nodePtyAvailable()) throw new Error("node-pty is required for the TTY bundle test")
+      const token = "INCOGNITO_TOKEN_V01"
+      const run = await driveChat(
+        ["--no-session"],
+        () => {},
+        async ({ write, waitFor }) => {
+          expect(await waitFor(/Ask, run/)).toBe(true)
+          write(token)
+          expect(await waitFor(new RegExp(token))).toBe(true)
+          write("\r")
+          expect(await waitFor(new RegExp(REPLY))).toBe(true)
+        }
+      )
+      try {
+        expect(run.text).toContain(REPLY)
+        expect(filesContaining(run.cogniaHome, token)).toEqual([])
+      } finally {
+        fs.rmSync(run.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    it("shows the saved conversation when resumed from the command line", async () => {
+      if (!nodePtyAvailable()) throw new Error("node-pty is required for the TTY bundle test")
+      const run = await driveChat(
+        ["--resume", "saved-session"],
+        (cogniaHome) => {
+          const file = path.join(cogniaHome, "sessions", "saved-session.jsonl")
+          fs.mkdirSync(path.dirname(file), { recursive: true })
+          fs.writeFileSync(
+            file,
+            [
+              { ts: 1, role: "user", content: "SAVED_QUESTION" },
+              { ts: 2, role: "assistant", content: "SAVED_ANSWER" },
+            ]
+              .map((entry) => JSON.stringify(entry))
+              .join("\n") + "\n"
+          )
+        },
+        async ({ waitFor }) => {
+          expect(await waitFor(/SAVED_ANSWER/)).toBe(true)
+        }
+      )
+      try {
+        expect(run.text).toContain("SAVED_QUESTION")
+        expect(run.text).toContain("SAVED_ANSWER")
+      } finally {
+        fs.rmSync(run.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
   })
 
   /**
