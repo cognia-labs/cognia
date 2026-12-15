@@ -46,6 +46,10 @@ const mockHasClaudeCodeKey = jest.fn((_settings: unknown) => false)
 jest.mock("@/lib/ai/agent/execution/account-environment", () => ({
   hasClaudeCodeKey: (settings: unknown) => mockHasClaudeCodeKey(settings),
 }))
+const mockIsStandaloneChatMode = jest.fn(() => false)
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  isStandaloneChatMode: () => mockIsStandaloneChatMode(),
+}))
 
 const CLAUDE_CODE = builtinRuntimeRef("claude-agent-sdk")
 const COGNIA_LOOP = builtinRuntimeRef("ai-sdk")
@@ -64,6 +68,9 @@ beforeEach(() => {
   resetPreferredFirstEngine()
   mockGetActiveAccount.mockResolvedValue({ activeAccountId: null })
   mockHasClaudeCodeKey.mockReturnValue(false)
+  mockIsStandaloneChatMode.mockReturnValue(false)
+  delete (globalThis as Record<string, unknown>).__COGNIA_CLI__
+  delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
 })
 
 describe("writing a thread's choice", () => {
@@ -223,6 +230,50 @@ describe("preferredFirstEngine", () => {
     // A paired client: its Host runs the turn, and neither question reaches it.
     mockGetActiveAccount.mockRejectedValue(new Error("no host"))
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+  })
+
+  it("picks the Cognia loop in a standalone webview, which has no sidecar for Claude Code", async () => {
+    // A plain browser: the web transport refuses every host command.
+    mockIsStandaloneChatMode.mockReturnValue(true)
+    mockGetActiveAccount.mockRejectedValue(
+      Object.assign(new Error("tauri-only command from web mode: subscription_get_active"), {
+        code: "no_host_transport",
+      })
+    )
+    mockHasClaudeCodeKey.mockReturnValue(true)
+    await expect(preferredFirstEngine()).resolves.toBe("ai-sdk")
+    expect(mockGetActiveAccount).not.toHaveBeenCalled()
+    expect(mockHasClaudeCodeKey).not.toHaveBeenCalled()
+  })
+
+  it("lets a standalone webview outrank a sign-in remembered earlier in the process", async () => {
+    mockGetActiveAccount.mockResolvedValue({ activeAccountId: "acct-1" })
+    await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+    mockIsStandaloneChatMode.mockReturnValue(true)
+    await expect(preferredFirstEngine()).resolves.toBe("ai-sdk")
+  })
+
+  it.each([["__COGNIA_CLI__"], ["__COGNIA_HEADLESS__"]])(
+    "still asks the device inside a %s host, whose turns run in a sidecar",
+    async (marker) => {
+      ;(globalThis as Record<string, unknown>)[marker] = true
+      mockIsStandaloneChatMode.mockReturnValue(true)
+      mockGetActiveAccount.mockResolvedValue({ activeAccountId: "acct-1" })
+      await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+      expect(mockGetActiveAccount).toHaveBeenCalledWith("anthropic")
+    }
+  )
+
+  it("starts a new standalone thread on the Cognia loop", async () => {
+    mockIsStandaloneChatMode.mockReturnValue(true)
+    mockGetActiveAccount.mockRejectedValue(
+      Object.assign(new Error("tauri-only command from web mode: subscription_get_active"), {
+        code: "no_host_transport",
+      })
+    )
+    expect((await newThreadRuntimeChoice(undefined)).runtimeRef).toEqual(COGNIA_LOOP)
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual(COGNIA_LOOP)
+    expect(useAgentRuntimeStore.getState().runtimeRefChosen).toBe(false)
   })
 
   it("remembers a sign-in but asks again after a miss", async () => {

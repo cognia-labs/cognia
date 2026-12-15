@@ -193,6 +193,7 @@ const isCapacitorMock = jest.fn().mockReturnValue(false)
 jest.mock("@/lib/platform/detect", () => ({
   isCapacitor: () => isCapacitorMock(),
   isHeadlessHost: () => false,
+  isCliHost: () => false,
   // `capabilities.hasHostRuntime` (reached via `startNewSession`'s managed
   // workspace path) resolves through `detectPlatform` / `isTauri`.
   detectPlatform: () => "web" as const,

@@ -28,6 +28,7 @@ import {
   hostStateActionOfferedHere,
 } from "@/lib/sync/host-state-offered-actions"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 import { appPresetIds } from "@/lib/agent/composition/app-preset-catalog"
 import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
 
@@ -271,7 +272,8 @@ export async function releaseExternalAgentChoices(agentId: string): Promise<void
 /**
  * The lane and composition a new thread starts on: the lane last picked in its
  * project, else the device's own pick, else Claude Code when this device is
- * signed in to it and the Cognia loop when it is not.
+ * signed in to it and the Cognia loop when it is not or when its turns run in
+ * a standalone webview.
  */
 export async function newThreadRuntimeChoice(
   projectId: string | undefined,
@@ -298,8 +300,15 @@ export async function newThreadRuntimeChoice(
  * paired client, whose Host runs the turn) keeps Claude Code, the primary
  * engine. A sign-in found once is remembered for the process; a missing one is
  * asked again next time, so a login made later counts.
+ *
+ * A standalone webview (a plain browser with no Companion target, or a phone
+ * in standalone mode) is not a device that cannot tell: it has no sidecar for
+ * Claude Code to run in, and its turns run on its own Cognia loop whatever it
+ * is signed in to. Naming Claude Code there would route a non-Anthropic
+ * provider's turn to the desktop gateway, which a webview cannot reach.
  */
 export async function preferredFirstEngine(): Promise<BuiltinEngine> {
+  if (await turnsRunInThisWebview()) return "ai-sdk"
   if (signedIn) return "claude-agent-sdk"
   const engine = await detectFirstEngine()
   if (engine === "claude-agent-sdk") signedIn = true
@@ -307,6 +316,17 @@ export async function preferredFirstEngine(): Promise<BuiltinEngine> {
 }
 
 let signedIn = false
+
+/**
+ * The standalone predicate `resolveSendOptions` uses: the CLI resolves to the
+ * `web` platform but runs its turns in a sidecar, and the headless brain is a
+ * host, so neither counts.
+ */
+async function turnsRunInThisWebview(): Promise<boolean> {
+  if (isHeadlessHost() || isCliHost()) return false
+  const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
+  return isStandaloneChatMode()
+}
 
 /** Forget a remembered sign-in. For tests. */
 export function resetPreferredFirstEngine(): void {
