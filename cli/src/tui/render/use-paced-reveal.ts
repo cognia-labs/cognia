@@ -13,6 +13,14 @@
  * stream that was rewritten in place (an abort/retry) without needing the caller
  * to notice.
  *
+ * An append reveals its first step in the render that delivers it. The text
+ * arrives as a commit of its own (at most one per stream frame, see
+ * `state/stream-batcher`), and Ink draws a frame for every commit: if only the
+ * timer advanced the reveal, every delta cost a frame showing nothing new, then
+ * a second frame from the tick. After an append the next tick waits a little
+ * longer than a stream frame, so while a reply streams its commits drive the
+ * reveal and the timer only fills the gaps (a stall, the end of the stream).
+ *
  * When disabled (non-interactive terminal, CI, tests, or opt-out) it returns the
  * full target immediately, so non-streaming surfaces are unaffected.
  */
@@ -49,6 +57,23 @@ export function shouldResetReveal(previous: string, next: string): boolean {
   if (next.length < previous.length) return true
   return !next.startsWith(previous)
 }
+
+/**
+ * Where the reveal stands after one step from `shown`: a quarter of what is
+ * left (at least one character), snapped forward to a word boundary. Four steps
+ * of adaptive catch-up bound the steady streaming backlog while keeping bursty
+ * replies word-paced. Exported for direct testing.
+ */
+export function revealStep(text: string, shown: number): number {
+  if (shown >= text.length) return shown
+  const step = Math.max(1, Math.ceil((text.length - shown) / 4))
+  return snapForward(text, Math.min(text.length, shown + step))
+}
+
+/** How much longer than a tick the reveal waits after an append before
+ * ticking on its own: longer than a stream frame, so a steadily streaming reply
+ * never gets a tick (and an Ink frame) between two of its commits. */
+export const APPEND_TICK_DELAY_FACTOR = 1.5
 
 export interface PacedRevealOptions {
   /** Milliseconds between reveal ticks. */
@@ -87,27 +112,35 @@ export function usePacedReveal(
     setPrevTarget(target)
     setPrevEpoch(epoch)
     if (enabled && restart && shown !== 0) setShown(0)
+    // The commit that brought the text draws it too (see the header).
+    else if (enabled && !restart && target.length > prevTarget.length) {
+      setShown(revealStep(target, Math.min(shown, target.length)))
+    }
   }
 
   const latestTarget = useRef(target)
+  // The target the last effect run saw, to tell an append from a tick.
+  const scheduledFor = useRef(target)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     latestTarget.current = target
-    if (!enabled || shown >= target.length || timer.current !== null) return
-    // Keep an already scheduled tick when a new delta arrives. Restarting it
-    // on every append starves the reveal when deltas arrive faster than paceMs.
-    timer.current = setTimeout(() => {
-      timer.current = null
-      setShown((prev) => {
-        const text = latestTarget.current
-        if (prev >= text.length) return prev
-        // Four ticks of adaptive catch-up bound the steady streaming backlog
-        // while preserving word-snapped pacing for bursty replies.
-        const step = Math.max(1, Math.ceil((text.length - prev) / 4))
-        return snapForward(text, Math.min(text.length, prev + step))
-      })
-    }, paceMs)
+    const appended = target !== scheduledFor.current
+    scheduledFor.current = target
+    if (!enabled || shown >= target.length) return
+    if (timer.current !== null) {
+      // A pending tick keeps its time unless text arrived: that render already
+      // advanced the reveal, so the next tick waits for the next commit.
+      if (!appended) return
+      clearTimeout(timer.current)
+    }
+    timer.current = setTimeout(
+      () => {
+        timer.current = null
+        setShown((prev) => revealStep(latestTarget.current, prev))
+      },
+      appended ? paceMs * APPEND_TICK_DELAY_FACTOR : paceMs
+    )
   }, [enabled, target, paceMs, shown, epoch])
 
   useEffect(

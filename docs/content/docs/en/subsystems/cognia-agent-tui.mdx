@@ -504,7 +504,10 @@ the document into display lines, fenced code is syntax-highlighted via `cli-high
 content + theme), so a completed code block is O(1) to re-render on each token flush instead of being
 re-highlighted every time. On an interactive TTY the answer is also revealed at a gentle,
 word-snapped "typing" cadence (`render/use-paced-reveal.ts`), which smooths bursty model output;
-disable it with the `streamReveal` render pref (it is inert in CI / non-interactive output).
+disable it with the `streamReveal` render pref (it is inert in CI / non-interactive output). The
+commit that delivers a delta also reveals its first step, and the reveal's own timer only ticks when
+no delta arrives for longer than a stream frame, so a streaming reply costs one frame per delta
+rather than one frame that shows nothing new plus one from the tick.
 
 CJK / fullwidth glyphs measure two columns throughout (`markdown/width.ts`) so tables and code frames
 stay aligned.

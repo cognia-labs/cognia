@@ -1,7 +1,14 @@
 /** @jest-environment jsdom */
+import { useEffect } from "react"
 import { act, renderHook } from "@testing-library/react"
 
-import { shouldResetReveal, snapForward, usePacedReveal } from "./use-paced-reveal"
+import {
+  APPEND_TICK_DELAY_FACTOR,
+  revealStep,
+  shouldResetReveal,
+  snapForward,
+  usePacedReveal,
+} from "./use-paced-reveal"
 
 describe("snapForward", () => {
   it.each(["😀", "👩‍💻", "e\u0301", "🇨🇳"])("reveals the whole %s cluster", (cluster) => {
@@ -111,8 +118,10 @@ describe("usePacedReveal — turn identity", () => {
     settle()
     expect(result.current).toBe("hello ")
     rerender({ text: "hello world" })
-    // An append continues rather than restarting — no flicker back to empty.
-    expect(result.current).toBe("hello ")
+    // An append continues rather than restarting — no flicker back to empty —
+    // and the render that delivers it already shows its first step.
+    expect(result.current.startsWith("hello ")).toBe(true)
+    expect(result.current.length).toBeGreaterThan("hello ".length)
     settle()
     expect(result.current).toBe("hello world")
   })
@@ -191,4 +200,74 @@ it("reschedules an identical next turn when its epoch changes before the first t
   } finally {
     jest.useRealTimers()
   }
+})
+
+describe("revealStep", () => {
+  it("reveals a quarter of what is left, snapped to a word boundary", () => {
+    const text = "alpha beta gamma delta epsilon zeta"
+    // 35 left → a step of 9 lands inside "beta", which snaps past its space.
+    expect(revealStep(text, 0)).toBe("alpha beta ".length)
+  })
+
+  it("reveals at least one character and stays put once caught up", () => {
+    expect(revealStep("ab", 1)).toBe(2)
+    expect(revealStep("done", 4)).toBe(4)
+  })
+})
+
+describe("usePacedReveal — one frame per streamed delta", () => {
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+
+  /** The hook plus a commit counter: Ink draws a frame for every commit. */
+  const mount = (text = "") => {
+    const commits = { count: 0 }
+    const hook = renderHook(
+      ({ text }: { text: string }) => {
+        const shown = usePacedReveal(text, true, { paceMs: 33, epoch: 1 })
+        useEffect(() => {
+          commits.count++
+        })
+        return shown
+      },
+      { initialProps: { text } }
+    )
+    return { ...hook, commits }
+  }
+
+  it("draws each delta in the commit that delivers it", () => {
+    const { result, rerender } = mount()
+    let target = ""
+    for (let i = 0; i < 12; i++) {
+      const before = result.current
+      target += `item ${i} with a few words\n`
+      rerender({ text: target })
+      expect(target.startsWith(result.current)).toBe(true)
+      expect(result.current.length).toBeGreaterThan(before.length)
+      act(() => void jest.advanceTimersByTime(33))
+    }
+  })
+
+  it("ticks only when no delta arrives for longer than a stream frame", () => {
+    const { result, rerender, commits } = mount()
+    let target = ""
+    const start = commits.count
+    for (let i = 0; i < 20; i++) {
+      target += "word ".repeat(6)
+      rerender({ text: target })
+      act(() => void jest.advanceTimersByTime(33))
+    }
+    // One commit per delta: no tick landed between two of them.
+    expect(commits.count - start).toBe(20)
+    expect(result.current.length).toBeLessThan(target.length)
+    // The stream stalls: the reveal waits out the append delay, then ticks on
+    // its own until it has caught up.
+    const stalled = commits.count
+    act(() => void jest.advanceTimersByTime(33 * APPEND_TICK_DELAY_FACTOR - 33 - 1))
+    expect(commits.count).toBe(stalled)
+    act(() => void jest.advanceTimersByTime(1))
+    expect(commits.count).toBe(stalled + 1)
+    for (let i = 0; i < 40; i++) act(() => void jest.advanceTimersByTime(33))
+    expect(result.current).toBe(target)
+  })
 })
