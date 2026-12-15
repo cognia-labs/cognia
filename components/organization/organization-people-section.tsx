@@ -23,7 +23,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useFormatter, useTranslations } from "next-intl"
+import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { useFormatter, useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   CrownIcon,
@@ -54,6 +55,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { WorkspaceInvitations } from "@/components/workspace/workspace-invitations"
+import { WorkspaceMembershipAudit } from "@/components/workspace/workspace-membership-audit"
+import { WorkspaceInviteDialog } from "@/components/workspace/workspace-invite-dialog"
+import { SessionHandoverList } from "@/components/workspace/workspace-ownerless-sessions"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog"
+import { sharedWorkspaceStateOf } from "@/lib/collab/shared-workspaces"
+import type { SeatAssignmentResult } from "@/lib/collab/membership-admin"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -69,12 +84,19 @@ import {
   membershipFailureMessage,
   toMembershipAdminFailure,
   useMembershipAdmin,
+  type MembershipAdminState,
   type MembershipAdminFailure,
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
 import { orgRoleChoices } from "@/lib/collab/capabilities"
-import type { CollabOrgRoster, CollabOrgRosterPerson } from "@/lib/collab/client"
-import type { OrgRole } from "@/types/identity"
+import {
+  CollabError,
+  type DirectoryReview,
+  type CollabOrgRoster,
+  type CollabOrgRosterPerson,
+  type CollabWorkspace,
+} from "@/lib/collab/client"
+import { isWorkspaceSeatActive, type OrgRole } from "@/types/identity"
 
 /** Org role first, guests last, then by name: the order an admin scans in. */
 const STANDING_ORDER: Record<string, number> = { owner: 0, admin: 1, member: 2, guest: 3 }
@@ -110,7 +132,7 @@ export function filterRoster(
 
 type RosterView =
   | { status: "idle" | "loading" }
-  | { status: "ready"; roster: CollabOrgRoster }
+  | { status: "ready"; roster: CollabOrgRoster; more?: boolean }
   | { status: "error"; failure: MembershipAdminFailure }
 
 export interface OrganizationPeopleSectionProps {
@@ -124,13 +146,30 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
   const tMembers = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
   const format = useFormatter()
+  const now = useNow({ updateInterval: 60_000 }).getTime()
   const admin = useMembershipAdmin(null, adminDeps)
-  const [scopedView, setScopedView] = useState<{ scope: string; view: RosterView } | null>(null)
-  const [query, setQuery] = useState("")
+  const [scopedView, setScopedView] = useState<{
+    scope: string
+    q: string
+    paused: boolean
+    view: RosterView
+  } | null>(null)
+  const [search, setSearch] = useState<{ scope: string | null; query: string } | null>(null)
+  const [pagedScope, setPagedScope] = useState<string | null>(null)
+  const [inviteScope, setInviteScope] = useState<string | null>(null)
+  const [invites, setInvites] = useState(0)
+  const [assignment, setAssignment] = useState<{
+    scope: string
+    people: Map<string, CollabOrgRosterPerson>
+    open: boolean
+  } | null>(null)
+  const pageRequest = useRef<AbortController | null>(null)
   const [reload, setReload] = useState(0)
-  const [offboardState, setOffboardState] = useState<{
+  const [pausedScope, setPausedScope] = useState<string | null>(null)
+  const [pendingAction, setPendingAction] = useState<{
     scope: string
     target: CollabOrgRosterPerson
+    kind: "offboard" | "pause" | "resume"
   } | null>(null)
   const [transferState, setTransferState] = useState<{
     scope: string
@@ -144,52 +183,100 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
     allowed && admin.context
       ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")
       : null
+  const selected =
+    scopeKey && assignment?.scope === scopeKey
+      ? assignment.people
+      : new Map<string, CollabOrgRosterPerson>()
+  const query = scopeKey && scopeKey === search?.scope ? search.query : ""
+  // Search small rosters in memory. Once a cap is encountered, the server
+  // must search the full directory, even if a filtered page fits in memory.
+  const pausedOnly = !!scopeKey && pausedScope === scopeKey
+  const serverQuery = scopeKey === pagedScope ? query.trim() : ""
   const view: RosterView = useMemo(
-    () => (scopeKey && scopedView?.scope === scopeKey ? scopedView.view : { status: "idle" }),
-    [scopeKey, scopedView]
+    () =>
+      scopeKey &&
+      scopedView?.scope === scopeKey &&
+      scopedView.q === serverQuery &&
+      scopedView.paused === pausedOnly
+        ? scopedView.view
+        : { status: "idle" },
+    [scopeKey, scopedView, serverQuery, pausedOnly]
   )
-  const offboardTarget = scopeKey && offboardState?.scope === scopeKey ? offboardState.target : null
+  const action = scopeKey && pendingAction?.scope === scopeKey ? pendingAction : null
+  const target = action?.target
+  const targetName = target?.displayName || target?.userId || ""
   const transferTarget = scopeKey && transferState?.scope === scopeKey ? transferState.target : null
-  const setOffboardTarget = (target: CollabOrgRosterPerson | null) =>
-    setOffboardState(target && scopeKey ? { scope: scopeKey, target } : null)
+  const requestAction = (target: CollabOrgRosterPerson, kind: "offboard" | "pause" | "resume") => {
+    if (scopeKey) setPendingAction({ scope: scopeKey, target, kind })
+  }
   const setTransferTarget = (target: { userId: string; name: string } | null) =>
     setTransferState(target && scopeKey ? { scope: scopeKey, target } : null)
 
-  const latestRef = useRef({ context: admin.context, scopeKey })
+  const latestRef = useRef({ context: admin.context, scopeKey, tMembers })
   useEffect(() => {
-    latestRef.current = { context: admin.context, scopeKey }
+    latestRef.current = { context: admin.context, scopeKey, tMembers }
   })
 
-  const load = useCallback(async (signal: AbortSignal, askedScope: string) => {
-    const context = latestRef.current.context
-    if (!context || latestRef.current.scopeKey !== askedScope) return
-    setScopedView({ scope: askedScope, view: { status: "loading" } })
-    try {
-      const roster = await context.client.listOrgRoster(context.orgId, { signal })
-      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
-        setScopedView({ scope: askedScope, view: { status: "ready", roster } })
+  const load = useCallback(
+    async (signal: AbortSignal, askedScope: string, q: string, previous?: CollabOrgRoster) => {
+      const context = latestRef.current.context
+      if (signal.aborted || !context || latestRef.current.scopeKey !== askedScope) return
+      const show = (view: RosterView) => {
+        if (!signal.aborted && latestRef.current.scopeKey === askedScope)
+          setScopedView({ scope: askedScope, view, q, paused: pausedOnly })
       }
-    } catch (cause) {
-      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
-        setScopedView({
-          scope: askedScope,
-          view: { status: "error", failure: toMembershipAdminFailure(cause) },
+      show(previous ? { status: "ready", roster: previous, more: true } : { status: "loading" })
+      try {
+        // The cursor follows the raw page, independent of the UI's role/name sort.
+        const after = previous?.people.at(-1)?.userId
+        const page = await context.client.listOrgRoster(context.orgId, {
+          signal,
+          ...(q ? { q } : {}),
+          ...(pausedOnly ? { pausedOnly } : {}),
+          ...(after ? { after } : {}),
         })
+        if (signal.aborted || latestRef.current.scopeKey !== askedScope) return
+        if (page.truncated) setPagedScope(askedScope)
+        const roster = previous ? { ...page, people: [...previous.people, ...page.people] } : page
+        show({ status: "ready", roster })
+      } catch (cause) {
+        if (signal.aborted || latestRef.current.scopeKey !== askedScope) return
+        const failure = toMembershipAdminFailure(cause)
+        if (previous) {
+          show({ status: "ready", roster: previous })
+          const { tMembers } = latestRef.current
+          const { key, values } = membershipFailureMessage(failure)
+          toast.error(tMembers("toast.failed"), { description: tMembers(key, values) })
+        } else show({ status: "error", failure })
       }
-    }
-  }, [])
+    },
+    [pausedOnly]
+  )
 
   useEffect(() => {
     if (!scopeKey) return
     const controller = new AbortController()
-    queueMicrotask(() => void load(controller.signal, scopeKey))
-    return () => controller.abort()
-  }, [scopeKey, reload, load])
+    pageRequest.current = controller
+    const start = () => void load(controller.signal, scopeKey, serverQuery)
+    const timer = serverQuery ? setTimeout(start, 220) : undefined
+    if (!timer) queueMicrotask(start)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [scopeKey, serverQuery, reload, load])
 
-  const people = useMemo(
-    () => (view.status === "ready" ? filterRoster(view.roster.people, query) : []),
-    [view, query]
-  )
+  const people = useMemo(() => {
+    if (view.status !== "ready") return []
+    const current = view.roster.people
+      .map((person) => ({
+        ...person,
+        seats: person.seats.filter((seat) => isWorkspaceSeatActive(seat, now)),
+      }))
+      .filter((person) => person.orgRole || person.seats.length)
+    const rows = filterRoster(current, query)
+    return pausedOnly ? rows.filter((person) => person.pausedAt != null) : rows
+  }, [view, query, pausedOnly, now])
   const names = useMemo(() => {
     const byId = new Map<string, string>()
     if (view.status === "ready") {
@@ -213,7 +300,10 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
     return tMembers(key, values)
   }
-  const reread = () => setReload((value) => value + 1)
+  const reread = () => {
+    setAssignment(null)
+    setReload((value) => value + 1)
+  }
   const changeOrgRole = async (userId: string, role: OrgRole) => {
     try {
       await admin.changeOrgRole({ userId, role, reason: t("reason.orgRoleChanged") })
@@ -223,11 +313,23 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
       toast.error(tMembers("toast.failed"), { description: explain(cause) })
     }
   }
-  const offboard = async (userId: string) => {
+  const confirmMemberAction = async () => {
+    if (!action) return
+    const userId = action.target.userId
     try {
-      await admin.offboardFromOrg({ userId, reason: t("reason.offboarded") })
-      toast.success(tMembers("toast.offboarded"))
-      setOffboardTarget(null)
+      if (action.kind === "offboard") {
+        await admin.offboardFromOrg({ userId, reason: t("reason.offboarded") })
+        toast.success(tMembers("toast.offboarded"))
+      } else {
+        const paused = action.kind === "pause"
+        await admin.setOrgMemberPaused({
+          userId,
+          paused,
+          reason: paused ? t("reason.paused") : t("reason.resumed"),
+        })
+        toast.success(paused ? t("pauseSuccess") : t("resumeSuccess"))
+      }
+      setPendingAction(null)
       reread()
     } catch (cause) {
       toast.error(tMembers("toast.failed"), { description: explain(cause) })
@@ -254,16 +356,21 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
       description={tSection("description")}
       actions={
         allowed ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={reread}
-            disabled={view.status === "loading"}
-            data-testid="org-people-refresh"
-          >
-            <RefreshCwIcon aria-hidden className="size-3.5" />
-            {t("refresh")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setInviteScope(scopeKey)}>
+              {tMembers("invite")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={reread}
+              disabled={view.status === "loading"}
+              data-testid="org-people-refresh"
+            >
+              <RefreshCwIcon aria-hidden className="size-3.5" />
+              {t("refresh")}
+            </Button>
+          </div>
         ) : null
       }
     />
@@ -323,6 +430,20 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
         }
       >
         <div className="flex flex-col gap-3">
+          {selected.size ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                disabled={admin.busy}
+                onClick={() => setAssignment((current) => current && { ...current, open: true })}
+              >
+                {t("assignOpen", { count: selected.size })}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setAssignment(null)}>
+                {t("assignClear")}
+              </Button>
+            </div>
+          ) : null}
           <div className="relative max-w-sm">
             <SearchIcon
               aria-hidden
@@ -330,16 +451,39 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
             />
             <Input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => setSearch({ scope: scopeKey, query: event.target.value })}
               placeholder={t("searchPlaceholder")}
               aria-label={t("searchPlaceholder")}
               className="h-8 pl-8 text-sm"
               data-testid="org-people-search"
             />
           </div>
+          <label className="flex w-fit items-center gap-2 text-xs">
+            <Checkbox
+              aria-label={t("pausedOnly")}
+              checked={pausedOnly}
+              onCheckedChange={(checked) => {
+                setAssignment(null)
+                setPausedScope(checked ? scopeKey : null)
+              }}
+            />
+            {t("pausedOnly")}
+          </label>
           {view.status === "ready" && view.roster.truncated ? (
             <p className="text-xs text-muted-foreground" data-testid="org-people-truncated">
               {t("truncated")}
+              <Button
+                type="button"
+                size="sm"
+                variant="link"
+                disabled={view.more}
+                onClick={() => {
+                  if (scopeKey && pageRequest.current)
+                    void load(pageRequest.current.signal, scopeKey, serverQuery, view.roster)
+                }}
+              >
+                {t("loadMore")}
+              </Button>
             </p>
           ) : null}
           {view.status !== "ready" ? (
@@ -348,13 +492,14 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
             )
           ) : people.length === 0 ? (
             <p className="text-xs text-muted-foreground" data-testid="org-people-empty">
-              {query.trim() ? t("noMatches") : t("empty")}
+              {query.trim() ? t("noMatches") : pausedOnly ? t("noPaused") : t("empty")}
             </p>
           ) : (
             <ul className="flex flex-col divide-y">
               {people.map((person) => {
                 const isSelf = admin.selfUserIds.includes(person.userId)
                 const standing = standingOf(person)
+                const paused = person.pausedAt != null
                 const choices =
                   isSelf || standing === "guest"
                     ? { roles: [] as OrgRole[], mayRemove: false }
@@ -367,11 +512,28 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
                     data-testid={`org-person-${person.userId}`}
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      {!isSelf && !paused && person.orgRole && scopeKey ? (
+                        <Checkbox
+                          aria-label={t("assignPerson", { name })}
+                          checked={selected.has(person.userId)}
+                          onCheckedChange={(checked) => {
+                            const next = new Map(selected)
+                            if (checked) next.set(person.userId, person)
+                            else next.delete(person.userId)
+                            setAssignment({ scope: scopeKey, people: next, open: false })
+                          }}
+                        />
+                      ) : null}
                       <span className="min-w-24 flex-1 truncate font-medium" title={person.userId}>
                         {name}
                       </span>
                       {isSelf ? <Badge variant="secondary">{tMembers("you")}</Badge> : null}
-                      {choices.roles.length > 1 ? (
+                      {person.pausedAt != null ? (
+                        <Badge variant="secondary">
+                          {t("pausedSince", { date: format.dateTime(new Date(person.pausedAt)) })}
+                        </Badge>
+                      ) : null}
+                      {!paused && choices.roles.length > 1 ? (
                         <Select
                           value={standing}
                           onValueChange={(value) =>
@@ -405,7 +567,25 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
                             : tMembers(`orgRole.${standing}`)}
                         </Badge>
                       )}
+                      {person.pausedByDirectory ? (
+                        <span className="text-xs text-muted-foreground">
+                          {t("directoryPaused")}
+                        </span>
+                      ) : choices.mayRemove && standing !== "owner" ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={admin.busy}
+                          aria-label={
+                            paused ? t("resumeMember", { name }) : t("pauseMember", { name })
+                          }
+                          onClick={() => requestAction(person, paused ? "resume" : "pause")}
+                        >
+                          {paused ? t("resume") : t("pause")}
+                        </Button>
+                      ) : null}
                       {!isSelf &&
+                      !paused &&
                       standing !== "guest" &&
                       standing !== "owner" &&
                       admin.canTransferOwnership ? (
@@ -430,7 +610,7 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
                           disabled={admin.busy}
                           title={tMembers("offboard")}
                           aria-label={tMembers("offboard")}
-                          onClick={() => setOffboardTarget(person)}
+                          onClick={() => requestAction(person, "offboard")}
                           data-testid={`org-person-offboard-${person.userId}`}
                         >
                           <UserXIcon aria-hidden className="size-3.5" />
@@ -481,29 +661,64 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
           )}
         </div>
       </SettingsCard>
+      {admin.context && scopeKey ? (
+        <DirectoryReconciliation
+          key={`directory-${scopeKey}`}
+          context={admin.context}
+          onApplied={reread}
+        />
+      ) : null}
       {view.status === "ready" && view.roster.pendingHandovers.length > 0 ? (
         <SettingsCard
           icon={<MessagesSquareIcon className="size-4" />}
           title={t("handoversTitle", { count: view.roster.pendingHandovers.length })}
           description={t("handoversBody")}
         >
-          <ul className="flex flex-col gap-1.5 text-xs" data-testid="org-people-handovers">
-            {view.roster.pendingHandovers.map((session) => (
-              <li key={session.sessionId} className="flex flex-wrap items-center gap-2">
-                <span className="font-medium">
-                  {workspaceNames.get(session.workspaceId) ?? session.workspaceId}
-                </span>
-                <span className="text-muted-foreground">
-                  {t("handoverRow", {
-                    creator: names.get(session.createdByUserId) ?? session.createdByUserId,
-                    members: session.memberCount,
-                  })}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <div data-testid="org-people-handovers">
+            {admin.context ? (
+              <SessionHandoverList
+                key={scopeKey}
+                context={admin.context}
+                rows={view.roster.pendingHandovers}
+                onChange={reread}
+                label={(session) => (
+                  <>
+                    <span className="font-medium">
+                      {workspaceNames.get(session.workspaceId) ?? session.workspaceId}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {t("handoverRow", {
+                        creator: names.get(session.createdByUserId) ?? session.createdByUserId,
+                        members: session.memberCount,
+                      })}
+                    </span>
+                  </>
+                )}
+              />
+            ) : null}
+          </div>
         </SettingsCard>
       ) : null}
+      {assignment?.open && selected.size > 0 && admin.context ? (
+        <AssignmentDialog
+          key={`assign-${scopeKey}`}
+          admin={admin}
+          context={admin.context}
+          people={selected}
+          onClose={(complete) =>
+            complete ? reread() : setAssignment({ ...assignment, open: false })
+          }
+        />
+      ) : null}
+      <WorkspaceInviteDialog
+        key={scopeKey}
+        admin={{ ...admin, canManageWorkspace: false }}
+        open={!!scopeKey && inviteScope === scopeKey}
+        onOpenChange={(open) => setInviteScope(open ? scopeKey : null)}
+        onIssued={() => setInvites((count) => count + 1)}
+      />
+      <WorkspaceInvitations admin={admin} reloadKey={invites + reload} />
+      <WorkspaceMembershipAudit admin={admin} reloadKey={invites + reload} />
       <TransferOwnershipDialog
         target={transferTarget}
         busy={admin.busy}
@@ -511,39 +726,297 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
         onConfirm={(input) => void transferOwnership(input)}
       />
       <AlertDialog
-        open={offboardTarget !== null}
-        onOpenChange={(open) => !open && setOffboardTarget(null)}
+        open={action !== null}
+        onOpenChange={(open) => !open && !admin.busy && setPendingAction(null)}
       >
         <AlertDialogContent data-testid="org-person-offboard-confirm">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {tMembers("confirmOffboardTitle", {
-                name: offboardTarget?.displayName || offboardTarget?.userId || "",
-              })}
+              {action?.kind === "pause"
+                ? t("pauseMember", { name: targetName })
+                : action?.kind === "resume"
+                  ? t("resumeMember", { name: targetName })
+                  : tMembers("confirmOffboardTitle", { name: targetName })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {tMembers("confirmOffboardBody")}
-              {offboardTarget && offboardTarget.ownedConversations > 0
-                ? ` ${t("offboardHandsOn", { count: offboardTarget.ownedConversations })}`
+              {action?.kind === "pause"
+                ? t("pauseBody")
+                : action?.kind === "resume"
+                  ? t("resumeBody")
+                  : tMembers("confirmOffboardBody")}
+              {action?.kind !== "resume" && target && target.ownedConversations > 0
+                ? ` ${t("offboardHandsOn", { count: target.ownedConversations })}`
                 : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={admin.busy}>{tCommon("cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90"
+              className={
+                action?.kind === "offboard"
+                  ? "bg-destructive text-white hover:bg-destructive/90"
+                  : undefined
+              }
               disabled={admin.busy}
-              onClick={() => {
-                if (offboardTarget) void offboard(offboardTarget.userId)
+              onClick={(event) => {
+                event.preventDefault()
+                void confirmMemberAction()
               }}
               data-testid="org-person-offboard-confirm-action"
             >
-              {tMembers("offboard")}
+              {action?.kind === "offboard"
+                ? tMembers("offboard")
+                : action?.kind === "resume"
+                  ? t("resume")
+                  : t("pause")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  )
+}
+
+function AssignmentDialog({
+  admin,
+  context,
+  people,
+  onClose,
+}: {
+  admin: MembershipAdminState
+  context: NonNullable<MembershipAdminState["context"]>
+  people: Map<string, CollabOrgRosterPerson>
+  onClose: (complete: boolean) => void
+}) {
+  const t = useTranslations("organization.people")
+  const tMembers = useTranslations("workspace.members")
+  const common = useTranslations("common")
+  const format = useFormatter()
+  const [workspaces, setWorkspaces] = useState<CollabWorkspace[] | null>(null)
+  const [chosen, setChosen] = useState<string[]>([])
+  const [error, setError] = useState<MembershipAdminFailure | null>(null)
+  const [results, setResults] = useState<SeatAssignmentResult[] | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    void context.client.listWorkspaces(context.orgId, { signal }).then(
+      (rows) => {
+        if (!signal.aborted)
+          setWorkspaces(rows.filter((row) => sharedWorkspaceStateOf(row) === "active"))
+      },
+      (cause) => {
+        if (!signal.aborted) setError(toMembershipAdminFailure(cause))
+      }
+    )
+    return () => controller.abort()
+  }, [context])
+  const describe = (cause: MembershipAdminFailure) => {
+    const { key, values } = membershipFailureMessage(cause)
+    return tMembers(key, values)
+  }
+  const assign = async () => {
+    try {
+      setResults(
+        await admin.assignWorkspaceSeats({
+          people: [...people.values()],
+          workspaceIds: chosen,
+          reason: t("reason.assigned"),
+        })
+      )
+    } catch (cause) {
+      setError(toMembershipAdminFailure(cause))
+    }
+  }
+  const names = new Map(workspaces?.map((row) => [row.id, row.name]))
+  const selectedNames = [...people.values()].map((person) => person.displayName || person.userId)
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !admin.busy) onClose(!!results)
+      }}
+    >
+      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogTitle>{t("assignOpen", { count: people.size })}</DialogTitle>
+        <DialogDescription>
+          {t("assignHint", { names: selectedNames.join(", ") })}
+        </DialogDescription>
+        {error ? (
+          <p role="alert" className="text-destructive">
+            {describe(error)}
+          </p>
+        ) : null}
+        {results ? (
+          <ul className="flex flex-col gap-2 text-sm">
+            {results.map((result) => {
+              const person = people.get(result.userId)!
+              const args = {
+                person: person.displayName || person.userId,
+                workspace: names.get(result.workspaceId) || result.workspaceId,
+              }
+              const existing = person.seats.find((seat) => seat.workspaceId === result.workspaceId)
+              return (
+                <li key={JSON.stringify([result.userId, result.workspaceId])}>
+                  {result.status === "failed" ? (
+                    <span className="text-destructive">
+                      {t("assignFailure", {
+                        ...args,
+                        message: describe(toMembershipAdminFailure(result.cause)),
+                      })}
+                    </span>
+                  ) : result.status === "existing" && existing ? (
+                    t("assignExisting", {
+                      ...args,
+                      role: tMembers(`role.${existing.role}`),
+                      term: existing.expiresAt
+                        ? tMembers("seatEnds", {
+                            date: format.dateTime(new Date(existing.expiresAt), {
+                              dateStyle: "medium",
+                            }),
+                          })
+                        : tMembers("inviteDialog.seatTermNone"),
+                    })
+                  ) : (
+                    t("assignSuccess", args)
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        ) : workspaces ? (
+          workspaces.length ? (
+            <div className="flex flex-col gap-2">
+              {workspaces.map((row) => (
+                <label key={row.id} className="flex items-center gap-2 text-sm">
+                  <Checkbox
+                    aria-label={row.name || row.id}
+                    disabled={admin.busy}
+                    checked={chosen.includes(row.id)}
+                    onCheckedChange={(checked) =>
+                      setChosen((previous) =>
+                        checked ? [...previous, row.id] : previous.filter((id) => id !== row.id)
+                      )
+                    }
+                  />
+                  {row.name || row.id}
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p>{t("assignEmpty")}</p>
+          )
+        ) : !error ? (
+          <Skeleton className="h-16" />
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" disabled={admin.busy} onClick={() => onClose(!!results)}>
+            {results ? tMembers("inviteDialog.done") : common("cancel")}
+          </Button>
+          {!results ? (
+            <Button disabled={!chosen.length || admin.busy} onClick={() => void assign()}>
+              {t("assignConfirm")}
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DirectoryReconciliation({
+  context,
+  onApplied,
+}: {
+  context: CurrentCollabContext
+  onApplied: () => void
+}) {
+  const t = useTranslations("organization.people")
+  const roles = useTranslations("workspace.members")
+  const [review, setReview] = useState<DirectoryReview>()
+  const [pending, setPending] = useState(false)
+  const [outcome, setOutcome] = useState<string>()
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const check = async (plan?: string) => {
+    setPending(true)
+    setOutcome(undefined)
+    try {
+      const result = await context.client.reviewDirectory(context.orgId, plan)
+      if (!mounted.current) return
+      if (plan && result.configured) {
+        setReview(undefined)
+        setOutcome(t("directory.applied", { count: result.changes.length }))
+        onApplied()
+      } else setReview(result)
+    } catch (error) {
+      setReview(undefined)
+      const reason = error instanceof CollabError ? error.reason : undefined
+      setOutcome(
+        reason === "manual_pause"
+          ? t("directory.paused")
+          : reason === "manual_seat_conflict"
+            ? t("directory.manual")
+            : reason === "protected_directory_member"
+              ? t("directory.protected")
+              : reason === "directory_plan_changed"
+                ? t("directory.changed")
+                : t("directory.failed")
+      )
+    } finally {
+      if (mounted.current) setPending(false)
+    }
+  }
+  return (
+    <SettingsCard title={t("directory.title")} description={t("directory.description")}>
+      <div className="flex flex-col items-start gap-2 text-sm">
+        <Button size="sm" variant="outline" disabled={pending} onClick={() => void check()}>
+          {t("directory.preview")}
+        </Button>
+        {outcome ? <p role="status">{outcome}</p> : null}
+        {review && !review.configured ? <p role="status">{t("directory.disabled")}</p> : null}
+        {review?.configured ? (
+          <>
+            <p role="status">
+              {t("directory.report", {
+                users: review.users,
+                groups: review.groups,
+                count: review.changes.length,
+              })}
+            </p>
+            {review.unmapped.length ? (
+              <p>{t("directory.unmapped", { groups: review.unmapped.join(", ") })}</p>
+            ) : null}
+            {review.mappingChanges ? (
+              <p>{t("directory.mappingChanges", { count: review.mappingChanges })}</p>
+            ) : null}
+            {review.changes.length || review.mappingChanges ? (
+              <>
+                <ul className="max-h-56 w-full overflow-auto break-words">
+                  {review.changes.map((item) => (
+                    <li key={item.user} className="py-1">
+                      {item.user} · {t(`directory.operation.${item.operation}`)}
+                      {Object.entries(item.updates).map(([workspace, role]) => (
+                        <div className="pl-3" key={workspace}>
+                          {workspace} · {role ? roles(`role.${role}`) : t("directory.remove")}
+                        </div>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+                <Button size="sm" disabled={pending} onClick={() => void check(review.plan)}>
+                  {t("directory.apply")}
+                </Button>
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </SettingsCard>
   )
 }
 

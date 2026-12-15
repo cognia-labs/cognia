@@ -317,9 +317,18 @@ export interface ModuleToolDeclaration {
 /** Where a run is being resolved, for a family that offers different tools per host. */
 export type ToolSurfaceHost = "desktop" | "web" | "mobile" | "cli" | "brain"
 
+/** Necessary conditions for importing a tool family. Its surface still makes the final decision. */
+export interface ToolSurfaceConditions {
+  hosts?: readonly ToolSurfaceHost[]
+  requires?: readonly ("session" | "project" | "a2ui" | "nonIm")[]
+  selfInvoke?: keyof NonNullable<AppSettings["selfInvokeTools"]>
+}
+
 /** What a tool family reads to decide what to offer a run. Read-only, no `SendOptions`. */
 export interface ToolSurfaceContext extends CapabilityContributionContext {
   host: ToolSurfaceHost
+  /** Aborted when the shared surface deadline expires. */
+  signal?: AbortSignal
   /**
    * Whether the kernel resolved this run with A2UI surfaces on (session,
    * mode, agent and app default, and the bound IM channel's capability), the
@@ -730,6 +739,7 @@ export interface ModuleToolsEntry {
   /** The contributing module, and its stage: an `experimental` one offers nothing. */
   module: string
   stage: ModuleStage
+  when?: ToolSurfaceConditions
   declare: Readonly<Record<string, ModuleToolDeclaration>>
   load: LazyModule<ModuleToolsModule>
 }
@@ -832,6 +842,7 @@ export interface HostModuleManifest {
    * that offers and runs them (ADR-0250 §14 amendment).
    */
   tools?: {
+    when?: ToolSurfaceConditions
     declare: Readonly<Record<string, ModuleToolDeclaration>>
     load: LazyModule<ModuleToolsModule>
   }

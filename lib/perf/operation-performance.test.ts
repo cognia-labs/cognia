@@ -593,3 +593,13 @@ it("reconciles single-window counts with histogram + timing-omitted, tracks over
   for (const finish of activeHolders) finish("success")
   release()
 })
+
+it("keeps decode, render and time to the next browser frame separate", () => {
+  expect(OPERATION_NAMES).toEqual(
+    expect.arrayContaining([
+      "network.browser.frame-decode",
+      "network.browser.frame-paint",
+      "network.browser.input-to-frame",
+    ])
+  )
+})

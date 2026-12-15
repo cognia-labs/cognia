@@ -16,6 +16,7 @@ import {
 import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Spinner } from "@/components/ui/spinner"
@@ -201,9 +202,9 @@ export function ExpressStep({
           const isDropped = !item.required && dropped.has(item.id)
           return (
             <li key={item.id}>
-              <div
+              <Surface
                 className={cn(
-                  "flex items-start gap-3 rounded-xl border border-transparent bg-card shadow-(--card-shadow) px-4 py-3 transition-colors",
+                  "flex items-start gap-3 rounded-xl border border-transparent shadow-(--card-shadow) px-4 py-3 transition-colors",
                   isDropped && "opacity-55",
                   state === "done" && "border-brand-action/45",
                   state === "running" && "border-brand-approval/50"
@@ -242,7 +243,7 @@ export function ExpressStep({
                     {itemDescription(t, item)}
                   </span>
                 </label>
-              </div>
+              </Surface>
 
               {/* The one line that cannot be automated: OAuth, a device code
                   and a pasted key all need the user. It sits under its own

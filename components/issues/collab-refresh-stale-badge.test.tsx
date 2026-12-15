@@ -16,6 +16,7 @@ jest.mock("@/lib/collab/refresh-scheduler", () => ({
     listeners.add(listener)
     return () => listeners.delete(listener)
   },
+  COLLAB_REFRESH_STALE_AFTER_MS: 300_000,
   getCollabRefreshState: () => state,
   isCollabRefreshStale: (accountId: string) => mockIsStale(accountId),
 }))
@@ -61,4 +62,21 @@ describe("CollabRefreshStaleBadge", () => {
     render(<CollabRefreshStaleBadge />)
     expect(screen.getByTestId("collab-refresh-stale")).toHaveTextContent("stale")
   })
+})
+
+it("re-evaluates at the stale deadline without a scheduler or parent render", () => {
+  jest.useFakeTimers({ now: 1 })
+  try {
+    const { result, unmount } = renderHook(() => useCollabRefreshStale())
+    expect(result.current).toBe(false)
+    act(() => jest.advanceTimersByTime(300_000))
+    expect(result.current).toBe(false)
+    stale = true
+    act(() => jest.advanceTimersByTime(1))
+    expect(result.current).toBe(true)
+    unmount()
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
 })

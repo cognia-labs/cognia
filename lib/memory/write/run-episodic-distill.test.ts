@@ -110,7 +110,7 @@ describe("distillEpisodes", () => {
 })
 
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
-  return { ...DEFAULT_MEMORY_CONFIG, ...over }
+  return { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true, ...over }
 }
 
 function input(over: Partial<RunEpisodicDistillInput> = {}): RunEpisodicDistillInput {

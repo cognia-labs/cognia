@@ -36,9 +36,10 @@
 
 import { loggers } from "@cognia/logging"
 import { setRAGRuntimeAdapters } from "@cognia/rag/runtime-adapters"
+import { RESPONSE_BYTE_CEILING } from "@cognia/web-search/operation-policy"
 import { setWebSearchRuntimeAdapters } from "@cognia/web-search/runtime-adapters"
 
-import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { proxyFetch, type ProxyFetchOptions } from "@/lib/network/proxy-fetch"
 
 const log = loggers.network
 
@@ -63,7 +64,14 @@ export interface DesktopNetworkRuntimeDeps {
  */
 function defaultDeps(): DesktopNetworkRuntimeDeps {
   return {
-    proxyFetch: (input, init) => proxyFetch(input, init),
+    // Enforce the shared 8 MiB web-search / vendor-reader cap in Rust before
+    // base64 IPC rather than buffering up to the 64 MiB general bridge limit.
+    proxyFetch: (input, init) =>
+      proxyFetch(input, {
+        ...init,
+        maxResponseBytes:
+          (init as ProxyFetchOptions | undefined)?.maxResponseBytes ?? RESPONSE_BYTE_CEILING,
+      }),
     setWebSearchAdapters: setWebSearchRuntimeAdapters,
     setRagAdapters: setRAGRuntimeAdapters,
   }

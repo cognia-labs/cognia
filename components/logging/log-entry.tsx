@@ -14,6 +14,7 @@
  * them are in the row's context menu (the Menu key / Shift+F10).
  */
 
+import { REGEX_INPUT_CAP, validateSafePattern } from "@/lib/utils/safe-pattern"
 import { useState, useCallback, memo } from "react"
 import { isToday } from "date-fns"
 import { useLocale, useTranslations } from "next-intl"
@@ -58,15 +59,20 @@ export function splitByQuery(
   query: string,
   isRegex: boolean
 ): { parts: string[]; regex: RegExp } | null {
-  if (!query) return null
-  try {
-    const regex = isRegex
-      ? new RegExp(`(${query})`, "gi")
-      : new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi")
-    return { parts: text.split(regex), regex }
-  } catch {
-    return null
+  if (!query || (isRegex && validateSafePattern(query))) return null
+  const regex = new RegExp(isRegex ? query : query.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"), "gi")
+  const parts: string[] = []
+  let cursor = 0
+  // Only the matched text is highlighted. Captures inside a query must
+  // neither duplicate text nor cause the unsearched tail to be retested.
+  const searchable = isRegex ? text.slice(0, REGEX_INPUT_CAP) : text
+  for (const match of searchable.matchAll(regex)) {
+    if (!match[0]) continue
+    parts.push(text.slice(cursor, match.index), match[0])
+    cursor = match.index + match[0].length
   }
+  parts.push(text.slice(cursor))
+  return { parts, regex }
 }
 
 /**
@@ -84,12 +90,11 @@ export function HighlightedText({
   const result = splitByQuery(text, query, useRegex)
   if (!result) return <>{text}</>
 
-  const { parts, regex } = result
+  const { parts } = result
   return (
     <>
       {parts.map((part, i) => {
-        regex.lastIndex = 0
-        return regex.test(part) ? (
+        return i % 2 === 1 ? (
           <mark key={i} className="bg-warning/30 text-foreground rounded px-0.5">
             {part}
           </mark>

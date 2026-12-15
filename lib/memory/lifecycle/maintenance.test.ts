@@ -27,7 +27,7 @@ import {
 } from "./maintenance"
 
 function cfg(over: Partial<MemoryConfig> = {}): MemoryConfig {
-  return { ...DEFAULT_MEMORY_CONFIG, ...over }
+  return { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true, ...over }
 }
 
 function mem(over: Partial<Memory> = {}): Memory {

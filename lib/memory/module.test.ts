@@ -16,6 +16,7 @@ describe("the memory manifest", () => {
     expect(memoryModule.tools!.declare).toEqual({
       project_history_search: { consent: "default", effect: "read", cancellable: false },
     })
+    expect(memoryModule.tools?.when).toEqual({ requires: ["session"] })
     const { toolFamily } = await memoryModule.tools!.load()
     expect(typeof toolFamily.run).toBe("function")
   })

@@ -1,5 +1,9 @@
 /** @jest-environment node */
-import { NodePerformanceHost, type NodePerformanceProvider } from "./node-host"
+import {
+  createNativeNodePerformanceProvider,
+  NodePerformanceHost,
+  type NodePerformanceProvider,
+} from "./node-host"
 
 let wall = 1_000
 let monotonic = 0
@@ -238,4 +242,10 @@ describe("NodePerformanceHost", () => {
     await expect(host.renew(opened.lease.leaseId, "device-a")).resolves.toBeUndefined()
     await host.stop()
   })
+})
+
+it("reads CPU capacity and memory from the native headless provider", async () => {
+  const native = await createNativeNodePerformanceProvider()
+  expect(native.logicalCpuCount).toBeGreaterThan(0)
+  expect((await native.collect()).rssBytes).toBeGreaterThan(0)
 })

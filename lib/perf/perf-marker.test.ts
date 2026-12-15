@@ -69,6 +69,16 @@ describe("perf-marker", () => {
     expect(e.duration).toBeCloseTo(16.5, 1)
   })
 
+  it.each(["view:search:query", "chat:dispatch:history-read"])(
+    "bounds %s for late readers even without an active collector",
+    (name) => {
+      for (let i = 0; i < 1000; i++) measureRange(name, i, i + 1)
+      const entries = performance.getEntriesByName(PERF_NAMESPACE + name)
+      expect(entries.length).toBeLessThanOrEqual(60)
+      expect(entries.at(-1)?.startTime).toBe(999)
+    }
+  )
+
   it("clearPerfEntries() drops only namespaced entries", () => {
     performance.mark("unrelated-mark")
     mark("after-clear")

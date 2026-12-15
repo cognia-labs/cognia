@@ -96,6 +96,12 @@ export const VIDEO_PROVIDERS: Record<VideoProviderId, VideoProviderDefinition> =
     ],
     modelMatchers: ["wan"],
   },
+  togetherai: {
+    id: "togetherai",
+    defaultModel: "minimax/video-01-director",
+    models: ["minimax/video-01-director", "minimax/hailuo-02"],
+    modelMatchers: ["video", "hailuo", "veo", "vidu", "kling", "wan2", "seedance", "pixverse"],
+  },
 }
 
 for (const provider of Object.values(VIDEO_PROVIDERS)) {
@@ -143,7 +149,7 @@ export const VIDEO_PROVIDER_OPTIONS: Record<VideoProviderId, VideoProviderOption
   google: { aspectRatio: true, resolution: true, duration: true, seed: true, fps: false },
   // fal takes resolution only through model-specific providerOptions.
   fal: { aspectRatio: true, resolution: false, duration: true, seed: true, fps: false },
-  // Replicate is the only adapter that forwards `fps`.
+  togetherai: { aspectRatio: true, resolution: true, duration: true, seed: true, fps: true },
   replicate: { aspectRatio: true, resolution: true, duration: true, seed: true, fps: true },
   // xAI warns "video models do not support seed" (and custom FPS).
   xai: { aspectRatio: true, resolution: true, duration: true, seed: false, fps: false },

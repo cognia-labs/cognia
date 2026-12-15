@@ -18,6 +18,7 @@ import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Check, Wand2 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -171,7 +172,7 @@ export function OcrSetupWizard({
         {stepIdx === 1 && (
           <div className="space-y-3" data-testid="ocr-wizard-step-preset">
             <p className="text-sm">{t("ocr.wizard.presetIntro")}</p>
-            <div className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
+            <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
               <div className="mb-2 font-medium">{t("ocr.wizard.preset.providers")}</div>
               <div className="flex flex-wrap gap-1">
                 {preset.providers.map((id, idx) => (
@@ -195,7 +196,7 @@ export function OcrSetupWizard({
                 <dt className="text-muted-foreground">{t("ocr.wizard.preset.languages")}</dt>
                 <dd>{preset.defaultLanguages.join(", ")}</dd>
               </dl>
-            </div>
+            </Surface>
           </div>
         )}
 

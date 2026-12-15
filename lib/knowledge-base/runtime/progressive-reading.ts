@@ -43,6 +43,7 @@ import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowled
 export type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 
 export interface KnowledgeDocumentIdentity {
+  signal?: AbortSignal
   knowledgeBaseId: string
   sourceId: string
   generationId?: string
@@ -76,6 +77,7 @@ export interface KnowledgeReadingDeps {
   getChunk?: (id: string) => Promise<KnowledgeBaseChunk | undefined>
   /** Optional provider hook. No provider or paid model is called by default. */
   summarize?: (input: {
+    signal?: AbortSignal
     providerId: string
     title: string
     text: string
@@ -86,7 +88,8 @@ export interface KnowledgeReadingDeps {
    * the same scope, ACL and revisions.
    */
   retrieveCandidates?: (
-    query: string
+    query: string,
+    signal?: AbortSignal
   ) => Promise<Array<{ knowledgeBaseId: string; sourceId: string; score: number }>>
 }
 type SummaryProvider = NonNullable<KnowledgeReadingDeps["summarize"]>
@@ -150,20 +153,23 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
       entrypoint: input.entrypoint,
       triggeredBy: input.triggeredBy,
     }).allowed
-  async function document(identity: KnowledgeDocumentIdentity) {
+  async function document(identity: KnowledgeDocumentIdentity, knownSource?: KnowledgeBaseSource) {
+    identity.signal?.throwIfAborted()
     identifier(identity.knowledgeBaseId)
     identifier(identity.sourceId)
     if (identity.generationId !== undefined) identifier(identity.generationId)
     if (!scope.has(identity.knowledgeBaseId)) fail("source_unavailable")
-    const source = (await deps.getSources([identity.sourceId]))[0]
+    const source = knownSource ?? (await deps.getSources([identity.sourceId]))[0]
     if (!source || source.knowledgeBaseId !== identity.knowledgeBaseId || !allowed(source))
       fail("source_unavailable")
+    identity.signal?.throwIfAborted()
     const frozen = input.revisionBindings?.[identity.knowledgeBaseId]
     if (frozen && identity.generationId && !frozen.includes(identity.generationId))
       fail("revision_out_of_scope")
     let snapshot: KnowledgeBaseDocumentSnapshot | undefined
     if (frozen && !identity.generationId) {
       for (const generationId of frozen) {
+        identity.signal?.throwIfAborted()
         snapshot = await deps.getSnapshot({ ...identity, generationId })
         if (snapshot) break
       }
@@ -171,13 +177,16 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
     if (!snapshot || (frozen && !frozen.includes(snapshot.generationId)))
       fail("revision_unavailable")
     // Recheck a revocation/deletion that happened while loading the snapshot.
+    identity.signal?.throwIfAborted()
     const latest = (await deps.getSources([source.id]))[0]
     if (!latest || latest.knowledgeBaseId !== source.knowledgeBaseId || !allowed(latest))
       fail("source_unavailable")
+    identity.signal?.throwIfAborted()
     const current =
       identity.generationId || frozen
         ? await deps.getSnapshot({ knowledgeBaseId: source.knowledgeBaseId, sourceId: source.id })
         : snapshot
+    identity.signal?.throwIfAborted()
     return {
       source: latest,
       snapshot,
@@ -193,8 +202,10 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
     identifier(request.chunkId)
     // Check ACL first, so even chunk existence is never disclosed across scope.
     await document(request)
+    request.signal?.throwIfAborted()
     if (!deps.getChunk) fail("chunk_unavailable")
     const chunk = await deps.getChunk(request.chunkId)
+    request.signal?.throwIfAborted()
     if (
       !chunk ||
       chunk.knowledgeBaseId !== request.knowledgeBaseId ||
@@ -221,7 +232,9 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
   return {
     settings,
     budget,
-    async listDocuments(request: { query?: string; offset?: number; limit?: number } = {}) {
+    async listDocuments(
+      request: { signal?: AbortSignal; query?: string; offset?: number; limit?: number } = {}
+    ) {
       consumeCall()
       const offset = number(request.offset, 0, 0, 1_000_000)
       const limit = number(request.limit, 25, 1, 100)
@@ -230,18 +243,52 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
         (typeof request.query !== "string" || request.query.length > 1_000)
       )
         fail("invalid_arguments")
-      const sources = (await Promise.all([...scope].map((id) => deps.listSources(id))))
-        .flat()
-        .filter(allowed)
+      const { signal } = request
+      signal?.throwIfAborted()
+      // Rank the run's candidates before loading any document bodies. Scope and
+      // current source eligibility are checked again after the ranking awaits.
+      const scores = new Map<string, number>()
+      const candidateIds = new Set<string>()
+      const ranked = Boolean(request.query?.trim() && deps.retrieveCandidates)
+      if (request.query?.trim() && deps.retrieveCandidates) {
+        const candidates = signal
+          ? await deps.retrieveCandidates(request.query, signal)
+          : await deps.retrieveCandidates(request.query)
+        for (const candidate of candidates) {
+          if (!scope.has(candidate.knowledgeBaseId)) continue
+          candidateIds.add(candidate.sourceId)
+          const key = candidate.knowledgeBaseId + ":" + candidate.sourceId
+          scores.set(key, Math.max(scores.get(key) ?? -Infinity, candidate.score))
+        }
+      }
+      signal?.throwIfAborted()
+      const score = (source: KnowledgeBaseSource) =>
+        scores.get(source.knowledgeBaseId + ":" + source.id)
+      const available = ranked
+        ? await deps.getSources([...candidateIds])
+        : (await Promise.all([...scope].map((id) => deps.listSources(id)))).flat()
+      const sources = available.filter(
+        (source) => allowed(source) && (!ranked || score(source) !== undefined)
+      )
+      if (ranked) sources.sort((a, b) => score(b)! - score(a)!)
+      const directory = Boolean(request.query?.trim() && !ranked)
+      const page = directory ? sources : sources.slice(offset, offset + limit)
+      signal?.throwIfAborted()
       const documents: KnowledgeDocumentMetadata[] = []
       const navigationText = new Map<string, string>()
-      for (const source of sources) {
+      for (const source of page) {
+        signal?.throwIfAborted()
         try {
-          const { snapshot, versionStatus } = await document({
-            knowledgeBaseId: source.knowledgeBaseId,
-            sourceId: source.id,
-          })
+          const { snapshot, versionStatus } = await document(
+            {
+              ...(signal ? { signal } : {}),
+              knowledgeBaseId: source.knowledgeBaseId,
+              sourceId: source.id,
+            },
+            source
+          )
           documents.push({
+            ...(ranked ? { score: score(source) } : {}),
             knowledgeBaseId: source.knowledgeBaseId,
             sourceId: source.id,
             generationId: snapshot.generationId,
@@ -261,38 +308,8 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
           if (!(error instanceof RetrievalReadingError)) throw error
         }
       }
-      if (request.query?.trim()) {
-        if (deps.retrieveCandidates) {
-          const candidates = await deps.retrieveCandidates(request.query)
-          const scores = new Map<string, number>()
-          for (let index = documents.length - 1; index >= 0; index--) {
-            try {
-              await document(documents[index])
-            } catch (error) {
-              if (error instanceof RetrievalReadingError) documents.splice(index, 1)
-              else throw error
-            }
-          }
-          candidates.forEach((candidate) => {
-            const key = `${candidate.knowledgeBaseId}:${candidate.sourceId}`
-            scores.set(key, Math.max(scores.get(key) ?? -Infinity, candidate.score))
-          })
-          const ranked = documents
-            .filter((doc) => scores.has(`${doc.knowledgeBaseId}:${doc.sourceId}`))
-            .map((doc) => ({
-              ...doc,
-              score: scores.get(`${doc.knowledgeBaseId}:${doc.sourceId}`)!,
-            }))
-            .sort((a, b) => b.score - a.score)
-          return {
-            documents: ranked.slice(offset, offset + limit),
-            total: ranked.length,
-            nextOffset: offset + limit < ranked.length ? offset + limit : null,
-            candidateStrategy: "retrieval",
-            contentPolicy: DATA_POLICY,
-            budget: budget(),
-          }
-        }
+      signal?.throwIfAborted()
+      if (directory && request.query?.trim()) {
         // Reuse the shared multilingual BM25 for directory navigation. Full-text
         // candidate scoring remains in the existing RAG kernel, before tree reads.
         const index = new BM25Index()
@@ -311,9 +328,10 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
         }
       }
       return {
-        documents: documents.slice(offset, offset + limit),
-        total: documents.length,
-        nextOffset: offset + limit < documents.length ? offset + limit : null,
+        documents,
+        total: sources.length,
+        nextOffset: offset + limit < sources.length ? offset + limit : null,
+        ...(ranked ? { candidateStrategy: "retrieval" } : {}),
         contentPolicy: DATA_POLICY,
         budget: budget(),
       }
@@ -335,6 +353,7 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
         if (!summarize) summaryStatus = "unavailable"
         else
           for (const node of nodes) {
+            request.signal?.throwIfAborted()
             if (node.summary) continue
             const remaining = runBudget.remainingChars()
             if (remaining <= 0) {
@@ -357,6 +376,7 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
               }
               node.summary = (
                 await summarize({
+                  ...(request.signal ? { signal: request.signal } : {}),
                   providerId: settings.summaryProviderId,
                   title: node.title,
                   text,
@@ -372,7 +392,8 @@ export function createKnowledgeReader(authority: KnowledgeReaderInput) {
       // Provider callbacks can await network work; recheck revocation before returning.
       await document({ ...request, generationId: snapshot.generationId })
       return {
-        ...request,
+        knowledgeBaseId: request.knowledgeBaseId,
+        sourceId: request.sourceId,
         generationId: snapshot.generationId,
         contentHash: snapshot.contentHash,
         documentVersion: documentVersionOf(snapshot),

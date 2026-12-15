@@ -14,8 +14,16 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { ProviderIcon } from "@/components/providers/ai/provider-icon"
 import { SubscriptionAccountDialog } from "@/components/settings/subscription/add-account-dialog/subscription"
 import { useSubscriptionProviders } from "@/lib/subscription/core/hooks"
+import {
+  resolveSubscriptionGroupDescription,
+  resolveSubscriptionGroupName,
+  resolveSubscriptionProviderDescription,
+  resolveSubscriptionProviderName,
+  useSubscriptionDisplayLocale,
+} from "@/lib/subscription/core/provider-i18n"
 import type { SubscriptionProviderDefinition } from "@/lib/subscription/core/provider-registry"
 import { ProviderPicker } from "../provider-picker"
 import { StepHeading } from "../step-shell"
@@ -127,10 +135,12 @@ interface ConnectedState {
 export function ProviderStep({ onConnected, onViewChange, heading = true }: ProviderStepProps) {
   const t = useTranslations("onboarding")
   const subscriptionProviders = useSubscriptionProviders()
+  const displayLocale = useSubscriptionDisplayLocale()
   const setApiKey = useSettingsStore((s) => s.setApiKey)
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)
   const setDefaultProvider = useSettingsStore((s) => s.setDefaultProvider)
   const [dialog, setDialog] = useState<ProviderChoice | null>(null)
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
   const [view, setView] = useState<ProviderView>("chooser")
   const [connected, setConnected] = useState<ConnectedState | null>(null)
   // Which provider the key panel is configuring. Anthropic is the app's own
@@ -187,9 +197,13 @@ export function ProviderStep({ onConnected, onViewChange, heading = true }: Prov
         plan: summary.plan,
       })
       setDialog(null)
+      setSelectedGroupId(null)
       finish({
         card,
-        providerName: subscriptionProviders.find((entry) => entry.id === summary.provider)?.name,
+        providerName: (() => {
+          const entry = subscriptionProviders.find((candidate) => candidate.id === summary.provider)
+          return entry ? resolveSubscriptionProviderName(entry, displayLocale) : undefined
+        })(),
         email: summary.email,
         plan: summary.plan,
       })
@@ -235,17 +249,50 @@ export function ProviderStep({ onConnected, onViewChange, heading = true }: Prov
     providerKey: ProviderChoice
     icon?: LucideIcon
     definition?: SubscriptionProviderDefinition
-  }[] = [
-    ...(standalone
-      ? []
-      : subscriptionProviders
-          .filter((entry) => entry.available !== false)
-          .map((definition) => ({
+    variants?: SubscriptionProviderDefinition[]
+  }[] = (() => {
+    const out: {
+      providerKey: ProviderChoice
+      icon?: LucideIcon
+      definition?: SubscriptionProviderDefinition
+      variants?: SubscriptionProviderDefinition[]
+    }[] = []
+    if (!standalone) {
+      const grouped = new Map<string, SubscriptionProviderDefinition[]>()
+      for (const definition of subscriptionProviders) {
+        if (definition.available === false) continue
+        if (definition.groupId) {
+          const existing = grouped.get(definition.groupId)
+          if (existing) {
+            existing.push(definition)
+            continue
+          }
+          const variants = [definition]
+          grouped.set(definition.groupId, variants)
+          out.push({
             providerKey: definition.authMode === "anthropic-oauth" ? "claude" : definition.id,
             definition,
-          }))),
-    { providerKey: "apiKey", icon: KeyRoundIcon },
-  ]
+            variants,
+          })
+          continue
+        }
+        out.push({
+          providerKey: definition.authMode === "anthropic-oauth" ? "claude" : definition.id,
+          definition,
+          variants: [definition],
+        })
+      }
+    }
+    out.push({ providerKey: "apiKey", icon: KeyRoundIcon })
+    return out
+  })()
+
+  const activeGroupCard =
+    selectedGroupId !== null
+      ? cards.find(
+          (card) => card.definition?.groupId === selectedGroupId && (card.variants?.length ?? 0) > 1
+        )
+      : undefined
 
   if (view === "connected" && connected) {
     return (
@@ -417,51 +464,161 @@ export function ProviderStep({ onConnected, onViewChange, heading = true }: Prov
 
   return (
     <div className="flex flex-col gap-6" data-testid="onboarding-provider">
-      {/* With one option, "How do you want to sign in?" is not a question. */}
-      {heading && (
-        <StepHeading
-          title={standalone ? t("provider.byokTitle") : t("provider.title")}
-          description={standalone ? t("provider.byokNote") : t("provider.description")}
-        />
-      )}
+      {activeGroupCard && activeGroupCard.definition && activeGroupCard.variants ? (
+        <>
+          {heading && (
+            <StepHeading
+              title={resolveSubscriptionGroupName(activeGroupCard.definition, displayLocale)}
+              description={t("provider.variantDescription")}
+            />
+          )}
 
-      <div
-        className={cn(
-          "grid gap-3",
-          cards.length > 1 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
-        )}
-      >
-        {cards.map(({ providerKey, icon: Icon, definition }) => (
-          <button
-            key={providerKey}
-            type="button"
-            onClick={() => (providerKey === "apiKey" ? show("apiKey") : setDialog(providerKey))}
-            data-testid={`onboarding-provider-${providerKey}`}
-            className="group flex h-full flex-col items-stretch gap-2 rounded-xl border border-transparent bg-card shadow-(--card-shadow) p-4 text-left transition-all hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-safe:hover:-translate-y-0.5"
+          <div
+            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            data-testid="onboarding-provider-variants"
           >
-            <span className="flex items-center gap-2">
-              {Icon && <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-              <span className="text-sm font-medium">
-                {definition?.name ?? t(`provider.${providerKey}.title`)}
-              </span>
-            </span>
-            <span className="text-xs leading-relaxed text-muted-foreground">
-              {definition &&
-              (definition.source !== "builtin" ||
-                (t.has && !t.has(`provider.${providerKey}.description`)))
-                ? (definition.description ?? definition.baseUrl)
-                : t(`provider.${providerKey}.description`)}
-            </span>
-            <span className="mt-auto flex items-center gap-1 pt-1 text-xs font-medium text-primary">
-              {definition &&
-              (definition.source !== "builtin" || (t.has && !t.has(`provider.${providerKey}.cta`)))
-                ? t("provider.addSubscription")
-                : t(`provider.${providerKey}.cta`)}
-              <ArrowRightIcon className="size-3 transition-transform group-hover:translate-x-0.5" />
-            </span>
-          </button>
-        ))}
-      </div>
+            {activeGroupCard.variants.map((variant) => {
+              const variantKey = variant.authMode === "anthropic-oauth" ? "claude" : variant.id
+              const variantName = resolveSubscriptionProviderName(variant, displayLocale)
+              const variantDescription = resolveSubscriptionProviderDescription(
+                variant,
+                displayLocale
+              )
+              return (
+                <button
+                  key={variant.id}
+                  type="button"
+                  onClick={() => setDialog(variantKey)}
+                  data-testid={`onboarding-provider-variant-${variant.id}`}
+                  className="group flex h-full flex-col items-stretch gap-2 rounded-xl border border-transparent bg-card shadow-(--card-shadow) p-4 text-left transition-all hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-safe:hover:-translate-y-0.5"
+                >
+                  <span className="flex items-center gap-2">
+                    <ProviderIcon
+                      providerId={variant.groupId ?? variant.id}
+                      label={variantName}
+                      size={18}
+                      className="shrink-0"
+                    />
+                    <span className="text-sm font-medium">{variantName}</span>
+                  </span>
+                  <span className="text-xs leading-relaxed text-muted-foreground">
+                    {variantDescription ?? variant.baseUrl}
+                  </span>
+                  {variant.baseUrl && (
+                    <span className="truncate font-mono text-[11px] text-muted-foreground/80">
+                      {variant.baseUrl}
+                    </span>
+                  )}
+                  <span className="mt-auto flex items-center gap-1 pt-1 text-xs font-medium text-primary">
+                    {t("provider.addSubscription")}
+                    <ArrowRightIcon className="size-3 transition-transform group-hover:translate-x-0.5" />
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start text-muted-foreground"
+            onClick={() => setSelectedGroupId(null)}
+            data-testid="onboarding-provider-back-to-chooser"
+          >
+            <ArrowLeftIcon className="size-3.5" />
+            {t("provider.backToChooser")}
+          </Button>
+        </>
+      ) : (
+        <>
+          {/* With one option, "How do you want to sign in?" is not a question. */}
+          {heading && (
+            <StepHeading
+              title={standalone ? t("provider.byokTitle") : t("provider.title")}
+              description={standalone ? t("provider.byokNote") : t("provider.description")}
+            />
+          )}
+
+          <div
+            className={cn(
+              "grid gap-3",
+              cards.length > 1 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
+            )}
+          >
+            {cards.map(({ providerKey, icon: Icon, definition, variants }) => {
+              const hasMultipleVariants = Boolean(
+                definition?.groupId && variants && variants.length > 1
+              )
+              const localizedName =
+                definition &&
+                (definition.source !== "builtin" ||
+                  (t.has && !t.has(`provider.${providerKey}.title`)))
+                  ? definition.groupId
+                    ? resolveSubscriptionGroupName(definition, displayLocale)
+                    : resolveSubscriptionProviderName(definition, displayLocale)
+                  : t(`provider.${providerKey}.title`)
+              const localizedDescription = definition
+                ? definition.groupId
+                  ? resolveSubscriptionGroupDescription(definition, displayLocale)
+                  : resolveSubscriptionProviderDescription(definition, displayLocale)
+                : undefined
+              const iconId = definition
+                ? definition.authMode === "anthropic-oauth"
+                  ? "claude"
+                  : (definition.groupId ?? definition.id)
+                : undefined
+              return (
+                <button
+                  key={providerKey}
+                  type="button"
+                  onClick={() => {
+                    if (providerKey === "apiKey") {
+                      show("apiKey")
+                    } else if (hasMultipleVariants && definition?.groupId) {
+                      setSelectedGroupId(definition.groupId)
+                    } else {
+                      setDialog(providerKey)
+                    }
+                  }}
+                  data-testid={`onboarding-provider-${providerKey}`}
+                  className="group flex h-full flex-col items-stretch gap-2 rounded-xl border border-transparent bg-card shadow-(--card-shadow) p-4 text-left transition-all hover:border-primary/40 hover:shadow-(--elevation-2) focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-safe:hover:-translate-y-0.5"
+                >
+                  <span className="flex items-center gap-2">
+                    {Icon ? (
+                      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    ) : iconId ? (
+                      <ProviderIcon
+                        providerId={iconId}
+                        label={localizedName}
+                        size={18}
+                        className="shrink-0"
+                      />
+                    ) : null}
+                    <span className="text-sm font-medium">{localizedName}</span>
+                  </span>
+                  <span className="text-xs leading-relaxed text-muted-foreground">
+                    {definition &&
+                    (definition.source !== "builtin" ||
+                      (t.has && !t.has(`provider.${providerKey}.description`)))
+                      ? (localizedDescription ?? definition.baseUrl)
+                      : t(`provider.${providerKey}.description`)}
+                  </span>
+                  <span className="mt-auto flex items-center gap-1 pt-1 text-xs font-medium text-primary">
+                    {hasMultipleVariants
+                      ? t("provider.variantCta")
+                      : definition &&
+                          (definition.source !== "builtin" ||
+                            (t.has && !t.has(`provider.${providerKey}.cta`)))
+                        ? t("provider.addSubscription")
+                        : t(`provider.${providerKey}.cta`)}
+                    <ArrowRightIcon className="size-3 transition-transform group-hover:translate-x-0.5" />
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </>
+      )}
 
       {/* Mounted only where the vault is reachable — the dialogs talk to the
         Rust subscription commands, which a plain browser has no transport for. */}

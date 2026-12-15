@@ -11,6 +11,7 @@ import {
   listNotifications,
   getNotification,
   patchNotification,
+  patchUnseenNotifications,
   deleteNotification,
   clearNotifications,
 } from "@/lib/db/notifications"
@@ -103,6 +104,7 @@ export interface NotificationStoreState {
   ingest: (rec: NotificationRecord) => void
   /** Retention deleted these rows (`notify()` `onPruned` hook). */
   evict: (ids: readonly string[]) => void
+  markVisibleSeen: (ids: readonly string[]) => Promise<void>
   markSeen: (id: string) => Promise<void>
   markRead: (id: string) => Promise<void>
   markDone: (id: string) => Promise<void>
@@ -171,6 +173,28 @@ export const useNotificationStore = create<NotificationStoreState>()((set, get) 
     recount(
       set,
       items.filter((r) => !gone.has(r.id))
+    )
+  },
+
+  markVisibleSeen: async (ids) => {
+    const visible = new Set(ids)
+    const patches = new Map<string, Partial<NotificationRecord>>()
+    const timestamp = now()
+    for (const record of get().items) {
+      if (record.readState === "unseen" && visible.has(record.id)) {
+        patches.set(record.id, cascadeReadState(record, "seen", timestamp))
+      }
+    }
+    if (!patches.size) return
+    const owner = safeActiveDatabaseName()
+    await patchUnseenNotifications(patches)
+    if (owner !== safeActiveDatabaseName()) return
+    recount(
+      set,
+      get().items.map((record) => {
+        const patch = patches.get(record.id)
+        return patch && record.readState === "unseen" ? { ...record, ...patch } : record
+      })
     )
   },
 

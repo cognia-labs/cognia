@@ -1251,3 +1251,7 @@ it("uses a fresh credential resolver with the pull's Host admission", async () =
   await expect(createGithubSyncProvider().pull(binding(), { credentialContext })).rejects.toThrow()
   expect(createResolveOctokit).toHaveBeenLastCalledWith(undefined, credentialContext)
 })
+
+it("matches literal project keys", () => {
+  expect(extractIssueMentions("A+B-1 and AB-2", "A+B", "org/repo").identifiers).toEqual(["A+B-1"])
+})

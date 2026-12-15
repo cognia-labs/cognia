@@ -87,6 +87,50 @@ async function started(t: ReturnType<typeof setup>) {
 }
 
 describe("startVideoJob", () => {
+  it("runs the Together adapter through SDK start, status and artifact download", async () => {
+    const t = setup({
+      startVideo: undefined,
+      getVideoStatus: undefined,
+      createModel: jest.requireActual("../provider-generation").createProviderVideoModel,
+    })
+    t.setSettings({
+      defaultProvider: "togetherai",
+      providers: {
+        togetherai: { enabled: true, apiKey: "together-key", baseURL: "https://media.test/v1" },
+      },
+      customProviders: [],
+    })
+    t.fetch
+      .mockResolvedValueOnce(Response.json({ id: "job-1", status: "in_progress" }))
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "job-1",
+          status: "completed",
+          outputs: { video_url: "https://cdn.test/boat.mp4" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "video/mp4" } })
+      )
+    expect(await started(t)).toMatchObject({
+      status: "generating",
+      operation: { id: "job-1" },
+      provider: { providerId: "togetherai" },
+    })
+    t.advance(FIRST_POLL_DELAY_MS)
+    await expect(t.engine.poll("vjob_1")).resolves.toMatchObject({
+      status: "succeeded",
+      result: { byteSize: 3, mediaType: "video/mp4" },
+    })
+    expect(t.fetch.mock.calls.map(([url]) => url)).toEqual([
+      "https://media.test/v2/videos",
+      "https://media.test/v2/videos/job-1",
+      "https://cdn.test/boat.mp4",
+    ])
+    expect(t.fetch.mock.calls[2][1].headers).toBeUndefined()
+    expect(t.materialize).toHaveBeenCalledTimes(1)
+  })
+
   it("starts the provider job and persists the operation and provider coordinates", async () => {
     const t = setup()
     const job = await started(t)

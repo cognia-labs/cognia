@@ -43,6 +43,60 @@ function createHarness(options: { frames?: boolean } = {}) {
 }
 
 describe("ChatTurnPerformanceRecorder", () => {
+  it("counts visible mounted panes, including splits, and checks again at the frame", () => {
+    const h = createHarness()
+    const measured = jest.fn()
+    h.recorder.observeMeasured(measured)
+    const unmount = h.recorder.registerPane("a", () => true)
+    h.recorder.registerPane("a", () => false)
+    h.recorder.registerPane("split", () => true)
+    for (const id of ["a", "split", "hidden"]) {
+      h.recorder.begin(id)
+      h.recorder.markFirstTextCommitted(id)
+    }
+    unmount()
+    h.advanceTo(16)
+    h.paint()
+    for (const id of ["a", "split", "hidden"]) h.recorder.finish(id, "completed")
+    expect(
+      measured.mock.calls.map(
+        ([sample]) => sample.firstVisibleSkippedReason ?? sample.firstVisibleTextMs
+      )
+    ).toEqual(["no-pane", 16, "no-pane"])
+  })
+
+  it("pairs a quick terminal summary with the pending first frame exactly once", () => {
+    const h = createHarness()
+    const measured = jest.fn()
+    h.recorder.observeMeasured(measured)
+    h.recorder.begin("s", 0)
+    h.advanceTo(10)
+    h.recorder.markFirstText("s")
+    h.advanceTo(12)
+    h.recorder.finish("s", "completed")
+    h.recorder.begin("s", 12)
+    h.advanceTo(16)
+    h.paint()
+    expect(measured).toHaveBeenCalledTimes(1)
+    expect(measured).toHaveBeenCalledWith(
+      expect.objectContaining({ firstVisibleTextMs: 16, turnMs: 12 })
+    )
+  })
+
+  it("does not attribute a later hidden interval to a frame already shown", () => {
+    const h = createHarness()
+    const measured = jest.fn()
+    h.recorder.observeMeasured(measured)
+    h.recorder.begin("s", 0)
+    h.recorder.markFirstText("s")
+    h.advanceTo(10)
+    h.paint()
+    h.advanceTo(20)
+    h.hide()
+    h.recorder.finish("s", "completed")
+    expect(measured).toHaveBeenCalledWith(expect.objectContaining({ hiddenBeforePaint: false }))
+  })
+
   it("records every phase of a successful turn from the moment the user submitted", () => {
     const h = createHarness()
 

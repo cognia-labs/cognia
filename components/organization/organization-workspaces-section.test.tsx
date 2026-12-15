@@ -1,14 +1,24 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
 import { CollabError, type CollabWorkspace } from "@/lib/collab/client"
 
+jest.mock("@/components/workspace/workspace-members", () => ({
+  WorkspaceMembers: ({ workspaceId }: { workspaceId: string }) => <div>members-{workspaceId}</div>,
+}))
+jest.mock("@/components/workspace/workspace-activity", () => ({
+  WorkspaceActivity: ({ workspaceId }: { workspaceId: string }) => (
+    <div>activity-{workspaceId}</div>
+  ),
+}))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 jest.mock("next-intl", () => ({
+  useNow: () => new Date(5000),
   useTranslations: () => {
     const t = (key: string, values?: Record<string, unknown>) =>
       values ? `${key}:${Object.values(values).join(",")}` : key
@@ -18,7 +28,6 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { putOrgMembership } from "@/lib/db/identity"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
@@ -88,15 +97,11 @@ describe("the shared workspace lifecycle helpers", () => {
 })
 
 describe("OrganizationWorkspacesSection", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetOrgCapabilitiesCacheForTesting()
     jest.clearAllMocks()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("lists the org's workspaces with their state and the actions each state allows", async () => {
@@ -292,5 +297,80 @@ describe("OrganizationWorkspacesSection", () => {
       expect(screen.queryByTestId("org-workspace-proj_a")).not.toBeInTheDocument()
     })
     expect(await screen.findByTestId("org-workspace-proj_beta")).toBeInTheDocument()
+  })
+  it("searches the directory by status, name and role across roster pages, with member and activity views", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listWorkspaces: jest.fn(async () => list()),
+      listOrgRoster: jest
+        .fn()
+        .mockResolvedValueOnce({
+          people: [
+            {
+              userId: "usr_a",
+              displayName: "Cleo",
+              seats: [{ workspaceId: "proj_old", role: "viewer" }],
+            },
+          ],
+          truncated: true,
+        })
+        .mockResolvedValueOnce({
+          people: [
+            {
+              userId: "usr_b",
+              displayName: "Cleo expired",
+              seats: [{ workspaceId: "proj_old", role: "maintainer", expiresAt: 1 }],
+            },
+            {
+              userId: "usr_c",
+              displayName: "Cleo on leave",
+              pausedAt: 42,
+              seats: [{ workspaceId: "proj_old", role: "maintainer" }],
+            },
+            {
+              userId: "usr_z",
+              displayName: "Cleo",
+              seats: [{ workspaceId: "proj_a", role: "maintainer" }],
+            },
+          ],
+          truncated: false,
+        }),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    await screen.findByTestId("org-workspace-proj_a")
+    expect(client.listOrgRoster).not.toHaveBeenCalled()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("combobox", { name: "filterState" }))
+    await user.click(await screen.findByRole("option", { name: "state.active" }))
+    expect(screen.queryByTestId("org-workspace-proj_x")).toBeNull()
+    fireEvent.change(screen.getByRole("textbox", { name: "filterWorkspace" }), {
+      target: { value: "zeta" },
+    })
+    expect(screen.queryByTestId("org-workspace-proj_old")).toBeNull()
+    fireEvent.change(screen.getByRole("textbox", { name: "filterWorkspace" }), {
+      target: { value: "" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: "filterPerson" }), {
+      target: { value: "Cleo" },
+    })
+    await user.click(screen.getByRole("combobox", { name: "filterRole" }))
+    await user.click(await screen.findByRole("option", { name: "role.maintainer" }))
+    const row = await screen.findByText("seatHolder:Cleo,role.maintainer")
+    expect(row).toBeVisible()
+    expect(screen.queryByText("seatHolder:Cleo on leave,role.maintainer")).toBeNull()
+    expect(screen.queryByTestId("org-workspace-proj_old")).toBeNull()
+    expect(client.listOrgRoster).toHaveBeenLastCalledWith(
+      ORG,
+      expect.objectContaining({ q: "Cleo", after: "usr_a" })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "members:Zeta" }))
+    expect(await screen.findByRole("dialog", { name: "members:Zeta" })).toHaveTextContent(
+      "members-proj_a"
+    )
+    fireEvent.keyDown(document, { key: "Escape" })
+    fireEvent.click(screen.getByRole("button", { name: "activity:Zeta" }))
+    expect(await screen.findByRole("dialog", { name: "activity:Zeta" })).toHaveTextContent(
+      "activity-proj_a"
+    )
   })
 })

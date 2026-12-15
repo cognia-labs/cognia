@@ -278,7 +278,9 @@ function knowledgeToolReader(
   reader: KnowledgeReader
 ): RetrievalDomainReader {
   const range = async (request: RetrievalReadRequest) => {
+    request.signal?.throwIfAborted()
     const knowledgeBaseId = await knowledgeBaseOf(scope, request.source)
+    request.signal?.throwIfAborted()
     const { source, hit, ...rest } = request
     return {
       ...rest,
@@ -301,10 +303,12 @@ function knowledgeToolReader(
         })),
       }
     },
-    async readOutline({ source, generationId, offset, limit }) {
+    async readOutline({ source, generationId, offset, limit, signal }) {
+      signal?.throwIfAborted()
       const knowledgeBaseId = await knowledgeBaseOf(scope, source)
       return withSource(
         await reader.readOutline({
+          ...(signal ? { signal } : {}),
           knowledgeBaseId,
           sourceId: source,
           ...(generationId !== undefined ? { generationId } : {}),

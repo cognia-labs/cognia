@@ -42,6 +42,7 @@ describe("manifest-types", () => {
       settings: { keys: ["petSettings"] },
       tables: ["petModels"],
       tools: {
+        when: { hosts: ["desktop"], selfInvoke: "pet" },
         declare: { pet_feed: { consent: "allow", effect: "write", cancellable: false } },
         load: async () => ({
           toolFamily: { surface: () => null, run: async () => ({ ok: true }) },
@@ -87,6 +88,7 @@ describe("manifest-types", () => {
       flags: { proactiveChat: { default: false } },
       messages: "pet",
     }
+    expect(manifest.tools?.when).toEqual({ hosts: ["desktop"], selfInvoke: "pet" })
     // Adapters are specifiers; the generator writes each host's lazy import.
     expect(manifest.runtimes?.[0]?.adapters.desktop).toBe("./runtime/desktop")
   })

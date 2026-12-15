@@ -328,7 +328,8 @@ export function extractIssueMentions(
 ): { identifiers: string[]; externalIds: string[] } {
   const identifiers = new Set<string>()
   const externalIds = new Set<string>()
-  const keyPattern = new RegExp(`\\b(${projectKey})-(\\d+)\\b`, "gi")
+  const literalKey = projectKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const keyPattern = new RegExp(`\\b(${literalKey})-(\\d+)\\b`, "gi")
   for (const match of text.matchAll(keyPattern)) {
     identifiers.add(`${match[1].toUpperCase()}-${match[2]}`)
   }

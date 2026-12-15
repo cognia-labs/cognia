@@ -241,7 +241,25 @@ describe("ingestKnowledgeBaseSource", () => {
     expect(generation?.profileFingerprint).toBe("native:openai::text-embedding-3-small::2")
   })
 
+  it.each([
+    embedding,
+    { ...embedding, provider: "ollama" as const, baseURL: "https://embed.example.org" },
+  ])("redacts before remote $provider embedding even with native storage", async (remote) => {
+    await seedSource()
+    generateEmbeddingsMock.mockImplementation(async (texts) => ({
+      embeddings: texts.map(() => [0.1, 0.2]),
+    }))
+    await ingestKnowledgeBaseSource({
+      sourceId: "source-1",
+      deps: { vectorBackend: "native", vector: { store: createStore(), embedding: remote } },
+    })
+    expect(generateEmbeddingsMock.mock.calls[0][0].join(" ")).not.toContain("alice@example.com")
+    const [row] = await listKnowledgeBaseChunks("kb-1")
+    expect(row.content).toContain("alice@example.com")
+  })
+
   it("keeps original text for a fully local embedding backend", async () => {
+    const embedding = { provider: "transformersjs" as const, model: "local", apiKey: "" }
     await seedSource()
     generateEmbeddingsMock.mockImplementation(async (texts) => ({
       embeddings: texts.map(() => [0.1, 0.2]),
@@ -329,6 +347,11 @@ describe("ingestKnowledgeBaseSource", () => {
       parse,
     })
     expect(parse).toHaveBeenCalledWith(expect.anything(), { signal: controller.signal })
+    expect(generateEmbeddingsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ abortSignal: controller.signal }),
+      expect.anything()
+    )
   })
 
   it("reads whatever a cancelled parse throws as the cancellation", async () => {

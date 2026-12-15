@@ -29,6 +29,7 @@ export default defineHostModule({
   // of this conversation back and is allowed. Neither runner takes a cancel
   // signal.
   tools: {
+    when: { hosts: ["desktop", "web", "mobile", "brain"], requires: ["nonIm"] },
     declare: {
       video_generate: { consent: "ask", effect: "write", cancellable: false },
       video_status: { consent: "allow", effect: "read", cancellable: false },

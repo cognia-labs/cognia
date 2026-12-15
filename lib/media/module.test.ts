@@ -19,6 +19,10 @@ describe("the media manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(mediaModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["nonIm"],
+    })
     const { toolFamily } = await mediaModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
   })

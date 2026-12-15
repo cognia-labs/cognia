@@ -218,6 +218,7 @@ export interface RetrievalReadingBudget {
 
 /** A range a reading tool asks for: a hit, a section, pages or characters. */
 export interface RetrievalReadRequest {
+  signal?: AbortSignal
   source: string
   /** A hit id from `retrieval_search`: reads (or locates) that excerpt. */
   hit?: string
@@ -238,8 +239,14 @@ export interface RetrievalReadRequest {
  * (`@cognia/rag/reading-errors`) whose code the tool reports.
  */
 export interface RetrievalDomainReader {
-  listSources(request: { query?: string; offset?: number; limit?: number }): Promise<object>
+  listSources(request: {
+    signal?: AbortSignal
+    query?: string
+    offset?: number
+    limit?: number
+  }): Promise<object>
   readOutline(request: {
+    signal?: AbortSignal
     source: string
     generationId?: string
     offset?: number

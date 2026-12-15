@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { toast } from "sonner"
 
@@ -9,6 +9,7 @@ import { CollabError, type CollabOrgRoster } from "@/lib/collab/client"
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 jest.mock("next-intl", () => ({
+  useNow: () => new Date(5000),
   useTranslations: () => {
     const t = (key: string, values?: Record<string, unknown>) =>
       values ? `${key}:${Object.values(values).join(",")}` : key
@@ -18,7 +19,6 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { putOrgMembership } from "@/lib/db/identity"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
@@ -36,6 +36,7 @@ function roster(overrides: Partial<CollabOrgRoster> = {}): CollabOrgRoster {
         displayName: "Gus",
         seats: [
           { workspaceId: "proj_1", workspaceName: "Mercury", role: "viewer", expiresAt: 7_000 },
+          { workspaceId: "proj_old", workspaceName: "Expired", role: "viewer", expiresAt: 1 },
         ],
         ownedConversations: 0,
       },
@@ -91,15 +92,53 @@ describe("filterRoster", () => {
 })
 
 describe("OrganizationPeopleSection", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetOrgCapabilitiesCacheForTesting()
     jest.clearAllMocks()
   })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+
+  it("allows a reviewed group mapping to change before its first user joins", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const reviewDirectory = jest.fn(async () => ({
+      configured: true,
+      plan: "empty",
+      users: 0,
+      groups: 1,
+      mappingChanges: 1,
+      unmapped: [],
+      changes: [],
+    }))
+    const client = { listOrgRoster: jest.fn(async () => roster()), reviewDirectory }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByRole("button", { name: "directory.preview" }))
+    fireEvent.click(await screen.findByRole("button", { name: "directory.apply" }))
+    await waitFor(() => expect(reviewDirectory).toHaveBeenCalledWith(ORG, "empty"))
+  })
+  it("previews and applies only the directory plan that was reviewed", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const reviewDirectory = jest.fn(async () => ({
+      configured: true,
+      plan: "p1",
+      mappingChanges: 1,
+      users: 2,
+      groups: 1,
+      unmapped: ["Ops"],
+      changes: [{ user: "usr_gus", operation: "update", updates: { Mercury: "viewer" } }],
+    }))
+    const client = { listOrgRoster: jest.fn(async () => roster()), reviewDirectory }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    await screen.findByTestId("org-person-usr_cleo")
+    fireEvent.click(await screen.findByRole("button", { name: "directory.preview" }))
+    await waitFor(() => expect(reviewDirectory).toHaveBeenCalled())
+    expect(await screen.findByText(/directory.unmapped:Ops/)).toBeVisible()
+    expect(screen.getByText("directory.mappingChanges:1")).toBeVisible()
+    expect(reviewDirectory).toHaveBeenCalledWith(ORG, undefined)
+    fireEvent.click(screen.getByRole("button", { name: "directory.apply" }))
+    await waitFor(() => expect(reviewDirectory).toHaveBeenCalledWith(ORG, "p1"))
+    expect(await screen.findByText("directory.applied:1")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "directory.apply" })).toBeNull()
   })
 
   it("lists everyone with their standing, seats and owned conversations for an admin", async () => {
@@ -117,6 +156,7 @@ describe("OrganizationPeopleSection", () => {
       "org-person-usr_gus",
     ])
     expect(within(cleo).getByText("seat:Mercury,role.maintainer")).toBeInTheDocument()
+    expect(screen.queryByText(/seat:Expired/)).toBeNull()
     // F06: a seat's end rides on its badge.
     expect(
       within(screen.getByTestId("org-person-usr_gus")).getByText(
@@ -135,6 +175,75 @@ describe("OrganizationPeopleSection", () => {
     expect(screen.queryByTestId("org-person-offboard-usr_gus")).not.toBeInTheDocument()
     expect(screen.queryByTestId("org-person-offboard-usr_ada")).not.toBeInTheDocument()
     expect(screen.queryByTestId("org-person-transfer-usr_cleo")).not.toBeInTheDocument()
+  })
+
+  it("shows directory-managed leave without offering a local resume", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    const client = {
+      listOrgRoster: jest.fn(async () =>
+        roster({
+          people: [{ ...roster().people[1]!, pausedAt: 42, pausedByDirectory: true }],
+        })
+      ),
+    }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    expect(await screen.findByText("directoryPaused")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "resumeMember:Cleo" })).toBeNull()
+  })
+
+  it("pauses after confirmation, shows retained seats and resumes without reassigning work", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    let paused = false
+    const client = {
+      listOrgRoster: jest.fn(async (_org: string, options: { pausedOnly?: boolean }) => {
+        const people = roster().people.map((person) =>
+          person.userId === "usr_cleo" && paused
+            ? { ...person, pausedAt: 42, ownedConversations: 0 }
+            : person
+        )
+        return roster({
+          people: options.pausedOnly ? people.filter((person) => person.pausedAt != null) : people,
+        })
+      }),
+      setOrgMemberPaused: jest.fn(
+        async (_org: string, _user: string, input: { paused: boolean }) => {
+          paused = input.paused
+        }
+      ),
+    }
+    const refresh = jest.fn(async () => null)
+    render(<OrganizationPeopleSection adminDeps={deps(client, refresh)} />)
+    fireEvent.click(await screen.findByRole("button", { name: "pauseMember:Cleo" }))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("pauseBody")
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("offboardHandsOn:2")
+    expect(client.setOrgMemberPaused).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "pause" }))
+    expect(await screen.findByText("pausedSince:date(42)")).toBeVisible()
+    expect(screen.queryByTestId("org-person-transfer-usr_cleo")).toBeNull()
+    expect(screen.queryByTestId("org-person-role-usr_cleo")).toBeNull()
+    expect(screen.queryByRole("checkbox", { name: "assignPerson:Cleo" })).toBeNull()
+    expect(client.setOrgMemberPaused).toHaveBeenCalledWith(ORG, "usr_cleo", {
+      paused: true,
+      reason: "reason.paused",
+    })
+    fireEvent.click(screen.getByRole("checkbox", { name: "pausedOnly" }))
+    await waitFor(() =>
+      expect(client.listOrgRoster).toHaveBeenLastCalledWith(
+        ORG,
+        expect.objectContaining({ pausedOnly: true })
+      )
+    )
+    fireEvent.click(await screen.findByRole("button", { name: "resumeMember:Cleo" }))
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("resumeBody")
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "resume" }))
+    expect(await screen.findByText("noPaused")).toBeVisible()
+    expect(client.setOrgMemberPaused).toHaveBeenLastCalledWith(ORG, "usr_cleo", {
+      paused: false,
+      reason: "reason.resumed",
+    })
+    expect(refresh).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole("checkbox", { name: "pausedOnly" }))
+    expect(await screen.findByTestId("org-person-transfer-usr_cleo")).toBeInTheDocument()
   })
 
   it("offboards after a confirmation that names what is handed on, then re-reads", async () => {
@@ -206,6 +315,8 @@ describe("OrganizationPeopleSection", () => {
     const handovers = await screen.findByTestId("org-people-handovers")
     expect(handovers).toHaveTextContent("Mercury")
     expect(handovers).toHaveTextContent("handoverRow:Cleo,3")
+    fireEvent.click(within(handovers).getByRole("button", { name: "ownerless.reclaim" }))
+    expect(screen.getByRole("textbox", { name: "ownerless.reasonLabel" })).toBeVisible()
   })
 
   it("says the page is for owners and admins instead of reading the roster", async () => {
@@ -296,5 +407,104 @@ describe("OrganizationPeopleSection", () => {
       })
     )
     expect(await screen.findByTestId("org-person-usr_ada")).toBeInTheDocument()
+  })
+  it("drops the old cursor immediately while debouncing a new search", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listOrgRoster: jest
+        .fn()
+        .mockResolvedValueOnce(roster({ truncated: true }))
+        .mockResolvedValueOnce(roster({ people: [] })),
+    }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    await screen.findByRole("button", { name: "loadMore" })
+    fireEvent.change(screen.getByRole("textbox", { name: "searchPlaceholder" }), {
+      target: { value: "Changed" },
+    })
+    expect(screen.queryByRole("button", { name: "loadMore" })).toBeNull()
+    await waitFor(() =>
+      expect(client.listOrgRoster).toHaveBeenCalledWith(
+        ORG,
+        expect.objectContaining({ q: "Changed" })
+      )
+    )
+  })
+  it("continues after the last server id, then searches across the org without retaining old pages", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const last = { ...roster().people[1]!, userId: "usr_last", displayName: "Cleo" }
+    const client = {
+      listOrgRoster: jest
+        .fn()
+        .mockResolvedValueOnce(roster({ truncated: true }))
+        .mockResolvedValueOnce(roster({ people: [last] }))
+        .mockResolvedValueOnce(
+          roster({ people: [{ ...last, userId: "usr_hidden", displayName: "Hidden" }] })
+        ),
+    }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    fireEvent.click(await screen.findByRole("button", { name: "loadMore" }))
+    expect(await screen.findByTestId("org-person-usr_last")).toBeVisible()
+    expect(screen.getByTestId("org-person-usr_cleo")).toBeVisible()
+    expect(client.listOrgRoster).toHaveBeenNthCalledWith(
+      2,
+      ORG,
+      expect.objectContaining({ after: "usr_owen" })
+    )
+    fireEvent.change(screen.getByRole("textbox", { name: "searchPlaceholder" }), {
+      target: { value: "Hidden" },
+    })
+    expect(await screen.findByTestId("org-person-usr_hidden")).toBeVisible()
+    expect(client.listOrgRoster).toHaveBeenNthCalledWith(
+      3,
+      ORG,
+      expect.objectContaining({ q: "Hidden" })
+    )
+    expect(screen.queryByTestId("org-person-usr_last")).not.toBeInTheDocument()
+  })
+  it("offers org invitations and audit without a workspace, and keeps small searches local", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = { listOrgRoster: jest.fn(async () => roster()) }
+    render(<OrganizationPeopleSection adminDeps={deps(client)} />)
+    await screen.findByTestId("org-person-usr_cleo")
+    fireEvent.change(screen.getByTestId("org-people-search"), { target: { value: "Cleo" } })
+    expect(screen.queryByTestId("org-person-usr_ada")).not.toBeInTheDocument()
+    expect(client.listOrgRoster).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("workspace-membership-audit-toggle")).toBeVisible()
+    expect(screen.getByTestId("workspace-invitations-toggle")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "invite" }))
+    expect(await screen.findByTestId("workspace-invite-dialog")).toBeVisible()
+    expect(screen.queryByTestId("workspace-invite-scope")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-invite-seat-term")).not.toBeInTheDocument()
+  })
+
+  it("assigns selected people to active workspaces and lists the outcomes", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const client = {
+      listOrgRoster: jest.fn(async () => roster()),
+      listWorkspaces: jest.fn(async () => [
+        { id: "proj_1", name: "Mercury" },
+        { id: "proj_2", name: "Mars" },
+        { id: "old", name: "Venus", state: "retired" },
+      ]),
+      setWorkspaceMember: jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("failed")),
+    }
+    const refresh = jest.fn(async () => null)
+    render(<OrganizationPeopleSection adminDeps={deps(client, refresh)} />)
+    fireEvent.click(await screen.findByRole("checkbox", { name: "assignPerson:Cleo" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "assignPerson:Owen" }))
+    expect(screen.queryByRole("checkbox", { name: "assignPerson:Gus" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "assignOpen:2" }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Mercury" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mars" }))
+    expect(screen.queryByRole("checkbox", { name: "Venus" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "assignConfirm" }))
+    expect(await screen.findByText(/assignFailure/)).toBeVisible()
+    expect(screen.getByText(/assignExisting/)).toBeVisible()
+    expect(screen.getAllByText(/assignSuccess/)).toHaveLength(2)
+    expect(client.setWorkspaceMember).toHaveBeenCalledTimes(3)
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 })

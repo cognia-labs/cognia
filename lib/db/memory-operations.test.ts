@@ -1,4 +1,4 @@
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import {
   awaitMemoryOperation,
   findMemoryOperation,
@@ -15,7 +15,7 @@ import {
 import { createMemory, getMemory, listMemoryRevisions } from "./memories"
 import { getDb } from "./schema"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)

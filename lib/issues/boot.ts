@@ -22,7 +22,8 @@
 
 import { loggers } from "@cognia/logging"
 
-import { refreshCollabPlaneQuietly } from "@/lib/collab/refresh"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { requestCollabRefresh } from "@/lib/collab/refresh-scheduler"
 import { seedBuiltinIssueLabels } from "@/lib/db/labels"
 import { installIssueNotifications, type IssueNotifyTranslate } from "@/lib/issues/notify"
 import { installIssueWakeupBridge } from "@/lib/issues/wakeups/bridge"
@@ -131,7 +132,7 @@ export async function bootIssueTracker(options: BootIssueTrackerOptions = {}): P
   // they need no network at all. `refreshCollabPlaneQuietly` also returns
   // `skipped` rather than throwing for the ordinary states — no server
   // configured, nobody signed in — so those cost one localStorage read.
-  void refreshCollabPlaneQuietly().then((result) => {
+  void requestCollabRefresh(getActiveAccountId()).then((result) => {
     if (result?.status === "refreshed") {
       log.info("issue-tracker: collaboration plane refreshed", {
         issues: result.issues,

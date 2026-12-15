@@ -360,6 +360,9 @@ describe("knowledge base retrieval tools", () => {
     }
     const on = turn({ settings: { knowledgeReading: { enabled: true } } as never })
     const reader = tools.reader!({ knowledgeBaseIds: ["kb-a"] }, on, budget)!
+    await expect(
+      reader.readOutline({ source: "s1", signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ name: "AbortError" })
     await expect(reader.read({ source: "s2" })).rejects.toThrow("source_unavailable")
     await expect(reader.read({ source: "missing" })).rejects.toThrow("source_unavailable")
     await expect(reader.read({ source: "s1", hit: "doc-nope" })).rejects.toThrow(

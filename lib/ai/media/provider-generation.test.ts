@@ -102,6 +102,29 @@ function snapshot(
 }
 
 describe("provider media generation", () => {
+  it("preserves an explicit Azure deployment and configured client headers", async () => {
+    const settings = snapshot("azure", {
+      azure: {
+        enabled: true,
+        apiProtocol: "azure",
+        apiKey: "k",
+        baseURL: "https://example.openai.azure.com/openai/v1",
+        customHeaders: { "X-Workspace": "test" },
+      },
+    })
+    await generateProviderImage({
+      snapshot: settings,
+      providerId: "azure",
+      prompt: "A flower",
+      model: "studio-prod",
+    })
+    expect((createAzure as jest.Mock).mock.results[0].value.image).toHaveBeenCalledWith(
+      "studio-prod"
+    )
+    expect(createAzure).toHaveBeenCalledWith(
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Workspace": "test" }) })
+    )
+  })
   beforeEach(() => {
     jest.clearAllMocks()
     ;(generateImage as jest.Mock).mockResolvedValue(generatedImage)
@@ -499,7 +522,7 @@ describe("provider media generation", () => {
   })
 })
 
-describe("Google Interactions media request contracts", () => {
+describe("HTTP media request contracts", () => {
   const settings = () =>
     snapshot("google", {
       google: { enabled: true, apiKey: "google-key", defaultModel: "gemini-3.8-flash" },
@@ -565,6 +588,71 @@ describe("Google Interactions media request contracts", () => {
       background: false,
       response_format: [{ type: "image", mime_type: "image/png", aspect_ratio: "16:9" }],
     })
+  })
+
+  it("starts Together video, resumes with only an ID and reads the URL without losing the relay", async () => {
+    const resolved = resolveVideoProvider(
+      snapshot("togetherai", {
+        togetherai: {
+          enabled: true,
+          apiKey: "key",
+          baseURL: "https://relay.invalid/ai/v1",
+          defaultModel: "chat",
+        },
+      })
+    )
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce(json({ id: "v/1", status: "in_progress" }))
+      .mockResolvedValueOnce(json({ id: "v/1", status: "in_progress" }))
+      .mockResolvedValueOnce(
+        json({
+          id: "v/1",
+          status: "completed",
+          outputs: { video_url: "https://cdn.invalid/result.mp4" },
+        })
+      )
+      .mockResolvedValueOnce(
+        json({ id: "v/1", status: "failed", error: { message: "render failed" } })
+      )
+      .mockResolvedValueOnce(json({ id: "v/1", status: "completed" }))
+    const model = createProviderVideoModel(resolved, undefined, { fetch })
+    const { operation } = await model.doStart!({
+      ...videoOptions,
+      fps: 24,
+      seed: 0,
+      aspectRatio: "16:9",
+      image: { type: "file", data: new Uint8Array([1]), mediaType: "image/png" },
+    })
+    expect(operation).toEqual({ id: "v/1" })
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("https://relay.invalid/ai/v2/videos")
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer key")
+    expect(JSON.parse(init.body)).toEqual({
+      model: "minimax/video-01-director",
+      prompt: "A kite rises",
+      ratio: "16:9",
+      width: 1920,
+      height: 1080,
+      seconds: "8",
+      fps: 24,
+      seed: 0,
+      media: { frame_images: [{ input_image: "data:image/png;base64,AQ==", frame: "first" }] },
+    })
+    const resumed = createProviderVideoModel(resolved, model.modelId, { fetch })
+    const status = () => resumed.doStatus!({ operation: JSON.parse(JSON.stringify(operation)) })
+    expect(await status()).toMatchObject({ status: "pending" })
+    expect(fetch.mock.calls[1][0]).toBe("https://relay.invalid/ai/v2/videos/v%2F1")
+    expect(await status()).toMatchObject({
+      status: "completed",
+      videos: [{ type: "url", url: "https://cdn.invalid/result.mp4", mediaType: "video/mp4" }],
+    })
+    expect(await status()).toMatchObject({ status: "error", error: "render failed" })
+    expect(await status()).toMatchObject({ status: "error", error: expect.stringContaining("URL") })
+    await expect(
+      model.doStart!({ ...videoOptions, prompt: "Email alice@example.com" })
+    ).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(5)
   })
 
   it("starts a restartable Omni interaction and polls inline video results", async () => {
@@ -666,6 +754,18 @@ describe("Google Interactions media request contracts", () => {
     })
     await expect(
       model.doStart!({ ...videoOptions, abortSignal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(transport).not.toHaveBeenCalled()
+    const live = new AbortController()
+    transport.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+          live.abort()
+        })
+    )
+    await expect(
+      model.doStart!({ ...videoOptions, abortSignal: live.signal })
     ).rejects.toMatchObject({ name: "AbortError" })
     expect(transport.mock.calls[0][1].signal.aborted).toBe(true)
     const failed = createProviderVideoModel(resolveVideoProvider(settings()), undefined, {

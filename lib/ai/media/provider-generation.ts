@@ -145,11 +145,9 @@ function resolveMediaProvider(
   return resolution
 }
 
-function clientSettings(resolved: ResolvedProvider): {
-  apiKey?: string
-  baseURL?: string
-} {
+function clientSettings(resolved: ResolvedProvider) {
   return {
+    ...(resolved.headers ? { headers: resolved.headers } : {}),
     apiKey: resolved.apiKey,
     baseURL: resolved.baseURL,
   }
@@ -177,7 +175,10 @@ function instrumentedMediaFetch(fetchImpl?: typeof globalThis.fetch): typeof glo
 
 function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: string) {
   const providerId = resolved.providerId as ImageGenerationProviderId
-  const modelId = resolveImageModel(providerId, requestedModel ?? resolved.model)
+  const modelId =
+    providerId === "azure" && requestedModel?.trim()
+      ? requestedModel
+      : resolveImageModel(providerId, requestedModel ?? resolved.model)
   const lifecycle = resolveModelLifecycle(providerId, modelId)
   if (lifecycle.lifecycle === "retired") {
     throw new MediaGenerationError(
@@ -191,17 +192,22 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
 
   switch (providerId) {
     case "xai":
-      return createXai({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createXai({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "togetherai":
-      return createTogetherAI({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createTogetherAI({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "fireworks":
-      return createFireworks({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createFireworks({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "deepinfra":
-      return createDeepInfra({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createDeepInfra({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "fal":
-      return createFal({ apiKey: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createFal({ ...clientSettings(resolved), baseURL, fetch }).image(modelId)
     case "replicate":
-      return createReplicate({ apiToken: resolved.apiKey, baseURL, fetch }).image(modelId)
+      return createReplicate({
+        apiToken: resolved.apiKey,
+        headers: resolved.headers,
+        baseURL,
+        fetch,
+      }).image(modelId)
     case "nvidia": {
       const catalogBaseURL = getBuiltInProviderDefaultBaseURL("nvidia")
       if (resolved.baseURL === catalogBaseURL) {
@@ -223,8 +229,7 @@ function createProviderImageModel(resolved: ResolvedProvider, requestedModel?: s
       const client = createFeatureProviderClient({
         providerId: resolved.providerId,
         protocol: resolved.protocol,
-        apiKey: resolved.apiKey,
-        baseURL: resolved.baseURL,
+        ...clientSettings(resolved),
         bedrock: resolved.bedrock,
         isCustomProvider: resolved.isCustomProvider,
         useProxy: resolved.useProxy,
@@ -286,20 +291,26 @@ export function createProviderVideoModel(
       const client = createFeatureProviderClient({
         providerId: resolved.providerId,
         protocol: resolved.protocol,
-        apiKey: resolved.apiKey,
-        baseURL: resolved.baseURL,
+        ...clientSettings(resolved),
         isCustomProvider: resolved.isCustomProvider,
         useProxy: resolved.useProxy,
         ...rawFetch,
       }) as unknown as { video: (model: string) => Experimental_VideoModelV4 }
       return client.video(modelId)
     }
+    case "togetherai":
+      return togetherVideoModel(resolved, modelId, mediaFetch.fetch)
     case "xai":
-      return createXai({ apiKey: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
+      return createXai({ ...clientSettings(resolved), baseURL, ...mediaFetch }).video(modelId)
     case "fal":
-      return createFal({ apiKey: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
+      return createFal({ ...clientSettings(resolved), baseURL, ...mediaFetch }).video(modelId)
     case "replicate":
-      return createReplicate({ apiToken: resolved.apiKey, baseURL, ...mediaFetch }).video(modelId)
+      return createReplicate({
+        apiToken: resolved.apiKey,
+        headers: resolved.headers,
+        baseURL,
+        ...mediaFetch,
+      }).video(modelId)
     case "doubao":
     case "volcengine":
       return createByteDance({ ...clientSettings(resolved), ...mediaFetch }).video(modelId)
@@ -317,6 +328,108 @@ function base64(data: string | Uint8Array): string {
   let binary = ""
   for (const byte of data) binary += String.fromCharCode(byte)
   return btoa(binary)
+}
+
+// https://docs.together.ai/docs/inference/videos/overview
+const togetherOperation = z.object({ id: z.string().min(1) })
+const togetherVideoJob = togetherOperation.extend({
+  status: z.enum(["in_progress", "completed", "failed"]),
+  outputs: z.object({ video_url: z.url({ protocol: /^https?$/ }).optional() }).nullish(),
+  error: z.object({ message: z.string() }).nullish(),
+})
+
+function togetherVideoModel(
+  resolved: ResolvedProvider,
+  modelId: string,
+  transport: typeof globalThis.fetch
+): Experimental_VideoModelV4 {
+  // The configured chat endpoint ends in /v1, but video jobs live under /v2.
+  const base = (resolved.baseURL ?? "https://api.together.ai")
+    .replace(/\/+$/, "")
+    .replace(/\/v[12]$/, "")
+  const url = `${base}/v2/videos`
+  async function request(path: string, init: RequestInit) {
+    const headers = new Headers(resolved.headers)
+    if (resolved.apiKey && !headers.has("Authorization"))
+      headers.set("Authorization", `Bearer ${resolved.apiKey}`)
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value))
+    if (init.body) headers.set("Content-Type", "application/json")
+    const timestamp = new Date()
+    const result = await transport(url + path, { ...init, headers })
+    if (!result.ok) throw new Error(`Together video request failed (HTTP ${result.status}).`)
+    return {
+      job: togetherVideoJob.parse(await result.json()),
+      response: { timestamp, modelId, headers: Object.fromEntries(result.headers) },
+    }
+  }
+
+  return {
+    specificationVersion: "v4",
+    provider: "togetherai.video",
+    modelId,
+    maxVideosPerCall: 1,
+    async doStart(options) {
+      assertSafeMediaPrompt(options.prompt ?? "")
+      if (options.n !== 1 || options.frameImages?.length || options.inputReferences?.length) {
+        throw new Error(
+          "Together video accepts one video with an optional start image through this surface."
+        )
+      }
+      const [width, height] = options.resolution?.split("x").map(Number) ?? []
+      const image = options.image
+      const inputImage =
+        image?.type === "url"
+          ? image.url
+          : image
+            ? `data:${image.mediaType};base64,${base64(image.data)}`
+            : undefined
+      const { job, response } = await request("", {
+        method: "POST",
+        signal: options.abortSignal,
+        headers: options.headers as Record<string, string>,
+        body: JSON.stringify({
+          model: modelId,
+          prompt: options.prompt,
+          ratio: options.aspectRatio,
+          width,
+          height,
+          seconds: options.duration?.toString(),
+          seed: options.seed,
+          fps: options.fps,
+          generate_audio: options.generateAudio,
+          media: inputImage
+            ? { frame_images: [{ frame: "first", input_image: inputImage }] }
+            : undefined,
+        }),
+      })
+      if (job.status === "failed")
+        throw new Error(job.error?.message ?? "Together video generation failed.")
+      return { operation: { id: job.id }, warnings: [], response }
+    },
+    async doStatus(options) {
+      const { id } = togetherOperation.parse(options.operation)
+      const { job, response } = await request(`/${encodeURIComponent(id)}`, {
+        method: "GET",
+        signal: options.abortSignal,
+        headers: options.headers as Record<string, string>,
+      })
+      if (job.status === "in_progress") return { status: "pending", response }
+      if (job.status === "failed")
+        return {
+          status: "error",
+          error: job.error?.message ?? "Together video generation failed.",
+          response,
+        }
+      if (!job.outputs?.video_url)
+        return { status: "error", error: "Together returned no video URL.", response }
+      return {
+        status: "completed",
+        videos: [{ type: "url", url: job.outputs.video_url, mediaType: "video/mp4" }],
+        warnings: [],
+        response,
+      }
+    },
+  }
 }
 
 /** Adapt Interactions multimodal output to the SDK image generation seam. */
@@ -442,7 +555,8 @@ function googleInteractionsVideoModel(
     headers,
   })
   async function request(path: string, init: RequestInit) {
-    const headers = new Headers(init.headers)
+    const headers = new Headers(resolved.headers)
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value))
     headers.set("Content-Type", "application/json")
     if (resolved.apiKey) headers.set("x-goog-api-key", resolved.apiKey)
     const response = await transport(`${baseURL}${path}`, { ...init, headers })

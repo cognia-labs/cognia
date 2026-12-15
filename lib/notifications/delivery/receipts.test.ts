@@ -7,6 +7,7 @@
  */
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { expirePendingReceipts, recordOutboundDeliveryStatus } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import {
   persistDeliveryIntent,
@@ -138,6 +139,64 @@ describe("projectOutboundJobReceipt", () => {
     )
     expect(applied?.status).toBe("rejected")
   })
+
+  it("does not project unresolved provider review as a terminal failure", async () => {
+    const intent = await seedIntent()
+    const pendingReceipt = { id: "review", acceptedAt: Date.now() }
+    expect(
+      await projectOutboundJobReceipt(job({ status: "delivery_unknown", pendingReceipt }))
+    ).toBeNull()
+    expect((await getDeliveryIntent(intent.id))?.status).toBe("queued")
+    expect(
+      (
+        await projectOutboundJobReceipt(
+          job({
+            status: "sent",
+            platformMessageId: "real",
+            pendingReceipt: { ...pendingReceipt, resolvedAt: Date.now() },
+          })
+        )
+      )?.status
+    ).toBe("accepted")
+  })
+
+  it.each([
+    ["delivered", "accepted"],
+    ["rejected", "failed"],
+  ] as const)(
+    "projects %s even when a timeout snapshot was read before the late receipt",
+    async (status, expected) => {
+      const db = getDb()
+      const intent = await seedIntent({ status: "sending" })
+      await db.notificationDeliveryIntents.update(intent.id, { outboundJobId: "job-1" })
+      const then = Date.now() - 18 * 60000
+      await db.outboundQueue.put(
+        job({
+          status: "delivery_unknown",
+          claimedAt: then,
+          pendingReceipt: { id: "r", acceptedAt: then },
+        })
+      )
+      await expirePendingReceipts(Date.now())
+      const stale = await db.outboundQueue.get("job-1")
+      expect(stale?.lastErrorCode).toBe("receipt_timeout")
+      await recordOutboundDeliveryStatus({
+        adapterId: "a",
+        conversationKey: "c1",
+        timestamp: Date.now(),
+        update: { receiptId: "r", status, platformMessageId: "confirmed" },
+      })
+      await projectOutboundJobReceipt(stale!)
+      await reconcileNotificationReceipts()
+      expect((await getDeliveryIntent(intent.id))?.status).toBe(expected)
+      const attempts = await db.notificationDeliveryAttempts
+        .where("intentId")
+        .equals(intent.id)
+        .toArray()
+      expect(attempts).toHaveLength(1)
+      expect(attempts[0].outcome).not.toBe("timeout-unknown")
+    }
+  )
 
   it("projects delivery_unknown → delivery-unknown intent", async () => {
     await seedIntent()

@@ -133,6 +133,13 @@ describe("splitByQuery", () => {
     expect(result!.parts.some((p) => p === "500")).toBe(true)
   })
 
+  it("rejects unsupported patterns and keeps all text beyond the regex budget", () => {
+    expect(splitByQuery("log", "(?=log)", true)).toBeNull()
+    const text = "x".repeat(5000) + "log"
+    expect(splitByQuery(text, "log", true)?.parts).toEqual([text])
+    expect(splitByQuery("log", "(log)", true)?.parts.join("")).toBe("log")
+  })
+
   it("returns null on invalid regex", () => {
     expect(splitByQuery("hello", "[", true)).toBeNull()
   })

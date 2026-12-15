@@ -16,6 +16,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -113,7 +114,7 @@ export function PublishIssueDialog({
             </Select>
           </div>
 
-          <div className="flex flex-col gap-1.5 rounded-md border border-transparent bg-muted/70 p-3 text-sm">
+          <Surface className="flex flex-col gap-1.5 rounded-md border border-transparent bg-muted/70 p-3 text-sm">
             <span className="text-xs font-medium text-muted-foreground">
               {t("publish.preview")}
             </span>
@@ -127,7 +128,7 @@ export function PublishIssueDialog({
             ) : (
               <p className="text-muted-foreground">{t("publish.noDescription")}</p>
             )}
-          </div>
+          </Surface>
         </div>
 
         <DialogFooter>

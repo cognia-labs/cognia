@@ -1,4 +1,5 @@
 import { measureRange } from "./perf-marker"
+import { viewReadiness } from "./view-readiness"
 import { detectPlatform } from "@/lib/platform/detect"
 
 /**
@@ -12,8 +13,8 @@ import { detectPlatform } from "@/lib/platform/detect"
  * - `reopen`: the slice is still in memory and paints on the next frame
  *   (`visible`); the full read that re-validates it follows (`full`).
  *
- * Each instant is taken on the animation frame after the rows were handed to
- * the store, the first moment they can be seen. A newer switch or explicit
+ * Each instant is taken on the animation frame after the matching pane
+ * commits its content. A newer switch or explicit
  * `cancel()` replaces an older one that has not finished; a document that went
  * hidden at any point during the switch records nothing for the frames it never
  * painted (audit N2).
@@ -34,6 +35,7 @@ interface ChatSwitchDependencies {
   isHidden: () => boolean
   /** Last timestamp when the document transitioned to hidden (audit N2). */
   lastHiddenAt?: () => number
+  recordOutcome?: (outcome: "ready" | "error" | "cancelled" | "missing") => void
   reportViewReady?: (sample: {
     actionKind: string
     outcome: "ready" | "error" | "cancelled"
@@ -45,7 +47,9 @@ interface ActiveSwitch {
   sessionId: string
   kind: ChatSwitchKind
   startedAt: number
+  startedHidden: boolean
   tailWritten: boolean
+  pending?: () => void
 }
 
 function perfNow(): number {
@@ -101,24 +105,53 @@ const DEFAULT_DEPENDENCIES: ChatSwitchDependencies = {
       : null,
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
   lastHiddenAt: () => documentHiddenAt,
+  recordOutcome: (outcome) => viewReadiness.recordOutcome("chat", outcome),
   reportViewReady: defaultReportViewReady,
 }
 
 export class ChatSwitchRecorder {
   private active: ActiveSwitch | null = null
+  private listeners = new Set<() => void>()
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  pendingCommit(sessionId: string): (() => void) | undefined {
+    return this.active?.sessionId === sessionId ? this.active.pending : undefined
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener()
+  }
 
   constructor(private readonly dependencies: ChatSwitchDependencies = DEFAULT_DEPENDENCIES) {}
 
   /** The store focused `sessionId`; `kind` says whether its slice was already in memory. */
   begin(sessionId: string, kind: ChatSwitchKind): void {
     if (!sessionId) return
-    const current = { sessionId, kind, startedAt: this.dependencies.now(), tailWritten: false }
+    this.cancel()
+    const current = {
+      sessionId,
+      kind,
+      startedAt: this.dependencies.now(),
+      startedHidden: this.dependencies.isHidden(),
+      tailWritten: false,
+    }
     this.active = current
     if (kind === "reopen") {
-      this.onNextFrame(current, () => {
+      this.afterCommit(current, () => {
         this.write(current, CHAT_SWITCH_MEASURES.reopenVisible)
       })
     }
+  }
+
+  closeUnobserved(): void {
+    if (!this.active) return
+    this.active = null
+    this.dependencies.recordOutcome?.("missing")
+    this.notify()
   }
 
   /** Cancel an in-flight switch (focus cleared or history load failed; audit N2). */
@@ -126,7 +159,10 @@ export class ChatSwitchRecorder {
     const current = this.active
     if (!current) return
     if (sessionId && current.sessionId !== sessionId) return
+    if (this.wasHidden(current)) return this.closeUnobserved()
     this.active = null
+    if (current.pending) this.notify()
+    this.dependencies.recordOutcome?.(outcome)
     const durationMs = Math.max(0, Math.round(this.dependencies.now() - current.startedAt))
     this.dependencies.reportViewReady?.({
       actionKind: `switch:${current.kind}`,
@@ -141,7 +177,7 @@ export class ChatSwitchRecorder {
     if (!current || current.sessionId !== sessionId || current.kind !== "first-open") return
     if (current.tailWritten) return
     current.tailWritten = true
-    this.onNextFrame(current, () => {
+    this.afterCommit(current, () => {
       this.write(current, CHAT_SWITCH_MEASURES.firstOpenTail)
     })
   }
@@ -150,13 +186,14 @@ export class ChatSwitchRecorder {
   markFull(sessionId: string): void {
     const current = this.active
     if (!current || current.sessionId !== sessionId) return
-    this.onNextFrame(current, () => {
+    this.afterCommit(current, () => {
       const endTime = this.write(
         current,
         current.kind === "first-open"
           ? CHAT_SWITCH_MEASURES.firstOpenFull
           : CHAT_SWITCH_MEASURES.reopenFull
       )
+      this.dependencies.recordOutcome?.("ready")
       this.dependencies.reportViewReady?.({
         actionKind: `switch:${current.kind}`,
         outcome: "ready",
@@ -166,27 +203,32 @@ export class ChatSwitchRecorder {
     })
   }
 
-  private wasHiddenSince(startedAt: number): boolean {
-    if (this.dependencies.isHidden()) return true
+  private wasHidden(current: ActiveSwitch): boolean {
+    if (current.startedHidden || this.dependencies.isHidden()) return true
     const hiddenAt = this.dependencies.lastHiddenAt?.()
-    return typeof hiddenAt === "number" && hiddenAt >= startedAt
+    return typeof hiddenAt === "number" && hiddenAt >= current.startedAt
   }
 
-  private onNextFrame(current: ActiveSwitch, write: () => void): void {
+  private afterCommit(current: ActiveSwitch, write: () => void): void {
     const { requestFrame } = this.dependencies
     if (!requestFrame) {
-      if (!this.wasHiddenSince(current.startedAt)) write()
+      if (this.wasHidden(current)) return this.closeUnobserved()
+      write()
       return
     }
-    requestFrame(() => {
-      if (this.active !== current || this.wasHiddenSince(current.startedAt)) {
-        if (this.active === current && this.wasHiddenSince(current.startedAt)) {
-          this.active = null
-        }
-        return
-      }
-      write()
-    })
+    const acknowledge = () => {
+      if (this.active !== current || current.pending !== acknowledge) return
+      current.pending = undefined
+      this.notify()
+      requestFrame(() => {
+        if (this.active !== current) return
+        if (this.wasHidden(current)) return this.closeUnobserved()
+        write()
+      })
+    }
+    // A full read can replace an uncommitted preview in the same React batch.
+    current.pending = acknowledge
+    this.notify()
   }
 
   private write(current: ActiveSwitch, name: string): number {
@@ -197,3 +239,6 @@ export class ChatSwitchRecorder {
 }
 
 export const chatSwitchPerformance = new ChatSwitchRecorder()
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => chatSwitchPerformance.closeUnobserved())
+}

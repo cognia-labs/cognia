@@ -13,6 +13,12 @@
 
 export const PERF_NAMESPACE = "workflow-ai:"
 
+// These finite view and dispatch names also have late readers (DevTools,
+// benchmarks). Rotate each timeline in batches even when the HUD is closed.
+// Live PerformanceObservers keep their own delivery queues.
+const timelineCounts = new Map<string, number>()
+const TIMELINE_BATCH_SIZE = 60
+
 function hasPerfApi(): boolean {
   return (
     typeof performance !== "undefined" &&
@@ -59,7 +65,13 @@ export function measure(name: string, startMark: string, endMark?: string): numb
 export function measureRange(name: string, startTime: number, endTime: number): void {
   if (!hasPerfApi()) return
   try {
-    performance.measure(`${PERF_NAMESPACE}${name}`, {
+    const fullName = `${PERF_NAMESPACE}${name}`
+    if (name.startsWith("view:") || name.startsWith("chat:dispatch:")) {
+      const count = timelineCounts.get(fullName) ?? 0
+      if (count === TIMELINE_BATCH_SIZE) clearMeasuresByName(fullName)
+      timelineCounts.set(fullName, count === TIMELINE_BATCH_SIZE ? 1 : count + 1)
+    }
+    performance.measure(fullName, {
       start: startTime,
       end: endTime,
     })
@@ -72,6 +84,7 @@ export function measureRange(name: string, startTime: number, endTime: number): 
 export function clearPerfEntries(): void {
   if (!hasPerfApi()) return
   try {
+    timelineCounts.clear()
     const entries = performance.getEntries()
     for (const entry of entries) {
       if (!entry.name.startsWith(PERF_NAMESPACE)) continue
@@ -97,6 +110,7 @@ export function clearPerfEntries(): void {
 export function clearMeasuresByName(name: string): void {
   if (!hasPerfApi()) return
   try {
+    timelineCounts.delete(name)
     performance.clearMeasures(name)
   } catch {
     // ignore

@@ -92,6 +92,26 @@ describe("McpAppFrame", () => {
     })
   })
 
+  it("streams changes through the initialized bridge and remounts for a different document", async () => {
+    const { rerender } = render(<McpAppFrame {...baseProps()} />)
+    const original = screen.getByTitle("App from Figma")
+    await waitFor(() => expect(bridges).toHaveLength(1))
+    const bridge = bridges[0]
+    bridge.oninitialized?.()
+    const props = baseProps()
+    const result = { content: [{ type: "text", text: "ready" }] }
+    rerender(<McpAppFrame {...props} toolInput={{ id: 1 }} toolResult={result} />)
+    expect(bridge.close).not.toHaveBeenCalled()
+    expect(bridge.sendToolInput).toHaveBeenCalledWith({ arguments: { id: 1 } })
+    expect(bridge.sendToolResult).toHaveBeenCalledWith(result)
+    await bridge.oncalltool?.({ name: "read" })
+    expect(props.callTool).toHaveBeenCalledTimes(1)
+    rerender(<McpAppFrame {...props} html="<p>new</p>" />)
+    await waitFor(() => expect(bridges).toHaveLength(2))
+    expect(bridge.close).toHaveBeenCalledTimes(1)
+    expect(screen.getByTitle("App from Figma")).not.toBe(original)
+  })
+
   it("requires confirmation for links and sends downloads to quarantine", async () => {
     const confirmOpenLink = jest.fn(async () => true)
     const openLink = jest.fn()

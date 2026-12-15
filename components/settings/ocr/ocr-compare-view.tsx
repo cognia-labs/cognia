@@ -18,6 +18,7 @@ import { useCallback, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ArrowLeft, ChevronDown, FileImage, Layers, Play, X } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -358,7 +359,8 @@ export function OcrCompareView({
               const caps = OCR_PROVIDER_CAPABILITIES[id]
               const state = columns[id] ?? { kind: "idle" }
               return (
-                <article
+                <Surface
+                  as="article"
                   key={id}
                   className="flex flex-col gap-2 rounded-lg border border-transparent bg-muted/50 p-3"
                   data-testid={`ocr-compare-column-${id}`}
@@ -417,7 +419,7 @@ export function OcrCompareView({
                       <OcrResultInline result={state.result} showCombinedCopy={false} />
                     )}
                   </div>
-                </article>
+                </Surface>
               )
             })}
           </div>

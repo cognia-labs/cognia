@@ -32,6 +32,7 @@ export function useNotifications() {
     sourceFilter,
     refresh: hydrate,
     markSeen: useNotificationStore.getState().markSeen,
+    markVisibleSeen: useNotificationStore.getState().markVisibleSeen,
     markRead: useNotificationStore.getState().markRead,
     markDone: useNotificationStore.getState().markDone,
     restore: useNotificationStore.getState().restore,

@@ -1,4 +1,4 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, waitFor, renderHook } from "@testing-library/react"
 
 // Real Dexie reads, with `queryByTrace` wrapped so a test can make one fail.
@@ -9,17 +9,14 @@ jest.mock("@/lib/db/agent-traces", () => {
 
 import { useTraceDetail } from "./use-trace-detail"
 import { __clearAgentTracesForTesting, bulkInsertSpans, queryByTrace } from "@/lib/db/agent-traces"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { makeSpan } from "@/lib/observability/fixtures"
 
 const queryByTraceMock = queryByTrace as jest.MockedFunction<typeof queryByTrace>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   queryByTraceMock.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __clearAgentTracesForTesting()
 })
 

@@ -54,3 +54,10 @@ describe("createRunKnowledgeReader", () => {
     )
   })
 })
+
+it("forwards cancellation to candidate retrieval", async () => {
+  const signal = new AbortController().signal
+  jest.mocked(searchRetrieval).mockResolvedValueOnce({ hits: [] } as never)
+  await createRunKnowledgeReader({ agent: null }, scope).listDocuments({ query: "q", signal })
+  expect(searchRetrieval).toHaveBeenLastCalledWith(expect.objectContaining({ signal }))
+})

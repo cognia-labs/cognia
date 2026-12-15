@@ -34,6 +34,70 @@ test("loads no transport: every web request, the public status page's included, 
 })
 
 describe("createProxyFetch", () => {
+  it("enforces browser limits on decoded bytes and cancels the source at overflow", async () => {
+    mockedIsTauri.mockReturnValue(false)
+    const cancel = jest.fn()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("界"))
+        controller.enqueue(Uint8Array.of(1))
+      },
+      cancel,
+    })
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(stream))
+    try {
+      await expect(
+        createProxyFetch()("https://example.test/data", { maxResponseBytes: 3 })
+      ).rejects.toBeInstanceOf(ResponseTooLargeError)
+      expect(cancel).toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("keeps exact-size browser responses and ignores HEAD representation lengths", async () => {
+    mockedIsTauri.mockReturnValue(false)
+    const original = new Response("界", { status: 201, headers: { "x-id": "kept" } })
+    Object.defineProperty(original, "url", { value: "https://example.test/final" })
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce(new Response(null, { headers: { "content-length": "100" } }))
+    try {
+      const request = createProxyFetch()
+      const response = await request("https://example.test/api", { maxResponseBytes: 3 })
+      expect(response.status).toBe(201)
+      expect(response.url).toEqual(original.url)
+      expect(response.headers.get("x-id")).toBe("kept")
+      expect(await response.text()).toBe("界")
+      expect(
+        (await request("https://example.test/api", { method: "HEAD", maxResponseBytes: 3 })).body
+      ).toBeNull()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("blocks local destinations and invalid limits before browser dispatch", async () => {
+    mockedIsTauri.mockReturnValue(false)
+    const fetchSpy = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"))
+    try {
+      const request = createProxyFetch()
+      await expect(request("https://localhost", { blockPrivateHosts: true })).rejects.toThrow(
+        "private_host_blocked"
+      )
+      for (const maxResponseBytes of [0, -1, NaN, 1.5]) {
+        await expect(request("https://example.test", { maxResponseBytes })).rejects.toThrow(
+          "invalid_response_byte_limit"
+        )
+      }
+      expect(fetchSpy).not.toHaveBeenCalled()
+      await request("https://example.test", { blockPrivateHosts: true })
+      expect(fetchSpy).toHaveBeenCalledWith("https://example.test", { redirect: "error" })
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
   it.each([undefined, 42, "", "x".repeat(129)])(
     "rejects malformed prepare acknowledgements before HTTP: %j",
     async (token) => {
@@ -398,5 +462,45 @@ describe("null-body statuses", () => {
     await expect((await createProxyFetch()("https://example.test/resource")).text()).resolves.toBe(
       "ok"
     )
+  })
+
+  it("aborts browser fetch with TimeoutError when the timeout option elapses", async () => {
+    mockedIsTauri.mockReturnValue(false)
+    let capturedSignal: AbortSignal | undefined
+    const origFetch = globalThis.fetch
+    globalThis.fetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined
+      return await new Promise<Response>((_resolve, reject) => {
+        capturedSignal?.addEventListener("abort", () => reject(capturedSignal?.reason), {
+          once: true,
+        })
+      })
+    }) as typeof fetch
+    try {
+      await expect(
+        createProxyFetch()("https://example.test/slow", { timeout: 15 })
+      ).rejects.toMatchObject({ name: "TimeoutError" })
+      expect((capturedSignal?.reason as { name?: string } | undefined)?.name).toBe("TimeoutError")
+    } finally {
+      globalThis.fetch = origFetch
+      mockedIsTauri.mockReturnValue(true)
+    }
+  })
+
+  it("preserves TimeoutError on Tauri internal timeouts and pre-aborted TimeoutError signals", async () => {
+    const preAborted = new AbortController()
+    preAborted.abort(new DOMException("Signal timed out", "TimeoutError"))
+    await expect(
+      createProxyFetch()("https://example.test/pre", { signal: preAborted.signal })
+    ).rejects.toMatchObject({ name: "TimeoutError" })
+
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "proxy_get_active") return Promise.resolve({})
+      if (cmd === "proxy_http_request") return new Promise(() => {})
+      return Promise.resolve(true)
+    })
+    await expect(
+      createProxyFetch()("https://example.test/hang", { timeout: 15 })
+    ).rejects.toMatchObject({ name: "TimeoutError" })
   })
 })

@@ -93,8 +93,8 @@ export async function resolveIssueActor(
     ctx.characterId ?? (await sessionField(ctx.sessionId, (session) => session.characterId))
   if (!characterId) return { kind: "agent" }
   try {
-    const { getCharacter } = await import("@/lib/db/characters")
-    const character = await getCharacter(characterId)
+    const { resolveCharacterById } = await import("@/lib/db/characters")
+    const character = await resolveCharacterById(characterId)
     return { kind: "agent", id: characterId, ...(character?.name ? { label: character.name } : {}) }
   } catch {
     return { kind: "agent", id: characterId }

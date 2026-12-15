@@ -5,12 +5,15 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 // plugin action closure is registered as a serializable command so it survives
 // persistence and still fires from the center row / toast button.
 
+import { toast } from "sonner"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   PLUGIN_NOTIFICATION_ACTION_COMMAND,
   dispatchPluginNotificationAction,
+  setToastDismissDispatcher,
   setToastDispatcher,
 } from "@/lib/plugin/api/notification-api"
+import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { NotificationAction, NotificationLevel } from "@/types/notifications"
 import { registerNotificationCommand } from "./action-registry"
 import { notify } from "./runtime"
@@ -60,8 +63,48 @@ export function installPluginNotificationBridge(): void {
     )
   })
 
+  setToastDismissDispatcher((id) => {
+    toast.dismiss(id)
+    const store = useNotificationStore.getState?.()
+    const matching = store?.items?.filter((item) => item.dedupeKey === id || item.id === id) ?? []
+    if (matching.length > 0) {
+      store.evict?.(matching.map((item) => item.id))
+    }
+  })
+
   setToastDispatcher(
-    ({ id, pluginId, title, message, type, duration, action, actions: rawActions }) => {
+    ({
+      id,
+      pluginId,
+      title,
+      message,
+      type,
+      duration,
+      progress,
+      persistent,
+      operation,
+      action,
+      actions: rawActions,
+    }) => {
+      // Progress & in-place updates refresh the live Sonner toast by stable `id`
+      // so users see progress bars and updates immediately without spawning
+      // duplicate Notification Center rows on every tick.
+      if (progress !== undefined || operation === "update") {
+        const label =
+          progress !== undefined && type === "info" ? `${title} (${Math.round(progress)}%)` : title
+        const opts = {
+          id,
+          description: message,
+          duration: persistent ? Infinity : (duration ?? 5000),
+        }
+        if (type === "success") toast.success(label, opts)
+        else if (type === "error") toast.error(label, opts)
+        else if (type === "warning") toast.warning(label, opts)
+        else if (progress !== undefined && progress < 100) toast.loading(label, opts)
+        else toast.info(label, opts)
+        if (operation === "update") return
+      }
+
       let actions: NotificationAction[] | undefined
       if (rawActions && rawActions.length > 0) {
         if (action) sessionClosureFallbacks.set(`${id}:0`, () => action.onClick())
@@ -118,5 +161,6 @@ export function installPluginNotificationBridge(): void {
 /** Test-only: allow re-installation. */
 export function __resetPluginBridgeForTesting(): void {
   installed = false
+  setToastDismissDispatcher(null)
   sessionClosureFallbacks.clear()
 }

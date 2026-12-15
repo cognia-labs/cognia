@@ -18,6 +18,14 @@ import { toReportableRoute } from "@/lib/telemetry/reportable-route"
 export type BusinessViewKind = "chat" | "search" | "inbox" | "workflow"
 export type BusinessViewOutcome = "ready" | "empty" | "error" | "cancelled"
 
+interface ViewOutcomeCounts {
+  success: number
+  cancelled: number
+  error: number
+  missing: number
+  total: number
+}
+
 export interface ViewReadinessSample {
   viewKind: BusinessViewKind
   actionKind: string
@@ -60,6 +68,7 @@ interface ActiveViewOperation {
   viewKind: BusinessViewKind
   actionKind: string
   startedAt: number
+  startedHidden: boolean
   route: string
   settled: boolean
   reportAfterHidden: boolean
@@ -125,19 +134,50 @@ const STALE_VIEW_OPERATION_MS = 5 * 60 * 1000
 export class ViewReadinessRecorder {
   private readonly active = new Map<string, ActiveViewOperation>()
   private nextToken = 0
+  private readonly outcomes = new Map<BusinessViewKind, ViewOutcomeCounts>()
 
   constructor(private readonly dependencies: ViewReadinessDependencies = DEFAULT_DEPENDENCIES) {}
 
+  /** Window-local totals only. Never store scope keys, action names, routes, or payloads. */
+  recordOutcome(viewKind: BusinessViewKind, outcome: BusinessViewOutcome | "missing"): void {
+    const counts = this.outcomes.get(viewKind) ?? {
+      success: 0,
+      cancelled: 0,
+      error: 0,
+      missing: 0,
+      total: 0,
+    }
+    const bucket = outcome === "ready" || outcome === "empty" ? "success" : outcome
+    counts[bucket]++
+    counts.total++
+    this.outcomes.set(viewKind, counts)
+  }
+
+  readOutcomes() {
+    return Array.from(this.outcomes, ([viewKind, counts]) => ({ viewKind, ...counts }))
+  }
+
+  clearOutcomes(): void {
+    this.outcomes.clear()
+  }
+
+  /** A pagehide can abandon a pending frame without ever firing its callback. */
+  closeUnobserved(): void {
+    for (const entry of this.active.values()) this.recordOutcome(entry.viewKind, "missing")
+    this.active.clear()
+  }
+
   private pruneStale(now: number): void {
     for (const [entryKey, entry] of this.active) {
-      if (entry.settled || now - entry.startedAt > STALE_VIEW_OPERATION_MS) {
+      if (now - entry.startedAt > STALE_VIEW_OPERATION_MS) {
+        this.recordOutcome(entry.viewKind, "missing")
         this.active.delete(entryKey)
       }
     }
     while (this.active.size >= MAX_ACTIVE_VIEW_OPERATIONS) {
-      const oldestKey = this.active.keys().next().value
-      if (oldestKey === undefined) break
-      this.active.delete(oldestKey)
+      const oldest = this.active.values().next().value!
+      this.recordOutcome(oldest.viewKind, "missing")
+      this.active.delete(oldest.key)
     }
   }
 
@@ -161,6 +201,7 @@ export class ViewReadinessRecorder {
       viewKind,
       actionKind,
       startedAt: now,
+      startedHidden: this.dependencies.isHidden(),
       route: this.dependencies.route(),
       settled: false,
       reportAfterHidden: beginOptions?.reportAfterHidden === true,
@@ -178,13 +219,6 @@ export class ViewReadinessRecorder {
         }
         requestFrame(() => {
           if (op.settled || this.active.get(key) !== op) return
-          const wasHidden =
-            this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt
-          if (wasHidden && !op.reportAfterHidden) {
-            op.settled = true
-            this.active.delete(key)
-            return
-          }
           this.finalize(op, outcome)
         })
       },
@@ -195,16 +229,19 @@ export class ViewReadinessRecorder {
     op.settled = true
     if (this.active.get(op.key) === op) this.active.delete(op.key)
     const wasHidden =
-      this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= op.startedAt
-    if (wasHidden && !op.reportAfterHidden) {
-      return
-    }
+      op.startedHidden ||
+      this.dependencies.isHidden() ||
+      this.dependencies.lastHiddenAt() >= op.startedAt
     const endTime = Math.max(op.startedAt, this.dependencies.now())
     const durationMs = Math.max(0, Math.round(endTime - op.startedAt))
     // Suppress zero-ms synchronous mount→unmount cancels (for example React StrictMode).
     if (outcome === "cancelled" && endTime === op.startedAt) return
+    this.recordOutcome(op.viewKind, wasHidden ? "missing" : outcome)
+    if (wasHidden && !op.reportAfterHidden) return
     if (!wasHidden) {
-      this.dependencies.measure(`view:${op.viewKind}:${op.actionKind}`, op.startedAt, endTime)
+      const name = `view:${op.viewKind}:${op.actionKind}`
+      const success = outcome === "ready" || outcome === "empty"
+      this.dependencies.measure(success ? name : `${name}:${outcome}`, op.startedAt, endTime)
     }
     try {
       this.dependencies.report({
@@ -223,3 +260,6 @@ export class ViewReadinessRecorder {
 }
 
 export const viewReadiness = new ViewReadinessRecorder()
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => viewReadiness.closeUnobserved())
+}

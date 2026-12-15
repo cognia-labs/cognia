@@ -22,6 +22,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { LoaderCircleIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { MobileSpotIcon, type MobileSpotIconName } from "@/components/mobile/mobile-spot-icon"
 import { readValidatedLogtoCallback } from "@/lib/logto/web-popup"
@@ -60,13 +61,18 @@ export default function LogtoCallbackPage() {
       data-testid="logto-callback"
       data-outcome={outcome.kind}
     >
-      <section className="relative w-full max-w-md overflow-hidden rounded-3xl border bg-card text-center shadow-xl">
+      <Surface
+        as="section"
+        radius="stage"
+        elevation={3}
+        className="relative w-full max-w-md overflow-hidden border text-center"
+      >
         <div
           aria-hidden
           className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-transparent via-primary/70 to-transparent"
         />
         <div className="flex h-44 items-center justify-center border-b bg-gradient-to-b from-primary/10 to-transparent">
-          <MobileSpotIcon name={icon} size={148} className="drop-shadow-lg" />
+          <MobileSpotIcon name={icon} size={148} />
         </div>
 
         <div className="flex flex-col items-center gap-3 px-8 pt-7 pb-8">
@@ -110,7 +116,7 @@ export default function LogtoCallbackPage() {
             </>
           ) : null}
         </div>
-      </section>
+      </Surface>
     </main>
   )
 }

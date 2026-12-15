@@ -255,3 +255,83 @@ it("calls replaceable summary providers only for navigation, with bounded text a
     ).summaryStatus
   ).toBe("unavailable")
 })
+
+it("ranks before paging, rechecks revocation and avoids full snapshot scans", async () => {
+  const { source, snapshot } = fixture()
+  const sources = Array.from({ length: 100 }, (_, i) => ({ ...source, id: "s" + i }))
+  const getSources = jest.fn(async (ids: readonly string[]) =>
+    sources.filter((s) => ids.includes(s.id))
+  )
+  const getSnapshot = jest.fn(async () => snapshot)
+  const deps = {
+    getSources,
+    getSnapshot,
+    listSources: async () => sources,
+    retrieveCandidates: async () =>
+      sources.map((s, i) => ({ knowledgeBaseId: "kb", sourceId: s.id, score: i })),
+  }
+  const reader = createKnowledgeReader({
+    knowledgeBaseIds: ["kb"],
+    settings: { enabled: true },
+    deps,
+  })
+  expect(await reader.listDocuments({ query: "q", limit: 1 })).toMatchObject({
+    documents: [{ sourceId: "s99" }],
+    nextOffset: 1,
+  })
+  expect(getSnapshot).toHaveBeenCalledTimes(1)
+  expect(getSources.mock.calls.length).toBeLessThanOrEqual(2)
+  getSnapshot.mockImplementationOnce(async () => {
+    sources.pop()
+    return snapshot
+  })
+  expect((await reader.listDocuments({ query: "q", limit: 1 })).documents).toEqual([])
+})
+it("stops a listing at the next snapshot boundary after cancellation", async () => {
+  const { source, snapshot } = fixture()
+  const controller = new AbortController()
+  const sources = Array.from({ length: 100 }, (_, i) => ({ ...source, id: "s" + i }))
+  const getSnapshot = jest.fn(async () => {
+    controller.abort()
+    return snapshot
+  })
+  const deps = {
+    getSnapshot,
+    getSources: async (ids: readonly string[]) => sources.filter((s) => ids.includes(s.id)),
+    listSources: async () => sources,
+  }
+  const reader = createKnowledgeReader({
+    knowledgeBaseIds: ["kb"],
+    settings: { enabled: true },
+    deps,
+  })
+  await expect(
+    reader.listDocuments({ limit: 100, signal: controller.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(getSnapshot.mock.calls.length).toBeLessThan(100)
+})
+
+it("stops summarizing outline nodes after cancellation", async () => {
+  const controller = new AbortController()
+  const summarize = jest.fn(async () => {
+    controller.abort()
+    return "one"
+  })
+  const dispose = registerKnowledgeSummaryProvider("cancel-summary", summarize)
+  try {
+    const { reader } = fixture({
+      settings: {
+        enabled: true,
+        summaryProviderId: "cancel-summary",
+        maxOutlineNodes: 5,
+        summaryMaxChars: 20,
+      },
+    })
+    await expect(
+      reader.readOutline({ ...identity, signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(summarize).toHaveBeenCalledTimes(1)
+  } finally {
+    dispose()
+  }
+})

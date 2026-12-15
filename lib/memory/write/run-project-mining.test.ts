@@ -16,6 +16,8 @@ import type { ProjectClaimCandidate } from "@cognia/memory/extract/project-extra
 import type { ConsolidateInput, ConsolidationOp } from "@/lib/memory/consolidate/consolidator"
 import { DEFAULT_MEMORY_CONFIG } from "@/types/memory/memory"
 
+const LEARNING_CONFIG = { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true }
+
 const SALIENT = [
   {
     id: "m1",
@@ -50,7 +52,7 @@ function input(overrides: Partial<RunProjectMiningInput> = {}): RunProjectMining
     projectId: "proj-1",
     scope: "workspace",
     provenance: "user",
-    config: DEFAULT_MEMORY_CONFIG,
+    config: LEARNING_CONFIG,
     ...overrides,
   }
 }
@@ -92,7 +94,7 @@ describe("runProjectMining gates", () => {
     const result = await runProjectMining(
       input({
         messages: [{ ...SALIENT[0]!, parts: [file] }],
-        config: { ...DEFAULT_MEMORY_CONFIG, disableLearningOnExternalContext: true },
+        config: { ...LEARNING_CONFIG, disableLearningOnExternalContext: true },
       }),
       d
     )
@@ -143,7 +145,7 @@ describe("runProjectMining gates", () => {
           },
           SALIENT[1]!,
         ],
-        config: { ...DEFAULT_MEMORY_CONFIG, disableLearningOnExternalContext: false },
+        config: { ...LEARNING_CONFIG, disableLearningOnExternalContext: false },
       }),
       d
     )
@@ -158,7 +160,7 @@ describe("runProjectMining gates", () => {
   it("mines nothing when the mining switch is off", async () => {
     const d = deps()
     const result = await runProjectMining(
-      input({ config: { ...DEFAULT_MEMORY_CONFIG, mineProjectContext: false } }),
+      input({ config: { ...LEARNING_CONFIG, mineProjectContext: false } }),
       d
     )
     expect(result.skipReason).toBe("mining_disabled")
@@ -168,7 +170,7 @@ describe("runProjectMining gates", () => {
   it("mines nothing when the user turned off learning from chats", async () => {
     const d = deps()
     const result = await runProjectMining(
-      input({ config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: false } }),
+      input({ config: { ...LEARNING_CONFIG, learnFromChats: false } }),
       d
     )
     expect(result.skipReason).toBe("mining_disabled")
@@ -177,7 +179,7 @@ describe("runProjectMining gates", () => {
 
   it("mines nothing in a temporary (incognito) session", async () => {
     const result = await runProjectMining(
-      input({ config: { ...DEFAULT_MEMORY_CONFIG, temporary: true } }),
+      input({ config: { ...LEARNING_CONFIG, temporary: true } }),
       deps()
     )
     expect(result.skipReason).toBe("temporary_session")

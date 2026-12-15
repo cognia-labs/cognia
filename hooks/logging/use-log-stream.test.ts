@@ -202,6 +202,11 @@ describe("createLogSearchMatcher", () => {
     expect(match(entry("nothing"))).toBe(false)
   })
 
+  it("limits regular expression searches and uses a literal fallback for unsupported syntax", () => {
+    expect(createLogSearchMatcher("(?=tool)", true)!(entry("tool"))).toBe(false)
+    expect(createLogSearchMatcher("tool", true)!(entry("x".repeat(5000) + "tool"))).toBe(false)
+  })
+
   it("treats the query as a pattern with useRegex, and degrades to a literal when invalid", () => {
     expect(createLogSearchMatcher("^ran\\s+t", true)!(entry("ran tool"))).toBe(true)
     expect(createLogSearchMatcher("[x", true)!(entry("has [x inside"))).toBe(true)

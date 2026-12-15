@@ -52,7 +52,7 @@ const INPUT = {
 }
 
 function setMemory(partial?: Record<string, unknown>) {
-  mockGetSettings.mockResolvedValue({ memory: partial })
+  mockGetSettings.mockResolvedValue({ memory: { learnFromChats: true, ...partial } })
 }
 
 /** Long enough to close a mining window, and salient enough to clear the gate. */
@@ -80,6 +80,16 @@ function turnDraft() {
 }
 
 describe("enqueueTurnMemory", () => {
+  it("does not learn or enqueue work before the user opts in", async () => {
+    mockGetSettings.mockResolvedValue({})
+    await expect(enqueueTurnMemory(INPUT)).resolves.toMatchObject({
+      enqueued: false,
+      reason: "learn_denied",
+    })
+    expect(mockEnqueueJob).not.toHaveBeenCalled()
+    expect(mockSchedule).not.toHaveBeenCalled()
+  })
+
   it("queues one turn-extraction job and schedules maintenance on a clean turn", async () => {
     await expect(enqueueTurnMemory(INPUT)).resolves.toEqual({ enqueued: true, jobId: "job-1" })
     expect(turnDraft()).toMatchObject({ kind: "turn-extraction", scope: "global" })
@@ -108,7 +118,7 @@ describe("enqueueTurnMemory", () => {
   })
 
   it("prefers settings the caller already has", async () => {
-    await enqueueTurnMemory({ ...INPUT, settings: { memory: {} } as never })
+    await enqueueTurnMemory({ ...INPUT, settings: { memory: { learnFromChats: true } } as never })
     expect(mockGetSettings).not.toHaveBeenCalled()
     expect(turnDraft()).toBeDefined()
   })

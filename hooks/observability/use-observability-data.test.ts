@@ -1,4 +1,4 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, waitFor, renderHook } from "@testing-library/react"
 
 // Real Dexie reads, with both window reads wrapped so a test can make one fail.
@@ -19,20 +19,17 @@ import {
   countByWindow,
   queryByWindow,
 } from "@/lib/db/agent-traces"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { customRange } from "@/lib/observability/time-range"
 import { makeSpan } from "@/lib/observability/fixtures"
 
 const queryByWindowMock = queryByWindow as jest.MockedFunction<typeof queryByWindow>
 const countByWindowMock = countByWindow as jest.MockedFunction<typeof countByWindow>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   queryByWindowMock.mockClear()
   countByWindowMock.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __clearAgentTracesForTesting()
 })
 

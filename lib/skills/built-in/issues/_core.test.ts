@@ -20,7 +20,7 @@ const mockGetCharacter = jest.fn(async (..._a: unknown[]): Promise<unknown> => u
 // it, and a bare factory would take `seedBuiltInCharacters` away with it.
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
-  getCharacter: (...a: unknown[]) => mockGetCharacter(...a),
+  resolveCharacterById: (...a: unknown[]) => mockGetCharacter(...a),
 }))
 
 import type { BuiltInSkillContext } from "../types"

@@ -1,20 +1,17 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useAgentTraceAsLogs } from "./use-agent-trace-logs"
 import { __clearAgentTracesForTesting, bulkInsertSpans } from "@/lib/db/agent-traces"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 
 // 30s: a cold Dexie open replays the full schema chain (v100+), which blows
 // the default 5s hook timeout on the first test of the file.
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __clearAgentTracesForTesting()
 }, 30_000)
 

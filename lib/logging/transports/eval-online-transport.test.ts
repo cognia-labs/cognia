@@ -116,6 +116,8 @@ describe("candidateFromSpan", () => {
     expect(candidate).toEqual({
       traceId: "trace-1",
       projectId: "pr1",
+      workspaceId: "pr1",
+      tags: ["surface:chat", "op:chat", "provider:anthropic"],
       surface: "chat",
       model: "claude-opus-5",
       operation: "chat",
@@ -215,4 +217,17 @@ describe("EvalOnlineTransport", () => {
       droppedEntries: 0,
     })
   })
+})
+
+it("matches workspace and intersecting tags only when supplied by the trace", () => {
+  const { transport, enqueue } = harness([
+    policy({ selector: { workspaceId: "w", tags: ["alpha", "beta"] } }),
+  ])
+  transport.observePersisted([span({ projectId: "w", metadata: { tags: ["beta"] } })])
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  transport.observePersisted([
+    span({ projectId: "other", metadata: { tags: ["beta"] } }),
+    span({ projectId: "w" }),
+  ])
+  expect(enqueue).toHaveBeenCalledTimes(1)
 })

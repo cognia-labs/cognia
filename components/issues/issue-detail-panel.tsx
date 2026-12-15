@@ -45,6 +45,7 @@ import { useClientLiveQuery } from "@/hooks/data"
 import { parseGithubMirrorId } from "@/lib/db/github-issue-mirror"
 import { activityValues } from "@/lib/issues/activity-values"
 import { collapseActivity } from "@/lib/issues/activity-feed"
+import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { isUnboundIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
@@ -67,6 +68,7 @@ import {
   type IssueActor,
   type IssueProject,
   type IssueRun,
+  type IssueEvent,
 } from "@/types/issues"
 import { parseUnifiedIssueId } from "@/types/issues/unified"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
@@ -164,7 +166,7 @@ export function IssueDetailPanel({
   const parsed = parseUnifiedIssueId(item.unifiedId)
   const localId = parsed?.kind === "local" ? parsed.sourceId : null
   const writesCollabComments = parsed?.kind === "collab" && Boolean(onAction)
-  const collabIssueId = writesCollabComments && parsed ? parsed.sourceId : null
+  const collabIssueId = parsed?.kind === "collab" ? parsed.sourceId : null
   // The mirrored row names the org and workspace the comment's mentions are
   // validated against (ADR-0207 §2); the unified item does not carry them.
   const collabIssue = useClientLiveQuery(
@@ -186,7 +188,7 @@ export function IssueDetailPanel({
     () => assigneeOptionsForItems([item], assigneeOptions, memberOptions),
     [item, assigneeOptions, memberOptions]
   )
-  const events = useClientLiveQuery(
+  const localEvents = useClientLiveQuery(
     () =>
       localId
         ? listIssueEvents({ issueId: localId, descending: true, limit: 50 })
@@ -194,6 +196,52 @@ export function IssueDetailPanel({
     [localId],
     []
   )
+  const orgId = collabIssue?.orgId
+  const [commentRevision, setCommentRevision] = useState(0)
+  const [sharedActivity, setSharedActivity] = useState<{
+    orgId: string
+    issueId: string
+    events: IssueEvent[]
+  }>()
+  useEffect(() => {
+    if (!collabIssueId || !orgId) return
+    let current = true
+    async function readComments(issueId: string, orgId: string) {
+      const context = await resolveCurrentCollabContext()
+      if (!current || context?.orgId !== orgId) return
+      const rows = await context.client.listEvents(orgId, issueId)
+      if (!current) return
+      const events: IssueEvent[] = []
+      for (const { id, kind, ts, actor, payload } of rows) {
+        if (
+          kind !== "commented" ||
+          !payload ||
+          typeof payload !== "object" ||
+          !("body" in payload) ||
+          typeof payload.body !== "string"
+        )
+          continue
+        events.push({
+          id,
+          issueId,
+          kind,
+          ts,
+          payload: { kind, commentId: id, body: payload.body, by: actor },
+        })
+      }
+      setSharedActivity({ orgId, issueId, events: events.sort((a, b) => b.ts - a.ts) })
+    }
+    // Preserve the last successful read while offline. A mirror pull retries it.
+    void readComments(collabIssueId, orgId).catch(() => undefined)
+    return () => {
+      current = false
+    }
+  }, [orgId, collabIssueId, collabIssue?.fetchedAt, commentRevision])
+  const events = collabIssueId
+    ? sharedActivity?.issueId === collabIssueId && sharedActivity.orgId === orgId
+      ? sharedActivity.events
+      : []
+    : localEvents
   // Runs are issue-side rows (`issueRuns`), so the same live query covers a
   // dispatch from the IM card or a settlement from the engine watcher.
   const runs = useClientLiveQuery(
@@ -323,6 +371,7 @@ export function IssueDetailPanel({
     if (!action || !onAction) return
     const outcome = await onAction(action)
     if (outcome && outcome.applied === 0) throw new Error("The comment was not written")
+    if (writesCollabComments) setCommentRevision((value) => value + 1)
   }
 
   // Derived, never stored: a GitHub row's mirror id IS `owner/repo#n`, so the
@@ -880,7 +929,7 @@ export function IssueDetailPanel({
           </>
         ) : null}
 
-        {localId || writesCollabComments ? (
+        {localId || collabIssueId ? (
           <>
             <Separator />
             <section className="flex flex-col gap-2">

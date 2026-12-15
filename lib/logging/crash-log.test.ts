@@ -314,6 +314,11 @@ describe("buildCrashLogExportBundle", () => {
             path: "C:\\Users\\alice\\app",
             url: "https://example.com/keys",
             user: "alice",
+            filePath: "relative",
+            requestUrl: "relative",
+            openai_api_key: "short",
+            accessToken: "short",
+            logDirectoryPath: "relative",
           },
         }),
       ],
@@ -332,6 +337,14 @@ describe("buildCrashLogExportBundle", () => {
     expect(exported.summary).not.toContain("alice")
     const data = exported.logEntry?.data as Record<string, unknown>
     expect(data.path).toBe("[REDACTED]")
+    for (const field of [
+      "filePath",
+      "requestUrl",
+      "openai_api_key",
+      "accessToken",
+      "logDirectoryPath",
+    ])
+      expect(data[field]).toBe("[REDACTED]")
     expect(data.url).toBe("[REDACTED]")
     expect(data.user).toBe("alice") // 'user' is not in SAFE_KEY_HINTS
   })

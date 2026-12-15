@@ -65,6 +65,7 @@ export default defineHostModule({
   ],
   // The deep path of project continuity, on the same switch as the section.
   tools: {
+    when: { requires: ["session"] },
     declare: {
       project_history_search: { consent: "default", effect: "read", cancellable: false },
     },

@@ -3,6 +3,8 @@
 import {
   createWebVitalsStore,
   SOFT_VISIT_LIMIT,
+  SOFT_VISIT_IDENTITY_LIMIT,
+  type WebVitalVisitSummary,
   WEB_VITAL_NAMES,
   WEB_VITALS_STORAGE_KEY,
   type WebVitalRecord,
@@ -40,7 +42,7 @@ function soft(navigationId: string, overrides: Record<string, unknown> = {}) {
     rating: "poor",
     navigationType: "soft-navigation",
     navigationId,
-    navigationURL: `https://app.example/settings/models?key=${navigationId}#private`,
+    navigationURL: `https://app.example/workflows/editor?key=${navigationId}#private`,
     ...overrides,
   }
 }
@@ -89,6 +91,94 @@ describe("Web Vitals attribution", () => {
 })
 
 describe("Web Vitals collection controls", () => {
+  it("does not replay local-only readings in a later summary on the same visit", () => {
+    const reportVisit = jest.fn(async (_summary: WebVitalVisitSummary) => true)
+    const { store } = setup(JSON.stringify({ enabled: true }), { reportVisit })
+    store.ingest(metric)
+    store.ingest(soft("nav-local"))
+    store.updateSettings({ reporting: true })
+    store.ingest({ ...metric, name: "INP", value: 130 })
+    store.ingest(soft("nav-local", { name: "INP", value: 120 }))
+    window.dispatchEvent(new Event("pagehide"))
+    expect(reportVisit).toHaveBeenCalledTimes(2)
+    for (const [summary] of reportVisit.mock.calls) {
+      expect(summary.measuredMetrics).toBe("INP")
+      expect(summary).not.toHaveProperty("lcpMs")
+      expect(summary).not.toHaveProperty("fcpMs")
+    }
+    expect(store.getSnapshot().metrics.LCP?.value).toBe(metric.value)
+  })
+
+  it("withdraws pending summaries and drops a disabled metric from later revisions", () => {
+    const reportVisit = jest.fn(
+      async (_summary: unknown, _options: { signal: AbortSignal }) => true
+    )
+    const { store } = setup(JSON.stringify({ enabled: true, reporting: true }), { reportVisit })
+    store.ingest(metric)
+    window.dispatchEvent(new Event("pagehide"))
+    store.updateSettings({ metrics: { ...store.getSnapshot().settings.metrics, LCP: false } })
+    expect(reportVisit.mock.calls[0][1].signal.aborted).toBe(true)
+    store.ingest({ ...metric, name: "INP", value: 130 })
+    window.dispatchEvent(new Event("pagehide"))
+    expect(reportVisit.mock.calls[1][0]).toMatchObject({ measuredMetrics: "INP", inpMs: 130 })
+    expect(reportVisit.mock.calls[1][0]).not.toHaveProperty("lcpMs")
+  })
+
+  it("starts with session controls when the localStorage getter itself is blocked", () => {
+    const original = Object.getOwnPropertyDescriptor(window, "localStorage")!
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Storage blocked", "SecurityError")
+      },
+    })
+    try {
+      const store = createWebVitalsStore({
+        get storage(): Storage {
+          // jsdom can turn a throwing window property into undefined in the VM.
+          return Object.getOwnPropertyDescriptor(window, "localStorage")!.get!.call(window)
+        },
+      })
+      cleanups.push(store.connect())
+      expect(store.getSnapshot().settings.enabled).toBe(false)
+      store.updateSettings({ enabled: true })
+      expect(store.getSnapshot().persistenceError).toBe(true)
+      store.ingest(metric)
+      expect(store.getSnapshot().metrics.LCP?.value).toBe(metric.value)
+    } finally {
+      Object.defineProperty(window, "localStorage", original)
+    }
+  })
+
+  it("includes buffered shifts when collection was already enabled at first connect", () => {
+    const { store } = setup(JSON.stringify({ enabled: true }), { perfNow: () => 1000 })
+    store.ingest({
+      ...metric,
+      name: "CLS",
+      value: 0.3,
+      delta: 0.3,
+      rating: "poor",
+      entries: [{ startTime: 800, value: 0.3 }],
+    })
+    expect(store.getSnapshot().metrics.CLS?.value).toBe(0.3)
+  })
+
+  it("bounds paused soft-navigation state without admitting late callbacks after eviction", () => {
+    const { store } = setup(JSON.stringify({ enabled: true }), { perfNow: () => 1000 })
+    store.updateSettings({ enabled: false })
+    for (let i = 0; i < 1000; i++) {
+      store.ingest(soft("nav-" + i, { name: "CLS", value: 0.2, delta: 0.2 }))
+    }
+    for (const key of ["preEnableSoftNavIds", "lastObservedCls", "clsBaseline"] as const) {
+      expect(store[key].size).toBeLessThanOrEqual(SOFT_VISIT_IDENTITY_LIMIT)
+    }
+    store.updateSettings({ enabled: true })
+    store.ingest(soft("nav-0"))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+    store.ingest(soft("new-nav", { navigationStartTime: 1200 }))
+    expect(store.getSnapshot().softNavigations).toHaveLength(1)
+  })
+
   it("starts disabled, does not retain or report callbacks, and persists explicit opt-in", () => {
     const { store, storage, report } = setup()
     store.ingest(metric)
@@ -166,6 +256,27 @@ describe("Web Vitals collection controls", () => {
     expect(store.getSnapshot().metrics).toEqual({})
   })
 
+  it("forgets summary payloads when behavior telemetry consent changes", () => {
+    const reportVisit = jest.fn(async (_summary: WebVitalVisitSummary) => true)
+    const { store } = setup(JSON.stringify({ enabled: true, reporting: true }), { reportVisit })
+    store.ingest(metric)
+    saveBehaviorTelemetrySettings({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: false })
+    store.ingest({ ...metric, name: "FCP" })
+    saveBehaviorTelemetrySettings({ ...DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS, enabled: true })
+    store.ingest({ ...metric, name: "INP" })
+    window.dispatchEvent(new Event("pagehide"))
+    expect(reportVisit.mock.calls.map(([summary]) => summary.measuredMetrics)).toEqual(["INP"])
+  })
+
+  it("rejects late untimed observations from a previous collection interval", () => {
+    const { store } = setup(JSON.stringify({ enabled: true }))
+    store.ingest(soft("active"))
+    store.updateSettings({ enabled: false })
+    store.updateSettings({ enabled: true })
+    store.ingest(soft("active", { name: "INP" }))
+    expect(store.getSnapshot().softNavigations).toEqual([])
+  })
+
   it("revokes queued reporting epochs across behavior telemetry OFF/ON", () => {
     const { store, report } = setup()
     store.updateSettings({ enabled: true, reporting: true })
@@ -195,7 +306,7 @@ describe("Web Vitals collection controls", () => {
     expect(snapshot.softNavigations).toEqual([
       {
         visitId: "visit-2",
-        route: "/settings/models",
+        route: "/workflows/editor",
         metrics: {
           FCP: expect.objectContaining({
             id: "v6-soft-2",
@@ -203,7 +314,7 @@ describe("Web Vitals collection controls", () => {
             navigationType: "soft-navigation",
             navigationKind: "soft",
             visitId: "visit-2",
-            route: "/settings/models",
+            route: "/workflows/editor",
           }),
         },
       },

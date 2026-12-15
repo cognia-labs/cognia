@@ -415,12 +415,13 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
 }
 
 export async function createNativeNodePerformanceProvider(): Promise<NodePerformanceProvider> {
-  // The Node-host provider itself. Its only importer is
-  // lib/headless/runtimes/performance-runtime.ts, and the import is lazy, so
-  // no renderer bundle ever evaluates it.
-  // static-export-exempt: Node-host only, lazy import
-  const { monitorEventLoopDelay, performance: nodePerformance } = await import("node:perf_hooks")
-  const os = await import("node:os")
+  // Loaded on demand by the headless performance runtime.
+  const [{ monitorEventLoopDelay, performance: nodePerformance }, os] = await Promise.all([
+    // static-export-exempt: Headless Node host event loop counters.
+    import("node:perf_hooks"),
+    // static-export-exempt: Headless Node host CPU normalization.
+    import("node:os"),
+  ])
   const histogram = monitorEventLoopDelay({ resolution: 20 })
   let active = false
   let priorEventLoop = nodePerformance.eventLoopUtilization()

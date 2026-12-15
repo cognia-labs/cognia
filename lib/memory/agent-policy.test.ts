@@ -79,7 +79,7 @@ describe("resolveAgentMemoryPolicy", () => {
 
   it("lets a session opt-out deny what every higher layer allowed", () => {
     const resolved = resolveAgentMemoryPolicy({
-      config: DEFAULT_MEMORY_CONFIG,
+      config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true },
       session: { memoryUse: false, memoryLearn: false },
     })
     expect(resolved.canRecall).toBe(false)
@@ -125,19 +125,20 @@ describe("resolveAgentMemoryPolicy", () => {
     expect(resolved.canCreate).toBe(true)
     expect(resolved.canUpdate).toBe(true)
     expect(resolved.canForget).toBe(true)
+    expect(resolved.canAutoLearn).toBe(false)
     expect(resolved.readableScopes).toEqual(["global", "workspace", "character", "agent"])
   })
 
   it("blocks automatic learning in temporary or untrusted external contexts", () => {
     expect(
       resolveAgentMemoryPolicy({
-        config: DEFAULT_MEMORY_CONFIG,
+        config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true },
         externalContext: ["web-search"],
       }).canAutoLearn
     ).toBe(false)
     expect(
       resolveAgentMemoryPolicy({
-        config: { ...DEFAULT_MEMORY_CONFIG, temporary: true },
+        config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true, temporary: true },
       }).canAutoLearn
     ).toBe(false)
   })
@@ -151,7 +152,7 @@ describe("resolveAgentMemoryPolicy", () => {
     expect(projectPolicy).toEqual({ isolationMode: "project-only" })
 
     const resolved = resolveAgentMemoryPolicy({
-      config: DEFAULT_MEMORY_CONFIG,
+      config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true },
       projectPolicy,
     })
     expect(resolved.canRecall).toBe(true)

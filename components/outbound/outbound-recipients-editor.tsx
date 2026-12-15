@@ -20,6 +20,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { PlusIcon, XIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -235,7 +236,7 @@ export function OutboundRecipientsEditor({
   return (
     <div className="flex flex-col gap-3" data-testid={testId}>
       {authorizationMode === "shadow" ? (
-        <div
+        <Surface
           className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
           data-testid={`${testId}-shadow-notice`}
         >
@@ -254,7 +255,7 @@ export function OutboundRecipientsEditor({
           >
             {t("shadow.enable")}
           </Button>
-        </div>
+        </Surface>
       ) : null}
       {value.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid={`${testId}-empty`}>

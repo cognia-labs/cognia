@@ -77,6 +77,8 @@ export interface LogtoClientConfig {
    * Account deletion needs this proof (ADR-0215 §10). Non-Logto issuers only.
    */
   freshLogin?: boolean
+  /** Official issuer only. Require explicit passkey setup for this subject. */
+  enrollPasskeyFor?: string
   /** Cancel discovery, interactive wait, and token exchange. */
   signal?: AbortSignal
 }
@@ -308,7 +310,12 @@ async function runLogin(config: LogtoClientConfig, drivers: LogtoDrivers): Promi
       extraAuthParams.provider = config.socialProvider
       extraAuthParams.prompt = "login"
     }
-    if (config.freshLogin) {
+    if (config.enrollPasskeyFor) {
+      extraAuthParams.provider = "passkey-setup"
+      extraAuthParams.prompt = "login consent"
+      extraAuthParams.login_hint = config.enrollPasskeyFor
+      extraAuthParams.max_age = "0"
+    } else if (config.freshLogin) {
       extraAuthParams.prompt = "login"
       extraAuthParams.max_age = "0"
     }

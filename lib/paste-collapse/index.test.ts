@@ -5,6 +5,7 @@ import {
   collapsePaste,
   expandPastes,
   findPastePlaceholders,
+  nextPasteId,
   placeholderFor,
   PASTE_CHAR_THRESHOLD,
 } from "./index"
@@ -67,6 +68,22 @@ describe("findPastePlaceholders", () => {
     const ph = placeholderFor(2, 5)
     expect(findPastePlaceholders(ph)).toEqual([ph])
     expect(findPastePlaceholders(ph)).toEqual([ph])
+  })
+})
+
+describe("nextPasteId", () => {
+  it("starts at 0 for an empty draft", () => {
+    expect(nextPasteId("", {})).toBe(0)
+  })
+
+  it("steps past every id the draft text or the paste map still owns", () => {
+    expect(nextPasteId("a [Pasted 5 lines #3] b", {})).toBe(4)
+    expect(nextPasteId("", { "[Pasted 9 lines #6]": "x" })).toBe(7)
+    expect(nextPasteId("[Pasted 5 lines #1]", { "[Pasted 9 lines #4]": "x" })).toBe(5)
+  })
+
+  it("ignores keys that are not text paste placeholders", () => {
+    expect(nextPasteId("", { "[Logs · 40 lines #log7]": "x", "[Image #9]": "/a.png" })).toBe(0)
   })
 })
 

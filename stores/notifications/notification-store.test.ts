@@ -5,6 +5,7 @@ jest.mock("@/lib/db/notifications", () => ({
   listNotifications: jest.fn(),
   getNotification: jest.fn(),
   patchNotification: jest.fn(),
+  patchUnseenNotifications: jest.fn(),
   deleteNotification: jest.fn(),
   clearNotifications: jest.fn(),
 }))
@@ -144,6 +145,34 @@ describe("evict", () => {
 })
 
 describe("read-state actions", () => {
+  it("batches visible IDs in one persistence operation and one store update", async () => {
+    useNotificationStore.setState({
+      items: [
+        rec({ id: "a" }),
+        rec({ id: "b" }),
+        rec({ id: "c" }),
+        rec({ id: "d", readState: "read" }),
+      ],
+    })
+    const listener = jest.fn()
+    const dispose = useNotificationStore.subscribe(listener)
+    try {
+      await useNotificationStore.getState().markVisibleSeen(["a", "a", "b", "d"])
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(db.patchUnseenNotifications).toHaveBeenCalledTimes(1)
+      expect([...db.patchUnseenNotifications.mock.calls[0][0].keys()]).toEqual(["a", "b"])
+      expect(useNotificationStore.getState().items.map((item) => item.readState)).toEqual([
+        "seen",
+        "seen",
+        "unseen",
+        "read",
+      ])
+      expect(useNotificationStore.getState().ambientUnseen).toBe(1)
+    } finally {
+      dispose()
+    }
+  })
+
   it("markSeen persists and recounts", async () => {
     useNotificationStore.setState({
       items: [rec({ id: "a", directed: true, readState: "unseen" })],

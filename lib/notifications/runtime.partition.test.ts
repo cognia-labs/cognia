@@ -43,11 +43,11 @@ import {
   DatabaseScopeChangedError,
   getDb,
 } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
 import { notify } from "./runtime"
 
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(async () => {
   await fixture.restore()

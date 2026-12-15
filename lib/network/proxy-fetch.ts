@@ -8,10 +8,15 @@
  */
 
 import { invoke } from "@tauri-apps/api/core"
-
+import { evaluateFetchTarget } from "@cognia/network-guard"
+import {
+  encodeBytesBase64,
+  isBodylessResponse,
+  readBytesBounded,
+  ResponseTooLargeError,
+} from "@cognia/web-search/bounded-response"
 // Detection only. `@/lib/tauri` loads every transport, and this module sits
 // under every web request, the public status page's included.
-import { ResponseTooLargeError } from "@cognia/web-search/bounded-response"
 import { isTauri } from "@/lib/platform/detect"
 
 interface ProxiedRequestInput {
@@ -58,13 +63,14 @@ export function getResponseTimingMeta(response: Response): ResponseTimingMeta | 
 }
 
 export interface ProxyFetchOptions extends RequestInit {
-  /** Native request timeout in milliseconds. */
+  /** Request timeout in milliseconds. */
   timeout?: number
-  /** Reject private/loopback/link-local targets in the native boundary. */
+  /** Enforce public targets. Desktop also verifies resolved IPs at the socket.
+   * Browser Fetch cannot pin DNS, so it rejects automatic redirects instead. */
   blockPrivateHosts?: boolean
   /** Native-enforced, HTTPS/public-only, bounded binary download. */
   downloadPolicy?: BinaryDownloadPolicy
-  /** Native-enforced decoded response byte cap applied before base64 IPC. */
+  /** Bound decoded response bytes before base64 IPC or browser-side buffering. */
   maxResponseBytes?: number
 }
 
@@ -85,13 +91,12 @@ function abortError(): Error {
   return error
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ""
-  const chunkSize = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
-  }
-  return btoa(binary)
+function timeoutError(): Error {
+  if (typeof DOMException !== "undefined")
+    return new DOMException("Request timed out", "TimeoutError")
+  const error = new Error("Request timed out")
+  error.name = "TimeoutError"
+  return error
 }
 
 function base64ToArrayBuffer(value: string): ArrayBuffer {
@@ -115,10 +120,8 @@ function base64ToArrayBuffer(value: string): ArrayBuffer {
  * issue mirror), and 204 is what GitHub's DELETE endpoints return. Both were
  * unreachable through this transport.
  */
-const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304])
-
 function nullBodyFor(status: number, method: string, bodyBase64: string): ArrayBuffer | null {
-  if (method.toUpperCase() === "HEAD" || NULL_BODY_STATUSES.has(status)) return null
+  if (isBodylessResponse({ status }, method)) return null
   return base64ToArrayBuffer(bodyBase64)
 }
 
@@ -136,7 +139,7 @@ function headerRecord(headers: Headers): Record<string, string> {
 async function bodyBase64(request: Request): Promise<string | undefined> {
   if (request.method === "GET" || request.method === "HEAD") return undefined
   const bytes = new Uint8Array(await request.clone().arrayBuffer())
-  return bytes.length > 0 ? bytesToBase64(bytes) : undefined
+  return bytes.length > 0 ? encodeBytesBase64(bytes) : undefined
 }
 
 async function tauriProxiedFetch(
@@ -145,7 +148,7 @@ async function tauriProxiedFetch(
 ): Promise<Response> {
   const { timeout, blockPrivateHosts, downloadPolicy, maxResponseBytes, ...requestInit } = init
   const request = new Request(input, requestInit)
-  if (request.signal.aborted) throw abortError()
+  if (request.signal.aborted) throw request.signal.reason ?? abortError()
   const id = requestId()
   let admissionToken: string | undefined
   let legacyDispatched = false
@@ -158,13 +161,13 @@ async function tauriProxiedFetch(
     }).catch(() => undefined)
   }
 
-  let rejectAborted: ((error: Error) => void) | undefined
+  let rejectAborted: ((error: unknown) => void) | undefined
   const aborted = new Promise<never>((_resolve, reject) => {
     rejectAborted = reject
   })
   const onAbort = () => {
     cancelNative()
-    rejectAborted?.(abortError())
+    rejectAborted?.(request.signal.reason ?? abortError())
   }
   request.signal.addEventListener("abort", onAbort, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -172,7 +175,7 @@ async function tauriProxiedFetch(
     timer = setTimeout(
       () => {
         cancelNative()
-        reject(new Error(downloadPolicy ? "download_timed_out" : "request timed out"))
+        reject(downloadPolicy ? new Error("download_timed_out") : timeoutError())
       },
       downloadPolicy
         ? Math.min(Math.max(timeout ?? 60_000, 1), 60_000)
@@ -218,7 +221,7 @@ async function tauriProxiedFetch(
       })
       payload.admissionToken = await Promise.race([preparation, aborted, deadline])
     }
-    if (request.signal.aborted) throw abortError()
+    if (request.signal.aborted) throw request.signal.reason ?? abortError()
     legacyDispatched = !admitted
     const native = invoke<ProxiedRequestOutput>("proxy_http_request", { input: payload })
     const result = await Promise.race([native, aborted, deadline])
@@ -237,7 +240,7 @@ async function tauriProxiedFetch(
       error !== null &&
       typeof error === "object" &&
       "name" in error &&
-      error.name === "AbortError"
+      (error.name === "AbortError" || error.name === "TimeoutError")
     ) {
       throw error
     }
@@ -257,38 +260,69 @@ async function tauriProxiedFetch(
   }
 }
 
+/** Cancel on an oversized declared length as well as a streamed overflow. */
+export async function readBrowserResponseBytes(response: Response, limit: number, method?: string) {
+  try {
+    return await readBytesBounded(response, limit, { method })
+  } catch (error) {
+    if (!response.body?.locked) await response.body?.cancel().catch(() => {})
+    throw error
+  }
+}
+
 async function browserFetch(
   input: RequestInfo | URL,
   init: ProxyFetchOptions = {}
 ): Promise<Response> {
-  const {
-    timeout,
-    blockPrivateHosts: _blockPrivateHosts,
-    downloadPolicy,
-    maxResponseBytes: _maxResponseBytes,
-    ...requestInit
-  } = init
-  void _maxResponseBytes
+  const { timeout, blockPrivateHosts, downloadPolicy, maxResponseBytes, ...requestInit } = init
   if (downloadPolicy) throw new Error("download_policy_unsupported")
-  if (!timeout) return fetch(input, requestInit)
+  const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined
+  if (blockPrivateHosts) {
+    if (!evaluateFetchTarget(request?.url ?? String(input)).allowed)
+      throw new Error("private_host_blocked")
+    const redirect = requestInit.redirect ?? request?.redirect
+    if (!redirect || redirect === "follow") requestInit.redirect = "error"
+  }
+  if (!timeout && maxResponseBytes === undefined) return fetch(input, requestInit)
 
-  const request = new Request(input, requestInit)
-  if (request.signal.aborted) throw abortError()
-  const controller = new AbortController()
-  const propagateAbort = () => controller.abort()
-  request.signal.addEventListener("abort", propagateAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(), timeout)
+  const method = requestInit.method ?? request?.method
+  const signal = requestInit.signal === undefined ? request?.signal : requestInit.signal
+  if (signal?.aborted) throw signal.reason ?? abortError()
+  const controller = timeout ? new AbortController() : undefined
+  const propagateAbort = () => controller?.abort(signal?.reason ?? abortError())
+  if (controller) signal?.addEventListener("abort", propagateAbort, { once: true })
+  const timer = controller ? setTimeout(() => controller.abort(timeoutError()), timeout) : undefined
   try {
-    return await fetch(request, { signal: controller.signal })
+    const response = await fetch(
+      input,
+      controller ? { ...requestInit, signal: controller.signal } : requestInit
+    )
+    if (maxResponseBytes === undefined || response.body === null) return response
+    const bytes = await readBrowserResponseBytes(response, maxResponseBytes, method)
+    const active = controller?.signal ?? signal
+    if (active?.aborted) throw active.reason ?? abortError()
+    const body = isBodylessResponse(response, method) ? null : (bytes as Uint8Array<ArrayBuffer>)
+    const bounded = new Response(body, response)
+    return Object.defineProperties(bounded, {
+      url: { value: response.url },
+      redirected: { value: response.redirected },
+      type: { value: response.type },
+    })
+  } catch (error) {
+    controller?.abort()
+    throw error
   } finally {
     clearTimeout(timer)
-    request.signal.removeEventListener("abort", propagateAbort)
+    signal?.removeEventListener("abort", propagateAbort)
   }
 }
 
 /** Create the canonical proxy-aware fetch implementation. */
 export function createProxyFetch() {
   return async (input: RequestInfo | URL, init?: ProxyFetchOptions): Promise<Response> => {
+    const limit = init?.maxResponseBytes
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0))
+      throw new RangeError("invalid_response_byte_limit")
     if (!isTauri()) return browserFetch(input, init)
     return tauriProxiedFetch(input, init)
   }

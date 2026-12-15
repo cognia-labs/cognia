@@ -33,6 +33,7 @@ describe("video-generation-sdk registry", () => {
       "doubao",
       "volcengine",
       "qwen",
+      "togetherai",
     ])
   })
 

@@ -18,6 +18,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CheckIcon, FolderOpenIcon, FolderPlusIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { NewWorkspaceDialog } from "@/components/workspace/new-workspace-dialog"
 import { isTauri } from "@/lib/tauri"
@@ -54,7 +55,7 @@ export function WorkspaceSetup({
   }
 
   return (
-    <div
+    <Surface
       className="flex flex-wrap items-center gap-3 rounded-lg border border-transparent bg-muted/50 px-3 py-2"
       data-testid="onboarding-workspace"
     >
@@ -97,6 +98,6 @@ export function WorkspaceSetup({
       </Button>
 
       <NewWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />
-    </div>
+    </Surface>
   )
 }

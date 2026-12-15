@@ -130,6 +130,7 @@ interface ActiveChatTurn {
   dispatchedAt?: number
   firstChunkAt?: number
   firstTextCommitted?: boolean
+  afterFirstFrame?: () => void
   firstVisibleAt?: number
   firstVisibleSkippedReason?: FirstVisibleSkippedReason
   streamEndedAt?: number
@@ -149,11 +150,17 @@ function performanceToEpochMs(instant: number): number {
 }
 
 /** Tracks when the document last went hidden; one listener for the page. */
+const pendingFrames = new Set<() => void>()
 let documentHiddenAt = Number.NEGATIVE_INFINITY
 if (typeof document !== "undefined") {
   if (document.visibilityState === "hidden") documentHiddenAt = performanceNow()
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") documentHiddenAt = performanceNow()
+    if (document.visibilityState !== "hidden") return
+    documentHiddenAt = performanceNow()
+    // A hidden tab may never receive its requested frame. Settle pending
+    // summaries now with the hidden reason and ignore the resumed callbacks.
+    for (const frame of pendingFrames) frame()
+    pendingFrames.clear()
   })
 }
 
@@ -169,7 +176,10 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
   requestFrame:
     typeof requestAnimationFrame === "function"
       ? (callback) => {
-          requestAnimationFrame(() => callback())
+          pendingFrames.add(callback)
+          requestAnimationFrame(() => {
+            if (pendingFrames.delete(callback)) callback()
+          })
         }
       : null,
   isHidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
@@ -192,6 +202,7 @@ const DEFAULT_DEPENDENCIES: ChatTurnPerformanceDependencies = {
  */
 export class ChatTurnPerformanceRecorder {
   private readonly activeTurns = new Map<string, ActiveChatTurn>()
+  private readonly panes = new Map<string, Set<() => boolean>>()
   private readonly milestoneListeners = new Set<ChatTurnMilestoneListener>()
   private readonly measuredListeners = new Set<ChatTurnMeasuredListener>()
   private nextOrdinal = 0
@@ -199,6 +210,17 @@ export class ChatTurnPerformanceRecorder {
   constructor(
     private readonly dependencies: ChatTurnPerformanceDependencies = DEFAULT_DEPENDENCIES
   ) {}
+
+  /** Only mounted transcripts can present text. One session may have multiple panes. */
+  registerPane(sessionId: string, visible: () => boolean): () => void {
+    const panes = this.panes.get(sessionId) ?? new Set()
+    panes.add(visible)
+    this.panes.set(sessionId, panes)
+    return () => {
+      panes.delete(visible)
+      if (!panes.size) this.panes.delete(sessionId)
+    }
+  }
 
   /** The recorder's clock: what a caller passes to {@link begin} as the submit time. */
   now(): number {
@@ -332,15 +354,12 @@ export class ChatTurnPerformanceRecorder {
    * documents record an explicit skip reason and never emit a false visible time
    * or `turn.first_visible` trace event (audit N4).
    */
-  markFirstTextCommitted(
-    sessionId: string,
-    options: { paneOpen: boolean } = { paneOpen: true }
-  ): void {
+  markFirstTextCommitted(sessionId: string, options?: { paneOpen: boolean }): void {
     const turn = this.activeTurns.get(sessionId)
     if (!turn || turn.firstTextCommitted) return
     if (turn.firstChunkAt === undefined) this.markFirstTextArrived(sessionId)
     turn.firstTextCommitted = true
-    if (!options.paneOpen) {
+    if (!(options?.paneOpen ?? this.panes.has(sessionId))) {
       turn.firstVisibleSkippedReason = "no-pane"
       return
     }
@@ -355,14 +374,19 @@ export class ChatTurnPerformanceRecorder {
     }
     const committedAt = this.atOrAfter(turn.firstChunkAt ?? turn.submittedAt)
     requestFrame(() => {
-      if (this.dependencies.lastHiddenAt() >= committedAt) {
+      if (this.dependencies.isHidden() || this.dependencies.lastHiddenAt() >= committedAt) {
         turn.firstVisibleSkippedReason = "hidden"
-        return
+      } else if (!(
+        options?.paneOpen ?? [...(this.panes.get(sessionId) ?? [])].some((visible) => visible())
+      )) {
+        turn.firstVisibleSkippedReason = "no-pane"
+      } else {
+        const visibleAt = Math.max(committedAt, this.now())
+        turn.firstVisibleAt = visibleAt
+        this.write("firstVisibleText", turn.submittedAt, visibleAt)
+        this.announce(sessionId, turn, "first_visible", visibleAt)
       }
-      const visibleAt = Math.max(committedAt, this.now())
-      turn.firstVisibleAt = visibleAt
-      this.write("firstVisibleText", turn.submittedAt, visibleAt)
-      this.announce(sessionId, turn, "first_visible", visibleAt)
+      turn.afterFirstFrame?.()
     })
   }
 
@@ -431,7 +455,18 @@ export class ChatTurnPerformanceRecorder {
     })
     this.activeTurns.delete(sessionId)
     this.announce(sessionId, turn, "settled", settledAt)
-    this.emitMeasured(turn, outcome, settledAt, options)
+    const report = () => this.emitMeasured(turn, outcome, settledAt, options)
+    // The durable write can finish before the requested frame. Keep its
+    // terminal timestamp, but pair the summary with that same turn’s frame.
+    if (
+      turn.firstTextCommitted &&
+      turn.firstVisibleAt === undefined &&
+      !turn.firstVisibleSkippedReason
+    ) {
+      turn.afterFirstFrame = report
+    } else {
+      report()
+    }
   }
 
   private emitMeasured(
@@ -445,7 +480,7 @@ export class ChatTurnPerformanceRecorder {
     if (!hasConsumers) return
     const hiddenBeforePaint =
       turn.firstVisibleSkippedReason === "hidden" ||
-      this.dependencies.lastHiddenAt() >= turn.submittedAt
+      (turn.firstVisibleAt === undefined && this.dependencies.lastHiddenAt() >= turn.submittedAt)
     const sample: ChatTurnMeasuredSample = {
       rail: turn.rail,
       outcome,

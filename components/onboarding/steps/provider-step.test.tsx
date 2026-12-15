@@ -55,10 +55,28 @@ function dialogStub(name: string) {
   }
 }
 
-let mockAdditionalProviders: Array<{ id: string; name: string; authMode: string; source: string }> =
-  []
+let mockAdditionalProviders: Array<{
+  id: string
+  name: string
+  authMode: string
+  source: string
+  groupId?: string
+  groupName?: string
+  baseUrl?: string
+}> = []
 
-const ACCOUNTS = {
+const ACCOUNTS: Record<string, unknown> = {
+  "minimax:intl-anthropic": {
+    id: "acc-minimax-intl",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+    credential: {
+      provider: "api-key",
+      providerId: "minimax:intl-anthropic",
+      accessToken: "mm-key",
+      storedAtMs: 1,
+    },
+  },
   "custom-service": {
     id: "acc-custom",
     createdAtMs: 1,
@@ -430,4 +448,61 @@ it("connects a registry-defined custom provider without provider-specific UI", a
   expect(setProviderDefaultAccount).toHaveBeenCalledWith("custom-service", "acc-custom")
   expect(setDefaultProvider).toHaveBeenCalledWith("custom-service")
   expect(screen.getByText("My Custom Service")).toBeInTheDocument()
+})
+
+it("lets users choose between region and protocol variants for grouped subscription providers like MiniMax (F12)", async () => {
+  mockAdditionalProviders = [
+    {
+      id: "minimax:cn-openai",
+      name: "MiniMax M Plan (China)",
+      authMode: "api-key",
+      source: "plugin",
+      groupId: "minimax-m-plan",
+      groupName: "MiniMax M Plan",
+      baseUrl: "https://api.minimax.cn/v1",
+    },
+    {
+      id: "minimax:cn-anthropic",
+      name: "MiniMax M Plan (China · Anthropic)",
+      authMode: "api-key",
+      source: "plugin",
+      groupId: "minimax-m-plan",
+      groupName: "MiniMax M Plan",
+      baseUrl: "https://api.minimax.cn/anthropic",
+    },
+    {
+      id: "minimax:intl-anthropic",
+      name: "MiniMax M Plan (Global · Anthropic)",
+      authMode: "api-key",
+      source: "plugin",
+      groupId: "minimax-m-plan",
+      groupName: "MiniMax M Plan",
+      baseUrl: "https://api.minimax.io/anthropic",
+    },
+  ]
+  render(<ProviderStep />)
+
+  // Chooser shows one card for the group rather than hiding the remaining variants behind the first.
+  fireEvent.click(screen.getByTestId("onboarding-provider-minimax:cn-openai"))
+  expect(screen.queryByTestId("dlg-minimax:cn-openai")).toBeNull()
+  expect(screen.getByTestId("onboarding-provider-variants")).toBeInTheDocument()
+  expect(screen.getByTestId("onboarding-provider-variant-minimax:cn-openai")).toBeInTheDocument()
+  expect(screen.getByTestId("onboarding-provider-variant-minimax:cn-anthropic")).toBeInTheDocument()
+  expect(
+    screen.getByTestId("onboarding-provider-variant-minimax:intl-anthropic")
+  ).toBeInTheDocument()
+
+  // Selecting the Global Anthropic variant opens the dialog for that exact variant.
+  fireEvent.click(screen.getByTestId("onboarding-provider-variant-minimax:intl-anthropic"))
+  expect(screen.getByTestId("dlg-minimax:intl-anthropic")).toBeInTheDocument()
+  fireEvent.click(screen.getByTestId("dlg-minimax:intl-anthropic-add"))
+
+  await waitFor(() =>
+    expect(setActiveAccount).toHaveBeenCalledWith("minimax:intl-anthropic", "acc-minimax-intl")
+  )
+  expect(setProviderDefaultAccount).toHaveBeenCalledWith(
+    "minimax:intl-anthropic",
+    "acc-minimax-intl"
+  )
+  expect(setDefaultProvider).toHaveBeenCalledWith("minimax:intl-anthropic")
 })

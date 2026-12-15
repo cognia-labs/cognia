@@ -32,6 +32,7 @@ import {
   updateLoop,
 } from "@/lib/db/loops"
 import { redactObjective } from "@/lib/goal/redact-objective"
+import { getDb } from "@/lib/db/schema"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 async function loadTaskScheduler() {
   const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
@@ -238,10 +239,21 @@ class LoopRuntime {
 
   /** Paused → active. Self-paced loops get a kick-off (no scheduler tick). */
   async resumeLoop(loopId: string): Promise<Loop | null> {
-    const current = await getLoop(loopId)
+    const db = getDb()
+    const current = await db.transaction("rw", db.loops, db.chatGoals, async () => {
+      const loop = await getLoop(loopId)
+      if (loop?.status !== "paused") return loop
+      if (
+        loop.mode === "self_paced" &&
+        (await getGoalRuntime().getActiveGoalForSession(loop.sessionId))
+      ) {
+        throw new LoopGoalConflict(loop.sessionId)
+      }
+      await updateLoop(loopId, { status: "active", generationId: crypto.randomUUID() })
+      return loop
+    })
     if (!current) return null
     if (current.status !== "paused") return current
-    await updateLoop(loopId, { status: "active", generationId: crypto.randomUUID() })
     await appendLoopEvent({ loopId, kind: "user_resumed", payload: { kind: "user_resumed" } })
     if (current.scheduledTaskId) {
       await (await loadTaskScheduler()).resumeTask(current.scheduledTaskId).catch(() => {})

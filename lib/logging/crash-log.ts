@@ -33,7 +33,16 @@ export type {
 
 const SOURCE_ORDER: CrashLogSource[] = ["recent", "persisted", "diagnostic"]
 const SAFE_REPLACEMENT = DEFAULT_UNIFIED_CONFIG.redaction.replacement
-const SAFE_KEY_HINTS = new Set(CRASH_LOG_KEY_HINTS.map((key) => key.toLowerCase()))
+const SAFE_KEY_HINTS = CRASH_LOG_KEY_HINTS.map((key) => key.replaceAll("_", ""))
+function sensitiveField(key: string) {
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+  const words = normalized.split(/[^a-z0-9]+/)
+  const compact = words.join("")
+  return SAFE_KEY_HINTS.some(
+    (hint) =>
+      words.includes(hint) || compact === hint || (compact.endsWith(hint) && hint !== "file")
+  )
+}
 
 function mergeSources(current: CrashLogSource[], incoming: CrashLogSource): CrashLogSource[] {
   if (current.includes(incoming)) {
@@ -157,7 +166,7 @@ function sanitizeText(value: string): string {
 }
 
 function sanitizeValue(value: unknown, keyHint?: string): unknown {
-  if (keyHint && SAFE_KEY_HINTS.has(keyHint.toLowerCase())) {
+  if (keyHint && sensitiveField(keyHint)) {
     return SAFE_REPLACEMENT
   }
 

@@ -1,11 +1,12 @@
 "use client"
 
 import type {
+  AppBridge,
   McpUiResourceCsp,
   McpUiResourcePermissions,
 } from "@modelcontextprotocol/ext-apps/app-bridge"
 import { useTranslations } from "next-intl"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import {
   evaluateMcpAppSandbox,
@@ -70,35 +71,41 @@ function safeExternalUrl(value: string): URL | undefined {
 }
 
 export function McpAppFrame(props: McpAppFrameProps) {
-  const {
-    html,
-    csp,
-    permissions,
-    approvals,
-    provenance,
-    toolInput,
-    toolResult,
-    authorizeToolCall,
-    callTool,
-    confirmOpenLink,
-    openLink,
-    confirmDownload,
-    quarantineDownload,
-  } = props
+  const policy = evaluateMcpAppSandbox(props.csp, props.permissions, props.approvals)
+  // A new document needs a fresh iframe and proxy handshake. Parent renders
+  // often replace equivalent approval/provenance objects and tool callbacks.
+  const key = JSON.stringify([props.html, policy, props.provenance])
+  return <McpAppSession key={key} {...props} policy={policy} />
+}
+
+function McpAppSession(
+  props: McpAppFrameProps & { policy: ReturnType<typeof evaluateMcpAppSandbox> }
+) {
+  const [{ html, provenance, policy }] = useState(() => ({
+    html: props.html,
+    provenance: props.provenance,
+    policy: props.policy,
+  }))
+  const latest = useRef(props)
+  const initialized = useRef<AppBridge | undefined>(undefined)
   const t = useTranslations("mcpApps")
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [proxyHtml, setProxyHtml] = useState<string>()
   const [height, setHeight] = useState(360)
   const [runtimeError, setRuntimeError] = useState(false)
-  const policy = useMemo(
-    () => evaluateMcpAppSandbox(csp, permissions, approvals),
-    [approvals, csp, permissions]
-  )
+  useEffect(() => {
+    const previous = latest.current
+    latest.current = props
+    if (props.toolInput && props.toolInput !== previous.toolInput)
+      void initialized.current?.sendToolInput({ arguments: props.toolInput })
+    if (props.toolResult && props.toolResult !== previous.toolResult)
+      void initialized.current?.sendToolResult(props.toolResult as never)
+  }, [props])
 
   useEffect(() => {
     if (!policy.allowed || !iframeRef.current?.contentWindow) return
     let disposed = false
-    let bridge: import("@modelcontextprotocol/ext-apps/app-bridge").AppBridge | undefined
+    let bridge: AppBridge | undefined
 
     void import("@modelcontextprotocol/ext-apps/app-bridge")
       .then(async ({ AppBridge, PostMessageTransport }) => {
@@ -115,12 +122,13 @@ export function McpAppFrame(props: McpAppFrameProps) {
         )
         bridge.oncalltool = async ({ name, arguments: args }) => {
           const request = { name, arguments: args, provenance }
-          if (!(await authorizeToolCall(request))) {
+          if (disposed || !(await latest.current.authorizeToolCall(request)) || disposed) {
             return { isError: true, content: [] }
           }
-          return (await callTool(request)) as never
+          return (await latest.current.callTool(request)) as never
         }
         bridge.onopenlink = async ({ url: value }) => {
+          const { confirmOpenLink, openLink } = latest.current
           const url = safeExternalUrl(value)
           if (!url || !confirmOpenLink || !openLink) return { isError: true }
           const approved = await confirmOpenLink({
@@ -128,17 +136,18 @@ export function McpAppFrame(props: McpAppFrameProps) {
             hostname: url.hostname,
             provenance,
           })
-          if (!approved) return { isError: true }
+          if (disposed || !approved) return { isError: true }
           await openLink(url.href)
           return {}
         }
         bridge.ondownloadfile = async ({ contents }) => {
+          const { confirmDownload, quarantineDownload } = latest.current
           if (!confirmDownload || !quarantineDownload) return { isError: true }
           const approved = await confirmDownload({
             contents,
             provenance,
           })
-          if (!approved) return { isError: true }
+          if (disposed || !approved) return { isError: true }
           await quarantineDownload(contents)
           return {}
         }
@@ -154,6 +163,9 @@ export function McpAppFrame(props: McpAppFrameProps) {
           })
         }
         bridge.oninitialized = () => {
+          if (disposed) return
+          initialized.current = bridge
+          const { toolInput, toolResult } = latest.current
           if (toolInput) void bridge?.sendToolInput({ arguments: toolInput })
           if (toolResult) void bridge?.sendToolResult(toolResult as never)
         }
@@ -166,21 +178,10 @@ export function McpAppFrame(props: McpAppFrameProps) {
 
     return () => {
       disposed = true
+      initialized.current = undefined
       void bridge?.close()
     }
-  }, [
-    policy,
-    authorizeToolCall,
-    callTool,
-    confirmDownload,
-    confirmOpenLink,
-    html,
-    openLink,
-    provenance,
-    quarantineDownload,
-    toolInput,
-    toolResult,
-  ])
+  }, [html, policy, provenance])
 
   if (!policy.allowed) {
     return (

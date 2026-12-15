@@ -22,6 +22,14 @@ jest.mock("@/hooks/collab/use-collab-mention-candidates", () => ({
     mockMentionCandidates(scope),
 }))
 
+const mockSharedEvents = jest.fn()
+jest.mock("@/lib/collab/runtime-client", () => ({
+  resolveCurrentCollabContext: async () => ({
+    orgId: "org-1",
+    client: { listEvents: mockSharedEvents },
+  }),
+}))
+
 const mockListIssueEvents = jest.fn()
 jest.mock("@/lib/db/issue-events", () => ({
   listIssueEvents: (...args: unknown[]) => mockListIssueEvents(...args),
@@ -47,7 +55,7 @@ let liveValue: unknown = []
 let runsValue: unknown[] = []
 let collabWorkspaceValue: { id: string; orgId: string } | undefined
 let localIssueValue: unknown
-let collabIssueValue: { orgId: string; workspaceId: string } | undefined
+let collabIssueValue: { orgId: string; workspaceId: string; fetchedAt?: number } | undefined
 jest.mock("@/hooks/data", () => ({
   // Several live queries share the hook: the activity trail, the run history,
   // the collab workspace and the stored issue row.
@@ -196,6 +204,7 @@ beforeEach(() => {
   runsValue = []
   collabWorkspaceValue = undefined
   collabIssueValue = undefined
+  mockSharedEvents.mockReset().mockResolvedValue([])
   mockMentionCandidates.mockReset()
   mockMentionCandidates.mockReturnValue([])
   mockPublishRun.mockClear()
@@ -894,6 +903,59 @@ describe("editing", () => {
     it("gives them no comment composer — a mirror comment goes through write-back", () => {
       render(<IssueDetailPanel item={item({ kind: "agent-task" })} onAction={jest.fn()} />)
       expect(screen.queryByTestId("issue-comment-composer")).not.toBeInTheDocument()
+    })
+
+    it("refreshes a read-only member's comments on mirror invalidation", async () => {
+      collabIssueValue = { orgId: "org-1", workspaceId: "ws-shared", fetchedAt: 1 }
+      const shared = item({ kind: "collab", unifiedId: "collab:issue-1" })
+      const { rerender } = render(<IssueDetailPanel item={shared} />)
+      await waitFor(() => expect(mockSharedEvents).toHaveBeenCalledTimes(1))
+      expect(screen.queryByTestId("issue-comment-composer")).not.toBeInTheDocument()
+      mockSharedEvents.mockResolvedValue([
+        {
+          id: "event-1",
+          kind: "commented",
+          ts: 2,
+          actor: { kind: "human", id: "usr_2" },
+          payload: { body: "remote update" },
+        },
+      ])
+      collabIssueValue = { ...collabIssueValue, fetchedAt: 2 }
+      rerender(<IssueDetailPanel item={shared} />)
+      expect(await screen.findByText("remote update")).toBeInTheDocument()
+      rerender(<IssueDetailPanel item={{ ...shared, unifiedId: "collab:issue-2" }} />)
+      expect(screen.queryByText("remote update")).not.toBeInTheDocument()
+    })
+
+    it("reads shared comments and refreshes after posting to the selected issue", async () => {
+      collabIssueValue = { orgId: "org-1", workspaceId: "ws-shared" }
+      const event = {
+        id: "event-1",
+        kind: "commented",
+        ts: 1,
+        actor: { kind: "human", id: "usr_1" },
+        payload: { body: "first reply" },
+      }
+      mockSharedEvents
+        .mockResolvedValueOnce([event])
+        .mockResolvedValue([event, { ...event, id: "event-2", payload: { body: "new reply" } }])
+      const user = userEvent.setup()
+      render(
+        <IssueDetailPanel
+          item={item({
+            kind: "collab",
+            unifiedId: "collab:issue-1",
+            capabilities: { ...READ_ONLY_ISSUE_CAPABILITIES, canComment: true },
+          })}
+          onAction={jest.fn()}
+        />
+      )
+      expect(await screen.findByText("first reply")).toBeInTheDocument()
+      expect(mockSharedEvents).toHaveBeenCalledWith("org-1", "issue-1")
+      await user.type(screen.getByTestId("issue-comment-input"), "new reply")
+      await user.click(screen.getByTestId("issue-comment-submit"))
+      expect(await screen.findByText("new reply")).toBeInTheDocument()
+      expect(screen.getAllByText("first reply")).toHaveLength(1)
     })
 
     it("routes collaboration comments through the writable source adapter", async () => {

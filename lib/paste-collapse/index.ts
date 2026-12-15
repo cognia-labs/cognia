@@ -34,6 +34,22 @@ export function findPastePlaceholders(text: string): string[] {
 }
 
 /**
+ * The next placeholder id that no paste in `text` or `pastes` already uses.
+ * Derived from the draft itself, not a component counter: a composer that
+ * remounts with its draft intact would otherwise restart at `#0` and register
+ * a second paste under a placeholder an earlier one still owns, replacing its
+ * body.
+ */
+export function nextPasteId(text: string, pastes: Record<string, string>): number {
+  let next = 0
+  for (const placeholder of [...findPastePlaceholders(text), ...Object.keys(pastes)]) {
+    const id = /^\[Pasted \d+ lines #(\d+)\]$/.exec(placeholder)?.[1]
+    if (id !== undefined) next = Math.max(next, Number(id) + 1)
+  }
+  return next
+}
+
+/**
  * Character budget above which a paste collapses even when it has few lines.
  * Bracketed paste (`input/bracketed-paste.ts`) surfaces a paste atomically, so a
  * single huge line (e.g. a minified blob or a long URL list) would otherwise

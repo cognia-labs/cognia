@@ -11,6 +11,7 @@
 
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { IssueBulkAction } from "@/lib/issues/bulk-actions"
@@ -28,7 +29,7 @@ export function IssueTriageRow({ item, onAction }: IssueTriageRowProps) {
 
   if (pending) {
     return (
-      <div
+      <Surface
         className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5"
         data-testid="issue-detail-triage"
       >
@@ -48,7 +49,7 @@ export function IssueTriageRow({ item, onAction }: IssueTriageRowProps) {
             {t("triage.accept")}
           </Button>
         ) : null}
-      </div>
+      </Surface>
     )
   }
 

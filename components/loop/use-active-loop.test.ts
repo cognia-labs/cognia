@@ -1,6 +1,5 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { createLoop } from "@/lib/db/loops"
 import { useOpenLoop } from "./use-active-loop"
 
@@ -23,12 +22,8 @@ const BASE = {
   parseFailureCount: 0,
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("useOpenLoop", () => {
   it("returns null for a missing session id", async () => {

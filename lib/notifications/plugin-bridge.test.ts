@@ -5,6 +5,7 @@ jest.mock("@/lib/plugin/api/notification-api", () => ({
   PLUGIN_NOTIFICATION_ACTION_COMMAND: "plugin.notification.action",
   dispatchPluginNotificationAction: (...args: unknown[]) => mockDispatchPluginAction(...args),
   setToastDispatcher: jest.fn(),
+  setToastDismissDispatcher: jest.fn(),
 }))
 
 import { notify } from "./runtime"

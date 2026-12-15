@@ -35,6 +35,7 @@ import {
   Filter,
   Waypoints,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -774,7 +775,7 @@ export function LogDetailPanel({
                   </>
                 )
                 return isCurrent ? (
-                  <div
+                  <Surface
                     key={entry.id}
                     aria-current="true"
                     className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-2 py-1.5 text-xs"
@@ -784,7 +785,7 @@ export function LogDetailPanel({
                     <span className="shrink-0 text-[10px] text-primary">
                       {t("detail.thisEntry")}
                     </span>
-                  </div>
+                  </Surface>
                 ) : (
                   <Button
                     key={entry.id}

@@ -1,6 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { getLoop, listLoopEvents } from "@/lib/db/loops"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
@@ -24,11 +23,9 @@ import {
 } from "./runtime"
 import type { AppSettings } from "@cognia/agent-config-types"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __resetRedactionKey()
   __resetLoopRuntimeForTesting()
   __resetGoalRuntimeForTesting()
@@ -242,4 +239,17 @@ describe("GoalRuntime symmetric exclusivity", () => {
     const goal = await getGoalRuntime().createGoal({ sessionId: "ses_a", rawObjective: "obj" })
     expect(goal.status).toBe("active")
   })
+})
+
+it("serializes simultaneous loop and goal resumes for the same session", async () => {
+  const loops = getLoopRuntime()
+  const goals = getGoalRuntime()
+  const loop = await loops.createLoop({ sessionId: "ses_a", rawPrompt: "a", mode: "self_paced" })
+  await loops.pauseLoop(loop.id)
+  const goal = await goals.createGoal({ sessionId: "ses_a", rawObjective: "b" })
+  await expect(loops.resumeLoop(loop.id)).rejects.toThrow(LoopGoalConflict)
+  await goals.pauseGoal(goal.id)
+  const results = await Promise.allSettled([loops.resumeLoop(loop.id), goals.resumeGoal(goal.id)])
+  expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1)
+  expect(results.filter((r) => r.status === "rejected")).toHaveLength(1)
 })

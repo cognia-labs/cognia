@@ -36,9 +36,10 @@ export function createRunKnowledgeReader(
       getSources: getKnowledgeBaseSourcesByIds,
       getSnapshot: getKnowledgeBaseDocumentSnapshot,
       getChunk: getKnowledgeBaseChunkById,
-      retrieveCandidates: async (query) => {
+      retrieveCandidates: async (query, signal) => {
         const result = await searchRetrieval({
           query,
+          ...(signal ? { signal } : {}),
           scopes: {
             kb: {
               knowledgeBaseIds,
@@ -49,6 +50,7 @@ export function createRunKnowledgeReader(
           topK: RETRIEVAL_BUDGET_BOUNDS.topK[1],
           ...(ctx.agent?.id ? { promptScope: { agentId: ctx.agent.id } } : {}),
         })
+        signal?.throwIfAborted()
         const sources = await getKnowledgeBaseSourcesByIds([
           ...new Set(result.hits.map((hit) => hit.row.sourceId)),
         ])

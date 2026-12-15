@@ -194,9 +194,12 @@ describe("parseCogniaDeeplink", () => {
 
   it("keeps optional share and shell route fields optional", () => {
     expect(
-      parseCogniaDeeplink("cognia://share?text=hello&url=https%3A%2F%2Fcognia.app")
+      parseCogniaDeeplink(
+        "cognia://share?title=Release%20notes&text=hello&url=https%3A%2F%2Fcognia.app"
+      )
     ).toMatchObject({
       kind: "share_target",
+      title: "Release notes",
       text: "hello",
       url: "https://cognia.app",
     })

@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useFormatter, useTranslations } from "next-intl"
+import { useFormatter, useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   ArchiveIcon,
@@ -52,6 +52,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { WorkspaceMembers } from "@/components/workspace/workspace-members"
+import { WorkspaceActivity } from "@/components/workspace/workspace-activity"
+import { isWorkspaceSeatActive, WORKSPACE_ROLES, type WorkspaceRole } from "@/types/identity"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -62,7 +66,7 @@ import {
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
 import type { CollabWorkspace, CollabWorkspaceState } from "@/lib/collab/client"
-import { sharedWorkspaceStateOf } from "@/lib/collab/shared-workspaces"
+import { sharedWorkspaceStateOf, SHARED_WORKSPACE_STATES } from "@/lib/collab/shared-workspaces"
 
 /** The server's limit on a workspace name, in characters. */
 export const MAX_SHARED_WORKSPACE_NAME = 120
@@ -109,6 +113,10 @@ export function validWorkspaceName(raw: string): string | null {
   return name
 }
 
+type SeatHolder = { name: string; role: WorkspaceRole; expiresAt?: number }
+type Filters = { term: string; state: string; person: string; role: string }
+const DEFAULT_FILTERS: Filters = { term: "", state: "all", person: "", role: "all" }
+
 type ListView =
   | { status: "idle" | "loading" }
   | { status: "ready"; workspaces: CollabWorkspace[] }
@@ -135,8 +143,22 @@ export function OrganizationWorkspacesSection({
   const tMembers = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
   const format = useFormatter()
+  const now = useNow({ updateInterval: 60_000 }).getTime()
   const admin = useMembershipAdmin(null, adminDeps)
   const [scopedView, setScopedView] = useState<{ scope: string; view: ListView } | null>(null)
+  const [filterView, setFilterView] = useState<{ scope: string | null; filters: Filters } | null>(
+    null
+  )
+  const [holders, setHolders] = useState<{
+    key: string
+    rows?: Map<string, SeatHolder[]>
+    error?: MembershipAdminFailure
+  } | null>(null)
+  const [detail, setDetail] = useState<{
+    scope: string | null
+    id: string
+    section: "members" | "activity"
+  } | null>(null)
   const [reload, setReload] = useState(0)
   const [nameDialogState, setNameDialogState] = useState<{
     scope: string
@@ -197,10 +219,91 @@ export function OrganizationWorkspacesSection({
     return () => controller.abort()
   }, [scopeKey, reload, load])
 
-  const workspaces = useMemo(
-    () => (view.status === "ready" ? orderSharedWorkspaces(view.workspaces) : []),
-    [view]
-  )
+  const filters = filterView?.scope === scopeKey ? filterView.filters : DEFAULT_FILTERS
+  const update = (patch: Partial<Filters>) =>
+    setFilterView({ scope: scopeKey, filters: { ...filters, ...patch } })
+  const person = filters.person.trim()
+  const role = filters.role
+  // Only read the roster when looking up seat holders. The organization
+  // directory can be much larger than the workspace directory.
+  const lookup =
+    scopeKey && (person || role !== "all") ? JSON.stringify([scopeKey, person, role, reload]) : null
+  useEffect(() => {
+    if (!lookup) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const fetchHolders = async () => {
+      const context = latestRef.current.context
+      if (!context) return
+      const rows = new Map<string, SeatHolder[]>()
+      try {
+        let after: string | undefined
+        do {
+          const page = await context.client.listOrgRoster(context.orgId, {
+            signal,
+            ...(person ? { q: person } : {}),
+            ...(after ? { after } : {}),
+          })
+          if (signal.aborted) return
+          for (const entry of page.people) {
+            // Retained seats describe what may return when a member resumes.
+            if (entry.pausedAt != null) continue
+            // Server matches workspace names too. Here we match the person only.
+            if (
+              person &&
+              ![entry.displayName, entry.userId].some((value) =>
+                value.toLowerCase().includes(person.toLowerCase())
+              )
+            )
+              continue
+            for (const seat of entry.seats) {
+              if (role !== "all" && seat.role !== role) continue
+              let matches = rows.get(seat.workspaceId)
+              if (!matches) {
+                matches = []
+                rows.set(seat.workspaceId, matches)
+              }
+              matches.push({
+                name: entry.displayName || entry.userId,
+                role: seat.role,
+                expiresAt: seat.expiresAt,
+              })
+            }
+          }
+          after = page.truncated ? page.people.at(-1)?.userId : undefined
+        } while (after)
+        setHolders({ key: lookup, rows })
+      } catch (cause) {
+        if (!signal.aborted) setHolders({ key: lookup, error: toMembershipAdminFailure(cause) })
+      }
+    }
+    const timer = setTimeout(() => void fetchHolders(), 220)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [lookup, person, role])
+  const matches = useMemo(() => {
+    if (!holders || holders.key !== lookup) return null
+    if (!holders.rows) return holders
+    const rows = new Map<string, SeatHolder[]>()
+    for (const [workspaceId, people] of holders.rows) {
+      const active = people.filter((seat) => isWorkspaceSeatActive(seat, now))
+      if (active.length) rows.set(workspaceId, active)
+    }
+    return { ...holders, rows }
+  }, [holders, lookup, now])
+  const workspaces = useMemo(() => {
+    if (view.status !== "ready") return []
+    const term = filters.term.trim().toLowerCase()
+    return orderSharedWorkspaces(view.workspaces).filter(
+      (row) =>
+        (filters.state === "all" || filters.state === row.state) &&
+        (!lookup || matches?.rows?.has(row.id)) &&
+        (!term || row.id.toLowerCase().includes(term) || row.name.toLowerCase().includes(term))
+    )
+  }, [view, filters, lookup, matches])
+  const opened = detail?.scope === scopeKey ? workspaces.find((row) => row.id === detail.id) : null
 
   const explain = (cause: unknown): string => {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
@@ -357,13 +460,53 @@ export function OrganizationWorkspacesSection({
             : t("lifecycle")
         }
       >
-        {view.status !== "ready" ? (
+        <div className="grid gap-2 pb-2 sm:grid-cols-2">
+          <Input
+            aria-label={t("filterWorkspace")}
+            placeholder={t("filterWorkspace")}
+            value={filters.term}
+            onChange={(event) => update({ term: event.target.value })}
+          />
+          <NativeSelect
+            aria-label={t("filterState")}
+            value={filters.state}
+            onChange={(event) => update({ state: event.target.value })}
+          >
+            <NativeSelectOption value="all">{t("filterAnyState")}</NativeSelectOption>
+            {SHARED_WORKSPACE_STATES.map((state) => (
+              <NativeSelectOption key={state} value={state}>
+                {t(`state.${state}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <Input
+            aria-label={t("filterPerson")}
+            placeholder={t("filterPerson")}
+            value={filters.person}
+            onChange={(event) => update({ person: event.target.value })}
+          />
+          <NativeSelect
+            aria-label={t("filterRole")}
+            value={filters.role}
+            onChange={(event) => update({ role: event.target.value })}
+          >
+            <NativeSelectOption value="all">{tMembers("allRoles")}</NativeSelectOption>
+            {WORKSPACE_ROLES.map((role) => (
+              <NativeSelectOption key={role} value={role}>
+                {tMembers(`role.${role}`)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
+        {matches?.error ? (
+          <p role="alert">{t("loadFailed")}</p>
+        ) : view.status !== "ready" || (lookup && !matches) ? (
           view.status === "error" ? null : (
             <Skeleton className="h-16 w-full" data-testid="org-workspaces-list-loading" />
           )
         ) : workspaces.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="org-workspaces-empty">
-            {t("empty")}
+            {t(view.workspaces.length ? "noMatches" : "empty")}
           </p>
         ) : (
           <ul className="flex flex-col divide-y">
@@ -393,6 +536,25 @@ export function OrganizationWorkspacesSection({
                       {t("purgeOn", { date: purge })}
                     </span>
                   ) : null}
+                  {(["members", "activity"] as const).map((section) => (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      key={section}
+                      aria-label={t(section, { name: workspace.name || workspace.id })}
+                      onClick={() => setDetail({ scope: scopeKey, id: workspace.id, section })}
+                    >
+                      {t(section === "members" ? "openMembers" : "openActivity")}
+                    </Button>
+                  ))}
+                  {matches?.rows?.get(workspace.id)?.map((holder, index) => (
+                    <Badge key={index} variant="secondary">
+                      {t("seatHolder", {
+                        name: holder.name,
+                        role: tMembers(`role.${holder.role}`),
+                      })}
+                    </Badge>
+                  ))}
                   {actions.includes("rename") ? (
                     <Button
                       size="icon-sm"
@@ -455,6 +617,26 @@ export function OrganizationWorkspacesSection({
           </ul>
         )}
       </SettingsCard>
+      {opened && detail ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setDetail(null)
+          }}
+        >
+          <DialogContent
+            className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl"
+            aria-describedby={undefined}
+          >
+            <DialogTitle>{t(detail.section, { name: opened.name || opened.id })}</DialogTitle>
+            {detail.section === "members" ? (
+              <WorkspaceMembers workspaceId={opened.id} adminDeps={adminDeps} />
+            ) : (
+              <WorkspaceActivity workspaceId={opened.id} />
+            )}
+          </DialogContent>
+        </Dialog>
+      ) : null}
 
       <Dialog open={nameDialog !== null} onOpenChange={(open) => !open && setNameDialog(null)}>
         <DialogContent data-testid="org-workspace-name-dialog">

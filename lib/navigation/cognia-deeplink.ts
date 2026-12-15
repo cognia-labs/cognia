@@ -1,7 +1,7 @@
 /**
  * Platform-neutral parser for every first-party `cognia://` route, plus the
  * one route on the reverse-domain scheme (`cn.cognia.app:/auth/callback`) and
- * the HTTPS links the Android app claims with App Links (see `parseAppLink`).
+ * the HTTPS Android App Links and iOS Universal Links (see `parseAppLink`).
  */
 import { parseShareId } from "@/lib/capacitor/share-intent"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
@@ -66,6 +66,7 @@ export type CogniaDeeplinkRoute =
   | { kind: "open_agent_task"; taskId: string; raw: string }
   | {
       kind: "share_target"
+      title?: string
       text?: string
       url?: string
       /** Per-share id the Android shell mints; tells a replayed launch from a new share. */
@@ -134,11 +135,11 @@ function unclaimedHttpsLink(url: URL): CogniaDeeplinkRoute {
 }
 
 /**
- * The HTTPS links the Android app claims with App Links
- * (`mobile/android/app/src/main/AndroidManifest.xml`, `autoVerify`): the
- * pairing page and the public share viewer on the share service's own host,
- * whose `/.well-known/assetlinks.json` vouches for the app (cognia-services
- * share Worker). Only the share service this build talks to
+ * The app claims the same HTTPS links via Android App Links and iOS
+ * Universal Links. These open the pairing page and public share viewer on
+ * the share service's own host,
+ * whose assetlinks.json and apple-app-site-association files vouch for
+ * the app. Only the share service this build talks to
  * (`defaultShareBaseUrl`) is claimed, since the viewer reads the share from
  * there; `mobile/scripts/android-app-links.test.mjs` pins the manifest to it.
  */
@@ -228,6 +229,7 @@ export function parseCogniaDeeplink(raw: string): CogniaDeeplinkRoute {
     const shareId = parseShareId(params.get("shareId"))
     return {
       kind: "share_target",
+      title: params.get("title") ?? undefined,
       text: params.get("text") ?? undefined,
       url: params.get("url") ?? undefined,
       shareId,

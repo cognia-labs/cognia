@@ -37,11 +37,7 @@ import { renderFactForTarget, type DerivedNotificationFact } from "./delivery/fa
 import { operationKeyFor } from "./delivery/coordinator"
 import { foldIntoDigest } from "./policy/aggregation"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
-import {
-  deleteOutboundJob,
-  notifyOutboundEnqueued,
-  replayDeadlettered,
-} from "@/lib/db/outbound-jobs"
+import { deleteOutboundJob, notifyOutboundEnqueued, retryOutboundJob } from "@/lib/db/outbound-jobs"
 import { armNotificationTimer, cancelTimersFor } from "@/lib/db/notification-timers"
 import {
   getDeliveryIntent,
@@ -478,40 +474,44 @@ export async function retryNotificationDelivery(
   intentId: string,
   opts?: { forceUnknown?: boolean }
 ): Promise<NotificationDeliveryIntent | undefined> {
-  const existing = await getDeliveryIntent(intentId)
-  if (!existing || !isWholeIntent(existing)) return undefined
+  const db = getDb()
   const allowed: readonly NotificationDeliveryIntent["status"][] = opts?.forceUnknown
     ? ["failed", "rejected", "delivery-unknown"]
     : ["failed", "rejected"]
-  const now = Date.now()
-  const moved = await transitionIntent(intentId, allowed, {
-    status: "queued",
-    nextAttemptAt: undefined,
-    notBefore: undefined,
-    maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 5),
-    updatedAt: now,
-  })
-  if (!moved) return undefined
-  if (moved.outboundJobId) {
-    const job = await getDb().outboundQueue.get(moved.outboundJobId)
-    if (job?.status === "deadlettered") {
-      await replayDeadlettered(job.id)
-    } else if (
-      job &&
-      (job.status === "failed" || job.status === "delivery_unknown") &&
-      !job.pendingReceipt
-    ) {
-      await getDb().outboundQueue.update(job.id, {
-        status: "pending",
-        attempts: 0,
-        lastError: undefined,
-        lastErrorCode: undefined,
-        nextAttemptAt: now,
-        updatedAt: now,
-      })
-      notifyOutboundEnqueued()
+  const moved = await db.transaction(
+    "rw",
+    [db.notificationDeliveryIntents, db.outboundQueue],
+    async () => {
+      const existing = await db.notificationDeliveryIntents.get(intentId)
+      if (!existing || !isWholeIntent(existing) || !allowed.includes(existing.status)) return
+      if (existing.outboundJobId) {
+        const job = await db.outboundQueue.get(existing.outboundJobId)
+        if (
+          !job ||
+          job.pendingReceipt ||
+          !(
+            job.status === "failed" ||
+            job.status === "deadlettered" ||
+            (opts?.forceUnknown && job.status === "delivery_unknown")
+          )
+        )
+          return
+        if (!(await retryOutboundJob(job.id, job.status, db))) return
+      }
+      return transitionIntent(
+        intentId,
+        allowed,
+        {
+          status: "queued",
+          nextAttemptAt: undefined,
+          notBefore: undefined,
+          maxAttempts: Math.max(existing.maxAttempts, existing.attemptCount + 5),
+        },
+        db
+      )
     }
-  }
+  )
+  if (moved?.outboundJobId) notifyOutboundEnqueued()
   return moved
 }
 

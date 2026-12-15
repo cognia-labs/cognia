@@ -210,6 +210,20 @@ describe("a generic OIDC issuer (ADR-0215 §2)", () => {
     expect(logto).not.toHaveProperty("issuerKind")
   })
 
+  it("binds passkey enrollment to explicit account confirmation", async () => {
+    const openUrl = jest.fn()
+    await loginToLogto(baseConfig({ issuerKind: "oidc", enrollPasskeyFor: "usr_ada" }), {
+      openUrl,
+      waitForCode: jest.fn(async ({ state }: { state: string }) => ({ code: "c", state })),
+      fetchImpl: routingFetch(),
+    })
+    const url = new URL(openUrl.mock.calls[0][0])
+    expect(url.searchParams.get("prompt")).toBe("login consent")
+    expect(url.searchParams.get("login_hint")).toBe("usr_ada")
+    expect(url.searchParams.get("provider")).toBe("passkey-setup")
+    expect(url.searchParams.get("max_age")).toBe("0")
+  })
+
   it("passes the provider hint and a fresh-login demand to the official issuer only", async () => {
     const official = jest.fn()
     await loginToLogto(

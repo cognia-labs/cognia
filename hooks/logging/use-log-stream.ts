@@ -5,6 +5,7 @@
  * Supports filtering, auto-refresh, and incremental loading.
  */
 
+import { compileSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 import { useState, useEffect, useRef, useMemo } from "react"
 import { IndexedDBTransport, getRegisteredModules } from "@cognia/logging"
 import type {
@@ -67,13 +68,10 @@ export function createLogSearchMatcher(
     return cached
   }
   if (useRegex) {
-    try {
-      const regex = new RegExp(query, "i")
-      return (log) => regex.test(textOf(log))
-    } catch {
-      const literal = query.toLowerCase()
-      return (log) => log.message.toLowerCase().includes(literal)
-    }
+    const regex = compileSafePattern(query, true)
+    if (regex) return (log) => regex.test(textOf(log).slice(0, REGEX_INPUT_CAP))
+    const literal = query.toLowerCase()
+    return (log) => log.message.toLowerCase().includes(literal)
   }
   const lowered = query.toLowerCase()
   return (log) => textOf(log).includes(lowered)

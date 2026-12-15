@@ -63,6 +63,8 @@ it("does not re-hydrate when already hydrated", async () => {
 it("exposes bulk and archive lifecycle actions", () => {
   useNotificationStore.setState({ hydrated: true })
   const { result } = renderHook(() => useNotifications())
+  expect(result.current.markVisibleSeen).toBeInstanceOf(Function)
+  expect(result.current.markVisibleSeen).toBe(useNotificationStore.getState().markVisibleSeen)
   expect(result.current.archiveAll).toBe(useNotificationStore.getState().archiveAll)
   expect(result.current.restore).toBe(useNotificationStore.getState().restore)
 })

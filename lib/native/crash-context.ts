@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
-import { redactText } from "@cognia/redact"
+import { redactText, PII_PLACEHOLDER_SOURCE } from "@cognia/redact"
 import {
   DEFAULT_REDACTION_KEYS,
   DEFAULT_REDACTION_PATTERNS,
@@ -22,6 +22,8 @@ import {
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 const SENSITIVE_CONFIG_KEYS = new Set(DEFAULT_REDACTION_KEYS.map((key) => normalizeKey(key)))
+
+const FULL_PLACEHOLDER = new RegExp("^" + PII_PLACEHOLDER_SOURCE + "$")
 
 function normalizeKey(key: string): string {
   return key
@@ -51,11 +53,12 @@ function redactSharedPatterns(value: string): string {
 export function redactConfig(value: unknown, keyHint?: string): Json {
   if (typeof value === "string") {
     const redacted = redactSharedPatterns(redactText(value).redacted)
-    if (redacted !== value) return redacted
-    return keyHint && shouldRedactKey(keyHint) ? DEFAULT_REDACTION_REPLACEMENT : redacted
+    if (keyHint && shouldRedactKey(keyHint) && !FULL_PLACEHOLDER.test(redacted))
+      return DEFAULT_REDACTION_REPLACEMENT
+    return redacted
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactConfig(item))
+    return value.map((item) => redactConfig(item, keyHint))
   }
   if (value && typeof value === "object") {
     const out: { [key: string]: Json } = {}
@@ -85,7 +88,10 @@ export async function pushCrashContext(config: Record<string, unknown>): Promise
 export async function pushCrashBreadcrumb(message: string, level = "info"): Promise<void> {
   if (!isTauri()) return
   try {
-    await invoke("crash_push_breadcrumb", { message: redactText(message).redacted, level })
+    await invoke("crash_push_breadcrumb", {
+      message: redactSharedPatterns(redactText(message).redacted),
+      level,
+    })
   } catch {
     // Best-effort.
   }

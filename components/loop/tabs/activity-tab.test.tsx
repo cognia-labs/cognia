@@ -1,6 +1,5 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { appendLoopEvent, createLoop } from "@/lib/db/loops"
 import type { Loop } from "@/types/loop"
 import { LoopActivityTab } from "./activity-tab"
@@ -29,11 +28,9 @@ const loop: Loop = {
   updatedAt: 1,
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await createLoop({ ...loop })
 })
 

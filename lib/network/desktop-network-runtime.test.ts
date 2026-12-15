@@ -103,4 +103,32 @@ describe("installDesktopNetworkRuntime", () => {
     expect(await response.text()).toBe("via-proxy")
     resetWebSearchRuntimeAdaptersForTesting()
   })
+
+  it("caps default desktop web-search transport responses at RESPONSE_BYTE_CEILING before IPC", async () => {
+    const mockProxyFetch = jest.fn().mockResolvedValue(new Response("ok"))
+    const { RESPONSE_BYTE_CEILING } = await import("@cognia/web-search/operation-policy")
+    jest.resetModules()
+    jest.doMock("@/lib/network/proxy-fetch", () => ({
+      proxyFetch: mockProxyFetch,
+    }))
+    try {
+      const runtime = await import("./desktop-network-runtime")
+      const adapters = await import("@cognia/web-search/runtime-adapters")
+      adapters.resetWebSearchRuntimeAdaptersForTesting()
+      runtime.__resetDesktopNetworkRuntime()
+      runtime.installDesktopNetworkRuntime()
+      await adapters.webSearchFetch("https://api.tavily.com/extract", { method: "POST" })
+      expect(mockProxyFetch).toHaveBeenCalledWith(
+        "https://api.tavily.com/extract",
+        expect.objectContaining({
+          method: "POST",
+          maxResponseBytes: RESPONSE_BYTE_CEILING,
+        })
+      )
+      adapters.resetWebSearchRuntimeAdaptersForTesting()
+    } finally {
+      jest.dontMock("@/lib/network/proxy-fetch")
+      jest.resetModules()
+    }
+  })
 })

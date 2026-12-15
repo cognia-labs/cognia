@@ -305,6 +305,21 @@ describe("diagnostics + operator actions", () => {
     expect((await getDb().outboundQueue.get(intent!.outboundJobId!))?.status).toBe("pending")
   })
 
+  it("does not revive an intent whose queue job is already claimed", async () => {
+    const target = await connectorTarget()
+    await scopeSub([target.id])
+    const { intentIds } = await emitNotification(
+      { ...emit, logicalKey: "fact:claimed" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    const db = getDb()
+    const intent = await db.notificationDeliveryIntents.get(intentIds[0])
+    await db.outboundQueue.update(intent!.outboundJobId!, { status: "sending" })
+    await db.notificationDeliveryIntents.update(intentIds[0], { status: "failed" })
+    expect(await retryNotificationDelivery(intentIds[0])).toBeUndefined()
+    expect((await db.notificationDeliveryIntents.get(intentIds[0]))?.status).toBe("failed")
+  })
+
   it("requires forceUnknown to retry delivery-unknown (F11)", async () => {
     const t = await webhookTarget()
     await scopeSub([t.id])

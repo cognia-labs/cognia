@@ -1,7 +1,5 @@
-import "fake-indexeddb/auto"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { Loop } from "@/types/loop"
 import { LoopDetailSheet } from "./loop-detail-sheet"
 
@@ -32,13 +30,6 @@ const loop: Loop = {
   createdAt: Date.now(),
   updatedAt: Date.now(),
 }
-
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
 
 describe("LoopDetailSheet", () => {
   it("renders the three tabs and the overview by default", () => {

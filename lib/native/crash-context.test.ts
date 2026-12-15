@@ -108,3 +108,14 @@ describe("pushCrashBreadcrumb", () => {
     expect(mockedInvoke).not.toHaveBeenCalled()
   })
 })
+
+it("scrubs entire sensitive strings and arrays, even on a partial match", async () => {
+  const redacted = redactConfig({ token: ["short", "alice@example.com trailing"] })
+  expect(redacted).toEqual({ token: ["[REDACTED]", "[REDACTED]"] })
+  isTauriValue = true
+  await pushCrashBreadcrumb("request Bearer short")
+  expect(mockedInvoke).toHaveBeenCalledWith(
+    "crash_push_breadcrumb",
+    expect.objectContaining({ message: "request [REDACTED]" })
+  )
+})

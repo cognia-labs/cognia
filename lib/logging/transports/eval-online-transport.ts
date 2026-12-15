@@ -30,6 +30,7 @@
 
 import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/types/logging"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
+import { buildSpanTags } from "@cognia/agent-trace/span-to-log-entry"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
 import {
   matchesOnlineEvalPolicy,
@@ -73,8 +74,18 @@ export function isScorableRootSpan(span: AgentTraceSpan, policy?: OnlineEvalPoli
 
 /** Cheap fields only — deliberately no message content. */
 export function candidateFromSpan(span: AgentTraceSpan): OnlineEvalCandidate {
+  // projectId is the owning workspace on the AgentTraceSpan contract.
+  // Use the same structural tags as the trace viewer and the producer tags
+  // that survived the content projection. Never derive tags from previews.
+  const workspaceId = span.projectId
+  const tags = span.metadata?.tags
   return {
     traceId: span.traceId,
+    ...(workspaceId ? { workspaceId } : {}),
+    tags: [
+      ...buildSpanTags(span),
+      ...(Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : []),
+    ],
     ...(span.projectId !== undefined ? { projectId: span.projectId } : {}),
     surface: span.surface,
     ...((span.responseModel ?? span.requestModel)

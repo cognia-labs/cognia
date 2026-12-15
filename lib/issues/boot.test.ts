@@ -71,6 +71,15 @@ jest.mock("@cognia/logging", () => ({
   loggers: { shell: { warn: (...a: unknown[]) => mockWarn(...a) } },
 }))
 
+const mockCollabRefresh = jest.fn(async (..._args: unknown[]) => null)
+jest.mock("@/lib/collab/refresh-scheduler", () => ({
+  requestCollabRefresh: (...args: unknown[]) => mockCollabRefresh(...args),
+}))
+jest.mock("@/lib/accounts/active-account-id", () => ({
+  ...jest.requireActual("@/lib/accounts/active-account-id"),
+  getActiveAccountId: () => "acct-boot",
+}))
+
 import { bootIssueTracker } from "./boot"
 
 beforeEach(() => {
@@ -84,6 +93,7 @@ it("registers every issue source and seeds the label catalogue", async () => {
   expect(mockRegisterAgentTaskIssueSource).toHaveBeenCalledTimes(1)
   expect(mockRegisterAgentTeamIssueSource).toHaveBeenCalledTimes(1)
   expect(mockSeedBuiltinIssueLabels).toHaveBeenCalledTimes(1)
+  expect(mockCollabRefresh).toHaveBeenCalledWith("acct-boot")
 })
 
 it("installs the run bridge with an error sink that never throws out of the bridge", async () => {

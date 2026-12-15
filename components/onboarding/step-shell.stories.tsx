@@ -81,7 +81,7 @@ const HISTORY: HistoryImport = {
   imported: 0,
   progress: 0,
   partial: false,
-  importAll: async () => {},
+  importAll: async () => ({ status: "done", imported: HISTORY.total, failed: 0 }),
 }
 
 const RICH_PLAN: ExpressPlanItem[] = [

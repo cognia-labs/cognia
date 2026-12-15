@@ -60,6 +60,74 @@ describe("ViewReadinessRecorder (audit UI03)", () => {
     ])
   })
 
+  it("counts closed outcomes by view without keeping actions, scopes, or routes", () => {
+    const h = createHarness()
+    const begin = () => h.recorder.begin("search", "query", { scopeKey: "sensitive" })
+    begin().settle("empty")
+    h.paint()
+    begin().settle("ready")
+    h.paint()
+    begin().settle("error")
+    const cancelled = begin()
+    h.at(30)
+    cancelled.settle("cancelled")
+    const pending = begin()
+    expect(h.recorder.readOutcomes()).toEqual([
+      { viewKind: "search", success: 2, cancelled: 1, error: 1, missing: 0, total: 4 },
+    ])
+    pending.settle("ready")
+    h.recorder.closeUnobserved()
+    h.paint()
+    expect(h.recorder.readOutcomes()).toEqual([
+      { viewKind: "search", success: 2, cancelled: 1, error: 1, missing: 1, total: 5 },
+    ])
+    expect(h.samples).toHaveLength(4)
+    expect(h.measures).toHaveLength(4)
+    h.recorder.clearOutcomes()
+    expect(h.recorder.readOutcomes()).toEqual([])
+  })
+
+  it("counts a background start as missing even after the window becomes visible", () => {
+    const h = createHarness()
+    h.hide()
+    h.at(10)
+    const handle = h.recorder.begin("workflow", "open")
+    h.at(70)
+    h.show()
+    handle.settle("ready")
+    h.paint()
+    expect(h.recorder.readOutcomes()[0]).toMatchObject({ missing: 1, total: 1 })
+    expect(h.measures).toHaveLength(0)
+    expect(h.samples).toHaveLength(0)
+  })
+
+  it("accounts for stale and capacity evictions without inventing a latency", () => {
+    const h = createHarness()
+    for (let i = 0; i < 65; i++) h.recorder.begin("workflow", "open", { scopeKey: String(i) })
+    expect(h.recorder.readOutcomes()[0]).toMatchObject({ missing: 1, total: 1 })
+    h.at(301000)
+    h.recorder.begin("workflow", "open")
+    expect(h.recorder.readOutcomes()[0]).toMatchObject({ missing: 65, total: 65 })
+    expect(h.samples).toHaveLength(0)
+    expect(h.measures).toHaveLength(0)
+  })
+
+  it("keeps errors and cancellations out of the success latency distribution", () => {
+    const h = createHarness()
+    h.recorder.begin("search", "query")
+    h.at(10)
+    h.recorder.begin("search", "query").settle("error")
+    h.recorder.begin("search", "query").settle("ready")
+    h.at(410)
+    h.paint()
+    expect(h.samples.map((sample) => sample.outcome)).toEqual(["cancelled", "error", "ready"])
+    expect(h.measures).toEqual([
+      { name: "view:search:query:cancelled", startTime: 0, endTime: 10 },
+      { name: "view:search:query:error", startTime: 10, endTime: 10 },
+      { name: "view:search:query", startTime: 10, endTime: 410 },
+    ])
+  })
+
   it("cancels a superseded operation and drops spans that spent time hidden", () => {
     const h = createHarness()
     h.at(10)
@@ -82,6 +150,9 @@ describe("ViewReadinessRecorder (audit UI03)", () => {
     h.show()
     h.paint()
     expect(h.samples).toHaveLength(1)
+    expect(h.recorder.readOutcomes()).toEqual([
+      { viewKind: "search", success: 0, cancelled: 1, error: 0, missing: 1, total: 2 },
+    ])
   })
 
   it("isolates concurrent panels when distinct scopeKeys are supplied (#25)", () => {

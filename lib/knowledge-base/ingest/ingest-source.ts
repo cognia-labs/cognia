@@ -11,7 +11,9 @@ import {
   updateKnowledgeBaseSource,
 } from "@/lib/db/knowledge-bases"
 import { prepareChunks } from "@/lib/retrieval/ingest/chunk"
-import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
+import { embedGatedChunks, embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
+import { isLoopbackHostname } from "@/lib/connectivity/loopback-hostname"
+import { isLocalEmbeddingProvider } from "@cognia/rag/retrieval-profile"
 import { ingestStoreOf, type RetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"
 import { generationProfileFingerprint } from "@/lib/retrieval/fingerprint"
 import { parseSource, type RawSource } from "@/lib/retrieval/ingest/parse"
@@ -97,7 +99,8 @@ export async function removeKnowledgeBase(
   const store = options.deps ? ingestStoreOf(options.deps) : undefined
   if (store) {
     const collections = await listKnowledgeBaseVectorCollections(knowledgeBaseId)
-    if (collections.length === 0) collections.push(knowledgeBaseVectorCollectionName(knowledgeBaseId))
+    if (collections.length === 0)
+      collections.push(knowledgeBaseVectorCollectionName(knowledgeBaseId))
     for (const collection of collections) {
       try {
         await store.deleteCollection(collection)
@@ -238,10 +241,13 @@ export async function ingestKnowledgeBaseSource(
 
     phase = "redacting"
     await updateKnowledgeBaseIngestJob(job.id, { phase, progress: 25 })
-    // Cloud-only redaction: a local `native` backend and a keyword-only index
-    // (nothing is embedded or sent) keep the original text.
+    // The embedding endpoint and the vector store are independent destinations.
     const embedding = input.deps.vector?.embedding
-    const redactForCloud = embedding !== undefined && input.deps.vectorBackend !== "native"
+    const redactForCloud =
+      embedding !== undefined &&
+      (input.deps.vectorBackend !== "native" ||
+        !isLocalEmbeddingProvider(embedding.provider) ||
+        (embedding.baseURL && !isLoopbackHostname(new URL(embedding.baseURL).hostname)))
     const redaction = redactForCloud
       ? redactText(parsed.embeddableText, parsed.baseMetadata.speakers ?? [])
       : null
@@ -272,12 +278,16 @@ export async function ingestKnowledgeBaseSource(
 
     phase = "embedding"
     await updateKnowledgeBaseIngestJob(job.id, { phase, progress: 65 })
-    const embeddingResult = embedding
-      ? await embedRedactedChunks(
-          chunks.map((chunk) => chunk.contentRedacted),
-          embedding
-        )
-      : { embeddings: [] as number[][], tokensUsed: 0 }
+    const texts = chunks.map((chunk) => chunk.contentRedacted)
+    const embeddingResult = !embedding
+      ? { embeddings: [] as number[][], tokensUsed: 0 }
+      : redactForCloud
+        ? await embedGatedChunks(texts, embedding, {
+            profileId: source.knowledgeBaseId,
+            vectorBackend: input.deps.vectorBackend,
+            signal: input.signal,
+          })
+        : await embedRedactedChunks(texts, embedding, input.signal)
     if (input.signal?.aborted) return cancelled()
 
     phase = "persisting"

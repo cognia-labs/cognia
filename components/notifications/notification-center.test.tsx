@@ -51,7 +51,6 @@ const hook = {
 }
 jest.mock("@/hooks/notifications/use-notifications", () => ({ useNotifications: () => hook }))
 import { registerPushTapRouter } from "@/lib/companion/push-host"
-
 import { NotificationCenter } from "./notification-center"
 
 function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
@@ -70,6 +69,18 @@ function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
     ...over,
   }
 }
+
+it("leaves a notification unread when its Host cannot be selected", async () => {
+  hook.items = [rec({ title: "From A", href: "/?session=a", meta: { pushDeviceId: "device-A" } })]
+  const dispose = registerPushTapRouter(() => {})
+  try {
+    render(<NotificationCenter />)
+    await userEvent.click(screen.getByText("From A"))
+    expect(hook.markRead).not.toHaveBeenCalled()
+  } finally {
+    dispose()
+  }
+})
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -373,12 +384,13 @@ it("opens a push's record on the Host that sent it, through the shell's tap rout
   try {
     render(<NotificationCenter onNavigate={onNavigate} />)
     await userEvent.click(screen.getByText("Alpha"))
-    expect(hook.markRead).toHaveBeenCalledWith("a")
+    expect(hook.markRead).not.toHaveBeenCalled()
     expect(router).toHaveBeenCalledWith("dev-b", expect.any(Function))
     // Nothing opens until the routing says the right Host is selected.
     expect(push).not.toHaveBeenCalled()
     expect(onNavigate).not.toHaveBeenCalled()
     pending!()
+    expect(hook.markRead).toHaveBeenCalledWith("a")
     expect(push).toHaveBeenCalledWith("/inbox/c/x")
     expect(onNavigate).toHaveBeenCalled()
   } finally {

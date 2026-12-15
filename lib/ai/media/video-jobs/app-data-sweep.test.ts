@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
   AccountContentCipher,
@@ -58,7 +58,7 @@ jest.mock("@/lib/tauri/app-data-files", () => ({
 import { STALE_STAGING_MS, sweepVideoAppData, type VideoAppDataSweepDeps } from "./app-data-sweep"
 
 const NOW = 10 * STALE_STAGING_MS
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 afterAll(fixture.dispose)
 
