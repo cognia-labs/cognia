@@ -14,8 +14,8 @@
 //!
 //! # Placeholder state
 //!
-//! Until the release-signing keypair is generated (`pnpm release:keygen`),
-//! the constant below is the all-zero sentinel. Download verification treats
+//! While signing is staged, keep the constant below at the all-zero sentinel.
+//! Follow the rollout sequence in the crate README. Download verification treats
 //! the sentinel as "signature checking not yet provisioned" — it still
 //! enforces the SHA-256 checksum but logs that the Ed25519 layer is inactive.
 //! Replacing the sentinel with a real base64 key activates strict signature
@@ -63,8 +63,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn placeholder_detected() {
-        assert!(is_placeholder_key());
+    fn placeholder_is_exactly_the_zero_key() {
+        assert_eq!(
+            is_placeholder_key(),
+            release_public_key_bytes().unwrap() == [0; 32]
+        );
     }
 
     #[test]
@@ -77,8 +80,11 @@ mod tests {
     }
 
     #[test]
-    fn release_public_key_bytes_decodes_the_canonical_key() {
-        assert_eq!(release_public_key_bytes().unwrap(), [0u8; 32]);
+    fn canonical_key_round_trips_without_padding_or_encoding_drift() {
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.encode(release_public_key_bytes().unwrap()),
+            RELEASE_PUBLIC_KEY_BASE64
+        );
     }
 
     #[test]
@@ -95,7 +101,7 @@ mod tests {
     fn release_key_fingerprint_is_sha256_of_public_key_bytes() {
         assert_eq!(
             release_key_fingerprint_hex().unwrap(),
-            "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
+            hex::encode(Sha256::digest(release_public_key_bytes().unwrap()))
         );
     }
 }

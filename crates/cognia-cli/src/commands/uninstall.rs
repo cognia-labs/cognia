@@ -20,6 +20,16 @@ struct UninstallResponse {
     ok: bool,
     #[serde(default)]
     error: Option<String>,
+    #[serde(rename = "pluginId", default)]
+    plugin_id: Option<String>,
+    #[serde(rename = "dataPurged", default)]
+    data_purged: bool,
+}
+
+impl UninstallResponse {
+    fn confirmed(&self, plugin_id: &str, purge: bool) -> bool {
+        self.ok && (!purge || (self.plugin_id.as_deref() == Some(plugin_id) && self.data_purged))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,8 +169,8 @@ pub fn run_with_endpoint(
         }
         Err(err) => return Err(err),
     };
-    if !resp.ok {
-        let error = resp.error.unwrap_or_else(|| "<no error message>".into());
+    if !resp.confirmed(&plugin_id, purge_data) {
+        let error = resp.error.unwrap_or_else(|| "Desktop did not confirm uninstall and requested data cleanup. Check the plugin and retry.".into());
         if ui.flags.json {
             let payload = UninstallFailureJsonPayload {
                 schema_version: 1,
@@ -261,6 +271,18 @@ mod tests {
         })
     }
 
+    #[test]
+    fn purge_does_not_accept_an_old_or_mismatched_receipt() {
+        for raw in [
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"pluginId":"x","dataPurged":false}"#,
+            r#"{"ok":true,"pluginId":"other","dataPurged":true}"#,
+        ] {
+            let receipt: UninstallResponse = serde_json::from_str(raw).unwrap();
+            assert!(!receipt.confirmed("x", true));
+        }
+    }
+
     /// Plain (no `--purge-data`) uninstall does NOT preflight `/installed`
     /// and does NOT prompt — uninstall is reversible (re-install the
     /// bundle). Only the POST /uninstall hits the wire.
@@ -324,7 +346,9 @@ mod tests {
             }
             // POST /uninstall
             if let Ok(req) = server.recv() {
-                let _ = req.respond(tiny_http::Response::from_string(r#"{"ok":true}"#));
+                let _ = req.respond(tiny_http::Response::from_string(
+                    r#"{"ok":true,"pluginId":"x","dataPurged":true}"#,
+                ));
             }
         });
 

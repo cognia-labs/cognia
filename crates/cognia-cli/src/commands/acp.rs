@@ -187,8 +187,8 @@ pub fn run(endpoint_file: Option<&std::path::Path>, ui: &RuntimeUi) -> Result<()
     let connector = if is_tls {
         let tls = native_tls::TlsConnector::builder()
             // Self-signed companion cert on loopback — see module docs.
-            .danger_accept_invalid_certs(true)
-            .danger_accept_invalid_hostnames(true)
+            .danger_accept_invalid_certs(is_loopback_host(&host))
+            .danger_accept_invalid_hostnames(is_loopback_host(&host))
             .build()
             .context("build TLS connector")?;
         Connector::NativeTls(tls)
@@ -339,6 +339,8 @@ mod tests {
 
     #[test]
     fn loopback_host_detection() {
+        assert!(!is_loopback_host("remote.example"));
+        assert!(!is_loopback_host("localhost.example"));
         assert!(is_loopback_host("127.0.0.1"));
         assert!(is_loopback_host("::1"));
         assert!(is_loopback_host("localhost"));

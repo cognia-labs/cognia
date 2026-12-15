@@ -268,6 +268,35 @@ cognia release-verify cognia-x86_64-pc-windows-msvc.tar.gz --checksums checksums
 
 The command always enforces the SHA-256 entry from `checksums.txt`. Use `--artifact-name` when the local path cannot infer the release asset name or was renamed before matching `checksums.txt`; the value must be the release asset filename only, not a path or blank string. After the embedded release key is provisioned, the detached signature is required; by default the CLI reads `<artifact>.sig`, and `--signature <path>` can override that sidecar path. The signature file may contain either a raw 64-byte Ed25519 signature or a base64 text signature. While the release key is still the placeholder, the command reports `signatureStatus: "skipped-placeholder-key"` and `signatureVerified: false`; checksum verification remains mandatory. In `--json` mode, missing or invalid artifact names, unreadable artifact/checksum files, missing checksum rows, checksum mismatches, and signature failures emit the same schema-versioned payload on stdout, exit non-zero, and keep stderr empty.
 
+### Rolling out archive signatures
+
+The Rust plugin CLI uses its own Ed25519 signing key. Keep the private half
+outside this checkout and separate from desktop updater and Host catalog keys.
+
+1. With the all-zero key embedded and both GitHub settings absent, the release
+   job explicitly reports `checksum-only`. Clients still verify SHA-256.
+2. Stage signing by configuring the repository variable
+   `COGNIA_PLUGIN_CLI_PUBLIC_KEY` with the base64 encoding of the 32 public
+   key bytes and the secret `COGNIA_PLUGIN_CLI_SIGNING_KEY` with its Ed25519
+   private key in PEM format. Leave the embedded key unchanged for the first
+   signed release. The job verifies every archive checksum, signs the exact
+   compressed bytes, and uploads five raw 64-byte `.tar.gz.sig` files. The
+   publication gate downloads and verifies the draft assets independently.
+3. Confirm the staged release and the current stable download carry all five
+   signatures. Verify copies in a local directory with
+   `node scripts/release/plugin-cli-signing.mjs verify <directory>` using the
+   public variable alone. The directory must include `checksums.txt`.
+4. Activate strict clients by updating only `pub const RELEASE_PUBLIC_KEY_BASE64`
+   in `src/engine/release_key.rs`. Run `pnpm release:sync-keys` and
+   `pnpm release:sync-keys:check` at the repository root. Include the Rust and
+   renderer mirrors in that change. Before distributing the new client, test
+   the staged archives with its `cognia release-verify` and desktop installer.
+
+A configured pin requires a matching signer for publication. An active
+client refuses unsigned historical archives and signatures from other keys.
+Keep existing signed releases available for rollback. A key rotation needs
+a client trust transition before changing the signer for the stable download.
+
 ## Toolchain requirements
 
 - **All plugins:** Rust ≥ 1.82 (the MSRV for the CLI itself).

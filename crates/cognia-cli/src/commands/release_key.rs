@@ -83,9 +83,17 @@ mod tests {
         assert_eq!(json["schemaVersion"], 1);
         assert_eq!(json["ok"], true);
         assert_eq!(json["action"], "release-key");
-        assert_eq!(json["placeholder"], true);
+        let placeholder = release_key::release_public_key_bytes().unwrap() == [0; 32];
+        assert_eq!(json["placeholder"], placeholder);
         assert_eq!(json["publicKey"].as_str().unwrap().len(), 44);
         assert_eq!(json["fingerprint"].as_str().unwrap().len(), 64);
-        assert_eq!(json["signaturePolicy"], PLACEHOLDER_POLICY);
+        assert_eq!(
+            json["signaturePolicy"],
+            if placeholder {
+                PLACEHOLDER_POLICY
+            } else {
+                STRICT_POLICY
+            }
+        );
     }
 }

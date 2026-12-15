@@ -484,7 +484,7 @@ abc123  cognia-x86_64-pc-windows-msvc.tar.gz
     }
 
     #[test]
-    fn verify_release_artifact_skips_signature_for_placeholder_key() {
+    fn unsigned_archive_is_accepted_only_with_the_placeholder_key() {
         let tmp = tempdir().unwrap();
         let artifact = tmp.path().join("cognia-test.tar.gz");
         let bytes = b"artifact";
@@ -498,11 +498,22 @@ abc123  cognia-x86_64-pc-windows-msvc.tar.gz
 
         let payload = verify_release_artifact(&artifact, &checksums, None, None).unwrap();
 
-        assert!(payload.ok);
+        assert_eq!(payload.ok, release_key::is_placeholder_key());
         assert!(payload.checksum_verified);
-        assert_eq!(payload.signature, None);
-        assert_eq!(payload.signature_status, STATUS_SKIPPED_PLACEHOLDER);
         assert!(!payload.signature_verified);
-        assert!(payload.release_key_placeholder);
+        assert_eq!(
+            payload.release_key_placeholder,
+            release_key::is_placeholder_key()
+        );
+        if payload.release_key_placeholder {
+            assert_eq!(payload.signature, None);
+            assert_eq!(payload.signature_status, STATUS_SKIPPED_PLACEHOLDER);
+        } else {
+            assert!(payload
+                .signature
+                .unwrap()
+                .ends_with("cognia-test.tar.gz.sig"));
+            assert_eq!(payload.signature_status, STATUS_MISSING);
+        }
     }
 }

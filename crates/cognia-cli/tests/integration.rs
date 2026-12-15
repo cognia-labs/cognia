@@ -487,8 +487,8 @@ fn release_key_help_is_available() {
     );
 }
 
-#[test]
-fn release_key_json_reports_placeholder_status_and_fingerprint() {
+fn release_key_is_placeholder() -> bool {
+    use base64::Engine as _;
     let (code, stdout, stderr) = run_cognia(&["release-key", "--json"]);
     assert_eq!(code, Some(0), "stderr: {stderr}");
     let parsed: serde_json::Value =
@@ -497,17 +497,51 @@ fn release_key_json_reports_placeholder_status_and_fingerprint() {
     assert_eq!(parsed["schemaVersion"], 1);
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["action"], "release-key");
-    assert_eq!(parsed["placeholder"], true);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(parsed["publicKey"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes.len(), 32);
+    let placeholder = bytes == [0u8; 32];
+    assert_eq!(parsed["placeholder"], placeholder);
     assert_eq!(parsed["publicKey"].as_str().unwrap().len(), 44);
-    assert_eq!(parsed["fingerprint"].as_str().unwrap().len(), 64);
+    assert_eq!(parsed["fingerprint"], sha256_hex(&bytes));
     assert_eq!(
         parsed["signaturePolicy"],
-        "sha256-only-until-release-key-is-provisioned"
+        if placeholder {
+            "sha256-only-until-release-key-is-provisioned"
+        } else {
+            "sha256-and-ed25519-release-signature"
+        }
     );
     assert!(
         !stdout.contains("Release key"),
         "stdout must be JSON only: {stdout}"
     );
+    placeholder
+}
+
+#[test]
+fn release_key_json_reports_policy_and_fingerprint() {
+    release_key_is_placeholder();
+}
+
+fn assert_unsigned_verification(code: Option<i32>, result: &serde_json::Value) {
+    let placeholder = release_key_is_placeholder();
+    assert_eq!(result["ok"], placeholder);
+    assert_eq!(result["releaseKeyPlaceholder"], placeholder);
+    assert_eq!(result["signatureVerified"], false);
+    if placeholder {
+        assert_eq!(code, Some(0));
+        assert_eq!(result["signature"], serde_json::Value::Null);
+        assert_eq!(result["signatureStatus"], "skipped-placeholder-key");
+    } else {
+        assert_ne!(code.unwrap(), 0);
+        assert_eq!(result["signatureStatus"], "missing");
+        assert!(result["signature"]
+            .as_str()
+            .unwrap()
+            .ends_with(".tar.gz.sig"));
+    }
 }
 
 #[test]
@@ -538,7 +572,7 @@ fn release_verify_help_is_available() {
 }
 
 #[test]
-fn release_verify_json_reports_checksum_success_and_skipped_signature_for_placeholder_key() {
+fn release_verify_json_reports_checksum_success_and_applies_signature_policy() {
     let tmp = tempfile::tempdir().unwrap();
     let artifact = tmp.path().join("cognia-x86_64-pc-windows-msvc.tar.gz");
     let artifact_bytes = b"release artifact bytes\n";
@@ -559,11 +593,11 @@ fn release_verify_json_reports_checksum_success_and_skipped_signature_for_placeh
         "--json",
     ]);
 
-    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.trim().is_empty(), "stderr: {stderr}");
     let parsed: serde_json::Value =
         serde_json::from_str(&stdout).expect("release-verify --json should emit valid JSON");
     assert_eq!(parsed["schemaVersion"], 1);
-    assert_eq!(parsed["ok"], true);
+    assert_unsigned_verification(code, &parsed);
     assert_eq!(parsed["action"], "release-verify");
     assert_eq!(
         parsed["artifact"].as_str(),
@@ -580,10 +614,6 @@ fn release_verify_json_reports_checksum_success_and_skipped_signature_for_placeh
     assert_eq!(parsed["expectedSha256"], expected_sha256);
     assert_eq!(parsed["actualSha256"], expected_sha256);
     assert_eq!(parsed["checksumVerified"], true);
-    assert_eq!(parsed["signature"], serde_json::Value::Null);
-    assert_eq!(parsed["signatureVerified"], false);
-    assert_eq!(parsed["signatureStatus"], "skipped-placeholder-key");
-    assert_eq!(parsed["releaseKeyPlaceholder"], true);
     assert_eq!(parsed["releaseKeyFingerprint"].as_str().unwrap().len(), 64);
     assert!(
         !stdout.contains("checksum verified"),
@@ -615,7 +645,7 @@ fn release_verify_json_uses_artifact_name_override_for_checksum_lookup() {
         "--json",
     ]);
 
-    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.trim().is_empty(), "stderr: {stderr}");
     let parsed: serde_json::Value =
         serde_json::from_str(&stdout).expect("release-verify --json should emit valid JSON");
     assert_eq!(
@@ -624,7 +654,7 @@ fn release_verify_json_uses_artifact_name_override_for_checksum_lookup() {
     );
     assert_eq!(parsed["expectedSha256"], expected_sha256);
     assert_eq!(parsed["checksumVerified"], true);
-    assert_eq!(parsed["signatureStatus"], "skipped-placeholder-key");
+    assert_unsigned_verification(code, &parsed);
 }
 
 #[test]
@@ -1584,14 +1614,22 @@ fn quiet_suppresses_sign_verify_release_success_output_without_hiding_side_effec
         "--checksums",
         checksums.to_str().unwrap(),
     ]);
-    assert_eq!(code, Some(0), "stderr: {stderr}");
+    if release_key_is_placeholder() {
+        assert_eq!(code, Some(0), "stderr: {stderr}");
+        assert!(
+            stderr.trim().is_empty(),
+            "quiet release-verify success should not print stderr: {stderr}"
+        );
+    } else {
+        assert_ne!(code.unwrap(), 0);
+        assert!(
+            stderr.contains("cognia-test.tar.gz.sig"),
+            "stderr: {stderr}"
+        );
+    }
     assert!(
         stdout.trim().is_empty(),
-        "quiet release-verify success should not print stdout: {stdout}"
-    );
-    assert!(
-        stderr.trim().is_empty(),
-        "quiet release-verify success should not print stderr: {stderr}"
+        "quiet release-verify should not print stdout: {stdout}"
     );
 }
 
