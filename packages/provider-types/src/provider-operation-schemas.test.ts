@@ -59,3 +59,8 @@ describe("provider operation schemas", () => {
     )
   })
 })
+
+it("preserves the accounting owner through language output serialization", () => {
+  const response = { text: "ok", model: "served", ledgered: true }
+  expect(schemas.languageGenerateOutput.parse(response)).toEqual(response)
+})

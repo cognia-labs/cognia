@@ -29,6 +29,7 @@ const PROVIDER_BRAND_COLORS: Record<string, string> = {
   sambanova: "#ff6600",
   zhipu: "#2563eb",
   minimax: "#0f766e",
+  "xiaomi-mimo": "#ff6900",
   ollama: "#ffffff",
   lmstudio: "#6c63ff",
   vllm: "#7c3aed",
@@ -72,6 +73,21 @@ export function getProviderIconPath(providerId: string): string {
   const info = getProviderIconInfo(providerId)
   if (info.hasLocalIcon) return info.localIcon
   const normalized = providerId.trim().toLowerCase()
+  const cdnId = resolveModelsDevProviderId(normalized) ?? normalized
+  return `https://models.dev/logos/${cdnId}.svg`
+}
+
+/**
+ * Resolve a static provider icon URL when one can meaningfully exist.
+ * Unlike `getProviderIconPath`, namespaced plugin provider IDs (carrying `:`)
+ * return `null` instead of fabricating an unreachable `models.dev` URL; callers
+ * render plugin-owned assets through the host runtime brand registry instead.
+ */
+export function resolveProviderIconUrl(providerId: string): string | null {
+  const info = getProviderIconInfo(providerId)
+  if (info.hasLocalIcon) return info.localIcon
+  const normalized = providerId.trim().toLowerCase()
+  if (!normalized || normalized.includes(":")) return null
   const cdnId = resolveModelsDevProviderId(normalized) ?? normalized
   return `https://models.dev/logos/${cdnId}.svg`
 }

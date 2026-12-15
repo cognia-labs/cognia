@@ -10,6 +10,7 @@ import {
   getProviderIconPath,
   getProviderInitial,
   hasLocalProviderIcon,
+  resolveProviderIconUrl,
 } from "./provider-icons"
 
 describe("Provider visual metadata", () => {
@@ -78,5 +79,13 @@ describe("Provider visual metadata", () => {
     const info = getProviderIconInfo("openai")
     info.name = "changed"
     expect(getProviderDisplayName("openai")).toBe("OpenAI")
+  })
+
+  it("returns null from resolveProviderIconUrl for namespaced plugin provider ids", () => {
+    expect(resolveProviderIconUrl("openai")).toBe("/icons/lobe/openai.svg")
+    expect(resolveProviderIconUrl("AcmeAI")).toBe("https://models.dev/logos/acmeai.svg")
+    expect(resolveProviderIconUrl("cognia-kimi-subscription:kimi-code")).toBeNull()
+    expect(resolveProviderIconUrl("third-party:plan")).toBeNull()
+    expect(resolveProviderIconUrl("   ")).toBeNull()
   })
 })

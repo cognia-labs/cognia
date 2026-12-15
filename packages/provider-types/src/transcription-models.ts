@@ -7,12 +7,12 @@
  * Read with {@link builtInTranscriptionModels}:
  *
  * - A list: only those models transcribe there. The ids are the vendor's file
- *   transcription models (`POST /audio/transcriptions`); realtime-only ids
+ *   transcription models (including Qwen ASR on chat completions); realtime-only ids
  *   (OpenAI `gpt-live-transcribe`, Mistral `voxtral-*-realtime-*`) are left out
  *   because a recorded file cannot be sent to them.
  * - An empty list: the vendor transcribes, but not through any client this
  *   app builds for it. Its AI SDK client has no transcription factory
- *   (Alibaba, DeepInfra, Fireworks, Together AI), or its OpenAI-compatible
+ *   (Fireworks), or its OpenAI-compatible
  *   surface has no `/audio/transcriptions` (Cloudflare Workers AI, Hugging
  *   Face, Replicate, fal).
  * - `null`: the deployment decides its own model names (Azure deployments,
@@ -30,6 +30,11 @@
  * - StepFun: https://platform.stepfun.com/docs/api-reference/audio/transcriptions
  * - Cloudflare: https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/
  *   (chat completions and embeddings only).
+ *
+ * Additional file adapters checked 2026-12-13:
+ * - Qwen: https://www.alibabacloud.com/help/en/model-studio/qwen-asr-api-reference
+ * - DeepInfra: https://deepinfra.com/blog/nvidia-nemotron-3-5-transcribe-release
+ * - Together: https://docs.together.ai/docs/inference/transcription/overview
  *
  * A vendor that ships a new transcription model needs a line here before the
  * picker offers it, unless the user adds the id to the provider's models.
@@ -58,13 +63,13 @@ export const BUILT_IN_TRANSCRIPTION_MODELS: Readonly<Record<string, readonly str
   siliconflow: ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"],
   stepfun: ["stepaudio-2.5-asr", "step-asr"],
   cloudflare: [],
-  deepinfra: [],
+  deepinfra: ["nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B", "openai/whisper-large-v3"],
   fal: [],
   fireworks: [],
   huggingface: [],
-  qwen: [],
+  qwen: ["qwen3-asr-flash"],
   replicate: [],
-  togetherai: [],
+  togetherai: ["openai/whisper-large-v3"],
 }
 
 /**

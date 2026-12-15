@@ -23,8 +23,16 @@ describe("built-in transcription models", () => {
     )
   })
 
+  it.each([
+    ["qwen", "qwen3-asr-flash"],
+    ["togetherai", "openai/whisper-large-v3"],
+    ["deepinfra", "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"],
+  ])("offers a file model for %s", (provider, model) => {
+    expect(builtInTranscriptionModels(provider)).toContain(model)
+  })
+
   it("answers an empty list where the vendor transcribes but no client here can", () => {
-    expect(builtInTranscriptionModels("togetherai")).toEqual([])
+    expect(builtInTranscriptionModels("fireworks")).toEqual([])
     expect(builtInTranscriptionModels("cloudflare")).toEqual([])
   })
 

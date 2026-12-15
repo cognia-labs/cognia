@@ -55,7 +55,11 @@ export interface ProviderBenchmarkMetrics {
   ttftMs?: number
   totalDurationMs: number
   generationDurationMs?: number
+  /** All output tokens (including reasoning) over end-to-end request time. */
   outputTokensPerSecond?: number
+  outputTokensEstimated?: boolean
+  /** Visible Unicode code points after the first text block, through the last text delta. */
+  visibleCharactersPerSecond?: number
   inputTokens?: number
   outputTokens?: number
   reasoningTokens?: number

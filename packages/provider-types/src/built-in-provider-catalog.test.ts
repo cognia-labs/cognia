@@ -404,6 +404,19 @@ describe("built-in provider catalog", () => {
     expect(getBuiltInProviderCatalogEntry("glm-anthropic")?.relayOf).toBe("zhipu")
     expect(getBuiltInProviderCatalogEntry("glm-anthropic-intl")?.relayOf).toBe("zhipu")
     expect(getBuiltInProviderCatalogEntry("volcengine-agentplan")?.relayOf).toBe("volcengine")
+    expect(getBuiltInProviderCatalogEntry("xiaomi-mimo-anthropic")?.relayOf).toBe("xiaomi-mimo")
+    expect(getBuiltInProviderCatalogEntry("xiaomi-mimo")).toMatchObject({
+      id: "xiaomi-mimo",
+      protocol: "openai",
+      defaultBaseURL: "https://api.xiaomimimo.com/v1",
+      defaultModel: "mimo-v2.6-pro",
+    })
+    expect(getBuiltInProviderCatalogEntry("xiaomi-mimo-anthropic")).toMatchObject({
+      id: "xiaomi-mimo-anthropic",
+      protocol: "anthropic",
+      defaultBaseURL: "https://api.xiaomimimo.com/anthropic",
+      defaultModel: "mimo-v2.6-pro",
+    })
     // A relayOf naming an in-catalog vendor must resolve; slugs without a
     // catalog entry (qianfan, longcat, …) are synthesized at migration time.
     for (const entry of catalog) {

@@ -197,6 +197,8 @@ export interface BuiltInProviderCatalogEntry {
   models?: BuiltInProviderModelEntry[]
   quickAdd?: BuiltInProviderQuickAddMetadata
   codingPackage?: BuiltInProviderCodingPackage
+  /** True when the vendor offers a separate coding/token subscription plan distinct from this pay-as-you-go API. */
+  hasSeparateSubscriptionPlan?: boolean
   compatibility?: BuiltInProviderCompatibilityRule
 }
 
@@ -280,6 +282,7 @@ export const BUILT_IN_PROVIDER_IDS = [
   "baidu",
   "tencent",
   "modelscope",
+  "xiaomi-mimo",
   // NEW: Specialized
   "voyage",
   "jina",
@@ -2023,6 +2026,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   moonshot: {
     id: "moonshot",
     name: "Moonshot AI (月之暗面)",
+    hasSeparateSubscriptionPlan: true,
     type: "cloud",
     protocol: "openai",
     family: "openai-compatible",
@@ -2096,6 +2100,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   doubao: {
     id: "doubao",
     name: "Doubao (豆包)",
+    hasSeparateSubscriptionPlan: true,
     type: "cloud",
     protocol: "openai",
     family: "openai-compatible",
@@ -2527,6 +2532,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   zhipu: {
     id: "zhipu",
     name: "Zhipu AI (智谱清言)",
+    hasSeparateSubscriptionPlan: true,
     type: "cloud",
     protocol: "openai",
     family: "openai-compatible",
@@ -2807,6 +2813,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   minimax: {
     id: "minimax",
     name: "MiniMax",
+    hasSeparateSubscriptionPlan: true,
     type: "cloud",
     protocol: "openai",
     family: "openai-compatible",
@@ -3332,6 +3339,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   volcengine: {
     id: "volcengine",
     name: "Volcengine Doubao",
+    hasSeparateSubscriptionPlan: true,
     type: "cloud",
     protocol: "openai",
     family: "openai-compatible",
@@ -4009,6 +4017,74 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     },
   },
 
+  "xiaomi-mimo": {
+    id: "xiaomi-mimo",
+    name: "Xiaomi MiMo (小米)",
+    hasSeparateSubscriptionPlan: true,
+    type: "cloud",
+    protocol: "openai",
+    family: "openai-compatible",
+    adapter: "openai-compatible",
+    apiKeyRequired: true,
+    baseURLRequired: false,
+    defaultModel: "mimo-v2.6-pro",
+    defaultEnabled: false,
+    defaultBaseURL: "https://api.xiaomimimo.com/v1",
+    category: "specialized",
+    description: "Xiaomi MiMo pay-as-you-go API with MiMo V2.6 reasoning and multimodal models.",
+    website: "https://mimo.mi.com",
+    dashboardUrl: "https://mimo.mi.com/platform/console/api-keys",
+    docsUrl: "https://mimo.mi.com/docs/zh-CN/quick-start/summary/first-api-call",
+    quickAdd: {
+      mode: "shortcut",
+      category: "china",
+    },
+    models: [
+      {
+        id: "mimo-v2.6-pro",
+        name: "MiMo V2.6 Pro",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+      {
+        id: "mimo-v2.6-flash",
+        name: "MiMo V2.6 Flash",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+      {
+        id: "mimo-v2.6-pro-ultraspeed",
+        name: "MiMo V2.6 Pro UltraSpeed",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+    ],
+    compatibility: {
+      protocol: "openai",
+      baseURLs: ["https://api.xiaomimimo.com/v1"],
+      nameIncludes: ["xiaomi-mimo", "xiaomimimo", "mimo", "小米"],
+      modelPrefixes: ["mimo-"],
+    },
+  },
+
   // === NEW: Specialized ===
 
   voyage: {
@@ -4282,12 +4358,24 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     apiKeyRequired: true,
     baseURLRequired: false,
     defaultModel: "ark-code-latest",
-    models: createQuickAddModelEntries(["ark-code-latest", "doubao-pro-256k"]),
+    models: createQuickAddModelEntries([
+      "ark-code-latest",
+      "doubao-seed-2.1-pro",
+      "doubao-seed-2.1-lite",
+      "doubao-seed-evolving",
+      "glm-5.4",
+      "deepseek-v4.1-flash",
+      "kimi-k3.1-pro",
+      "minimax-m4",
+      "doubao-pro-256k",
+    ]),
     defaultEnabled: false,
-    defaultBaseURL: "https://ark.cn-beijing.volces.com/api/coding",
+    defaultBaseURL: "https://ark.cn-beijing.volces.com/api/plan",
     category: "specialized",
     description: "Volcengine Ark Agent Plan (火山方舟) over the Anthropic wire.",
     website: "https://www.volcengine.com/product/ark",
+    dashboardUrl: "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan",
+    docsUrl: "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview",
     quickAdd: { mode: "shortcut", category: "china" },
   },
   "longcat-anthropic": {
@@ -4350,6 +4438,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
   "xiaomi-mimo-anthropic": {
     id: "xiaomi-mimo-anthropic",
     relayOf: "xiaomi-mimo",
+    hasSeparateSubscriptionPlan: true,
     name: "Xiaomi MiMo (Claude)",
     type: "cloud",
     protocol: "anthropic",
@@ -4357,13 +4446,52 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
     adapter: "anthropic",
     apiKeyRequired: true,
     baseURLRequired: false,
-    defaultModel: "mimo-v2.5-pro",
-    models: createQuickAddModelEntries(["mimo-v2.5-pro"]),
+    defaultModel: "mimo-v2.6-pro",
+    models: [
+      {
+        id: "mimo-v2.6-pro",
+        name: "MiMo V2.6 Pro",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+      {
+        id: "mimo-v2.6-flash",
+        name: "MiMo V2.6 Flash",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+      {
+        id: "mimo-v2.6-pro-ultraspeed",
+        name: "MiMo V2.6 Pro UltraSpeed",
+        contextLength: 1048576,
+        maxOutputTokens: 131072,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsReasoning: true,
+        supportsStreaming: true,
+      },
+    ],
     defaultEnabled: false,
     defaultBaseURL: "https://api.xiaomimimo.com/anthropic",
     category: "specialized",
     description: "Xiaomi MiMo over the Anthropic wire.",
-    website: "https://xiaomimimo.com",
+    website: "https://mimo.mi.com",
+    dashboardUrl: "https://mimo.mi.com/platform/console/api-keys",
+    docsUrl: "https://mimo.mi.com/docs/zh-CN/api/chat/anthropic-api-post",
     quickAdd: { mode: "shortcut", category: "china" },
   },
   "openrouter-anthropic": {

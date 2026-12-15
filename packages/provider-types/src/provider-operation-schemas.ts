@@ -70,6 +70,8 @@ const toolCallSchema = z.object({
 })
 
 const languageResponseBase = z.object({
+  /** The account ledger owns the usage row, including any later reconciliation. */
+  ledgered: z.literal(true).optional(),
   model: z.string(),
   text: z.string(),
   finishReason: z
