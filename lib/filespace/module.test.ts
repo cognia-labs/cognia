@@ -21,6 +21,10 @@ describe("the filespace manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(filespaceModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["session"],
+    })
     const { toolFamily } = await filespaceModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

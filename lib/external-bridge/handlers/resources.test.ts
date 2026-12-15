@@ -146,3 +146,18 @@ describe("readResource", () => {
     expect(await readResource("cognia://unknown/x")).toBeUndefined()
   })
 })
+
+it("reads an effective character rather than a stale variant snapshot", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  await getDb().characters.bulkPut([
+    { id: "base", name: "Base", systemPrompt: "current" },
+    {
+      id: "child",
+      name: "Child",
+      systemPrompt: "stale",
+      variant: { baseId: "base", ownFields: [] },
+    },
+  ] as never)
+  const result = await readResource("cognia://character/child")
+  expect(JSON.parse(result!.text).systemPrompt).toBe("current")
+})

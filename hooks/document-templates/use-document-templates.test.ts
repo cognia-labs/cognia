@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 
 let mockEnabled = true
@@ -8,15 +8,12 @@ jest.mock("@/lib/templates/feature-flags", () => ({
 }))
 
 import { createDocumentTemplate } from "@/lib/db/document-templates"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { useDocumentTemplates } from "./use-document-templates"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockEnabled = true
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 }, 30_000)
 
 it("lists the localized built-ins, then saved templates, live", async () => {

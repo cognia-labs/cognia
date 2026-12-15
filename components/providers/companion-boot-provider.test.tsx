@@ -233,7 +233,9 @@ jest.mock("@/lib/capacitor/deeplink", () => ({
 const nextPendingFileShareMock = jest.fn(
   async (_isFinished: unknown): Promise<string | null> => null
 )
+const listPendingSharesMock = jest.fn()
 jest.mock("@/lib/capacitor/share-intake", () => ({
+  listPendingShares: () => listPendingSharesMock(),
   nextPendingFileShare: (isFinished: unknown) => nextPendingFileShareMock(isFinished),
 }))
 const registerNativePluginsMock = jest.fn(
@@ -269,7 +271,13 @@ const subscribeNotificationPermissionMock = jest.fn((handler: () => void) => {
   notificationPermissionHandler = handler
   return notificationPermissionUnsubMock
 })
+const checkPermissionMock = jest.fn()
+const rearmReminderMock = jest.fn()
+jest.mock("@/lib/data/backup-reminder", () => ({
+  rearmBackupReminder: () => rearmReminderMock(),
+}))
 jest.mock("@/lib/capacitor/local-notifications", () => ({
+  checkPermission: () => checkPermissionMock(),
   DEFAULT_CHANNEL_ID: "cognia-default",
   SILENT_CHANNEL_ID: "cognia-silent",
   ensureChannel: jest.fn(async () => ({ kind: "ok" })),
@@ -282,7 +290,10 @@ const subscribeBackButtonMock = jest.fn(
   async (_handler: (e: { canGoBack: boolean }) => void) => backButtonUnsubMock
 )
 const minimizeAppMock = jest.fn(async () => ({ kind: "ok" as const, value: undefined }))
+const appStateMock = jest.fn(async (_handler: (event: { isActive: boolean }) => void) => () => {})
 jest.mock("@/lib/capacitor/app", () => ({
+  subscribeAppStateChange: (handler: (event: { isActive: boolean }) => void) =>
+    appStateMock(handler),
   subscribeBackButton: (handler: (e: { canGoBack: boolean }) => void) =>
     subscribeBackButtonMock(handler),
   minimizeApp: () => minimizeAppMock(),
@@ -315,6 +326,11 @@ beforeEach(() => {
   deeplinkSubscribeMock.mockClear()
   getLaunchRouteMock.mockReset().mockResolvedValue(null)
   nextPendingFileShareMock.mockReset().mockResolvedValue(null)
+  listPendingSharesMock.mockReset().mockResolvedValue([])
+  checkPermissionMock.mockReset().mockResolvedValue({ kind: "ok", value: "denied" })
+  rearmReminderMock.mockReset().mockResolvedValue("rearmed")
+  appStateMock.mockClear()
+  jest.mocked(toast.error).mockClear()
   subscribeBackButtonMock.mockClear()
   backButtonUnsubMock.mockClear()
   onLocalNotifActionMock.mockClear()
@@ -660,6 +676,72 @@ describe("<CompanionBootProvider /> — abandoned file shares (F6)", () => {
     localStorage.clear()
   })
 
+  it("keeps the explicit cold start session instead of opening an abandoned share", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    nextPendingFileShareMock.mockResolvedValueOnce(SHARE_ID)
+    getLaunchRouteMock.mockResolvedValueOnce({
+      kind: "open_session",
+      sessionId: "wanted",
+      raw: "cognia://session/wanted",
+    })
+    render(
+      <CompanionBootProvider>
+        <div />
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(subscribeBackButtonMock).toHaveBeenCalled())
+    expect(pushMock.mock.calls).toEqual([["/?session=wanted"]])
+  })
+
+  it("honors a newer deep link while looking up unfinished files", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    let finish!: (value: string) => void
+    nextPendingFileShareMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    render(
+      <CompanionBootProvider>
+        <div />
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(nextPendingFileShareMock).toHaveBeenCalled())
+    const open = deeplinkSubscribeMock.mock.calls[0][0] as (route: unknown) => void
+    open({ kind: "open_session", sessionId: "wanted", raw: "cognia://session/wanted" })
+    await act(async () => finish(SHARE_ID))
+    expect(pushMock.mock.calls).toEqual([["/?session=wanted"]])
+  })
+
+  it("picks up fresh extension shares and restored notification permission on resume outside Settings", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(null)
+    getSettingsMock.mockResolvedValueOnce({ mobileRuntimeMode: "standalone" })
+    render(
+      <CompanionBootProvider>
+        <div />
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(appStateMock).toHaveBeenCalled())
+    const state = appStateMock.mock.calls[0][0]
+    state({ isActive: false })
+    listPendingSharesMock.mockResolvedValueOnce([{ shareId: SHARE_ID, createdAt: Date.now() }])
+    checkPermissionMock.mockResolvedValue({ kind: "ok", value: "granted" })
+    await act(async () => state({ isActive: true }))
+    expect(pushMock).toHaveBeenCalledWith(`/share-target?shareId=${SHARE_ID}&files=1`)
+    expect(rearmReminderMock).toHaveBeenCalledTimes(1)
+    state({ isActive: false })
+    listPendingSharesMock.mockResolvedValueOnce([{ shareId: SHARE_ID, createdAt: 1 }])
+    await act(async () => state({ isActive: true }))
+    expect(pushMock).toHaveBeenCalledTimes(1)
+    expect(rearmReminderMock).toHaveBeenCalledTimes(1)
+  })
+
   it("does not look for one when the launch itself was a share", async () => {
     setMobile()
     hydrateMock.mockResolvedValueOnce(null)
@@ -889,6 +971,21 @@ describe("<CompanionBootProvider /> — paired", () => {
       installPushBridgeMock.mock.invocationCallOrder[0]
     )
     expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it("boots the Host and navigation even when a push listener rejects", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValueOnce(pairedConfig)
+    installPushBridgeMock.mockRejectedValueOnce(new Error("plugin unavailable"))
+    render(
+      <CompanionBootProvider>
+        <div />
+      </CompanionBootProvider>
+    )
+    await waitFor(() => expect(installForegroundSyncMock).toHaveBeenCalledTimes(1))
+    expect(deeplinkSubscribeMock).toHaveBeenCalledTimes(1)
+    expect(subscribeBackButtonMock).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalled()
   })
 
   it("does not call reportPushToken when registration is denied", async () => {
@@ -1157,6 +1254,29 @@ describe("<CompanionBootProvider /> — boot timeline (lib/boot/mobile-boot-stag
     releaseSync?.()
     await waitFor(() => expect(stages().sync).toBe("done:synced"))
     expect(getMobileBootSnapshot().active).toBeNull()
+  })
+
+  it("records fulfilled table failures and retries only failed tables on request", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
+    runSyncDownMock.mockResolvedValueOnce([
+      { ok: true, result: { table: "settings" } },
+      { ok: false, failure: { table: "sessions", reason: "transport", message: "offline" } },
+    ])
+    mount()
+    await waitFor(() => expect(stages().sync).toBe("failed:syncFailed"))
+    expect(stages().host).toBe("done:linked")
+    const action = jest.mocked(toast.error).mock.calls[0]?.[1]?.action
+    if (!action || typeof action !== "object" || !("onClick" in action)) {
+      throw new Error("Missing retry action")
+    }
+    const retry = render(<button onClick={action.onClick}>{action.label}</button>)
+    runSyncDownMock.mockResolvedValueOnce([{ ok: true, result: { table: "sessions" } }])
+    await act(async () => retry.getByRole("button").click())
+    expect(runSyncDownMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ only: ["sessions"] })
+    )
+    expect(stages().sync).toBe("done:synced")
   })
 
   it("marks the sync failed but keeps the boot settled when the first sync-down throws", async () => {

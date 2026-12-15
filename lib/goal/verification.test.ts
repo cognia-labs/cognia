@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { createGoal, getGoal } from "@/lib/db/goals"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { Goal, GoalConfig } from "@/types/goal"
 import type { ExecuteDeployedWorkflowResult } from "@/lib/workflow/runtime/execution-authority"
 import {
@@ -66,9 +66,9 @@ function executionResult(output: unknown): ExecuteDeployedWorkflowResult {
   }
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockExecuteDeployedWorkflow.mockReset()
   mockOnGoalTerminal.mockClear()
 })

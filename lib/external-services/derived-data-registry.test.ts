@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { purgePluginExternalServices } from "./lifecycle"
 import { registerExternalSync, requestExternalSync } from "./sync/runtime"
@@ -14,7 +14,7 @@ import {
   registerDerivedDataPurger,
 } from "./derived-data-registry"
 
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
 afterAll(fixture.dispose)

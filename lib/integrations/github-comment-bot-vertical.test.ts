@@ -13,9 +13,9 @@
  * the external agent. Assertions count model calls and remote writes, not UI.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { botSetupRequirements } from "@/lib/bot/installed-bot"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createIntegrationAccount } from "@/lib/db/integrations"
 import { installBot, updateBotInstallation } from "@/lib/db/bot-installations"
 import { __resetAuthRegistryForTesting, getSession } from "@/lib/plugin/auth/auth-provider-registry"
@@ -399,6 +399,7 @@ const HOUR = 60 * MINUTE
 
 let h: Harness | undefined
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.useFakeTimers({
     now: NOW,
@@ -419,8 +420,7 @@ beforeEach(async () => {
       "cancelIdleCallback",
     ],
   })
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetAuthRegistryForTesting()
   __resetIntegrationRegistryForTesting()
   __resetBotsForTesting()

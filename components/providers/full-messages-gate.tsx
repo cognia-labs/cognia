@@ -13,6 +13,8 @@ import { loadMessages, type Messages } from "@/i18n/messages"
 import { loadRouteMessages, routeMessageScope, type RouteMessageScope } from "@/i18n/route-messages"
 import type { Locale } from "@/i18n/config"
 import { PageLoading } from "@/components/ui/loading-states"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
+import { APP_TIMING_MEASURES, startTiming } from "@/lib/perf/app-timing"
 import { Button } from "@/components/ui/button"
 
 export const LocaleReadyContext = createContext(true)
@@ -58,15 +60,23 @@ export function FullMessagesGate({
   const [failure, setFailure] = useState<Locale | null>(null)
   const [attempt, setAttempt] = useState(0)
 
+  // The interface milestone also covers the desktop shell. Measure only the
+  // blocking catalog request after settings are ready, excluding locale swaps.
+  const beginCatalogWait = useStableCallback(() =>
+    !scope && !bundle && fallback != null ? startTiming(APP_TIMING_MEASURES.catalogWait) : null
+  )
+
   useEffect(() => {
     if (!localeReady || !ready) return
     let active = true
+    const finishWait = beginCatalogWait()
     const load: Promise<Messages | AbstractIntlMessages> = scope
       ? loadRouteMessages(scope, locale)
       : loadMessages(locale)
     void load.then(
       (messages) => {
         if (active) {
+          finishWait?.()
           setBundle({ locale, scope, messages })
           setFailure(null)
         }
@@ -78,7 +88,7 @@ export function FullMessagesGate({
     return () => {
       active = false
     }
-  }, [locale, scope, attempt, localeReady, ready])
+  }, [locale, scope, attempt, localeReady, ready, beginCatalogWait])
 
   const messages = useMemo(
     () => (bundle ? { ...bundle.messages, ...additionalMessages?.[bundle.locale] } : undefined),

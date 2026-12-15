@@ -11,7 +11,7 @@
  */
 
 import { listSkills, getSkill } from "@/lib/db/skills"
-import { listCharacters, getCharacter } from "@/lib/db/characters"
+import { listCharacters, resolveCharacterById } from "@/lib/db/characters"
 import type { BridgeScope } from "@/types/external-bridge"
 import { parseResourceUri } from "../mcp-server/resource-uri"
 
@@ -130,7 +130,7 @@ export async function readResource(uri: string): Promise<ResourceContent | undef
       return { uri, mimeType: "text/markdown", text }
     }
     case "character": {
-      const character = await getCharacter(parts.id)
+      const character = await resolveCharacterById(parts.id)
       if (!character) return undefined
       return {
         uri,

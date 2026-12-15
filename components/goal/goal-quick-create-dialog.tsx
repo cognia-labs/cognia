@@ -87,7 +87,7 @@ export function GoalQuickCreateDialog({
 }: GoalQuickCreateDialogProps) {
   const t = useTranslations("goal.quickCreate")
   const router = useRouter()
-  const { create: createSession } = useSessions()
+  const { create: createSession } = useSessions({ enabled: false })
   const goalCreate = useGoalCreate()
   const appSettings = useSettingsStore((s) => s.settings)
   const templates = useLiveQuery(() => listGoalTemplates(), [])

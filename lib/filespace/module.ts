@@ -53,6 +53,7 @@ export default defineHostModule({
   // Reading and taking access away are allowed; giving access away asks on
   // every call and is outbound. None of the runners honour a cancel signal.
   tools: {
+    when: { hosts: ["desktop", "web", "mobile", "brain"], requires: ["session"] },
     declare: {
       filespace_list: { consent: "allow", effect: "read", cancellable: false },
       filespace_revoke_share: { consent: "allow", effect: "write", cancellable: false },

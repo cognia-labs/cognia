@@ -145,7 +145,11 @@ const chatState = {
   replaceMessages: jest.fn(),
 }
 jest.mock("@/stores/chat", () => ({ useChatStore: { getState: () => chatState } }))
-const projectState = { activeProjectId: "p1", setActiveProject: jest.fn() }
+const projectState = {
+  projects: [{ id: "archived", isArchived: true }],
+  activeProjectId: "p1",
+  setActiveProject: jest.fn(),
+}
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => projectState },
 }))
@@ -283,6 +287,19 @@ describe("useGlobalSearchActions", () => {
     expect(jump).not.toHaveBeenCalled()
   })
 
+  it("opens management for an archived result without making it active", async () => {
+    const { result } = setup()
+    const listener = jest.fn()
+    const stop = onWorkspaceDialogRequest(listener)
+    try {
+      await act(() => result.current.runAction({ type: "switch-workspace", projectId: "archived" }))
+      expect(listener).toHaveBeenCalledWith({ kind: "manage", workspaceId: "archived" })
+      expect(projectState.setActiveProject).not.toHaveBeenCalledWith("archived")
+    } finally {
+      stop()
+    }
+  })
+
   it("routes navigate / settings / panel / workspace / guild / character actions", async () => {
     const { result, host, create, select } = setup()
     await act(() => result.current.runAction({ type: "navigate", href: "/x" }))
@@ -337,6 +354,21 @@ describe("useGlobalSearchActions", () => {
     expect(runQuickAction).toHaveBeenCalledWith(entry)
     runQuickAction.mockRejectedValueOnce(new Error("no"))
     await act(() => result.current.runAction({ type: "quick-action", entry }))
+  })
+
+  it("uses the current route when starting a chat after navigation", async () => {
+    const { result, rerender, create } = setup()
+    mockPathname = "/"
+    rerender()
+    await act(() => result.current.runCommand("new-chat"))
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(push).not.toHaveBeenCalled()
+
+    mockPathname = "/inbox/c"
+    rerender()
+    await act(() => result.current.runCommand("new-chat"))
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(push).toHaveBeenCalledWith("/")
   })
 
   it("runs every built-in command", async () => {

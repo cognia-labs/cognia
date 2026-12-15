@@ -11,7 +11,8 @@ export interface AnimatedHtmlOptions extends BeautifulHtmlOptions {
 }
 
 export function exportToAnimatedHtml(options: AnimatedHtmlOptions): string {
-  const speed = options.typingSpeedMs ?? 12
+  const value = options.typingSpeedMs
+  const speed = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 12
   const baseHtml = exportToBeautifulHtml(options)
   // Inject the animation script + extra CSS just before </body>.
   const script = `
@@ -85,7 +86,8 @@ export function exportToAnimatedHtml(options: AnimatedHtmlOptions): string {
 })();
 </script>
 `
-  return baseHtml.replace("</body>", `${script}</body>`)
+  const end = baseHtml.lastIndexOf("</body>")
+  return end < 0 ? baseHtml + script : baseHtml.slice(0, end) + script + baseHtml.slice(end)
 }
 
 export type { ChatSession, StoredMessage }

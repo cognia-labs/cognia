@@ -107,6 +107,28 @@ export class GoalLoopConflict extends Error {
 }
 import { renderObjectiveUpdatedMessage } from "./prompts"
 
+/** Serialize a paused goal transition with loop resumes in the same session. */
+export async function transitionPausedGoal(
+  goalId: string,
+  accepted?: boolean
+): Promise<Goal | undefined> {
+  const db = getDb()
+  return db.transaction("rw", db.chatGoals, db.loops, async () => {
+    const current = await getGoal(goalId)
+    if (current?.status !== "paused") return current
+    if (accepted !== undefined && !current.awaitingAcceptance) return current
+    if (!accepted && (await getActiveLoopForSession(current.sessionId))?.mode === "self_paced") {
+      throw new GoalLoopConflict(current.sessionId)
+    }
+    await updateGoal(goalId, {
+      status: accepted ? "completed" : "active",
+      ...(accepted !== undefined ? { awaitingAcceptance: false } : {}),
+      generationId: crypto.randomUUID(),
+    })
+    return current
+  })
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Defaults
 // ─────────────────────────────────────────────────────────────────────────────
@@ -620,10 +642,9 @@ class GoalRuntime {
    * generation. No-op when the goal isn't paused.
    */
   async resumeGoal(goalId: string): Promise<Goal | null> {
-    const current = await getGoal(goalId)
+    const current = await transitionPausedGoal(goalId)
     if (!current) return null
     if (current.status !== "paused") return current
-    await updateGoal(goalId, { status: "active", generationId: crypto.randomUUID() })
     await appendGoalEvent({
       goalId,
       kind: "user_resumed",

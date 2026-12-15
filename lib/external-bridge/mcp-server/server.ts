@@ -25,7 +25,7 @@ import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/co
 import type { BridgeScope, ExternalBridgeSettings } from "@/types/external-bridge"
 import { ALL_BRIDGE_SCOPES, WORKFLOW_MCP_LIFECYCLE_TOOL_NAMES } from "@/types/external-bridge"
 import { listSkills, getSkill } from "@/lib/db/skills"
-import { listCharacters, getCharacter } from "@/lib/db/characters"
+import { listCharacters, resolveCharacterById } from "@/lib/db/characters"
 import { recordCall } from "../audit-log"
 import { auditProjection } from "../audit-projection"
 import { handlerFailed, scopeDenied } from "../tool-result"
@@ -2095,7 +2095,7 @@ function registerCharacterResource(server: McpServer, settingsGetter: SettingsGe
         })
         throw new Error(`malformed resource uri '${uri.href}'`)
       }
-      const character = await getCharacter(parts.id)
+      const character = await resolveCharacterById(parts.id)
       if (!character) {
         await recordCall({
           tool: "resources/read:character",
@@ -2164,7 +2164,7 @@ function registerPrompts(server: McpServer, settingsGetter: SettingsGetter) {
         })
         throw new Error(check.reason)
       }
-      const character = await getCharacter(characterId)
+      const character = await resolveCharacterById(characterId)
       if (!character) {
         await recordCall({
           tool: "prompts/get:character",

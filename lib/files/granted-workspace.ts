@@ -2,8 +2,8 @@
  * Roots that name a granted workspace instead of a Host path (ADR-0245).
  *
  * A restricted paired device holds no Host capability. Its owner grants it
- * `files.read` / `files.write` on single workspaces, and the Host honours
- * those grants only on a workspace file command that names the workspace by
+ * file or history reads and file writes on single workspaces. The Host honours
+ * those grants only on a scoped command that names the workspace by
  * id and names no `root` (`remote_execution::restricted_workspace_access`).
  * The device never learns the workspace's path either: `fs_workspace_roots`
  * answers it with ids and names only.
@@ -18,7 +18,7 @@
 const GRANTED_WORKSPACE_ROOT_PREFIX = "cognia-workspace:"
 
 /** A grant the Host reports as in effect (dormant grants are never reported). */
-export type GrantedWorkspaceCapability = "files.read" | "files.write"
+export type GrantedWorkspaceCapability = "files.read" | "files.write" | "sessions.read"
 
 /** One workspace a restricted paired device may browse, as the Host names it. */
 export interface GrantedWorkspace {
@@ -78,7 +78,11 @@ export function assertHostPathRoot(root: string, command: string): void {
   }
 }
 
-const CAPABILITIES: readonly GrantedWorkspaceCapability[] = ["files.read", "files.write"]
+const CAPABILITIES: readonly GrantedWorkspaceCapability[] = [
+  "files.read",
+  "files.write",
+  "sessions.read",
+]
 
 /**
  * Read `grantedWorkspaces` from an `fs_workspace_roots` report: `null` when

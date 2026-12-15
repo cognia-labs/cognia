@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createIntegrationAccount,
   createIntegrationSubscription,
@@ -12,10 +11,8 @@ import type { IntegrationEventEnvelope } from "@/types/plugin/plugin-integration
 import { reconcileGithubLifecycle } from "./github-lifecycle"
 
 describe("reconcileGithubLifecycle", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   async function fixture() {
     const account = await createIntegrationAccount("github-delivery", {

@@ -10,6 +10,8 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { projectSessionListRow } from "@/lib/db/session-list"
+import { inboxProvider } from "./inbox"
 import { makeProviderInput, makeTestContext, TEST_NOW } from "../testing"
 import { sessionToItem, sessionsProvider, visibleSessions } from "./sessions"
 
@@ -69,6 +71,21 @@ const ctx = (over = {}) =>
   })
 
 describe("sessions provider", () => {
+  it("preserves search, preview and Inbox routing on cross-workspace list projections", async () => {
+    const projected = ctx({ sessions: sessions.map(projectSessionListRow) })
+    for (const query of ["is:archived workspace:all deploy", "workspace:current deploy", "chit"]) {
+      for (const provider of [sessionsProvider, inboxProvider]) {
+        const search = (context: ReturnType<typeof ctx>) =>
+          provider.search(makeProviderInput(query, { ctx: context }))
+        expect(await search(projected)).toEqual(await search(ctx()))
+      }
+    }
+    const input = { limit: 4, signal: new AbortController().signal }
+    expect(await sessionsProvider.suggest!({ ...input, ctx: projected })).toEqual(
+      await sessionsProvider.suggest!({ ...input, ctx: ctx() })
+    )
+  })
+
   it("hides subagent transcripts, archived sessions and IM-bound sessions by default", () => {
     const rows = visibleSessions(ctx(), {})
     expect(rows.map((s) => s.id)).toEqual(["a", "c", "e"])

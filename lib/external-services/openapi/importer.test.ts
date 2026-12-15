@@ -57,7 +57,12 @@ describe("OpenAPI importer", () => {
     expect(runtime.fetch).toHaveBeenCalledTimes(2)
     expect(runtime.fetch).toHaveBeenCalledWith(
       "https://schemas.example.test/common.yaml",
-      expect.objectContaining({ credentials: "omit", redirect: "manual", blockPrivateHosts: true })
+      expect.objectContaining({
+        credentials: "omit",
+        redirect: "manual",
+        blockPrivateHosts: true,
+        maxResponseBytes: 2 * 1024 * 1024,
+      })
     )
     expect(inspection.externalDocuments).toEqual(
       expect.objectContaining({ "https://schemas.example.test/common.yaml": EXTERNAL })

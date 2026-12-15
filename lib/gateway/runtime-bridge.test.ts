@@ -1019,3 +1019,11 @@ it("masks bank cards in protocol IDs and plaintext PII in vendor signatures or u
   expect(wire).not.toContain("4111-1111-1111-1111")
   expect(wire).not.toContain("123-45-6789")
 })
+
+it("preserves prototype-shaped JSON fields during masking", async () => {
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: { ["__proto__"]: { note: "hello" } },
+  })) as { body: Record<string, unknown> }
+  expect(Object.hasOwn(result.body, "__proto__")).toBe(true)
+})

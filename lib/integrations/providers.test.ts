@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { createIntegrationAccount, getIntegrationAccount } from "@/lib/db/integrations"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { checkIntegrationAccountHealth, listIntegrationResources } from "./providers"
@@ -12,9 +11,9 @@ import { HOST_BACKGROUND, pluginExecutionContext } from "@/lib/plugin/core/invoc
 
 describe("Integration resource and health providers", () => {
   afterEach(() => setIntegrationAuthenticatedRequestExecutorForTesting())
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetIntegrationRegistryForTesting()
   })
 

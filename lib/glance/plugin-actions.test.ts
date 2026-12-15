@@ -59,6 +59,13 @@ describe("runPluginCommand", () => {
     expect(slashHandler).not.toHaveBeenCalled()
   })
 
+  it("does not run an unowned manifest command or a native bus command", async () => {
+    managerCommands["com.ci.open"] = pluginCommand
+    busCommands.add("com.ci.open")
+    expect(await runPluginCommand("com.ci.open", "com")).toBe(false)
+    expect(pluginCommand.execute).not.toHaveBeenCalled()
+    expect(executeCommand).not.toHaveBeenCalled()
+  })
   it("falls back to the command bus", async () => {
     busCommands.add("com.ci.open")
     await expect(runPluginCommand("com.ci.open")).resolves.toBe(true)

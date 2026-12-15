@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
@@ -17,11 +17,11 @@ import {
   resolveGoalConfig,
 } from "./runtime"
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await __resetRedactionKey()
   __resetGoalRuntimeForTesting()
   onGoalTerminalMock.mockClear()
@@ -423,6 +423,22 @@ describe("GoalRuntime — pause/resume/stop transitions", () => {
     // event count unchanged (still just goal_created)
     const events = await listGoalEvents(g.id)
     expect(events.filter((e) => e.kind === "user_paused")).toHaveLength(0)
+  })
+
+  it("leaves a paused goal untouched while a self-paced loop drives the session", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "ses_a", rawObjective: "x", startPaused: true })
+    await getDb().loops.put({
+      id: "loop",
+      sessionId: "ses_a",
+      mode: "self_paced",
+      status: "active",
+    } as never)
+    await expect(rt.resumeGoal(goal.id)).rejects.toMatchObject({ name: "GoalLoopConflict" })
+    expect(await getDb().chatGoals.get(goal.id)).toMatchObject({
+      status: "paused",
+      generationId: goal.generationId,
+    })
   })
 
   it("resumeGoal: paused → active", async () => {

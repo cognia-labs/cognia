@@ -198,3 +198,16 @@ describe("parseJudgeVerdict", () => {
     expect(parseJudgeVerdict("nope", ["R1"])).toBeNull()
   })
 })
+
+it("does not misclassify a single recovery against tool errors as deterministic dominance", async () => {
+  const failedTool = { ...failing, metrics: { ...failing.metrics, toolFailures: 1 } }
+  const judge = jest.fn(async () => null)
+  const decision = await selectFinal({
+    base: harness(BASE_LABEL, [failedTool, failedTool]),
+    finals: [harness("only", [evidence()])],
+    judge,
+    seed: 4,
+  })
+  expect(judge).toHaveBeenCalled()
+  expect(decision).toMatchObject({ outcome: "keep-base", dominant: [] })
+})

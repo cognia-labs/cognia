@@ -60,7 +60,7 @@ function ScopeSwitch({
           className={cn(
             "aspect-auto size-auto rounded border-0 bg-transparent px-1.5 text-[11px] leading-5 shadow-none transition-colors",
             scope === value
-              ? "bg-background text-foreground shadow-sm dark:bg-background"
+              ? "bg-background text-foreground shadow-(--elevation-1) dark:bg-background"
               : "text-muted-foreground hover:text-foreground dark:bg-transparent"
           )}
         >

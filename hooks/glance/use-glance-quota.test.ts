@@ -20,6 +20,7 @@ jest.mock("@/lib/subscription/codex/discovery", () => ({
 }))
 jest.mock("@/lib/subscription/core/subscription-events", () => ({
   subscribeSubscriptionChanged: jest.fn(),
+  notifySubscriptionChanged: jest.fn(),
 }))
 jest.mock("@/lib/subscription/core/transport", () => ({
   listAccounts: jest.fn(),
@@ -914,6 +915,61 @@ describe("useGlanceQuota", () => {
         await expect(result.current.enable("anthropic", "acc1")).rejects.toThrow("disk")
       })
       expect(queryMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("isQuotaCapable with subscription plugins", () => {
+    it("recognizes plugin subscription accounts that declare usage while keeping Codex api_key false", async () => {
+      const { isQuotaCapable } = await import("./use-glance-quota")
+      const { registerPluginSubscriptionProvider, unregisterSubscriptionProvidersByPlugin } =
+        await import("@/lib/subscription/core/provider-registry")
+
+      const withUsageId = registerPluginSubscriptionProvider(
+        {
+          id: "plan-with-usage",
+          name: "With Usage",
+          billingMode: "subscription",
+          baseUrl: "https://api.example.com/v1",
+          protocol: "openai",
+          models: ["m1"],
+          usage: {
+            request: { path: "/usage" },
+            extract: {
+              kind: "window",
+              windows: [{ id: "plan", label: "Plan", usedPctPath: "pct" }],
+            },
+          },
+        },
+        "glance-test"
+      )
+      const withoutUsageId = registerPluginSubscriptionProvider(
+        {
+          id: "plan-no-usage",
+          name: "No Usage",
+          billingMode: "subscription",
+          baseUrl: "https://api.example.com/v1",
+          protocol: "openai",
+          models: ["m1"],
+        },
+        "glance-test"
+      )
+
+      try {
+        expect(
+          isQuotaCapable({ variant: "api-key", authMode: "api_key", provider: withUsageId })
+        ).toBe(true)
+        expect(
+          isQuotaCapable({ variant: "api-key", authMode: "api_key", provider: withoutUsageId })
+        ).toBe(false)
+        expect(isQuotaCapable({ variant: "codex", authMode: "api_key", provider: "codex" })).toBe(
+          false
+        )
+        expect(isQuotaCapable({ variant: "codex", authMode: "chatgpt", provider: "codex" })).toBe(
+          true
+        )
+      } finally {
+        unregisterSubscriptionProvidersByPlugin("glance-test")
+      }
     })
   })
 })

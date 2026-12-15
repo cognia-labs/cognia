@@ -415,6 +415,7 @@ export function useGlobalSearchActions({
     [
       host,
       create,
+      pathname,
       router,
       t,
       tExport,
@@ -479,9 +480,15 @@ export function useGlobalSearchActions({
             })
           })
           return
-        case "switch-workspace":
-          useProjectStore.getState().setActiveProject(action.projectId)
+        case "switch-workspace": {
+          const store = useProjectStore.getState()
+          if (store.projects.find((project) => project.id === action.projectId)?.isArchived) {
+            requestWorkspaceDialog("manage", { workspaceId: action.projectId })
+          } else {
+            store.setActiveProject(action.projectId)
+          }
           return
+        }
         case "switch-guild": {
           const ui = useUIStore.getState()
           if (action.kind === "team" && action.teamId) {

@@ -30,15 +30,6 @@ function scalar(value: unknown, label: string): string {
   throw new Error(`OpenAPI parameter "${label}" must be a scalar value`)
 }
 
-function appendQuery(url: URL, name: string, value: unknown): void {
-  if (value === undefined || value === null) return
-  if (Array.isArray(value)) {
-    for (const entry of value) url.searchParams.append(name, scalar(entry, name))
-    return
-  }
-  url.searchParams.append(name, scalar(value, name))
-}
-
 function appendFormData(form: FormData, name: string, value: unknown): void {
   if (value === undefined || value === null) return
   if (Array.isArray(value)) {
@@ -85,7 +76,24 @@ function appendQueryToParams(params: URLSearchParams, name: string, value: unkno
   params.append(name, scalar(value, name))
 }
 
+const HOST_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "host",
+  "content-length",
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+])
+
 function buildRequest(
+  provider: CompiledOpenApiProvider,
   operation: CompiledOpenApiOperation,
   baseUrl: string,
   args: Record<string, unknown>
@@ -94,6 +102,25 @@ function buildRequest(
   init: Parameters<AuthenticatedOpenApiRequest>[1]
 } {
   const base = new URL(baseUrl)
+  // Reserve every declared key, including credentials for alternate security
+  // requirements. The selected credential strategy belongs to the Host.
+  const checkParameter = (location: "query" | "header" | "cookie", name: string) => {
+    const header = location === "header"
+    if (
+      (header &&
+        (HOST_HEADERS.has(name.toLowerCase()) || !/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/.test(name))) ||
+      provider.securitySchemes.some(
+        (scheme) =>
+          scheme.type === "apiKey" &&
+          scheme.location === location &&
+          (header ? scheme.name?.toLowerCase() === name.toLowerCase() : scheme.name === name)
+      )
+    )
+      throw new Error(`OpenAPI ${location} "${name}" is reserved for the host`)
+  }
+  if (base.username || base.password)
+    throw new Error("OpenAPI credentials must be injected by the host")
+  for (const name of base.searchParams.keys()) checkParameter("query", name)
   const pathArgs = record(args.path)
   const resolvedPath = operation.path.replace(/\{([^}]+)\}/g, (_match, name: string) => {
     const value = pathArgs[name]
@@ -104,19 +131,20 @@ function buildRequest(
   })
   const url = new URL(base.href)
   url.pathname = `${base.pathname.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`
-  for (const [name, value] of Object.entries(record(args.query))) appendQuery(url, name, value)
+  for (const [name, value] of Object.entries(record(args.query))) {
+    checkParameter("query", name)
+    appendQueryToParams(url.searchParams, name, value)
+  }
 
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(record(args.header))) {
-    const normalized = name.toLowerCase()
-    if (normalized === "authorization" || normalized === "proxy-authorization") {
-      throw new Error(`OpenAPI credential header "${name}" must be injected by the host`)
-    }
-    headers[normalized] = scalar(value, name)
+    checkParameter("header", name)
+    headers[name.toLowerCase()] = scalar(value, name)
   }
-  const cookieValues = Object.entries(record(args.cookie)).map(
-    ([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(scalar(value, name))}`
-  )
+  const cookieValues = Object.entries(record(args.cookie)).map(([name, value]) => {
+    checkParameter("cookie", name)
+    return `${encodeURIComponent(name)}=${encodeURIComponent(scalar(value, name))}`
+  })
   if (cookieValues.length > 0) headers.cookie = cookieValues.join("; ")
   const body = serializeBody(operation.requestContentType, args.body, headers)
   return {
@@ -156,7 +184,7 @@ export async function executeOpenApiOperation(input: {
   ) {
     throw new Error(`OpenAPI request origin is not approved: ${base.origin}`)
   }
-  const request = buildRequest(operation, input.baseUrl, input.args)
+  const request = buildRequest(input.provider, operation, input.baseUrl, input.args)
   const result = await input.request(request.url, request.init)
   if (result.status >= 300 && result.status < 400) {
     throw new Error("OpenAPI redirects require a new origin review")

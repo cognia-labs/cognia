@@ -52,6 +52,7 @@ const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
  */
 export function SettingsHydrator(): null {
   const { resolvedTheme } = useTheme()
+  const loaded = useSettingsStore((s) => s.loaded)
   const colorTheme = useSettingsStore((s) => s.colorTheme)
   const activeCustomThemeId = useSettingsStore((s) => s.activeCustomThemeId)
   const activePluginThemeId = useSettingsStore((s) => s.activePluginThemeId)
@@ -115,7 +116,7 @@ export function SettingsHydrator(): null {
   // snapshot stays in lockstep with what the appliers are painting right now.
   useEffect(() => {
     if (typeof window === "undefined") return
-    if (!resolvedTheme) return
+    if (!loaded || !resolvedTheme) return
 
     const variant: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light"
     const payload: BootMirrorPayload = {}
@@ -216,6 +217,7 @@ export function SettingsHydrator(): null {
     }
     writeBootMirror(payload)
   }, [
+    loaded,
     resolvedTheme,
     colorTheme,
     activeCustomThemeId,

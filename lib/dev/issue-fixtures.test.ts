@@ -172,7 +172,7 @@ describe("createE2EIssueFixtures", () => {
   })
 
   it("throws when the tracker never registers its adapters", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const pending = fixturesFor().installFakeRunEngine()
       const settled = expect(pending).rejects.toThrow(/never registered its run adapters/)

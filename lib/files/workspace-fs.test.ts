@@ -526,6 +526,7 @@ describe("listGrantedWorkspaces", () => {
       roots: [],
       grantedWorkspaces: [
         { workspaceId: "ws-a", displayName: "Alpha", capabilities: ["files.read", "files.write"] },
+        { workspaceId: "ws-b", displayName: "Beta", capabilities: ["sessions.read"] },
       ],
     }
     // The published contract accepts it off desktop.
@@ -673,5 +674,86 @@ describe("listWorkspaceDirPage (G09)", () => {
       $defs: responseSchemas.$defs,
     })
     expect(validate(rawPage)).toBe(true)
+  })
+})
+
+describe("uploadWorkspaceFileVerified and readWorkspaceFileVerified", () => {
+  it("uploads verified chunks and aborts the handle on write failure", async () => {
+    const { uploadWorkspaceFileVerified } = await import("./workspace-fs")
+    const chunks: Uint8Array[] = []
+    const abort = jest.fn(async () => undefined)
+    const digest = "a".repeat(64)
+
+    const verified = await uploadWorkspaceFileVerified({
+      root: "/repo",
+      relPath: "out.bin",
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+      expectedSha256: digest,
+      io: {
+        open: async () => ({ handleId: "h-1", path: "out.bin", expectedSize: 5, chunkBytes: 2 }),
+        write: async (_h, offset, slice) => {
+          chunks.push(new Uint8Array(slice))
+          return offset + slice.byteLength
+        },
+        commit: async () => digest.toUpperCase(),
+        abort,
+      },
+    })
+    expect(verified).toBe(digest)
+    expect(chunks).toHaveLength(3)
+    expect(abort).not.toHaveBeenCalled()
+
+    await expect(
+      uploadWorkspaceFileVerified({
+        root: "/repo",
+        relPath: "out.bin",
+        bytes: new Uint8Array([1, 2]),
+        expectedSha256: digest,
+        io: {
+          open: async () => ({ handleId: "h-2", path: "out.bin", expectedSize: 2, chunkBytes: 2 }),
+          write: async () => 1,
+          commit: async () => digest,
+          abort,
+        },
+      })
+    ).rejects.toThrow("different byte count")
+    expect(abort).toHaveBeenCalledWith("h-2")
+  })
+
+  it("reads chunks and throws WorkspaceFileSourceChangedError if the file version drifts", async () => {
+    const { readWorkspaceFileVerified, WorkspaceFileSourceChangedError } =
+      await import("./workspace-fs")
+    const { encodeBase64 } = await import("@cognia/plugin-contract/lib/share/encoding")
+
+    const ok = await readWorkspaceFileVerified({
+      root: "/repo",
+      relPath: "a.bin",
+      expectedSize: 4,
+      readChunk: async () => ({
+        dataBase64: encodeBase64(new Uint8Array([10, 20, 30, 40])),
+        offset: 0,
+        bytesRead: 4,
+        size: 4,
+        eof: true,
+        version: "v1",
+      }),
+    })
+    expect(ok).toEqual(new Uint8Array([10, 20, 30, 40]))
+
+    await expect(
+      readWorkspaceFileVerified({
+        root: "/repo",
+        relPath: "a.bin",
+        expectedSize: 4,
+        readChunk: async () => ({
+          dataBase64: encodeBase64(new Uint8Array([10, 20])),
+          offset: 0,
+          bytesRead: 2,
+          size: 2,
+          eof: true,
+          version: "v2",
+        }),
+      })
+    ).rejects.toBeInstanceOf(WorkspaceFileSourceChangedError)
   })
 })

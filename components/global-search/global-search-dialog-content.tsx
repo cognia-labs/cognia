@@ -158,15 +158,13 @@ export function GlobalSearchDialogContent({
   const [scope, setScope] = useState<GlobalSearchScope>("all")
   const [limit, setLimit] = useState<number | undefined>(undefined)
 
-  // `enabled: open` — this dialog is mounted unconditionally by the desktop
-  // shell, and the cross-workspace live query re-reads every full session row
-  // on each `sessions` write (once per persisted streaming chunk). The engine
-  // below is already gated on `open`; the list feeding it has to be too.
+  // Titles, previews and routing use the cross-workspace list projection.
+  // The shell keeps this dialog mounted, so subscribe only while it is open.
   const {
     sessions: mainSessions,
     select,
     create,
-  } = useSessions({ crossWorkspace: true, enabled: open })
+  } = useSessions({ crossWorkspace: true, listOnly: true, enabled: open, hydrateMessages: false })
   // useSessions intentionally returns main-list rows only. Read the embedded
   // candidates here, solely while discovery is open; the provider still requires
   // an eligible parent before exposing one. No sidebar/agent list is widened.
@@ -290,7 +288,8 @@ export function GlobalSearchDialogContent({
   // immediately during the 150ms debounce window (U01).
   const isEmptyQuery =
     rawQuery.trim().length === 0 && parsed.text.length === 0 && parsed.tokens.length === 0
-  const hasFreshResults = !isEmptyQuery && !error && !loading && outcome !== null
+  const hasFreshResults =
+    !isEmptyQuery && !error && outcome !== null && (!loading || outcome.pendingHost === true)
   const groups = useMemo(
     () => (hasFreshResults && outcome ? outcome.groups : []),
     [hasFreshResults, outcome]

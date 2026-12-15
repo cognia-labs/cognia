@@ -1,4 +1,5 @@
-import { readWorkspaceDiff, type WorkspaceDiffReaderDeps } from "./workspace-diff"
+import { readWorkspaceDiff, readTurnDiff, type WorkspaceDiffReaderDeps } from "./workspace-diff"
+import type { CodeAdoptionFile, CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
 import type { GitDiff, GitFileChange, GitStatus } from "@/types/git"
 
 function change(path: string, staged: boolean): GitFileChange {
@@ -48,7 +49,127 @@ function deps(overrides: Partial<WorkspaceDiffReaderDeps> = {}): WorkspaceDiffRe
   }
 }
 
+function turn(
+  files: Pick<CodeAdoptionFile, "path" | "origin" | "taskWorkspaceRunId">[]
+): CodeAdoptionTurnRow {
+  return {
+    id: "s:1",
+    sessionId: "s",
+    runId: 1,
+    agentKind: "in-app",
+    model: null,
+    ts: 0,
+    totalAdded: 0,
+    totalRemoved: 0,
+    totalFiles: files.length,
+    workspaceRoot: "/repo",
+    measurement: "taskWorkspace",
+    taskWorkspaceRunId: "r",
+    truncated: false,
+    files: files.map((file) => ({ ...file, added: 0, removed: 0, isNew: false, hunks: [] })),
+  }
+}
+
 describe("readWorkspaceDiff", () => {
+  it.each([99, 100, 101, 900])(
+    "checks %i characters against the budget before adding the truncation marker",
+    async (length) => {
+      const d = deps({
+        status: async () => status({ changes: [change("x", false)] }),
+        diffFile: async () => diff("x", ["x".repeat(length - 4)]),
+      })
+      const snapshot = await readWorkspaceDiff("/repo", { deps: d, maxChars: 100 })
+      expect(snapshot.truncated).toBe(length > 100)
+    }
+  )
+
+  it("stops requesting diffs once the character budget is spent", async () => {
+    const d = deps({
+      status: async () =>
+        status({ changes: Array.from({ length: 1000 }, (_, i) => change(`${i}.ts`, false)) }),
+      diffFile: jest.fn(async () => diff("x", ["x".repeat(4000)])),
+    })
+    const snapshot = await readWorkspaceDiff("/repo", { deps: d })
+    expect(d.diffFile).toHaveBeenCalledTimes(10)
+    expect(snapshot).toMatchObject({ truncated: true, fileCount: 10, omittedFiles: 990 })
+  })
+
+  it("reads only this turn's changes, preferring known agent changes and preserving attribution", async () => {
+    const record = turn([])
+    record.origin = { kind: "remote", hostId: "owner" }
+    record.capturedFiles = turn([
+      { path: "earlier.ts", origin: "user" },
+      { path: "unknown.ts", origin: "unknown" },
+      { path: "changed.ts", origin: "agent" },
+      { path: ".env", origin: "agent" },
+    ]).files
+    const read = jest.fn(async (_run: string, path: string) => `+${path}`)
+    const snapshot = await readTurnDiff(record, { read })
+    expect(read.mock.calls.map(([, path]) => path)).toEqual(["changed.ts", "unknown.ts"])
+    expect(read).toHaveBeenCalledWith("r", "changed.ts", false, record.origin)
+    expect(snapshot.text).not.toContain("earlier.ts")
+    expect(snapshot.text).toContain("unknown.ts (unknown)")
+    expect(snapshot).toMatchObject({ fileCount: 2, omittedFiles: 2 })
+  })
+
+  it("keeps available hunks when one turn-specific read fails", async () => {
+    const record = turn([
+      { path: "a", origin: "agent" },
+      { path: "b", origin: "agent" },
+    ])
+    const snapshot = await readTurnDiff(record, {
+      read: async (_run, path) => {
+        if (path === "a") throw new Error("lost")
+        return "+ok"
+      },
+    })
+    expect(snapshot.text).toContain("+ok")
+    expect(snapshot).toMatchObject({ fileCount: 1, omittedFiles: 1, readErrors: 1 })
+  })
+
+  it("stops reading a settled turn on cancellation, including a stalled first read", async () => {
+    const controller = new AbortController()
+    const read = jest.fn(() => new Promise<string>(() => {}))
+    const pending = readTurnDiff(turn([{ path: "a" }, { path: "b" }]), {
+      signal: controller.signal,
+      read,
+    })
+    controller.abort(new Error("cancelled"))
+    await expect(pending).rejects.toThrow("cancelled")
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops at the turn's budget without requesting the remaining paths", async () => {
+    const record = turn(Array.from({ length: 1000 }, (_, index) => ({ path: String(index) })))
+    const read = jest.fn(async () => "x".repeat(4000))
+    const snapshot = await readTurnDiff(record, { read })
+    expect(read).toHaveBeenCalledTimes(10)
+    expect(snapshot).toMatchObject({ truncated: true, fileCount: 10, omittedFiles: 990 })
+  })
+
+  it("keeps separate roots distinct without guessing where an unbound path came from", async () => {
+    const record = turn([
+      { path: "a.ts", taskWorkspaceRunId: "r" },
+      { path: "a.ts", taskWorkspaceRunId: "other-run" },
+      { path: "unbound.ts" },
+    ])
+    record.taskWorkspaceRuns = [
+      { runId: "r", workspaceRoot: "/repo", origin: { kind: "local" } },
+      { runId: "other-run", workspaceRoot: "/other", origin: { kind: "remote", hostId: "other" } },
+    ]
+    const read = jest.fn(async () => "+a")
+    const snapshot = await readTurnDiff(record, { read })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenLastCalledWith("other-run", "a.ts", false, {
+      kind: "remote",
+      hostId: "other",
+    })
+    expect(snapshot.text).toContain("root 1/a.ts")
+    expect(snapshot.text).toContain("root 2/a.ts")
+    expect(snapshot.text).not.toContain("other-run")
+    expect(snapshot).toMatchObject({ omittedFiles: 1 })
+  })
+
   it("answers empty outside a repository without reading status", async () => {
     const d = deps({ isRepo: jest.fn(async () => false) })
     await expect(readWorkspaceDiff("/repo", { deps: d })).resolves.toEqual({

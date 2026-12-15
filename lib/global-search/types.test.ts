@@ -5,6 +5,7 @@ import {
   kindInScope,
   primaryScopeOf,
   type GlobalSearchKind,
+  type GlobalSearchProviderInput,
 } from "./types"
 import enGlobalSearch from "@/i18n/messages/en/globalSearch.json"
 import zhGlobalSearch from "@/i18n/messages/zh-CN/globalSearch.json"
@@ -12,6 +13,12 @@ import zhGlobalSearch from "@/i18n/messages/zh-CN/globalSearch.json"
 const KINDS = Object.keys(KIND_SCOPES) as GlobalSearchKind[]
 
 describe("global-search types", () => {
+  it("lets a provider publish a local group using the final result shape", () => {
+    const input: Pick<GlobalSearchProviderInput, "onPartial"> = { onPartial: jest.fn() }
+    input.onPartial?.({ items: [], coverage: "partial" })
+    expect(input.onPartial).toHaveBeenCalledWith({ items: [], coverage: "partial" })
+  })
+
   it("gives every kind at least one scoped tab and a priority", () => {
     for (const kind of KINDS) {
       expect(KIND_SCOPES[kind].length).toBeGreaterThan(0)

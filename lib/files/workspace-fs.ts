@@ -11,7 +11,7 @@
 // Reads (list/stat/read) are ungated. Writes (create/delete/rename/copy/write)
 // require the remote-control capability when issued from a paired device.
 
-import { encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
+import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex } from "@noble/hashes/utils.js"
 
@@ -564,6 +564,112 @@ export async function renameWorkspaceEntry(
 export interface WorkspaceCopyResult {
   skippedSymlinks: number
   skippedPaths: string[]
+}
+
+export class WorkspaceFileSourceChangedError extends Error {
+  constructor(relPath: string) {
+    super(`Workspace file "${relPath}" changed while being read`)
+    this.name = "WorkspaceFileSourceChangedError"
+  }
+}
+
+export interface WorkspaceVerifiedUploadIo {
+  open: typeof openWorkspaceFileUpload
+  write: typeof writeWorkspaceFileUploadChunk
+  commit: typeof commitWorkspaceFileUpload
+  abort: typeof abortWorkspaceFileUpload
+}
+
+const DEFAULT_VERIFIED_UPLOAD_IO: WorkspaceVerifiedUploadIo = {
+  open: openWorkspaceFileUpload,
+  write: writeWorkspaceFileUploadChunk,
+  commit: commitWorkspaceFileUpload,
+  abort: abortWorkspaceFileUpload,
+}
+
+/**
+ * Upload `bytes` into `root`/`relPath` via the Host's verified temp-file
+ * upload protocol, verifying chunk acceptance and the committed SHA-256 digest.
+ * Aborts the temp handle on any failure.
+ */
+export async function uploadWorkspaceFileVerified(input: {
+  root: string
+  relPath: string
+  bytes: Uint8Array
+  expectedSha256: string
+  allowSensitive?: boolean
+  replace?: boolean
+  io?: WorkspaceVerifiedUploadIo
+}): Promise<string> {
+  const io = input.io ?? DEFAULT_VERIFIED_UPLOAD_IO
+  let handle: WorkspaceFileUploadHandle | null = null
+  try {
+    handle = await io.open(input.root, input.relPath, {
+      expectedSize: input.bytes.byteLength,
+      expectedSha256: input.expectedSha256,
+      ...(input.allowSensitive ? { allowSensitive: true } : {}),
+      ...(input.replace ? { replace: true } : {}),
+    })
+    const step = Math.max(1, handle.chunkBytes)
+    let written = 0
+    for (let offset = 0; offset < input.bytes.byteLength; offset += step) {
+      const slice = input.bytes.subarray(offset, offset + step)
+      const next = await io.write(handle.handleId, written, slice)
+      if (next !== written + slice.byteLength) {
+        throw new Error("Host accepted a different byte count than uploaded")
+      }
+      written = next
+    }
+    const handleId = handle.handleId
+    handle = null
+    const verified = await io.commit(handleId)
+    if (verified.toLowerCase() !== input.expectedSha256.toLowerCase()) {
+      throw new Error(`Host verified SHA-256 mismatch for ${input.relPath}`)
+    }
+    return verified.toLowerCase()
+  } catch (error) {
+    if (handle) {
+      await io.abort(handle.handleId).catch(() => undefined)
+    }
+    throw error
+  }
+}
+
+/**
+ * Read `expectedSize` bytes from `root`/`relPath` in Host-bounded chunks while
+ * verifying that file size, chunk length, and version fingerprint stay stable
+ * across slices (throws `WorkspaceFileSourceChangedError` on concurrent writes).
+ */
+export async function readWorkspaceFileVerified(input: {
+  root: string
+  relPath: string
+  expectedSize: number
+  readChunk?: typeof readWorkspaceFileChunk
+}): Promise<Uint8Array> {
+  const readChunk = input.readChunk ?? readWorkspaceFileChunk
+  const out = new Uint8Array(input.expectedSize)
+  let offset = 0
+  let version: string | undefined
+  while (offset < input.expectedSize) {
+    const want = Math.min(WORKSPACE_CHUNK_READ_MAX_BYTES, input.expectedSize - offset)
+    const chunk = await readChunk(input.root, input.relPath, offset, want)
+    if (chunk.size !== input.expectedSize || chunk.bytesRead !== want) {
+      throw new WorkspaceFileSourceChangedError(input.relPath)
+    }
+    if (chunk.version !== undefined) {
+      if (version !== undefined && chunk.version !== version) {
+        throw new WorkspaceFileSourceChangedError(input.relPath)
+      }
+      version = chunk.version
+    }
+    const decoded = decodeBase64(chunk.dataBase64)
+    if (decoded.byteLength !== want) {
+      throw new WorkspaceFileSourceChangedError(input.relPath)
+    }
+    out.set(decoded, offset)
+    offset += want
+  }
+  return out
 }
 
 /**

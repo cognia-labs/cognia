@@ -49,7 +49,9 @@ import {
   authorizeExternalCapability,
   extractCapabilityResourceScopes,
 } from "@/lib/external-services/grants"
-import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { createCredentialEchoMask, hasNoLeakingPiiDeep } from "@cognia/redact"
+import { evaluateFetchTarget } from "@cognia/network-guard"
+import { isBodylessResponse } from "@cognia/web-search/bounded-response"
 import { liveQuery } from "dexie"
 import { loggers } from "@cognia/logging"
 import {
@@ -69,6 +71,7 @@ import {
   authStrategyMatchesProvider,
   connectionMetadata,
 } from "@/lib/plugin/auth/connection-access"
+import { classifyIntegrationResponse } from "@/lib/external-services/routing"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import {
@@ -581,6 +584,18 @@ class OutboundPolicyError extends Error {
   readonly outboundPolicy = true
 }
 
+/** A plugin-supplied sender header is not a verified account identity. */
+export class IntegrationPiiPolicyError extends OutboundPolicyError {
+  readonly category = "pii_policy"
+
+  constructor() {
+    super(
+      "Integration authenticated request blocked by the PII gate. Review identifiers before sending."
+    )
+    this.name = "IntegrationPiiPolicyError"
+  }
+}
+
 async function recordIntegrationReceipt(receipt: IntegrationReceipt | undefined): Promise<void> {
   if (!receipt) return
   try {
@@ -834,6 +849,8 @@ export async function assertIntegrationJobCredential(
   if (!admission.ok) throw new PersonalCredentialRefusedError(admission)
 }
 
+const MAX_INTEGRATION_RESPONSE_BYTES = 8 * 1024 * 1024
+
 async function defaultAuthenticatedRequest<T>(
   pluginId: string,
   connectorAccountId: string,
@@ -883,6 +900,15 @@ async function defaultAuthenticatedRequest<T>(
   if (!allowed.includes(url.origin)) {
     throw new Error(`Integration request origin "${url.origin}" is not allowlisted`)
   }
+  // Preserve an explicitly bound Enterprise deployment. Public provider
+  // origins use native DNS checks on desktop and literal checks on the Web.
+  const deployment = accountOrigin === url.origin && accountOrigin !== "https://api.github.com"
+  if (
+    url.username ||
+    url.password ||
+    !evaluateFetchTarget(url.href, { allowPrivateHosts: deployment }).allowed
+  )
+    throw new Error("Integration request destination is not allowed")
   const connection = await authorizeAccountConnection(
     account,
     (init.method ?? "GET").toUpperCase(),
@@ -1014,30 +1040,21 @@ async function defaultAuthenticatedRequest<T>(
     )
   if (init.signal?.aborted) throw new Error("Action cancelled or timed out")
   await assertPersonalEgress(init.credentialContext ?? {})
-  const response = await proxyFetch(url, {
-    method: init.method,
-    headers,
-    body: init.body,
-    signal: init.signal,
-  })
-  // Fence before parsing, and after body consumption: either may await the network.
-  if (connection)
-    await authorizeAccountConnection(
-      account,
-      (init.method ?? "GET").toUpperCase(),
-      init.operation,
-      connection.revision
-    )
-  const responseHeaders = Object.fromEntries(response.headers.entries())
-  await updateIntegrationAccount(pluginId, connectorAccountId, {
-    health: response.status === 401 || response.status === 403 ? "degraded" : "healthy",
-  })
-  const contentType = response.headers.get("content-type") ?? ""
-  let data: T
-  try {
-    data = contentType.includes("application/json")
-      ? ((await response.json()) as T)
-      : ((await response.text()) as T)
+  const mask = createCredentialEchoMask([
+    credential.accessToken,
+    headers.get(requestAuth.type === "bearer" ? "authorization" : requestAuth.name) ?? "",
+  ])
+  return mask.dispatch(async () => {
+    const response = await proxyFetch(url, {
+      method: init.method,
+      headers,
+      body: init.body,
+      signal: init.signal,
+      redirect: "error",
+      blockPrivateHosts: !deployment,
+      maxResponseBytes: MAX_INTEGRATION_RESPONSE_BYTES,
+    })
+    // Fence before parsing, and after body consumption: either may await the network.
     if (connection)
       await authorizeAccountConnection(
         account,
@@ -1045,24 +1062,57 @@ async function defaultAuthenticatedRequest<T>(
         init.operation,
         connection.revision
       )
-  } finally {
-    // HTTP rejection is authoritative even if its response body is malformed.
-    // Host/legacy OAuth drivers own refresh independently of the token payload.
-    if (
-      connection &&
-      !connection.hostMetadata &&
-      !connection.legacySessionId &&
-      response.status === 401 &&
-      !("refreshToken" in credential && credential.refreshToken)
-    )
-      await getConnectionManager().retireHostConnection(
-        connection.id,
-        "needs-reauth",
-        connection.credentialRevision,
-        "api-key"
+    const responseHeaders = Object.fromEntries(response.headers.entries())
+    // An upstream HTTP failure is authoritative even when its body cannot be parsed.
+    const degradedByStatus =
+      response.status === 401 ||
+      response.status === 403 ||
+      (!response.ok &&
+        classifyIntegrationResponse(url, response.status, undefined) === "upstream_failed")
+    if (degradedByStatus) {
+      await updateIntegrationAccount(pluginId, connectorAccountId, { health: "degraded" })
+    }
+    const contentType = response.headers.get("content-type") ?? ""
+    let data: T
+    try {
+      const text = await response.text()
+      if (connection)
+        await authorizeAccountConnection(
+          account,
+          (init.method ?? "GET").toUpperCase(),
+          init.operation,
+          connection.revision
+        )
+      const json =
+        contentType.includes("application/json") && !isBodylessResponse(response, init.method)
+      data = (json && text.length ? JSON.parse(text) : text) as T
+    } finally {
+      // HTTP rejection is authoritative even if its response body is malformed.
+      // Host/legacy OAuth drivers own refresh independently of the token payload.
+      if (
+        connection &&
+        !connection.hostMetadata &&
+        !connection.legacySessionId &&
+        response.status === 401 &&
+        !("refreshToken" in credential && credential.refreshToken)
       )
-  }
-  return { status: response.status, headers: responseHeaders, data }
+        await getConnectionManager().retireHostConnection(
+          connection.id,
+          "needs-reauth",
+          connection.credentialRevision,
+          "api-key"
+        )
+    }
+    const outcome = degradedByStatus
+      ? undefined
+      : classifyIntegrationResponse(url, response.status, data)
+    if (outcome === "success" || outcome === "empty" || outcome === "upstream_failed") {
+      await updateIntegrationAccount(pluginId, connectorAccountId, {
+        health: outcome === "upstream_failed" ? "degraded" : "healthy",
+      })
+    }
+    return { status: response.status, headers: responseHeaders, data }
+  })
 }
 
 async function authenticatedRequest<T>(
@@ -1103,9 +1153,7 @@ async function authenticatedRequest<T>(
       })
     )
   ) {
-    throw new Error(
-      "Integration authenticated request blocked by the PII gate; redact identifiers and retry."
-    )
+    throw new IntegrationPiiPolicyError()
   }
   const source = init?.credentialContext ?? {}
   return runPersonalEgressOperation(source, async (operation) => {
@@ -1954,6 +2002,7 @@ export async function runIntegrationActionJob(
     const message = error instanceof Error ? error.message : String(error)
     const retryable =
       !(error instanceof PersonalEgressDeniedError) &&
+      !personalSinkHost.isPersonalSinkWithheldError(error) &&
       !(error instanceof OutboundPolicyError) &&
       !(error instanceof ConsumerGrantRequired) &&
       !(error instanceof PersonalCredentialRefusedError) &&

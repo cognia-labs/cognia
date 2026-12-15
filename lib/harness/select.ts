@@ -141,11 +141,18 @@ export async function selectFinal(input: {
   const regressed: string[] = []
   const dominant: SelectionHarness[] = []
   const tied: SelectionHarness[] = []
+  // After only tool failures, a single success could be recovery. Require
+  // repeat evidence or an independent judge before adopting that change.
+  const allToolFailures = base.evidence.every((e) => !e.delivered && e.metrics.toolFailures > 0)
   for (const final of input.finals) {
     if (final.evidence.length === 0) continue
     const standing = worst(final.evidence)
     if (compareStanding(standing, baseWorst) < 0) regressed.push(final.label)
-    else if (compareStanding(standing, baseBest) > 0) dominant.push(final)
+    else if (
+      compareStanding(standing, baseBest) > 0 &&
+      (!allToolFailures || final.evidence.length > 1)
+    )
+      dominant.push(final)
     else tied.push(final)
   }
   const common = { regressed, dominant: dominant.map((d) => d.label) }

@@ -701,7 +701,7 @@ function maskBody(
       }
 
       const nextDynamicMap = inDynamicMap || inToolArgs || field === "metadata"
-      const resultObj: Record<string, unknown> = {}
+      const resultObj: Record<string, unknown> = Object.create(null)
       const usedKeys = new Set<string>()
       for (const [key, entry] of Object.entries(value)) {
         const childToolArgs = inToolArgs || entersToolArgs(value, effectiveParentField, key)

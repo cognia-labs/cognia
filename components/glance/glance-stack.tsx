@@ -17,6 +17,7 @@
 
 import type { ComponentType } from "react"
 
+import { Surface } from "@/components/surface/surface"
 import { effectiveSize, effectiveSizeIn } from "@/lib/glance/registry"
 import {
   isPluginEntryId,
@@ -63,7 +64,7 @@ export interface GlanceStackProps {
 }
 
 const CARD_CLASS =
-  "overflow-hidden rounded-2xl bg-foreground/[0.035] ring-1 ring-inset ring-border/50 empty:hidden"
+  "overflow-hidden rounded-stage bg-foreground/[0.035] ring-1 ring-inset ring-border/50 empty:hidden"
 
 export function GlanceStack({ entries, renderers, className, variant = "list" }: GlanceStackProps) {
   const { originOf, snapshot } = useGlance()
@@ -112,9 +113,9 @@ export function GlanceStack({ entries, renderers, className, variant = "list" }:
           // `empty:hidden`: a module with nothing to say renders null, and its
           // card must not stay behind as an empty ring.
           return (
-            <div key={entry.id} className={CARD_CLASS} data-slot="glance-card">
+            <Surface key={entry.id} className={CARD_CLASS} data-slot="glance-card">
               {node}
-            </div>
+            </Surface>
           )
         })}
     </div>

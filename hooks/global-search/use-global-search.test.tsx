@@ -96,6 +96,22 @@ describe("useGlobalSearch", () => {
     expect(result.current.loading).toBe(false)
   })
 
+  it("publishes partial hits under the current query and aborts on the next keystroke", async () => {
+    runGlobalSearch.mockImplementation((_parsed, _ctx, { onPartial }) => {
+      onPartial(outcome({ groups: [group], totalHits: 1, pendingHost: true }))
+      return new Promise(() => {})
+    })
+    const { result, rerender } = renderHook(
+      (q: string) => useGlobalSearch({ rawQuery: q, ctx, enabled: true }),
+      { initialProps: "original" }
+    )
+    await waitFor(() => expect(result.current.outcome?.totalHits).toBe(1))
+    expect(result.current.loading).toBe(true)
+    rerender("replacement")
+    expect(runGlobalSearch.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(result.current.outcome).toBeNull()
+  })
+
   it("does nothing while disabled", () => {
     renderHook(() => useGlobalSearch({ rawQuery: "hello", ctx, enabled: false }))
     act(() => {

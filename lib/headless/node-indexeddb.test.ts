@@ -7,6 +7,13 @@ describe("installFakeIndexedDb", () => {
     const g: Record<string, unknown> = {}
     await installFakeIndexedDb(g)
     expect(g.window).toBe(g)
+    const events = g.window as EventTarget
+    const listener = jest.fn()
+    events.addEventListener("diagnostic", listener)
+    events.dispatchEvent(new Event("diagnostic"))
+    events.removeEventListener("diagnostic", listener)
+    events.dispatchEvent(new Event("diagnostic"))
+    expect(listener).toHaveBeenCalledTimes(1)
     expect(g.indexedDB).toBeDefined()
     expect(g.IDBKeyRange).toBeDefined()
     // Dexie's module-level dependency snapshot is re-pointed.

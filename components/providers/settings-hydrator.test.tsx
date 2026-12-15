@@ -51,6 +51,14 @@ describe("SettingsHydrator", () => {
     mockResolvedTheme = "dark"
   })
 
+  it("preserves the mirror before settings load", async () => {
+    window.localStorage.setItem(BOOT_MIRROR_STORAGE_KEY, "pending")
+    render(<SettingsHydrator />)
+    expect(window.localStorage.getItem(BOOT_MIRROR_STORAGE_KEY)).toBe("pending")
+    await waitFor(() => expect(useSettingsStore.getState().loaded).toBe(true))
+    expect(window.localStorage.getItem(BOOT_MIRROR_STORAGE_KEY)).toBeNull()
+  })
+
   it("calls load() on mount and transitions loaded → true", async () => {
     expect(useSettingsStore.getState().loaded).toBe(false)
     render(<SettingsHydrator />)

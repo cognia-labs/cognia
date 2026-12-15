@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl"
 import { FolderOpenIcon, PlusIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 import type { Character } from "@cognia/agent-config-types"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -520,7 +521,8 @@ function StartRunForm({
             </label>
           </section>
 
-          <section
+          <Surface
+            as="section"
             className="rounded-md border border-transparent bg-muted/60 p-3 text-sm"
             data-testid="harness-estimate"
           >
@@ -566,7 +568,7 @@ function StartRunForm({
             ) : (
               <p className="text-xs text-muted-foreground">{t("estimating")}</p>
             )}
-          </section>
+          </Surface>
         </div>
 
         <DialogFooter>

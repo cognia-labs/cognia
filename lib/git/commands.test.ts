@@ -111,6 +111,7 @@ import {
   gitWorktreeRemove,
   hasGitBridge,
   isSourceControlUiAvailable,
+  gitWorkspaceList,
   runGitUserAction,
   sourceControlHref,
 } from "./commands"
@@ -830,4 +831,18 @@ describe("a pinned Git call target", () => {
       "/source-control?root=%2Frepo&path=src%2Fa.ts&staged=1&changeset=cs-1"
     )
   })
+})
+
+it("routes workspace lists to the selected Companion from desktop", async () => {
+  const { updateRuntimeSnapshot, __resetRuntimeSnapshotForTesting } =
+    await import("@/lib/runtime/runtime-snapshot-store")
+  isTauriMock.mockReturnValue(true)
+  updateRuntimeSnapshot({ target: { kind: "companion" } as never })
+  try {
+    callMock.mockResolvedValueOnce([{ id: "w" }])
+    expect(await gitWorkspaceList()).toEqual([{ id: "w" }])
+    await expect(gitStatus("/tmp/repo")).rejects.toThrow("opaque")
+  } finally {
+    __resetRuntimeSnapshotForTesting()
+  }
 })

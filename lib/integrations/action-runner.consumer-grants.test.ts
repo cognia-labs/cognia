@@ -3,7 +3,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   assertPersonalSink: jest.fn(async () => {}),
 }))
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   pluginExecutionContext,
   withPluginExecutionContext,
@@ -22,7 +22,7 @@ import {
   startToolExecutionRun,
   finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   bindIntegrationAccountConnection,
   createIntegrationAccount,
@@ -176,7 +176,7 @@ async function setup(owner = "provider-owner", header = false) {
       {
         id: "vendor",
         label: "Vendor",
-        allowedOrigins: ["https://api.example.test"],
+        allowedOrigins: ["https://api.example.test", "https://open.feishu.cn"],
         authStrategies: [
           {
             id: "oauth",
@@ -239,9 +239,23 @@ function response() {
   })
 }
 
+// The jsdom Response shim has no stream. Intercept the single read before
+// parsing so both JSON and text exercise the post-consumption grant check.
+function responseDuringRead(contentType: string, beforeRead: () => Promise<void>) {
+  const text =
+    contentType === "application/json" ? JSON.stringify({ items: ["stale"] }) : "private response"
+  const result = new Response(text, { headers: { "content-type": contentType } })
+  const read = result.text.bind(result)
+  result.text = async () => {
+    await beforeRead()
+    return read()
+  }
+  return result
+}
+
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   __resetAuthRegistryForTesting()
   __resetIntegrationRegistryForTesting()
   rows.clear()
@@ -250,13 +264,11 @@ beforeEach(async () => {
     .mockReset()
     .mockImplementation(async () => response())
 })
-afterEach(async () => {
+afterEach(() => {
   jest.restoreAllMocks()
   unregisterExternalServicesByPlugin(consumer)
   __resetAuthRegistryForTesting()
   __resetIntegrationRegistryForTesting()
-  await getDb().delete()
-  __resetDbForTesting()
 })
 
 it("denies a connection-backed read before resolving credentials or calling the network", async () => {
@@ -313,6 +325,39 @@ it("allows the providing plugin without a consumer grant", async () => {
   expect(proxyFetch).toHaveBeenCalledTimes(1)
 })
 
+it.each([false, true])(
+  "bounds authenticated responses and masks echoes (custom header: %s)",
+  async (header) => {
+    await setup(consumer, header)
+    const token = "host-credential"
+    jest.mocked(proxyFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ item: token, [token]: btoa(token) }), {
+        headers: { "content-type": "application/json", "x-echo": token },
+      })
+    )
+    const result = await authenticatedIntegrationRequest(consumer, accountId, url)
+    expect(jest.mocked(proxyFetch).mock.calls[0][1]).toMatchObject({
+      redirect: "error",
+      blockPrivateHosts: true,
+      maxResponseBytes: 8 * 1024 * 1024,
+    })
+    expect(result).toMatchObject({
+      data: { item: "[REDACTED]", "[REDACTED]": "[REDACTED]" },
+      headers: { "x-echo": "[REDACTED]" },
+    })
+    const error = Object.assign(new Error("status " + token), {
+      code: "FAILED",
+      details: { echo: btoa(token) },
+    })
+    jest.mocked(proxyFetch).mockRejectedValueOnce(error)
+    await expect(authenticatedIntegrationRequest(consumer, accountId, url)).rejects.toMatchObject({
+      message: "status [REDACTED]",
+      code: "FAILED",
+      details: { echo: "[REDACTED]" },
+    })
+  }
+)
+
 it.each(["needs-reauth", "tombstoned", "revoked", "provider-unavailable"] as const)(
   "refuses unavailable connection %s and updates account health",
   async (status) => {
@@ -344,6 +389,7 @@ it("drops a read revoked during fetch before consuming its body", async () => {
   await grant()
   const result = response()
   const parse = jest.spyOn(result, "json")
+  const read = jest.spyOn(result, "text")
   jest.mocked(proxyFetch).mockImplementationOnce(async () => {
     const [projection] = await listServiceConnections({ pluginId: consumer })
     await invalidateCapabilityGrants(projection.id)
@@ -355,6 +401,7 @@ it("drops a read revoked during fetch before consuming its body", async () => {
     operation: "vendor.request.GET",
   })
   expect(parse).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
   expect(rows.get(ref)?.revision).toBe(1)
 })
 
@@ -363,16 +410,11 @@ it.each(["application/json", "text/plain"])(
   async (contentType) => {
     await setup()
     await grant()
-    const result = new Response("private response", { headers: { "content-type": contentType } })
-    const parse = async () => {
+    const consume = jest.fn(async () => {
       const [projection] = await listServiceConnections({ pluginId: consumer })
       await invalidateCapabilityGrants(projection.id)
-      return "private response"
-    }
-    const consume = jest
-      .spyOn(result, contentType === "application/json" ? "json" : "text")
-      .mockImplementation(parse)
-    jest.mocked(proxyFetch).mockResolvedValueOnce(result)
+    })
+    jest.mocked(proxyFetch).mockResolvedValueOnce(responseDuringRead(contentType, consume))
     await expect(authenticatedIntegrationRequest(consumer, accountId, url)).rejects.toMatchObject({
       name: "ConsumerGrantRequired",
       consumerPluginId: consumer,
@@ -386,14 +428,11 @@ it.each(["application/json", "text/plain"])(
 it("drops a response when disconnect wins during body consumption", async () => {
   await setup()
   await grant()
-  jest.mocked(proxyFetch).mockImplementationOnce(async () => {
-    const result = response()
-    result.json = async () => {
+  jest.mocked(proxyFetch).mockResolvedValueOnce(
+    responseDuringRead("application/json", async () => {
       await manager.disconnect(ref)
-      return { items: ["stale"] }
-    }
-    return result
-  })
+    })
+  )
   await expect(authenticatedIntegrationRequest(consumer, accountId, url)).rejects.toBeInstanceOf(
     ConnectionRevisionChanged
   )
@@ -827,3 +866,23 @@ it.each(["api", "host", "outside"] as const)(
     }
   }
 )
+
+it("reports an HTTP 200 Feishu error without losing the provider payload or replaying the request", async () => {
+  await setup()
+  await grant()
+  const body = { code: 10003, msg: "vendor refused" }
+  jest.mocked(proxyFetch).mockResolvedValueOnce(
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })
+  )
+  const result = await authenticatedIntegrationRequest(
+    consumer,
+    accountId,
+    "https://open.feishu.cn/open-apis/calendar/v4/calendars"
+  )
+  expect(result).toMatchObject({ status: 200, data: body })
+  expect((await getDb().integrationAccounts.get(accountId))?.health).toBe("degraded")
+  expect(proxyFetch).toHaveBeenCalledTimes(1)
+})

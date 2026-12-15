@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   createIntegrationAccount,
   createIntegrationSubscription,
@@ -35,9 +35,9 @@ jest.mock("@/lib/issues/github-event-refresh", () => ({
 }))
 
 describe("Integration event publication", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetIntegrationRegistryForTesting()
     findMatchingWorkflows.mockReset()
     dispatchTrigger.mockReset()

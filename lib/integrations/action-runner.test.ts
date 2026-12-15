@@ -4,8 +4,9 @@ jest.mock("@/lib/execution/personal-sink", () => ({
   assertPersonalSink: jest.fn(async () => {}),
 }))
 
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import "fake-indexeddb/auto"
 import {
   LOCAL_PERSON_RUN,
   startToolExecutionRun,
@@ -15,7 +16,7 @@ import {
 import { liveQuery } from "dexie"
 import type { IntegrationActionHandlerContext } from "@/types/plugin/plugin-integration"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import * as botBinding from "@/lib/plugin/api/bot-integration-binding"
 import {
   createIntegrationAccount,
@@ -140,6 +141,7 @@ describe("Integration action runner", () => {
     await runIntegrationActionJob(job.id, { localAuthorization: LOCAL_PERSON_RUN })
     expect(await getDb().executionRuns.get(`execution:job:integration:${job.id}`)).toBeUndefined()
   })
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     const actualDb = jest.requireActual("@/lib/db/integrations")
     jest
@@ -157,8 +159,7 @@ describe("Integration action runner", () => {
     jest.mocked(pushHeldIntegrationJob).mockClear()
     jest.mocked(withdrawHeldIntegrationJob).mockClear()
     jest.mocked(botBinding.assertBotIntegrationAction).mockReset()
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetIntegrationRegistryForTesting()
     setIntegrationAuthenticatedRequestExecutorForTesting(async <T>() => ({
       status: 200,
@@ -305,10 +306,29 @@ describe("Integration action runner", () => {
     [200, undefined, "connected", "healthy", "api-key", "{}"],
     [401, undefined, "connected", "degraded", "oauth-pkce", "{}"],
     [401, undefined, "needs-reauth", "degraded", "api-key", "invalid-json"],
+    [503, undefined, "connected", "degraded", "api-key", "invalid-json"],
+    [200, undefined, "connected", "healthy", "api-key", ""],
+    [
+      200,
+      undefined,
+      "connected",
+      "unknown",
+      "api-key",
+      JSON.stringify({ ok: false, error: "invalid_arguments" }),
+      "https://slack.com/api/conversations.list",
+    ],
   ] as const)(
     "HTTP %s with refresh lineage %s preserves health and sets %s",
-    async (status, refreshToken, expected, health, authMethod, body) => {
-      const account = await setup()
+    async (
+      status,
+      refreshToken,
+      expected,
+      health,
+      authMethod,
+      body,
+      url: string = "https://api.example.test/issues/1"
+    ) => {
+      const account = await setup(undefined, [new URL(url).origin])
       const provider = {
         id: account.providerId,
         label: "Key provider",
@@ -375,13 +395,11 @@ describe("Integration action runner", () => {
           new Response(body, { status, headers: { "content-type": "application/json" } })
         )
       try {
-        const pending = authenticatedIntegrationRequest(
-          "example-delivery",
-          account.id,
-          "https://api.example.test/issues/1"
-        )
+        const pending = authenticatedIntegrationRequest("example-delivery", account.id, url)
         if (body === "invalid-json") await expect(pending).rejects.toBeInstanceOf(SyntaxError)
+        else if (body === "") await expect(pending).resolves.toMatchObject({ status, data: "" })
         else await expect(pending).resolves.toMatchObject({ status })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
         expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get("authorization")).toBe(
           "Bearer key-secret"
         )
@@ -884,11 +902,11 @@ describe("Integration action runner", () => {
     registerAuthenticationProvider({ ...provider, pluginId: "provider-a" })
     const account = await setup(undefined, ["https://api.example.test"], "required", provider.id)
     expect(account).toMatchObject({ providerOwnerPluginId: "provider-a" })
-    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue({
-      status: 200,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => ({ ok: true }),
-    } as Response)
+    const fetchMock = jest.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        headers: { "content-type": "application/json" },
+      })
+    )
     try {
       await authenticatedIntegrationRequest(
         "example-delivery",
@@ -1019,6 +1037,64 @@ describe("Integration action runner", () => {
     ).rejects.toThrow("blocked by the PII gate")
   })
 
+  it("classifies PII refusal without echoing sender metadata", async () => {
+    await expect(
+      authenticatedIntegrationRequest(
+        "example-delivery",
+        "account-1",
+        "https://api.example.test/issues",
+        { headers: { From: "responder@example.com" } },
+        { localAuthorization: LOCAL_PERSON_RUN }
+      )
+    ).rejects.toMatchObject({
+      name: "IntegrationPiiPolicyError",
+      category: "pii_policy",
+      message: expect.not.stringContaining("responder@example.com"),
+    })
+  })
+
+  it("keeps PagerDuty sender metadata behind approval and stops retrying a PII refusal", async () => {
+    const { acknowledgePagerDutyIncident } = await import("@/plugins/pagerduty/src/index")
+    const transport = jest.fn()
+    setIntegrationAuthenticatedRequestExecutorForTesting(transport)
+    const account = await setup(acknowledgePagerDutyIncident, ["https://api.pagerduty.com"])
+    const awaiting = await executeIntegrationAction("example-delivery", {
+      integrationId: "example",
+      accountId: account.id,
+      actionId: "issue.update",
+      input: { incidentId: "P12345", from: "responder@example.com" },
+      idempotencyKey: "pagerduty-ack",
+    })
+    expect(awaiting.status).toBe("awaiting_approval")
+    const failed = await approveIntegrationActionJob(awaiting.id)
+    expect(failed).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      error: expect.stringContaining("blocked by the PII gate"),
+    })
+    expect(failed.nextAttemptAt).toBeUndefined()
+    const audit = await getDb().integrationAudit.where("kind").equals("action.issue.update").first()
+    expect(audit?.detail).toMatchObject({ retryable: false, statusClass: "pii_policy" })
+    expect(JSON.stringify(audit)).not.toContain("responder@example.com")
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it("never retries a withheld personal sink as a network failure", async () => {
+    const account = await setup(async () => {
+      throw new PersonalSinkWithheldError([], "unknown")
+    })
+    const awaiting = await executeIntegrationAction("example-delivery", {
+      integrationId: "example",
+      accountId: account.id,
+      actionId: "issue.update",
+      input: {},
+      idempotencyKey: "personal-sink-denied",
+    })
+    const failed = await approveIntegrationActionJob(awaiting.id)
+    expect(failed.status).toBe("failed")
+    expect(failed.nextAttemptAt).toBeUndefined()
+  })
+
   it("requires host approval before write actions and preserves idempotency", async () => {
     const account = await setup()
     const origin = await startToolExecutionRun("desktop", { localAuthorization: LOCAL_PERSON_RUN })
@@ -1070,11 +1146,9 @@ describe("Integration action runner", () => {
       const previousFetch = global.fetch
       global.fetch = jest.fn(
         async () =>
-          ({
-            status: 200,
-            headers: new Headers({ "content-type": "application/json" }),
-            json: async () => ({ privateResult: "owner-only" }),
-          }) as Response
+          new Response(JSON.stringify({ privateResult: "owner-only" }), {
+            headers: { "content-type": "application/json" },
+          })
       ) as typeof fetch
       setIntegrationAuthenticatedRequestExecutorForTesting()
       try {
@@ -1509,12 +1583,11 @@ describe("Integration action runner", () => {
       label: "Header account",
     })
     const originalFetch = global.fetch
-    const fetchMock = jest.fn().mockResolvedValue({
-      status: 200,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => ({ ok: true }),
-      text: async () => "",
-    } as Response)
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        headers: { "content-type": "application/json" },
+      })
+    )
     global.fetch = fetchMock as unknown as typeof fetch
 
     try {
@@ -1634,12 +1707,11 @@ describe("Integration action runner", () => {
       label: "Installation 42",
     })
     const originalFetch = global.fetch
-    const fetchMock = jest.fn().mockResolvedValue({
-      status: 200,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => ({ ok: true }),
-      text: async () => "",
-    } as Response)
+    const fetchMock = jest.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        headers: { "content-type": "application/json" },
+      })
+    )
     global.fetch = fetchMock as unknown as typeof fetch
 
     try {
@@ -2585,11 +2657,9 @@ describe("Integration action runner", () => {
       const originalFetch = global.fetch
       const fetch = jest.fn(
         async () =>
-          ({
-            status: 200,
-            headers: new Headers({ "content-type": "application/json" }),
-            json: async () => ({ issue: "private" }),
-          }) as Response
+          new Response(JSON.stringify({ issue: "private" }), {
+            headers: { "content-type": "application/json" },
+          })
       )
       global.fetch = fetch as never
       try {
@@ -2724,11 +2794,9 @@ describe("Integration action runner", () => {
       const originalFetch = global.fetch
       const fetch = jest.fn(
         async () =>
-          ({
-            status: 200,
-            headers: new Headers({ "content-type": "application/json" }),
-            json: async () => ({ ok: true }),
-          }) as Response
+          new Response(JSON.stringify({ ok: true }), {
+            headers: { "content-type": "application/json" },
+          })
       )
       global.fetch = fetch as never
       setIntegrationAuthenticatedRequestExecutorForTesting()

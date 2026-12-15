@@ -32,7 +32,11 @@ export async function runPluginCommand(
   const { getPluginManager } = await import("@/lib/plugin/core/manager")
   let manifestCommand: { execute: () => void | Promise<void> } | undefined
   try {
-    manifestCommand = getPluginManager().getRegistry().getCommand(commandId)
+    const registry = getPluginManager().getRegistry()
+    manifestCommand =
+      ownerPluginId === undefined
+        ? registry.getCommand(commandId)
+        : registry.getCommandsByPlugin(ownerPluginId).find((command) => command.id === commandId)
   } catch {
     // No plugin manager in this window: nothing a plugin registered can run.
     manifestCommand = undefined
@@ -52,7 +56,8 @@ export async function runPluginCommand(
     return true
   }
   const bus = await import("@/lib/plugin/commands/registry")
-  if (!bus.getCommand(commandId)) return false
+  const command = bus.getCommand(commandId)
+  if (!command || (ownerPluginId !== undefined && command.pluginId !== ownerPluginId)) return false
   await bus.executeCommand(commandId)
   return true
 }

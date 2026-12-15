@@ -135,6 +135,8 @@ describe("BrandIcon", () => {
     ["modelscope", "ModelScope", "/icons/lobe/modelscope-color.svg"],
     ["modelscope-anthropic", "ModelScope Claude", "/icons/lobe/modelscope-color.svg"],
     ["qiniu-anthropic", "Qiniu Claude", "/icons/lobe/qiniu-color.svg"],
+    ["xiaomi-mimo", "Xiaomi MiMo", "/icons/lobe/xiaomimimo.svg"],
+    ["mimo", "MiMo", "/icons/lobe/xiaomimimo.svg"],
     ["xiaomi-mimo-anthropic", "Xiaomi MiMo", "/icons/lobe/xiaomimimo.svg"],
     ["longcat-anthropic", "LongCat", "/icons/lobe/longcat-color.svg"],
     ["bailian-anthropic", "Bailian", "/icons/lobe/bailian-color.svg"],
@@ -279,4 +281,34 @@ it("uses the existing xAI asset for the Grok Build preset alias", () => {
     "src",
     "/icons/lobe/xai.svg"
   )
+})
+
+it("resolves plugin-contributed runtime brands via BrandIcon and hasBrandIcon", async () => {
+  const { registerRuntimeBrand, unregisterRuntimeBrandsByPlugin } =
+    await import("@/lib/icons/runtime-brand-registry")
+  const id = "third-party-plugin:custom-brand"
+  expect(hasBrandIcon(id)).toBe(false)
+
+  registerRuntimeBrand({
+    id,
+    pluginId: "third-party-plugin",
+    icon: {
+      kind: "image",
+      src: "data:image/svg+xml;base64,PHN2Zy8+",
+      original: "assets/brand.svg",
+      transport: "inline",
+    },
+  })
+
+  try {
+    expect(hasBrandIcon(id)).toBe(true)
+    render(<BrandIcon id={id} label="Custom Brand" decorative={false} />)
+    expect(screen.getByRole("img", { name: "Custom Brand" })).toHaveAttribute(
+      "src",
+      "data:image/svg+xml;base64,PHN2Zy8+"
+    )
+  } finally {
+    unregisterRuntimeBrandsByPlugin("third-party-plugin")
+  }
+  expect(hasBrandIcon(id)).toBe(false)
 })

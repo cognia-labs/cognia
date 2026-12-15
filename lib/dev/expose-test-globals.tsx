@@ -25,7 +25,22 @@ import type { SeededWorkflowKind } from "./workflow-fixtures"
 import type { ChatPerfMediaOptions, PerfWorkload } from "./chat-perf-fixtures"
 import type { StagedConversation, StagedConversationScript } from "./demo-stage-seed"
 import type { ExecutionRun, RunEvent } from "@/types/execution/run"
+import type { DesktopElementReference } from "@/types/artifact"
+import type { RegionDeliveryOutcome } from "@/lib/chat/desktop-region-delivery"
+import type { RegionPickerCapabilities, RegionPickerPreferences } from "@/lib/tauri/region-picker"
 import type { E2EIssueFixtures } from "./issue-fixtures"
+
+export interface E2ERegionPickerDeliverInput {
+  resultId?: string
+  mime?: string
+  bytesBase64?: string
+  /** Allocate an N-byte buffer with a PNG signature for attachment size-limit E2E tests. */
+  oversizedBytes?: number
+  width?: number
+  height?: number
+  capturedAt?: number
+  element?: DesktopElementReference
+}
 
 export type MockBaseUrls = {
   anthropic?: string
@@ -38,6 +53,17 @@ declare global {
   interface Window {
     /** Bundled native IPC client; exposed only by the build-time E2E gate. */
     __cogniaE2EAutomation?: typeof import("@/lib/automation/client").desktop
+    /** Region picker E2E helper: IPC capabilities/preferences + synthetic result delivery (A6). */
+    __cogniaE2ERegionPicker?: {
+      capabilities: () => Promise<RegionPickerCapabilities>
+      setPreferences: (preferences: RegionPickerPreferences) => Promise<RegionPickerCapabilities>
+      deliver: (input?: E2ERegionPickerDeliverInput) => Promise<{
+        outcome: RegionDeliveryOutcome
+        navigatedToChat: boolean
+      }>
+      activeSessionId: () => Promise<string | null>
+      setActiveSession: (sessionId: string | null) => Promise<void>
+    }
     /** Rebind the local desktop stream for native listener-race regression tests. */
     __cogniaE2ERestartLocalTransport?: (options?: {
       delayConsentListener?: boolean
@@ -460,6 +486,67 @@ export function ExposeTestGlobals(): null {
 
         if (cancelled) return
         window.__cogniaE2EAutomation = desktop
+        // Valid 1x1 opaque PNG for deterministic A6 draft-delivery E2E specs.
+        const SAMPLE_PNG_BASE64 =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        window.__cogniaE2ERegionPicker = {
+          capabilities: async () => {
+            const { getRegionPickerCapabilities } = await import("@/lib/tauri/region-picker")
+            return getRegionPickerCapabilities()
+          },
+          setPreferences: async (preferences) => {
+            const { setRegionPickerPreferences } = await import("@/lib/tauri/region-picker")
+            return setRegionPickerPreferences(preferences)
+          },
+          activeSessionId: async () => {
+            const { useChatStore } = await import("@/stores/chat")
+            return useChatStore.getState().activeSessionId
+          },
+          setActiveSession: async (sessionId) => {
+            const { useChatStore } = await import("@/stores/chat")
+            useChatStore.getState().setActiveSession(sessionId)
+          },
+          deliver: async (input = {}) => {
+            const { deliverRegionPickResult } = await import("@/lib/chat/desktop-region-delivery")
+            const resultId =
+              input.resultId ?? `e2e-region-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            const mime = input.mime ?? "image/png"
+            let bytes: ArrayBuffer
+            if (typeof input.oversizedBytes === "number" && input.oversizedBytes > 0) {
+              const buffer = new Uint8Array(input.oversizedBytes)
+              buffer.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+              bytes = buffer.buffer
+            } else {
+              const raw = atob(input.bytesBase64 ?? SAMPLE_PNG_BASE64)
+              const buffer = new Uint8Array(raw.length)
+              for (let i = 0; i < raw.length; i += 1) buffer[i] = raw.charCodeAt(i)
+              bytes = buffer.buffer
+            }
+            let navigatedToChat = false
+            const outcome = await deliverRegionPickResult(resultId, {
+              navigateToChat: () => {
+                navigatedToChat = true
+              },
+              loadResult: async () => ({
+                meta: {
+                  resultId,
+                  sessionId: `e2e-pick-${resultId}`,
+                  source: "composer",
+                  mime,
+                  width: input.width ?? 1,
+                  height: input.height ?? 1,
+                  byteLength: bytes.byteLength,
+                  displayId: "e2e-display",
+                  rect: { x: 0, y: 0, width: input.width ?? 1, height: input.height ?? 1 },
+                  capturedAt: input.capturedAt ?? Date.now(),
+                  ...(input.element ? { element: input.element } : {}),
+                },
+                bytes,
+              }),
+            })
+            return { outcome, navigatedToChat }
+          },
+        }
         window.__cogniaE2ERestartLocalTransport = async (options) => {
           if (cancelled || restartInFlight || !window.__TAURI_INTERNALS__) return false
           restartInFlight = true
@@ -1296,6 +1383,7 @@ export function ExposeTestGlobals(): null {
         cancelled = true
         detachCompanionE2E()
         delete window.__cogniaE2EAutomation
+        delete window.__cogniaE2ERegionPicker
         delete window.__cogniaE2ERestartLocalTransport
         releaseConsentGate()
         delete window.__cogniaResetDb

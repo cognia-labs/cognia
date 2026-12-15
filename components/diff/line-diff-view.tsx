@@ -715,7 +715,7 @@ function LineRow({
                 <span
                   key={i}
                   className={cn(
-                    "rounded-[2px]",
+                    "rounded-xs",
                     run.changed && EMPHASIS[line.type],
                     run.match && "bg-amber-300/60 text-foreground dark:bg-amber-400/40",
                     run.current && "bg-amber-400 text-black outline outline-1 outline-amber-600"

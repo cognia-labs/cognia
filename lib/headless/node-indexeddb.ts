@@ -67,7 +67,14 @@ function installMemoryStorage(
 export async function installFakeIndexedDb(
   g: Record<string, unknown> = globalThis as unknown as Record<string, unknown>
 ): Promise<void> {
-  if (typeof g.window === "undefined") g.window = g
+  if (typeof g.window === "undefined") {
+    g.window = g
+    // Account boot reports diagnostics through the same event bus as the renderer.
+    const events = new EventTarget()
+    g.addEventListener ??= events.addEventListener.bind(events)
+    g.removeEventListener ??= events.removeEventListener.bind(events)
+    g.dispatchEvent ??= events.dispatchEvent.bind(events)
+  }
   installMemoryStorage(g, "localStorage")
   installMemoryStorage(g, "sessionStorage")
   if (!g.indexedDB) {

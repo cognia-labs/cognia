@@ -80,7 +80,7 @@ export function GlanceActivityModule({ size }: { size: GlanceModuleSize }) {
           {last.map((day) => (
             <i
               key={day.day}
-              className={cn("block rounded-[2px]", LEVEL_CLASS[day.level])}
+              className={cn("block rounded-xs", LEVEL_CLASS[day.level])}
               style={{ width: cell, height: cell }}
             />
           ))}
@@ -119,7 +119,7 @@ export function GlanceActivityModule({ size }: { size: GlanceModuleSize }) {
               className={cn(
                 "rounded px-1.5 text-[11px] leading-5 transition-colors",
                 activity.range === range
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-background text-foreground shadow-(--elevation-1)"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -149,7 +149,7 @@ export function GlanceActivityModule({ size }: { size: GlanceModuleSize }) {
             <i
               key={day.day}
               title={dayTitle(day)}
-              className={cn("block rounded-[2px]", LEVEL_CLASS[day.level])}
+              className={cn("block rounded-xs", LEVEL_CLASS[day.level])}
               style={{ width: "100%", height: cell }}
             />
           ))}

@@ -321,16 +321,18 @@ describe("WorkflowRuntimeProvider", () => {
 /**
  * Regression guard: the provider is the SOLE production caller of
  * `installTriggerBridge` / `initTriggerSubscriptions` / `resumeInFlightRuns`.
- * If it is not mounted through the root layout's deferred boot bundle, every non-manual trigger (cron,
+ * If it is not mounted through the app layout's deferred boot bundle, every non-manual trigger (cron,
  * webhook, connector.inbound, chat.message, terminal.command, goal.completed),
  * boot-time trigger re-sync, and crash recovery silently go dormant — the
  * exact "built-but-never-wired" defect this test exists to prevent. We assert
- * against both source files (rendering the server root layout in jsdom is
+ * against the route and boot sources (rendering the server root layout in jsdom is
  * impractical) so moving the runtime behind the shared dynamic boundary does
  * not weaken the reachability guard or accidentally mount a duplicate copy.
  */
 describe("WorkflowRuntimeProvider — root layout wiring", () => {
   const layoutSource = readFileSync(resolve(__dirname, "../../app/layout.tsx"), "utf8")
+  const appLayoutSource = readFileSync(resolve(__dirname, "../../app/(app)/layout.tsx"), "utf8")
+  const frameSource = readFileSync(resolve(__dirname, "../../app/(app)/app-frame.tsx"), "utf8")
   const runtimeSource = readFileSync(resolve(__dirname, "../runtime/app-runtime.tsx"), "utf8")
   const deferredSource = readFileSync(
     resolve(__dirname, "initializers/deferred-boot-initializers.tsx"),
@@ -347,11 +349,15 @@ describe("WorkflowRuntimeProvider — root layout wiring", () => {
     )
   })
 
-  it("is mounted exactly once through the root layout's deferred boot bundle", () => {
+  it("is mounted exactly once through the app frame's deferred boot bundle", () => {
     expect(automationSource.match(/<WorkflowRuntimeProvider\b/g)).toHaveLength(1)
-    expect(deferredSource).toMatch(/<WorkflowAutomationBootInitializers\b/)
-    expect(layoutSource).toMatch(/<AppRuntime\b/)
-    expect(runtimeSource).toMatch(/<DeferredBootInitializers\b/)
+    expect(deferredSource.match(/<WorkflowAutomationBootInitializers\b/g)).toHaveLength(1)
+    expect(appLayoutSource.match(/<AppFrame\b/g)).toHaveLength(1)
+    expect(frameSource.match(/<AppRuntime\b/g)).toHaveLength(1)
+    expect(runtimeSource.match(/<DeferredBootInitializers\b/g)).toHaveLength(1)
+    expect(layoutSource).not.toMatch(/<(AppFrame|AppRuntime)\b/)
+    expect(appLayoutSource).not.toMatch(/<WorkflowRuntimeProvider\b/)
+    expect(frameSource).not.toMatch(/<WorkflowRuntimeProvider\b/)
     expect(runtimeSource).not.toMatch(/<WorkflowRuntimeProvider\b/)
     expect(layoutSource).not.toMatch(/<WorkflowRuntimeProvider\b/)
   })

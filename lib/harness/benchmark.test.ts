@@ -185,6 +185,12 @@ describe("summarizeBenchmark and the report", () => {
     expect(report.overall).toEqual({
       runs: 4,
       accuracy: 0.5,
+      falseAdoptionInterval: { low: expect.closeTo(0.09453), high: expect.closeTo(0.90547), n: 2 },
+      missedImprovementInterval: {
+        low: expect.closeTo(0.09453),
+        high: expect.closeTo(0.90547),
+        n: 2,
+      },
       falseAdoptionRate: 0.5,
       missedImprovementRate: 0.5,
       budgetViolations: 1,
@@ -199,14 +205,23 @@ describe("summarizeBenchmark and the report", () => {
 const benchmarkDescribe = process.env.HARNESS_BENCHMARK === "1" ? describe : describe.skip
 
 benchmarkDescribe("full benchmark", () => {
-  it("runs every scenario under five seeds", async () => {
-    const report = await runHarnessBenchmark(store)
+  it("checks false adoption and missed improvements under twenty seeds", async () => {
+    const report = await runHarnessBenchmark(store, {
+      seeds: Array.from({ length: 20 }, (_, i) => i + 1),
+    })
     const markdown = renderBenchmarkReport(report)
     console.log(markdown)
     if (process.env.HARNESS_BENCHMARK_REPORT) {
       writeFileSync(process.env.HARNESS_BENCHMARK_REPORT, `${markdown}\n`)
     }
+    expect(report.results.filter((r) => r.falseAdoption || r.missedImprovement)).toEqual([])
     expect(report.overall.budgetViolations).toBe(0)
     expect(report.overall.accountingFailures).toBe(0)
   }, 120_000)
+})
+
+it.each([1, 2, 3, 4, 5])("retains the base under neutral flaky edits for seed %d", async (seed) => {
+  const s = DEFAULT_BENCHMARK_SCENARIOS.find((x) => x.id === "flaky-no-improvement")!
+  const r = await runBenchmarkScenario(s, seed, store)
+  expect(r).toMatchObject({ correct: true, falseAdoption: false, withinBudget: true })
 })

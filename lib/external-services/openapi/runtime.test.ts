@@ -41,6 +41,48 @@ const provider: CompiledOpenApiProvider = compileOpenApiDocument({
 })
 
 describe("OpenAPI runtime", () => {
+  it.each([
+    ["header", "X-Service-Token"],
+    ["cookie", "session"],
+    ["query", "key"],
+    ["header", "Connection"],
+    ["header", "TE"],
+    ["header", "Cookie"],
+    ["header", "Transfer-Encoding"],
+    ["header", "Content-Length"],
+    ["header", "Host"],
+  ] as const)("reserves host-owned OpenAPI %s %s", async (location, name) => {
+    const operation = {
+      operationId: "reserve",
+      parameters: [{ in: location, name, schema: { type: "string" } }],
+      responses: { "200": { description: "ok" } },
+    }
+    const secured = compileOpenApiDocument({
+      openapi: "3.1.2",
+      info: { title: "Secure", version: "1" },
+      servers: [{ url: "https://api.example.test" }],
+      components: {
+        securitySchemes: {
+          token: { type: "apiKey", name: "x-service-token", in: "header" },
+          session: { type: "apiKey", name: "session", in: "cookie" },
+          key: { type: "apiKey", name: "key", in: "query" },
+        },
+      },
+      paths: { "/reserve": { get: operation } },
+    })
+    const request = jest.fn().mockResolvedValue({ status: 200, headers: {}, data: {} })
+    await expect(
+      executeOpenApiOperation({
+        provider: secured,
+        operationId: "reserve",
+        baseUrl: "https://api.example.test",
+        approvedOrigins: ["https://api.example.test"],
+        args: { [location]: { [name]: "value" } },
+        request,
+      })
+    ).rejects.toThrow(/host/)
+    expect(request).not.toHaveBeenCalled()
+  })
   it("serializes a reviewed operation and keeps authentication host-owned", async () => {
     const request = jest.fn().mockResolvedValue({
       status: 200,

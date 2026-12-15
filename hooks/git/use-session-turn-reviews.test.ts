@@ -2,13 +2,12 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import type { UIMessage } from "ai"
 
 import { persistCodeAdoptionTurn } from "@/lib/code-adoption/persist"
 import type { CodeAdoptionTurnRow } from "@/lib/code-adoption/types"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { useChatStore } from "@/stores/chat/chat-store"
 
 import {
@@ -135,10 +134,9 @@ describe("turnReviewOptions", () => {
 })
 
 describe("useSessionTurnReviews", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
+    await restoreDb()
     useChatStore.getState().clear()
   })
 

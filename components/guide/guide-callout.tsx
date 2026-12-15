@@ -3,6 +3,7 @@
 import type { ReactNode } from "react"
 import { XIcon, type LucideIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { GUIDE_CALLOUT_ENTER } from "./guide-motion"
 import { cn } from "@/lib/utils"
@@ -125,7 +126,8 @@ export function GuideCallout({
   }
 
   return (
-    <section
+    <Surface
+      as="section"
       aria-label={title}
       data-testid={testId}
       data-variant="card"
@@ -155,6 +157,6 @@ export function GuideCallout({
         {actions && <div className="flex flex-wrap items-center gap-2 pt-1.5">{actions}</div>}
       </div>
       {dismissButton && <div className="-mt-1 -mr-2 shrink-0">{dismissButton}</div>}
-    </section>
+    </Surface>
   )
 }

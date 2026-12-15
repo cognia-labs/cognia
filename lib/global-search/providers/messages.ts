@@ -147,28 +147,32 @@ export function coverageOf(outcome: ChatSearchOutcome): GlobalSearchCoverage {
 }
 
 export function createMessagesProvider(deps: MessagesProviderDeps = {}): GlobalSearchProvider {
-  const search =
-    deps.search ??
-    ((query: ChatSearchQuery, overrides?: Partial<ChatSearchDeps>) =>
-      searchChatHistoryWithHost(query, { overrides }))
   return {
     id: MESSAGES_PROVIDER_ID,
     kind: "message",
-    async search({ query, ctx, limit, signal }) {
-      if (query.filters.titleOnly || query.text.length < MIN_MESSAGE_QUERY_LENGTH) {
+    async search({ query, ctx, limit, signal, onPartial }) {
+      if (
+        signal.aborted ||
+        query.filters.titleOnly ||
+        query.text.length < MIN_MESSAGE_QUERY_LENGTH
+      ) {
         return { items: [] }
       }
-      const outcome = await search(
-        toChatSearchQuery(query, ctx, limit),
-        deps.pendingRows ? { pendingRows: deps.pendingRows } : undefined
-      )
-      if (signal.aborted) return { items: [] }
-      return {
+      const request = toChatSearchQuery(query, ctx, limit)
+      const overrides = { signal, ...(deps.pendingRows && { pendingRows: deps.pendingRows }) }
+      const project = (outcome: ChatSearchOutcome) => ({
         items: outcome.results.map((r) => messageResultToItem(r, ctx)),
         // The engine reports "more exists" without a count; surface it as truncation.
         truncated: outcome.moreOlderHistory,
         coverage: coverageOf(outcome),
-      }
+      })
+      const outcome = deps.search
+        ? await deps.search(request, overrides)
+        : await searchChatHistoryWithHost(request, {
+            overrides,
+            onLocal: onPartial && ((local) => onPartial(project(local))),
+          })
+      return signal.aborted ? { items: [] } : project(outcome)
     },
   }
 }

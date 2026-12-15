@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { MessageSquareIcon, MessageSquarePlusIcon, SparklesIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 
 interface EditorPosition {
@@ -152,11 +153,13 @@ export function EditorSelectionToolbar({
 
   if (!placement) return null
   return (
-    <div
+    <Surface
+      layer="overlay"
+      elevation={2}
       role="toolbar"
       aria-label={t("aria")}
       data-testid="editor-selection-toolbar"
-      className="absolute z-20 flex items-center gap-0.5 rounded-lg border bg-popover p-0.5 text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 duration-100"
+      className="absolute z-20 flex items-center gap-0.5 rounded-lg border p-0.5 text-popover-foreground animate-in fade-in-0 zoom-in-95 duration-100"
       style={{ top: placement.top, left: placement.left }}
       onMouseDown={keepFocus}
     >
@@ -197,6 +200,6 @@ export function EditorSelectionToolbar({
           {t("comment")}
         </Button>
       ) : null}
-    </div>
+    </Surface>
   )
 }

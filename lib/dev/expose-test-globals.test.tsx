@@ -14,6 +14,7 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { __setRuntimeTargetRegistrarForTests } from "@/lib/tauri/transport-companion"
+import { useAccountStore } from "@/stores/account/account-store"
 
 const originalEnv = process.env.NEXT_PUBLIC_E2E
 
@@ -27,6 +28,7 @@ const cleanWindowKeys: Array<keyof Window> = [
   "__cogniaE2EOutbound",
   "__cogniaE2EIssues",
   "__cogniaE2EAutomation",
+  "__cogniaE2ERegionPicker",
   "__cogniaE2ERestartLocalTransport",
   "__consentListenerGate",
   "__cogniaEnqueueOutbound",
@@ -59,6 +61,7 @@ beforeEach(() => {
     delete (window as unknown as Record<string, unknown>)[k as string]
   }
   delete window.__cogniaPluginRuntimeReady
+  useAccountStore.setState({ loaded: true, loading: false, unlockedAccountId: null })
   window.localStorage.clear()
 })
 
@@ -94,6 +97,7 @@ describe("ExposeTestGlobals", () => {
     expect(window.__cogniaE2EOutbound).toBeUndefined()
     expect(window.__cogniaE2EIssues).toBeUndefined()
     expect(window.__cogniaE2EAutomation).toBeUndefined()
+    expect(window.__cogniaE2ERegionPicker).toBeUndefined()
     expect(window.__cogniaE2ERestartLocalTransport).toBeUndefined()
     expect(window.__cogniaSeedWorkflow).toBeUndefined()
     expect(window.__cogniaDeleteWorkflow).toBeUndefined()
@@ -122,6 +126,9 @@ describe("ExposeTestGlobals", () => {
     expect(typeof window.__cogniaReadExecutionRuns).toBe("function")
     expect(typeof window.__cogniaE2EAutomation?.settingsGet).toBe("function")
     expect(typeof window.__cogniaE2EAutomation?.click).toBe("function")
+    expect(typeof window.__cogniaE2ERegionPicker?.deliver).toBe("function")
+    expect(typeof window.__cogniaE2ERegionPicker?.capabilities).toBe("function")
+    expect(typeof window.__cogniaE2ERegionPicker?.setPreferences).toBe("function")
     expect(typeof window.__cogniaE2ERestartLocalTransport).toBe("function")
     expect(typeof window.__cogniaE2EOutbound?.seed).toBe("function")
     expect(typeof window.__cogniaE2EOutbound?.read).toBe("function")
@@ -620,9 +627,11 @@ describe("ExposeTestGlobals", () => {
     process.env.NEXT_PUBLIC_E2E = "1"
     await provisionBrowserVault("acct_e2e_vault", "correct horse battery staple")
     activateAccountDatabase("acct_e2e_vault")
-    // The seam waits for an unlocked account before it creates the session.
+    // The seam waits for an unlocked account and plugin runtime readiness before
+    // opening the fixture bridge.
     const { useAccountStore } = await import("@/stores/account/account-store")
     useAccountStore.setState({ unlockedAccountId: "acct_e2e_vault" })
+    window.__cogniaPluginRuntimeReady = true
     render(<ExposeTestGlobals />)
     await waitFor(() => {
       expect(window.__cogniaTestGlobalsReady).toBe(true)

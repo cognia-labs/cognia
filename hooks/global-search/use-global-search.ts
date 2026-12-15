@@ -10,15 +10,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { UIMessage } from "ai"
 
 import {
   drainSearchIndex,
   onSearchIndexProgress,
   scheduleSearchIndexDrain,
 } from "@/lib/chat/search/indexer"
-import { projectSearchText } from "@/lib/chat/search/project-text"
-import { onChatSearchTextBackfilled, type ChatSearchTextRow } from "@/lib/db/chat-search-text"
+import { pendingSearchRows as pendingChatRows } from "@/lib/chat/search/pending-rows"
 import { onActiveDatabaseChange } from "@/lib/db/schema"
 import { runGlobalSearch, runGlobalSearchSuggestions } from "@/lib/global-search/engine"
 import { registerBuiltinGlobalSearchProviders } from "@/lib/global-search/providers"
@@ -34,7 +32,6 @@ import type {
   GlobalSearchOutcome,
   ParsedGlobalSearchQuery,
 } from "@/lib/global-search/types"
-import { useChatStore } from "@/stores/chat"
 import { useSyncExternalStore } from "react"
 
 /** Keystroke → engine debounce. */
@@ -61,44 +58,7 @@ export interface UseGlobalSearchResult {
   refresh: () => void
 }
 
-function createdAtOf(message: UIMessage): number {
-  const value = (message.metadata as { createdAt?: unknown } | undefined)?.createdAt
-  return typeof value === "number" && Number.isFinite(value) ? value : Date.now()
-}
-
-/**
- * Project the open chat slices without touching Dexie — the streaming turn is
- * the message people most often search for and the one the idle index has not
- * written yet. Same projection the old palette hook used.
- */
-export function pendingChatRows(): ChatSearchTextRow[] {
-  const state = useChatStore.getState()
-  const bySession = new Map<string, readonly UIMessage[]>()
-  for (const [sessionId, slice] of Object.entries(state.sessions)) {
-    bySession.set(sessionId, slice.messages)
-  }
-  if (state.activeSessionId) bySession.set(state.activeSessionId, state.messages)
-
-  const rows: ChatSearchTextRow[] = []
-  const seen = new Set<string>()
-  for (const [sessionId, messages] of bySession) {
-    for (const message of messages) {
-      if (!message.id || seen.has(message.id)) continue
-      seen.add(message.id)
-      const text = projectSearchText(message.parts)
-      if (!text) continue
-      rows.push({
-        messageId: message.id,
-        sessionId,
-        projectId: "",
-        role: message.role,
-        createdAt: createdAtOf(message),
-        text,
-      })
-    }
-  }
-  return rows
-}
+export { pendingChatRows }
 
 export function useGlobalSearch({
   rawQuery,
@@ -140,21 +100,10 @@ export function useGlobalSearch({
             bump()
           })
         : undefined
-    const unsubBackfill =
-      typeof onChatSearchTextBackfilled === "function"
-        ? onChatSearchTextBackfilled((event) => {
-            if (event.rows.length > 0 || event.complete) bump()
-          })
-        : undefined
     const unsubProgress =
-      typeof onSearchIndexProgress === "function"
-        ? onSearchIndexProgress((report) => {
-            if (report.backfilled > 0 || report.backfillComplete) bump()
-          })
-        : undefined
+      typeof onSearchIndexProgress === "function" ? onSearchIndexProgress(bump) : undefined
     return () => {
       unsubDb?.()
-      unsubBackfill?.()
       unsubProgress?.()
     }
   }, [enabled])
@@ -187,7 +136,7 @@ export function useGlobalSearch({
   const isDebouncing = rawQuery.trim() !== debounced.trim()
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || isDebouncing) return
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -200,7 +149,7 @@ export function useGlobalSearch({
       setLoading(false)
       void runGlobalSearchSuggestions(ctx, { signal: controller.signal })
         .then((groups) => {
-          if (requestRef.current !== requestId) return
+          if (controller.signal.aborted || requestRef.current !== requestId) return
           setSuggestions(groups)
         })
         .catch(() => undefined)
@@ -208,6 +157,7 @@ export function useGlobalSearch({
     }
 
     setLoading(true)
+    setStoredOutcome(null)
     setError(null)
     // `{ backfill: false }` — the query only needs the DIRTY sessions flushed
     // (so a just-sent message is findable). A backfill step reads 500 whole
@@ -216,14 +166,23 @@ export function useGlobalSearch({
     // still advances coverage.
     void drainSearchIndex(undefined, { backfill: false })
       .catch(() => undefined)
-      .then(() => runGlobalSearch(parsed, ctx, { signal: controller.signal, limit }))
+      .then(() => {
+        controller.signal.throwIfAborted()
+        return runGlobalSearch(parsed, ctx, {
+          signal: controller.signal,
+          limit,
+          onPartial: (value) => {
+            if (!controller.signal.aborted) setStoredOutcome({ key: debouncedQueryKey, value })
+          },
+        })
+      })
       .then((next) => {
-        if (requestRef.current !== requestId || next.aborted) return
+        if (controller.signal.aborted || requestRef.current !== requestId || next.aborted) return
         setStoredOutcome({ key: debouncedQueryKey, value: next })
         setLoading(false)
       })
       .catch((cause: unknown) => {
-        if (requestRef.current !== requestId) return
+        if (controller.signal.aborted || requestRef.current !== requestId) return
         setStoredOutcome(null)
         setError(cause instanceof Error ? cause : new Error(String(cause)))
         setLoading(false)
@@ -231,7 +190,17 @@ export function useGlobalSearch({
     return () => controller.abort()
     // `parsed` derives from `debounced`; ctx identity changes on every store
     // update we care about (scope, sessions, active ids).
-  }, [enabled, parsed, isEmpty, ctx, limit, refreshNonce, registryRevision, debouncedQueryKey])
+  }, [
+    enabled,
+    parsed,
+    isEmpty,
+    ctx,
+    limit,
+    refreshNonce,
+    registryRevision,
+    debouncedQueryKey,
+    isDebouncing,
+  ])
 
   const refresh = useCallback(() => setRefreshNonce((n) => n + 1), [])
 

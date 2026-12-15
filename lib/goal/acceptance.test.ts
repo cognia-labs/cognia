@@ -87,3 +87,19 @@ describe("resolveGoalAcceptance", () => {
     expect(await resolveGoalAcceptance("missing", true)).toBeNull()
   })
 })
+
+it("blocks change requests while a self-paced loop runs but permits acceptance", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  await seedAwaiting()
+  await getDb().loops.put({
+    id: "loop",
+    sessionId: "ses_a",
+    mode: "self_paced",
+    status: "active",
+  } as never)
+  await expect(resolveGoalAcceptance("g1", false)).rejects.toMatchObject({
+    name: "GoalLoopConflict",
+  })
+  expect(await getGoal("g1")).toMatchObject({ status: "paused", awaitingAcceptance: true })
+  expect((await resolveGoalAcceptance("g1", true))?.status).toBe("completed")
+})

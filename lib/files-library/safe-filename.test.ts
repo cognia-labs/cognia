@@ -24,3 +24,10 @@ describe("safeFilename", () => {
     expect(safeFilename("console", "x")).toBe("console")
   })
 })
+
+it("does not produce relative path segments or trailing dots after truncation", () => {
+  expect(safeFilename(".", "file")).toBe("file")
+  expect(safeFilename("..", "file")).toBe("file")
+  expect(safeFilename("name . .", "file")).toBe("name")
+  expect(safeFilename("x".repeat(179) + ".abc", "file")).toBe("x".repeat(179))
+})

@@ -13,6 +13,7 @@
 import { useLocale, useTranslations } from "next-intl"
 import { Link2Icon, StarIcon, Users2Icon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { TableCell, TableRow } from "@/components/ui/table"
@@ -131,7 +132,7 @@ export function FilesRow({
         </TableCell>
         <TableCell className="min-w-0">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-transparent bg-muted/70">
+            <Surface className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-transparent bg-muted/70">
               {isThumbnailEntry(entry) ? (
                 <FilesImageThumb
                   hash={thumbnailHash(entry)}
@@ -142,7 +143,7 @@ export function FilesRow({
               ) : (
                 <FilesEntryIcon entry={entry} className="size-4" />
               )}
-            </div>
+            </Surface>
             <span className="min-w-0 truncate font-medium">{title}</span>
             {entry.favoritedAt !== undefined ? (
               <StarIcon

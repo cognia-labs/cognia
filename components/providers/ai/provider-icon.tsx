@@ -1,8 +1,14 @@
 "use client"
 
-/** Shared AI-provider brand icon with a deterministic monogram fallback. */
+/** Shared AI-provider brand icon with runtime plugin assets and monogram fallback. */
+import { useSyncExternalStore } from "react"
 import { BrandIcon } from "@/components/icons/brand-icon"
-import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import {
+  getSubscriptionProvider,
+  getSubscriptionProvidersVersion,
+  listSubscriptionProviders,
+  subscribeSubscriptionProviders,
+} from "@/lib/subscription/core/provider-registry"
 
 interface ProviderIconProps {
   providerId: string
@@ -20,9 +26,20 @@ export function ProviderIcon({
   label,
   size = 24,
 }: ProviderIconProps) {
+  const providersVersion = useSyncExternalStore(
+    subscribeSubscriptionProviders,
+    getSubscriptionProvidersVersion,
+    () => 0
+  )
+  void providersVersion
+  const subscription =
+    getSubscriptionProvider(providerId) ??
+    listSubscriptionProviders().find((entry) => entry.groupId === providerId)
+
   return (
     <BrandIcon
-      id={getSubscriptionProvider(providerId)?.brandId ?? providerId}
+      id={providerId}
+      fallbackId={subscription?.brandId}
       className={className}
       decorative={decorative}
       label={label}

@@ -15,6 +15,7 @@ import type { ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { LockIcon, MoreHorizontalIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu"
 import {
@@ -162,7 +163,7 @@ export function FilesFolderTile({
   const { menu, drop, drag, open } = useFolderItem(folder, actions)
   return (
     <WithContextMenu nodes={menu}>
-      <div
+      <Surface
         ref={(node) => {
           drop.setNodeRef(node)
           drag.setNodeRef(node)
@@ -181,7 +182,7 @@ export function FilesFolderTile({
           }
         }}
         className={cn(
-          "group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border border-transparent bg-card shadow-(--card-shadow) px-4 py-3 text-left text-sm transition-colors outline-none hover:border-primary/40 hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring",
+          "group relative flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border border-transparent shadow-(--card-shadow) px-4 py-3 text-left text-sm transition-colors outline-none hover:border-primary/40 hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring",
           drop.isOver && "ring-2 ring-primary/60",
           drag.isDragging && "opacity-50"
         )}
@@ -201,7 +202,7 @@ export function FilesFolderTile({
           </p>
         </div>
         <FolderMenuButton folder={folder} nodes={menu} />
-      </div>
+      </Surface>
     </WithContextMenu>
   )
 }

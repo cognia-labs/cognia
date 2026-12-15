@@ -8,6 +8,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -131,7 +132,7 @@ export function HarnessDecisionPanel({
         </p>
       ) : null}
       {awaiting && onApprove && onReject ? (
-        <div className="flex flex-col gap-2 rounded-md border border-warning/50 bg-warning/5 p-3">
+        <Surface className="flex flex-col gap-2 rounded-md border border-warning/50 bg-warning/5 p-3">
           <p className="text-sm font-medium">{t("approvalNeeded")}</p>
           {run.config.scope === "workspace" && run.projectId ? (
             <div className="flex items-center gap-2">
@@ -164,7 +165,7 @@ export function HarnessDecisionPanel({
               {t("reject")}
             </Button>
           </div>
-        </div>
+        </Surface>
       ) : null}
     </div>
   )

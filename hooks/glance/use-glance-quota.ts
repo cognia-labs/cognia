@@ -28,6 +28,7 @@ import { buildQuotaSlice, quotaKey, type GlanceVaultAccount } from "@/lib/glance
 import type { GlanceQuotaSlice } from "@/lib/glance/snapshot"
 import { discoverAnthropicAuth } from "@/lib/subscription/anthropic/discovery"
 import { discoverCodexAuth } from "@/lib/subscription/codex/discovery"
+import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { subscribeSubscriptionChanged } from "@/lib/subscription/core/subscription-events"
 import { listAccounts, listSubscriptionProviderIds } from "@/lib/subscription/core/transport"
 import { queryAccountLimitsCoalesced } from "@/lib/subscription/limits/coalesce"
@@ -48,12 +49,17 @@ const DISCOVERABLE: ReadonlyArray<{ provider: ProviderId; discover: () => Promis
 
 /**
  * A quota source is known to apply to this account: the windowed sources
- * (Claude subscription OAuth, a ChatGPT-login Codex account). Other accounts
- * qualify once they have produced a reading at least once.
+ * (Claude subscription OAuth, a ChatGPT-login Codex account), or any registered
+ * plugin/subscription provider whose manifest declares a `usage` source. Other
+ * accounts qualify once they have produced a reading at least once.
  */
-export function isQuotaCapable(summary: Pick<AccountSummary, "variant" | "authMode">): boolean {
+export function isQuotaCapable(
+  summary: Pick<AccountSummary, "variant" | "authMode"> & { provider?: string }
+): boolean {
   if (summary.variant === "anthropic") return true
-  return summary.variant === "codex" && summary.authMode === "chatgpt"
+  if (summary.variant === "codex") return summary.authMode === "chatgpt"
+  if (summary.provider && getSubscriptionProvider(summary.provider)?.usage) return true
+  return false
 }
 
 interface VaultEntry {

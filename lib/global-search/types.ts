@@ -453,6 +453,8 @@ export interface GlobalSearchProviderInput {
   /** Upper bound on `items.length` the caller will render. */
   limit: number
   signal: AbortSignal
+  /** Usable local hits while a paired Host is still answering this provider. */
+  onPartial?: (result: GlobalSearchProviderResult) => void
 }
 
 export interface GlobalSearchProvider {
@@ -489,6 +491,7 @@ export interface GlobalSearchGroup {
 }
 
 export interface GlobalSearchOutcome {
+  pendingHost?: boolean
   groups: GlobalSearchGroup[]
   /** Sum of every group's `total`. */
   totalHits: number

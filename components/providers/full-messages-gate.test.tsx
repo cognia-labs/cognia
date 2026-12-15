@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+const mockEndWait = jest.fn()
+jest.mock("@/lib/perf/app-timing", () => ({
+  APP_TIMING_MEASURES: { catalogWait: "boot:catalog-wait" },
+  startTiming: () => mockEndWait,
+}))
 let mockLocale = "en"
 const mockProviders: Array<{ locale: string; messages: Record<string, unknown> }> = []
 jest.mock("next-intl", () => ({
@@ -36,6 +41,7 @@ beforeEach(() => {
   mockPathname = "/"
   mockProviders.length = 0
   load.mockReset()
+  mockEndWait.mockClear()
 })
 
 it("waits for the complete selected catalog before mounting translated children", async () => {
@@ -54,10 +60,12 @@ it("waits for the complete selected catalog before mounting translated children"
   expect(screen.queryByText("workspace")).not.toBeInTheDocument()
   expect(screen.getByRole("status")).toBeInTheDocument()
   expect(load).toHaveBeenCalledWith("en")
+  expect(mockEndWait).not.toHaveBeenCalled()
   await act(async () => {
     resolve({ chat: { title: "Chat" } })
   })
   expect(screen.getByText("workspace")).toBeInTheDocument()
+  expect(mockEndWait).toHaveBeenCalledTimes(1)
 })
 
 it("keeps a transparent overlay empty while its catalog loads, then mounts it", async () => {
@@ -75,6 +83,7 @@ it("keeps a transparent overlay empty while its catalog loads, then mounts it", 
     resolve({ pet: { title: "Pet" } })
   })
   expect(screen.getByText("overlay")).toBeInTheDocument()
+  expect(mockEndWait).not.toHaveBeenCalled()
 })
 
 it("retains language-load recovery when the loading fallback is empty", async () => {
@@ -157,6 +166,7 @@ it("ignores stale requests and switches Chinese back to English without remounti
   })
   expect(mockProviders.at(-1)?.locale).toBe("en")
   expect(mounts).toBe(1)
+  expect(mockEndWait).toHaveBeenCalledTimes(1)
 })
 
 it("does not download SSR English before the boot locale and settings have resolved", async () => {
@@ -193,6 +203,7 @@ it("loads only the scoped catalog on the public status document, never the full 
   const messages = mockProviders.at(-1)?.messages as Record<string, Record<string, unknown>>
   expect(Object.keys(messages).sort()).toEqual(["errorPage", "loading", "notFound", "publicStatus"])
   expect(messages.loading).toEqual({ title: "加载中" })
+  expect(mockEndWait).not.toHaveBeenCalled()
   expect(messages.publicStatus.brand).toBe("Cognia")
 })
 
@@ -223,8 +234,21 @@ it("loads every namespace on a scoped route when asked for the full catalog", as
   expect(mockProviders.at(-1)?.messages).toEqual({ chat: { title: "Chat" }, share: { view: {} } })
 })
 
-it("keeps loading the full catalog on every other lightweight route", async () => {
+it("loads only the pet scope on the overlay", async () => {
   mockPathname = "/pet-overlay"
+  render(<FullMessagesGate>overlay</FullMessagesGate>)
+  await screen.findByText("overlay")
+  expect(load).not.toHaveBeenCalled()
+  expect(Object.keys(mockProviders.at(-1)?.messages ?? {}).sort()).toEqual([
+    "errorPage",
+    "loading",
+    "notFound",
+    "pet",
+  ])
+})
+
+it("keeps loading the full catalog outside scoped routes", async () => {
+  mockPathname = "/settings"
   load.mockResolvedValue({ pet: { title: "Pet" } })
   render(<FullMessagesGate>overlay</FullMessagesGate>)
   await screen.findByText("overlay")

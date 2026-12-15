@@ -22,10 +22,7 @@ const MAX_ROOT_BYTES = 2 * 1024 * 1024
 const MAX_EXTERNAL_BYTES = 8 * 1024 * 1024
 const MAX_EXTERNAL_DOCUMENTS = 32
 
-type OpenApiFetch = (
-  input: RequestInfo | URL,
-  init?: RequestInit & { blockPrivateHosts?: boolean; timeout?: number }
-) => Promise<Response>
+type OpenApiFetch = typeof proxyFetch
 
 export interface OpenApiInspection {
   document: string
@@ -80,6 +77,7 @@ async function fetchSpecDocument(urlValue: string, fetchImpl: OpenApiFetch): Pro
     redirect: "manual",
     credentials: "omit",
     blockPrivateHosts: true,
+    maxResponseBytes: MAX_ROOT_BYTES,
     timeout: 20_000,
   })
   if (response.status >= 300 && response.status < 400) {

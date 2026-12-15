@@ -7,7 +7,10 @@ jest.mock("next/navigation", () => ({ useRouter: () => ({ push: pushMock }) }))
 
 const createSessionMock = jest.fn().mockResolvedValue({ id: "ses_new" })
 jest.mock("@/hooks/chat/use-sessions", () => ({
-  useSessions: () => ({ create: createSessionMock }),
+  useSessions: (options: unknown) => {
+    expect(options).toEqual({ enabled: false })
+    return { create: createSessionMock }
+  },
 }))
 
 const createGoalMock = jest.fn().mockResolvedValue({ id: "g1" })

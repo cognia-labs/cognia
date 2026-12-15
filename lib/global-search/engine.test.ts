@@ -68,6 +68,27 @@ const provider = (
 describe("runGlobalSearch", () => {
   beforeEach(() => __resetGlobalSearchRegistryForTesting())
 
+  it("shows local hits while a paired provider waits, then replaces its group", async () => {
+    const onPartial = jest.fn()
+    const paired = provider("message", [], {
+      search: async ({ onPartial }) => {
+        await Promise.resolve()
+        onPartial?.({ items: [item("message", "local", 0.5)] })
+        return { items: [item("message", "merged", 0.8)] }
+      },
+    })
+    const final = await runGlobalSearch(parseGlobalSearchQuery("needle"), ctx(), {
+      providers: [provider("session", [item("session", "title", 0.6)]), paired],
+      onPartial,
+    })
+    expect(onPartial).toHaveBeenCalledTimes(1)
+    expect(onPartial.mock.calls[0][0]).toMatchObject({ totalHits: 2, pendingHost: true })
+    expect(final.groups.flatMap((g) => g.items.map((i) => i.title)).sort()).toEqual([
+      "merged",
+      "title",
+    ])
+  })
+
   it("runs registry providers for the scope, sorts items, drops empty groups", async () => {
     registerGlobalSearchProvider(
       provider("session", [item("session", "b", 0.2), item("session", "a", 0.9)])

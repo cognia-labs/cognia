@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDocumentTemplate, type DocumentTemplateRow } from "@/lib/db/document-templates"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 
 import {
   builtinDocumentTemplateOptions,
@@ -13,12 +12,8 @@ import {
   userDocumentTemplateOption,
 } from "./service"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-}, 30_000)
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb, 30_000)
 
 function row(
   id: string,

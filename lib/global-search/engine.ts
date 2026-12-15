@@ -46,6 +46,7 @@ export const SUGGEST_LIMIT = 6
 const SCORE_PULL = 3
 
 export interface RunGlobalSearchOptions {
+  onPartial?: (outcome: GlobalSearchOutcome) => void
   signal?: AbortSignal
   /** Override the per-group limit (a "show more" click raises it). */
   limit?: number
@@ -135,7 +136,7 @@ export function orderGroups(groups: GlobalSearchGroup[], ranked: boolean): Globa
 export async function runGlobalSearch(
   parsed: ParsedGlobalSearchQuery,
   ctx: GlobalSearchContext,
-  { signal, limit, providers, now = Date.now }: RunGlobalSearchOptions = {}
+  { signal, limit, providers, now = Date.now, onPartial }: RunGlobalSearchOptions = {}
 ): Promise<GlobalSearchOutcome> {
   const started = now()
   const scope = effectiveScope(parsed, ctx.scope)
@@ -148,8 +149,9 @@ export async function runGlobalSearch(
   }
   const targets = providers ?? providersForKinds(kindsToRun(parsed, ctx.scope))
 
-  const settled = await Promise.all(
-    targets.map(async (provider) => {
+  const settled: Array<GlobalSearchGroup | null> = []
+  await Promise.all(
+    targets.map(async (provider, index) => {
       const perGroup = groupLimit(provider, scope, limit)
       try {
         const result = await provider.search({
@@ -157,34 +159,44 @@ export async function runGlobalSearch(
           ctx: scopedCtx,
           limit: perGroup,
           signal: controller.signal,
+          onPartial:
+            onPartial &&
+            ((preview) => {
+              if (controller.signal.aborted) return
+              settled[index] = toGroup(provider, preview, perGroup)
+              const outcome = snapshot()
+              if (outcome.totalHits) onPartial({ ...outcome, pendingHost: true })
+            }),
         })
-        return toGroup(provider, result, perGroup)
+        settled[index] = toGroup(provider, result, perGroup)
       } catch (cause) {
-        if (controller.signal.aborted) return null
-        return errorGroup(provider, cause)
+        if (!controller.signal.aborted) settled[index] = errorGroup(provider, cause)
       }
     })
   )
   signal?.removeEventListener("abort", onAbort)
+  return snapshot()
 
-  const groups = orderGroups(
-    settled.filter(
-      (g): g is GlobalSearchGroup => g !== null && (g.items.length > 0 || g.error !== undefined)
-    ),
-    scope === "all"
-  )
-  let coverage: GlobalSearchCoverage = "complete"
-  let totalHits = 0
-  for (const group of groups) {
-    coverage = worstCoverage(coverage, group.coverage)
-    totalHits += group.total
-  }
-  return {
-    groups,
-    totalHits,
-    coverage,
-    tookMs: Math.max(0, now() - started),
-    aborted: controller.signal.aborted,
+  function snapshot(): GlobalSearchOutcome {
+    const groups = orderGroups(
+      settled.filter(
+        (g): g is GlobalSearchGroup => g !== null && (g.items.length > 0 || g.error !== undefined)
+      ),
+      scope === "all"
+    )
+    let coverage: GlobalSearchCoverage = "complete"
+    let totalHits = 0
+    for (const group of groups) {
+      coverage = worstCoverage(coverage, group.coverage)
+      totalHits += group.total
+    }
+    return {
+      groups,
+      totalHits,
+      coverage,
+      tookMs: Math.max(0, now() - started),
+      aborted: controller.signal.aborted,
+    }
   }
 }
 

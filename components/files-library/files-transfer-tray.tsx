@@ -22,6 +22,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
@@ -75,11 +76,14 @@ export function FilesTransferTray({ touch = false }: { touch?: boolean } = {}) {
   )
 
   return (
-    <aside
+    <Surface
+      as="aside"
+      layer="overlay"
+      elevation={2}
       aria-label={t("aria")}
       data-testid="files-transfer-tray"
       className={cn(
-        "fixed z-40 flex flex-col overflow-hidden rounded-xl border bg-background/95 shadow-lg backdrop-blur",
+        "fixed z-40 flex flex-col overflow-hidden rounded-xl border bg-background/95 backdrop-blur",
         touch ? "right-3 bottom-16 left-3" : "right-4 bottom-4 w-84 max-w-[calc(100vw-2rem)]"
       )}
     >
@@ -153,7 +157,7 @@ export function FilesTransferTray({ touch = false }: { touch?: boolean } = {}) {
           ))}
         </ul>
       ) : null}
-    </aside>
+    </Surface>
   )
 }
 

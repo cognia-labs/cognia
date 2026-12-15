@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { createIntegrationAccount, createIntegrationSubscription } from "@/lib/db/integrations"
 import { __resetAuthRegistryForTesting, getSession } from "@/lib/plugin/auth/auth-provider-registry"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
@@ -43,9 +43,9 @@ jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
 }))
 
 describe("GitHub Marketplace vertical", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetAuthRegistryForTesting()
     __resetIntegrationRegistryForTesting()
   })

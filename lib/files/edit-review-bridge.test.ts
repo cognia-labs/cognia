@@ -1,6 +1,5 @@
 /** @jest-environment jsdom */
 
-import { getSession } from "@/lib/db/sessions"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useChatStore } from "@/stores/chat"
 
@@ -12,7 +11,8 @@ let session: { projectId?: string; executionContext?: Record<string, unknown> } 
 let projects: Array<{ id: string; roots: Array<{ id: string; path: string; isPrimary?: boolean }> }>
 
 jest.mock("@/lib/files/workspace-backend", () => ({ hasWorkspaceFsBackend: () => backend }))
-jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(async () => session) }))
+const mockGetSession = jest.fn(async () => session)
+jest.mock("@/lib/db/sessions", () => ({ getSession: () => mockGetSession() }))
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => ({ projects }) },
 }))
@@ -26,7 +26,7 @@ import {
 beforeEach(() => {
   useArtifactDockLayoutStore.getState().resetLayout()
   useChatStore.setState({ activeSessionId: "s1", splitSessionId: null, openSessionIds: ["s1"] })
-  jest.mocked(getSession).mockImplementation(async () => session as never)
+  mockGetSession.mockImplementation(async () => session)
   revealSourceControl.mockClear()
   revealWorkspaceFile.mockClear()
   backend = true
@@ -34,18 +34,13 @@ beforeEach(() => {
   projects = [{ id: "p1", roots: [{ id: "r1", path: "/repo", isPrimary: true }] }]
 })
 
-describe("conversation switches during lookup (B08)", () => {
-  function deferSession() {
-    let resolveSession!: (value: Awaited<ReturnType<typeof getSession>>) => void
-    jest.mocked(getSession).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSession = resolve
-        })
-    )
-    return () => resolveSession(session as never)
-  }
+function deferSession() {
+  const { promise, resolve } = Promise.withResolvers<typeof session>()
+  mockGetSession.mockReturnValueOnce(promise)
+  return () => resolve(session)
+}
 
+describe("conversation switches during lookup (B08)", () => {
   it.each(["file", "review"] as const)(
     "drops a late %s reveal once the caller's navigation moved on",
     async (kind) => {
@@ -413,13 +408,7 @@ describe("relative paths reported by Read / Glob / Grep", () => {
         splitSessionId: null,
         openSessionIds: ["s1", "s2"],
       })
-      let resolveSession!: (value: typeof session) => void
-      jest.mocked(getSession).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveSession = resolve
-          }) as ReturnType<typeof getSession>
-      )
+      const resolveSession = deferSession()
       const isCurrent = captureChatNavigation("s1")
       const pending =
         kind === "file"
@@ -428,7 +417,7 @@ describe("relative paths reported by Read / Glob / Grep", () => {
 
       useChatStore.setState({ activeSessionId: "s2" })
       useChatStore.setState({ activeSessionId: "s1" })
-      resolveSession(session)
+      resolveSession()
 
       expect(await pending).toBeNull()
       expect(revealWorkspaceFile).not.toHaveBeenCalled()

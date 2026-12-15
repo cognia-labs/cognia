@@ -66,7 +66,7 @@ export function FilesLensTabs() {
           title={option.heldBack}
           data-testid={`files-lens-${option.id}`}
           data-held-back={option.heldBack ? "true" : undefined}
-          className="inline-flex h-full w-auto flex-1 aspect-auto items-center justify-center rounded-md border-transparent bg-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-muted-foreground disabled:opacity-50 data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-sm dark:data-[state=checked]:bg-foreground/10"
+          className="inline-flex h-full w-auto flex-1 aspect-auto items-center justify-center rounded-md border-transparent bg-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-muted-foreground disabled:opacity-50 data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-(--elevation-1) dark:data-[state=checked]:bg-foreground/10"
         >
           {option.label}
           {option.heldBack ? (

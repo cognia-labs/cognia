@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { UploadIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { collectDroppedFileTree, MAX_DROPPED_DIR_FILES } from "@/lib/chat/drop-entries"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
@@ -105,13 +106,14 @@ export function FilesDropZone({
     >
       {children}
       {over ? (
-        <div
+        <Surface
+          layer="overlay"
           className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary/60 bg-background/80 text-sm font-medium backdrop-blur-sm"
           data-testid="files-drop-overlay"
         >
           <UploadIcon className="size-6 text-primary" aria-hidden />
           {t("dropZone.hint")}
-        </div>
+        </Surface>
       ) : null}
     </div>
   )

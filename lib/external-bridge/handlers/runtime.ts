@@ -17,7 +17,7 @@
  */
 
 import { listSkills, getSkill } from "@/lib/db/skills"
-import { listCharacters, getCharacter } from "@/lib/db/characters"
+import { listCharacters, resolveCharacterVariants, resolveCharacterById } from "@/lib/db/characters"
 import { listTeams, getTeam } from "@/lib/db/teams"
 import { listPlugins, getPlugin } from "@/lib/db/plugins"
 import { listTwinSourcesByTwin } from "@/lib/db/twin-sources"
@@ -116,7 +116,7 @@ async function listEntries(entityType: RuntimeEntityType): Promise<RuntimeListEn
       // Best-effort: walk known character.twinId values via a quick listing.
       // For Phase 1 we return nothing if no characters declared a twinId;
       // a real `twins` index lands with Phase 4 inbound write tools.
-      const characters = await listCharacters()
+      const characters = await resolveCharacterVariants(await listCharacters())
       for (const c of characters) {
         if (c.twinId) seen.add(c.twinId)
       }
@@ -140,7 +140,7 @@ async function fetchOne(
     case "skill":
       return (await getSkill(id)) as unknown as Record<string, unknown> | undefined
     case "character":
-      return (await getCharacter(id)) as unknown as Record<string, unknown> | undefined
+      return (await resolveCharacterById(id)) as unknown as Record<string, unknown> | undefined
     case "agent-team":
       return (await getTeam(id)) as unknown as Record<string, unknown> | undefined
     case "plugin":

@@ -214,6 +214,14 @@ const FileShareHostSyncInitializer = dynamic(
   () => import("./file-share-host-sync-initializer").then((m) => m.FileShareHostSyncInitializer),
   { ssr: false }
 )
+// Paired viewers can ask for desktops before Settings or desktop tools open.
+const DockerDesktopInventoryInitializer = dynamic(
+  () =>
+    import("@/hooks/automation/use-sandbox-connections").then(
+      (m) => m.DockerDesktopInventoryInitializer
+    ),
+  { ssr: false }
+)
 export function DesktopOnlyInitializers() {
   const isClient = useIsClient()
   useSyncExternalStore(
@@ -254,6 +262,7 @@ export function DesktopOnlyInitializers() {
           profile. Their publisher and action listener must already be awake. */}
       <TrayPanelInitializer />
       <GlancePublisherInitializer />
+      <DockerDesktopInventoryInitializer />
       {/* Consent must be reachable from chat/workflow calls before a desktop
           tools route is opened. This only subscribes to the gated broker. */}
       <ConsentOverlay />

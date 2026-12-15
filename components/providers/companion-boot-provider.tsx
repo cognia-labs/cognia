@@ -16,7 +16,7 @@ import {
   subscribeThemeRegistry,
   type PluginTheme,
 } from "@/lib/theme/theme-registry"
-import { minimizeApp, subscribeBackButton } from "@/lib/capacitor/app"
+import { minimizeApp, subscribeAppStateChange, subscribeBackButton } from "@/lib/capacitor/app"
 import {
   getLaunchRoute,
   subscribe as subscribeDeeplink,
@@ -24,7 +24,7 @@ import {
 } from "@/lib/capacitor/deeplink"
 import { dispatchRoute, makeRouterNavigators } from "@/lib/capacitor/deeplink-router"
 import { isShareFinished } from "@/lib/capacitor/share-intent"
-import { nextPendingFileShare } from "@/lib/capacitor/share-intake"
+import { nextPendingFileShare, listPendingShares } from "@/lib/capacitor/share-intake"
 import { rearmBackupReminder } from "@/lib/data/backup-reminder"
 import { isOAuthCallbackAwaited } from "@/lib/oauth/mobile-flow"
 import { registerNativePlugins } from "@/lib/capacitor/register-plugins"
@@ -46,6 +46,7 @@ import {
   ensureChannel as ensureNotifChannel,
   onAction as onLocalNotifAction,
   subscribeNotificationPermissionGranted,
+  checkPermission,
 } from "@/lib/capacitor/local-notifications"
 import {
   registerPushNotifications,
@@ -64,6 +65,7 @@ import {
   runStagedSyncDown,
   runSyncDown,
 } from "@/lib/sync/companion-sync"
+import type { SyncOutcome } from "@/lib/sync/types"
 import { hydrateCompanionConfig } from "@/lib/tauri/transport-companion"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { adoptMobileCompanionHosts } from "@/lib/companion/mobile-host-adoption"
@@ -264,6 +266,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
     const nativeCleanup: Array<() => void | Promise<void>> = []
     const hostCleanup: Array<() => void | Promise<void>> = []
     let hostGeneration = 0
+    let pushBridgeReady: Promise<void> | undefined
 
     const dispose = (fn: () => void | Promise<void>) => {
       try {
@@ -328,6 +331,10 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         if (pushRegistered) return
         if (pushRegistration) return pushRegistration
         const attempt = (async () => {
+          // Only push registration depends on its listener. Pairing, sync and
+          // navigation must not wait for an optional plugin.
+          await pushBridgeReady
+          if (isStale()) return
           do {
             let push = pendingPush
             pendingPush = null
@@ -649,10 +656,42 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           // per-conversation state. Everything else keeps draining behind
           // `whenComplete`, each stage after an idle wait, so a deep message
           // history or a large memory store no longer holds the first screen.
-          await runStagedSyncDown({ signal: syncAbort.signal }).critical
+          const critical = await runStagedSyncDown({ signal: syncAbort.signal }).critical
           if (isStale()) return
           updateRuntimeSnapshot({ connectionState: "online" })
-          endMobileBootStage("sync", { detail: "synced" })
+          const reportSync = (outcomes: SyncOutcome[]) => {
+            if (isStale()) return
+            const failed = outcomes.flatMap((o) => (o.ok ? [] : [o.failure.table]))
+            if (failed.length === 0) {
+              endMobileBootStage("sync", { detail: "synced" })
+              return
+            }
+            endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
+            toast.error(
+              tRef.current("syncStatus.toastSyncAllPartial", {
+                failed: failed.length,
+                total: outcomes.length,
+              }),
+              {
+                action: {
+                  label: tRef.current("retryFailedTables"),
+                  onClick: () => {
+                    if (isStale()) return
+                    beginMobileBootStage("sync")
+                    markMobileBootSettled()
+                    void runSyncDown({ only: failed, signal: syncAbort.signal }).then(
+                      reportSync,
+                      () => {
+                        if (!isStale())
+                          endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
+                      }
+                    )
+                  },
+                },
+              }
+            )
+          }
+          reportSync(critical)
         } catch (error) {
           if (isStale()) return
           endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
@@ -770,20 +809,26 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       window.removeEventListener("cognia:companion-config-changed", onConfigChanged)
     )
 
-    addNativeCleanup(
-      subscribeNotificationPermissionGranted(() => {
-        void reportPushForActiveHostRef.current().catch((error) => {
-          log.warn("companion: permission-triggered push registration failed", {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        })
-        // A restored (or previously refused) backup reminder may be listed as
-        // pending with no alarm behind it; arm it now that it can post.
-        void rearmBackupReminder().then((outcome) => {
-          if (outcome === "failed") log.warn("companion: backup reminder could not be re-armed")
+    let permissionGranted = false
+    const onPermissionGranted = () => {
+      void reportPushForActiveHostRef.current().catch((error) => {
+        log.warn("companion: permission-triggered push registration failed", {
+          error: error instanceof Error ? error.message : String(error),
         })
       })
-    )
+      // A mounted permission CTA and the foreground check may observe the same grant.
+      if (permissionGranted) return
+      permissionGranted = true
+      // A restored (or previously refused) backup reminder may be listed as
+      // pending with no alarm behind it; arm it now that it can post.
+      void rearmBackupReminder().then((outcome) => {
+        if (outcome === "failed") {
+          permissionGranted = false
+          log.warn("companion: backup reminder could not be re-armed")
+        }
+      })
+    }
+    addNativeCleanup(subscribeNotificationPermissionGranted(onPermissionGranted))
 
     // Settles once the boot below has started the selected Host (or stopped
     // trying). A push tap that has to switch Hosts waits for it, so its switch
@@ -851,6 +896,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // Must run before any other native call below. Best-effort + self-logs.
       beginMobileBootStage("bridge")
       const bridge = await registerNativePlugins()
+      if (cancelled) return
       endMobileBootStage(
         "bridge",
         bridge.kind === "unavailable"
@@ -880,6 +926,9 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         importance: 2,
       })
 
+      // Explicit user navigation always outranks a recovered share, including
+      // when the native lookup settles after a tap.
+      let navigation = 0
       // Local-notification taps (backup-due / offline-queue reminders).
       // Schedulers stamp `extra.route` with an in-app path; a tap
       // foregrounds the app and this routes it. Without the listener the
@@ -887,6 +936,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       const localNotifUnsub = await onLocalNotifAction((action) => {
         const route = action.notification.extra?.route
         if (typeof route === "string" && route.startsWith("/") && !route.startsWith("//")) {
+          navigation++
           routerRef.current.push(route)
         }
       })
@@ -929,17 +979,23 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         return null
       }
 
-      const unsubPush = await installPushNotificationBridge((delivery) => {
+      pushBridgeReady = installPushNotificationBridge((delivery) => {
         const open = tapTarget(delivery)
         if (!open) return
+        navigation++
         // A newer tap supersedes one still being routed to its Host.
         pendingTap?.abort()
         pendingTap = null
         // A push names the device id its Host issued this phone; open it on
         // that Host, never on whichever Host happens to be selected.
         openOnPushHost(pushDeviceIdOf(delivery.data), open)
+      }).then(addNativeCleanup, (error: unknown) => {
+        if (cancelled) return
+        log.warn("companion: push listener unavailable", {
+          error: error instanceof Error ? error.message : String(error),
+        })
+        toast.error(tRef.current("pushUnavailable"))
       })
-      addNativeCleanup(unsubPush)
       if (cancelled) return
 
       const dispatchedRaw = new Set<string>()
@@ -948,6 +1004,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // (lib/capacitor/share-intent.ts) it must not open the share screen again.
       const dispatchUnlessFinishedShare = (route: DeeplinkRoute) => {
         if (route.kind === "share_target" && isShareFinished(route.shareId)) return
+        navigation++
         dispatchRoute(route, navigators)
       }
       const deeplinkUnsub = await subscribeDeeplink((route) => {
@@ -962,21 +1019,54 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       // Replay it once, deduped against anything the live listener already
       // handled. No-op on plain launches (getLaunchRoute resolves null).
       const launchRoute = await getLaunchRoute()
-      if (launchRoute && !cancelled && !dispatchedRaw.has(launchRoute.raw)) {
+      if (launchRoute && !cancelled && !navigation && !dispatchedRaw.has(launchRoute.raw)) {
         dispatchedRaw.add(launchRoute.raw)
         dispatchUnlessFinishedShare(launchRoute)
       }
-      // Shared files the shell copied but nobody put in a draft (the app was
-      // swiped away from the share screen) open the share screen again, as a
-      // recreated Activity would. A launch that is itself a share lands there
-      // already.
-      if (!cancelled && launchRoute?.kind !== "share_target") {
+      if (cancelled) return
+      const showRecoveredShare = (shareId: string | null, at: number) => {
+        if (!shareId || cancelled || navigation !== at || pathnameRef.current === "/share-target")
+          return
+        navigation++
+        navigators.openShareTarget({ shareId, files: true })
+      }
+      if (!launchRoute && !navigation) {
         void nextPendingFileShare(isShareFinished)
-          .then((shareId) => {
-            if (shareId && !cancelled) navigators.openShareTarget({ shareId, files: true })
-          })
+          .then((shareId) => showRecoveredShare(shareId, 0))
           .catch(() => log.warn("companion-boot: pending shares could not be listed"))
       }
+
+      // Settings can grant notifications while the CTA is unmounted. A share
+      // extension can also leave new files without a URL launch on iOS.
+      let paused: { since: number; navigation: number } | undefined
+      addNativeCleanup(
+        await subscribeAppStateChange(({ isActive }) => {
+          if (!isActive) {
+            paused = { since: Date.now(), navigation }
+            return
+          }
+          void checkPermission().then((permission) => {
+            if (cancelled || permission.kind !== "ok") return
+            if (permission.value !== "granted") permissionGranted = false
+            else if (!permissionGranted) onPermissionGranted()
+          })
+          const previous = paused
+          paused = undefined
+          if (
+            !previous ||
+            navigation !== previous.navigation ||
+            pathnameRef.current === "/share-target"
+          )
+            return
+          void listPendingShares().then((shares) => {
+            const fresh = shares.findLast(
+              ({ shareId, createdAt }) => createdAt >= previous.since && !isShareFinished(shareId)
+            )
+            showRecoveredShare(fresh?.shareId ?? null, previous.navigation)
+          })
+        })
+      )
+      if (cancelled) return
 
       // Android hardware back. Registering the listener disables the App
       // plugin's default (history back / exit at root), so re-implement it:

@@ -10,6 +10,9 @@ jest.mock("@/lib/tauri/transport-routing", () => ({ isRemoteHostActive: jest.fn(
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(() => Promise.resolve()),
 }))
+jest.mock("@tauri-apps/api/event", () => ({
+  listen: jest.fn(() => Promise.resolve(() => {})),
+}))
 jest.mock("@/lib/tauri", () => ({
   isTauri: jest.fn(() => true),
 }))
@@ -66,7 +69,10 @@ describe("watchWorkspace", () => {
     dispose()
     await Promise.resolve()
     await Promise.resolve()
-    expect(mockInvoke).toHaveBeenCalledWith("plugin_fs_unwatch", { watchId })
+    expect(mockInvoke).toHaveBeenCalledWith("plugin_fs_unwatch", {
+      pluginId: "__project-editor__",
+      watchId,
+    })
     fireChange(watchId, { kind: "create", path: "/repo/new.ts" })
     expect(onChange).not.toHaveBeenCalled()
   })
@@ -97,7 +103,10 @@ describe("watchWorkspace", () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(mockInvoke).toHaveBeenCalledTimes(2)
-    expect(mockInvoke).toHaveBeenLastCalledWith("plugin_fs_unwatch", { watchId })
+    expect(mockInvoke).toHaveBeenLastCalledWith("plugin_fs_unwatch", {
+      pluginId: "__project-editor__",
+      watchId,
+    })
   })
 
   it("ignores local notifications after a remote host is selected", () => {

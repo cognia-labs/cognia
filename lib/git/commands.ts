@@ -73,10 +73,15 @@ interface PendingGitApproval {
 
 const pendingGitApprovals: PendingGitApproval[] = []
 
+function usesRemoteGitHost() {
+  const target = getRuntimeSnapshot().target
+  return target ? target.kind === "companion" : !isTauri() && !isHeadlessHost()
+}
+
 function prepareGitTransportArgs(command: string, rawArgs: unknown): Record<string, unknown> {
   const args = { ...((rawArgs ?? {}) as Record<string, unknown>) }
   const repoPath = typeof args.repoPath === "string" ? args.repoPath : null
-  if (!isTauri() && !isHeadlessHost() && repoPath && !isRemoteGitTarget(repoPath)) {
+  if (usesRemoteGitHost() && repoPath && !isRemoteGitTarget(repoPath)) {
     throw new Error("Remote Git requests require an opaque workspace target")
   }
   if (repoPath && isRemoteGitTarget(repoPath)) {
@@ -100,19 +105,14 @@ function prepareGitTransportArgs(command: string, rawArgs: unknown): Record<stri
         args.worktreeRelativePath = target.relativePath
         delete args.worktreePath
       }
-    } else if (!isTauri() && !isHeadlessHost()) {
+    } else if (usesRemoteGitHost()) {
       throw new Error("Remote Git requests require an opaque workspace target")
     }
   }
   if (command === "git_init" && typeof args.path === "string" && isRemoteGitTarget(args.path)) {
     Object.assign(args, gitTargetArgs(args.path))
     delete args.path
-  } else if (
-    command === "git_init" &&
-    typeof args.path === "string" &&
-    !isTauri() &&
-    !isHeadlessHost()
-  ) {
+  } else if (command === "git_init" && typeof args.path === "string" && usesRemoteGitHost()) {
     throw new Error("Remote Git requests require an opaque workspace target")
   }
   if (
@@ -132,8 +132,7 @@ function prepareGitTransportArgs(command: string, rawArgs: unknown): Record<stri
   } else if (
     (command === "git_clone" || command === "git_clone_guarded") &&
     typeof args.destination === "string" &&
-    !isTauri() &&
-    !isHeadlessHost()
+    usesRemoteGitHost()
   ) {
     throw new Error("Remote Git requests require an opaque workspace target")
   }
@@ -195,7 +194,7 @@ export async function runGitUserAction<T>(
   command: string,
   operation: () => Promise<T>
 ): Promise<T> {
-  if (isTauri()) return operation()
+  if (!usesRemoteGitHost()) return operation()
   const availability = getGitOperationAvailability(command)
   if (availability.state !== "available") {
     throw new Error(`Git operation unavailable: ${availability.reason}`)
@@ -237,7 +236,7 @@ export function hasGitBridge(): boolean {
  * can never navigate to a dead panel.
  */
 export function isSourceControlUiAvailable(): boolean {
-  if (isTauri()) return true
+  if (isTauri() && !usesRemoteGitHost()) return true
   const snapshot = getRuntimeSnapshot()
   return (
     snapshot.target?.kind === "companion" &&
@@ -248,7 +247,7 @@ export function isSourceControlUiAvailable(): boolean {
 // ----------------------------------------------------------------- reads
 
 export async function gitWorkspaceList(): Promise<RemoteGitWorkspace[]> {
-  if (!hasGitBridge() || isTauri()) return []
+  if (!hasGitBridge() || !usesRemoteGitHost()) return []
   return transport.call<RemoteGitWorkspace[]>("git_workspace_list", {})
 }
 

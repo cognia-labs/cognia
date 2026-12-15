@@ -161,7 +161,7 @@ function SortableRow({ entry, view, label, density, pinned, onPin, onResize, onH
       className={cn(
         "flex items-center gap-1.5 bg-popover",
         compact ? "py-1" : touch ? "py-0.5" : "py-1.5",
-        isDragging && "relative z-10 rounded-md shadow-md"
+        isDragging && "relative z-10 rounded-md shadow-(--elevation-2)"
       )}
     >
       <button

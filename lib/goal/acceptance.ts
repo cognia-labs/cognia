@@ -14,7 +14,8 @@
  * Both paths clear `awaitingAcceptance` and log `acceptance_resolved`.
  */
 
-import { getGoal, updateGoal, appendGoalEvent } from "@/lib/db/goals"
+import { transitionPausedGoal } from "./runtime"
+import { getGoal, appendGoalEvent } from "@/lib/db/goals"
 import { onGoalTerminal } from "./completion-linkage"
 import type { Goal } from "@/types/goal"
 
@@ -27,17 +28,10 @@ export async function resolveGoalAcceptance(
   goalId: string,
   accepted: boolean
 ): Promise<Goal | null> {
-  const current = await getGoal(goalId)
+  const current = await transitionPausedGoal(goalId, accepted)
   if (!current) return null
   if (current.status !== "paused" || current.awaitingAcceptance !== true) return current
 
-  await updateGoal(goalId, {
-    status: accepted ? "completed" : "active",
-    awaitingAcceptance: false,
-    // Rotate the race guard: any stale in-flight turn callback captured the
-    // old generation and must not write into the resolved one.
-    generationId: crypto.randomUUID(),
-  })
   await appendGoalEvent({
     goalId,
     kind: "acceptance_resolved",

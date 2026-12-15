@@ -1,3 +1,5 @@
+import { searchChatHistoryWithHost } from "@/lib/chat/search/host-history-search"
+jest.mock("@/lib/chat/search/host-history-search", () => ({ searchChatHistoryWithHost: jest.fn() }))
 import type { ChatSearchOutcome, ChatSearchResult } from "@/lib/chat/search/engine"
 
 import { makeProviderInput, makeTestContext, TEST_NOW } from "../testing"
@@ -131,6 +133,20 @@ describe("messageResultToItem", () => {
 })
 
 describe("messages provider", () => {
+  it("maps paired local previews to clickable items before the final Host group", async () => {
+    jest.mocked(searchChatHistoryWithHost).mockImplementationOnce(async (_query, options) => {
+      options?.onLocal?.(outcome())
+      return outcome({ results: [result({ messageId: "remote" })] })
+    })
+    const onPartial = jest.fn()
+    const final = await createMessagesProvider().search({
+      ...makeProviderInput("needle"),
+      onPartial,
+    })
+    expect(onPartial.mock.calls[0][0].items[0].id).toBe("message:m1")
+    expect(final.items[0].id).toBe("message:remote")
+  })
+
   it("skips short queries and title-only queries without hitting the engine", async () => {
     const search = jest.fn(async () => outcome())
     const provider = createMessagesProvider({ search })
@@ -144,9 +160,11 @@ describe("messages provider", () => {
     const pendingRows = jest.fn(() => [])
     const search = jest.fn(async () => outcome({ moreOlderHistory: true }))
     const provider = createMessagesProvider({ search, pendingRows })
-    const out = await provider.search(makeProviderInput("needle", { limit: 4 }))
+    const input = makeProviderInput("needle", { limit: 4 })
+    const out = await provider.search(input)
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "needle", limit: 4 }), {
       pendingRows,
+      signal: input.signal,
     })
     expect(out.items).toHaveLength(1)
     expect(out.truncated).toBe(true)
@@ -159,6 +177,17 @@ describe("messages provider", () => {
     const done = await complete.search(makeProviderInput("needle"))
     expect(done.coverage).toBe("complete")
     expect(done.truncated).toBe(false)
+  })
+
+  it("does not start history reads for a superseded query", async () => {
+    const search = jest.fn(async () => outcome())
+    const provider = createMessagesProvider({ search })
+    const controller = new AbortController()
+    controller.abort()
+    expect(
+      await provider.search(makeProviderInput("needle", { signal: controller.signal }))
+    ).toEqual({ items: [] })
+    expect(search).not.toHaveBeenCalled()
   })
 
   it("returns nothing when aborted mid-flight", async () => {

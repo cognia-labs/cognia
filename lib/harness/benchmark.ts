@@ -226,6 +226,8 @@ export interface HarnessBenchmarkReport {
   overall: {
     runs: number
     accuracy: number
+    falseAdoptionInterval: ReturnType<typeof simulationInterval>
+    missedImprovementInterval: ReturnType<typeof simulationInterval>
     falseAdoptionRate: number
     missedImprovementRate: number
     budgetViolations: number
@@ -582,6 +584,20 @@ function mean(values: readonly number[]): number {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0
 }
 
+/** Wilson intervals summarize the simulation outcomes, not production risk. */
+function simulationInterval(
+  rows: BenchmarkRunResult[],
+  field: "falseAdoption" | "missedImprovement"
+) {
+  const n = rows.length
+  if (!n) return null
+  const p = rows.filter((row) => row[field]).length / n
+  const z = 1.96
+  const center = (p + (z * z) / (2 * n)) / (1 + (z * z) / n)
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / (1 + (z * z) / n)
+  return { low: Math.max(0, center - half), high: Math.min(1, center + half), n }
+}
+
 /** Aggregate per-run results. */
 export function summarizeBenchmark(
   scenarios: readonly HarnessBenchmarkScenario[],
@@ -619,6 +635,8 @@ export function summarizeBenchmark(
     overall: {
       runs: results.length,
       accuracy: results.length ? results.filter((r) => r.correct).length / results.length : 0,
+      falseAdoptionInterval: simulationInterval(keepBaseRuns, "falseAdoption"),
+      missedImprovementInterval: simulationInterval(adoptRuns, "missedImprovement"),
       falseAdoptionRate: keepBaseRuns.length
         ? keepBaseRuns.filter((r) => r.falseAdoption).length / keepBaseRuns.length
         : 0,
@@ -655,6 +673,18 @@ export function renderBenchmarkReport(report: HarnessBenchmarkReport): string {
     "",
     `- Decision accuracy: ${pct(o.accuracy)}`,
     `- False adoption rate (base was right): ${pct(o.falseAdoptionRate)}`,
+    ...(
+      [
+        ["False adoption", o.falseAdoptionInterval],
+        ["Missed improvement", o.missedImprovementInterval],
+      ] as const
+    ).flatMap(([label, interval]) =>
+      interval
+        ? [
+            `- ${label} (simulated, Wilson 95%, n=${interval.n}) ${pct(interval.low)}–${pct(interval.high)}`,
+          ]
+        : []
+    ),
     `- Missed improvement rate (a change was right): ${pct(o.missedImprovementRate)}`,
     `- Runs over budget: ${o.budgetViolations}`,
     `- Runs breaking R = 4k / P = 3k: ${o.accountingFailures}`,

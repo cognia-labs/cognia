@@ -1,8 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { getSession, __resetAuthRegistryForTesting } from "@/lib/plugin/auth/auth-provider-registry"
 import {
   authenticatedGithubAppRequest,
@@ -24,9 +23,9 @@ function memoryStore(): GithubIntegrationSecretStore {
 }
 
 describe("host-owned GitHub Integration authentication", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetAuthRegistryForTesting()
   })
 

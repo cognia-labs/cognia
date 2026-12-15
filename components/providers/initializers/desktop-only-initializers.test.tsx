@@ -7,6 +7,7 @@ import { DesktopOnlyInitializers } from "./desktop-only-initializers"
 // desktop subsystem graphs into the test.
 jest.mock("next/dynamic", () => (loader: () => unknown) => {
   const consent = String(loader).includes("consent-overlay")
+  const inventory = String(loader).includes("use-sandbox-connections")
   const lsp = String(loader).includes("editor-lsp-runtime-initializer")
   const regionCapture = String(loader).includes("region-capture-initializer")
   const Stub = () => (
@@ -14,6 +15,7 @@ jest.mock("next/dynamic", () => (loader: () => unknown) => {
       data-testid="desktop-child"
       data-consent-overlay={consent || undefined}
       data-lsp={lsp || undefined}
+      data-docker-inventory={inventory || undefined}
       data-region-capture={regionCapture || undefined}
     />
   )
@@ -73,6 +75,7 @@ describe("DesktopOnlyInitializers", () => {
     })
     expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(1)
     expect(container.querySelector('[data-lsp="true"]')).not.toBeNull()
+    expect(container.querySelector('[data-docker-inventory="true"]')).toBeNull()
     mockDesktopRequested = false
     const { container: idle } = render(<DesktopOnlyInitializers />)
     expect(idle.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(0)
@@ -94,7 +97,7 @@ describe("DesktopOnlyInitializers", () => {
     // FileShareHostSyncInitializer joined for live file sharing, ADR-0222.
     // GlancePublisherInitializer joined for the tray panel, ADR-0225.
     // HarnessEvolutionInitializer joined for Harness Evolution, ADR-0237.
-    // RegionCaptureInitializer joined for the desktop region picker.)
+    // Best-of-N recovery was retired. Docker inventory joins at boot.)
     expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(31)
     expect(mockMarkDesktopReady).toHaveBeenCalledWith("desktop-tools")
   })
@@ -106,8 +109,9 @@ describe("DesktopOnlyInitializers", () => {
     await act(async () => {
       container = render(<DesktopOnlyInitializers />).container
     })
-    // Tray panel, glance publisher, consent overlay and the region picker.
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(4)
+    expect(container.querySelectorAll('[data-docker-inventory="true"]')).toHaveLength(1)
+    // Tray panel, glance publisher, consent overlay, region picker and Docker inventory.
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(5)
   })
 
   it("takes region picker results and end notices before any desktop-tools route", async () => {

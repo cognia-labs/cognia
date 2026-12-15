@@ -76,3 +76,17 @@ describe("exportToAnimatedHtml", () => {
     expect(html).toContain("Array.from(originals.keys()).forEach(restore)")
   })
 })
+
+it.each([Number.NaN, Infinity, -1, "fast" as never])(
+  "normalizes invalid typing speed %s",
+  (typingSpeedMs) => {
+    const html = exportToAnimatedHtml({
+      session,
+      messages,
+      labels,
+      exportedAt: new Date(),
+      typingSpeedMs,
+    })
+    expect(html).toContain("setTimeout(r, 12)")
+  }
+)

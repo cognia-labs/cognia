@@ -6,8 +6,10 @@
 // watcher is a no-op and the file tree relies on manual refresh.
 
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { createLogger } from "@cognia/logging"
 import { isTauri } from "@/lib/tauri"
+import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 
 const log = createLogger("workspace-watch")
@@ -45,8 +47,7 @@ export function watchWorkspace(
 
   let disposed = false
   const normalizedRoot = root.replace(/\\/g, "/").replace(/\/+$/, "")
-  const handler = (event: Event) => {
-    const detail = (event as CustomEvent<WorkspaceFsChange>).detail
+  const dispatchChange = (detail: WorkspaceFsChange | undefined) => {
     const path = typeof detail?.path === "string" ? detail.path.replace(/\\/g, "/") : null
     if (
       !disposed &&
@@ -54,17 +55,37 @@ export function watchWorkspace(
       path !== null &&
       (path === normalizedRoot || path.startsWith(`${normalizedRoot}/`))
     ) {
-      onChange(detail)
+      onChange(detail!)
     }
   }
-  window.addEventListener(`plugin-fs-watch:${watchId}`, handler as EventListener)
+  const eventName = `plugin-fs-watch:${watchId}`
+  const handler = (event: Event) => {
+    dispatchChange((event as CustomEvent<WorkspaceFsChange>).detail)
+  }
+  window.addEventListener(eventName, handler as EventListener)
+
+  let unlistenTauri: (() => void) | null = null
+  const listenPromise = listen<WorkspaceFsChange>(eventName, (event) => {
+    dispatchChange(event.payload)
+  }).then(
+    (unlisten) => {
+      if (disposed) safeUnlisten(unlisten)
+      else unlistenTauri = unlisten
+    },
+    () => {
+      // Non-Tauri test environments may not implement `@tauri-apps/api/event`.
+    }
+  )
+  void listenPromise
 
   // Register the listener before starting the native watch. Teardown waits
   // for registration: unwatching first can otherwise leak a late-created watch.
   const started = invoke("plugin_fs_watch", { pluginId: WATCH_OWNER, path: root, watchId }).then(
     () => true,
     (error: unknown) => {
-      window.removeEventListener(`plugin-fs-watch:${watchId}`, handler as EventListener)
+      window.removeEventListener(eventName, handler as EventListener)
+      safeUnlisten(unlistenTauri)
+      unlistenTauri = null
       if (!disposed) {
         log.warn("workspace fs watch registration failed; degrading to polling", {
           error: String(error),
@@ -78,9 +99,13 @@ export function watchWorkspace(
   return () => {
     if (disposed) return
     disposed = true
-    window.removeEventListener(`plugin-fs-watch:${watchId}`, handler as EventListener)
+    window.removeEventListener(eventName, handler as EventListener)
+    safeUnlisten(unlistenTauri)
+    unlistenTauri = null
     void started.then((registered) => {
-      if (registered) return invoke("plugin_fs_unwatch", { watchId }).catch(() => {})
+      if (registered) {
+        return invoke("plugin_fs_unwatch", { pluginId: WATCH_OWNER, watchId }).catch(() => {})
+      }
     })
   }
 }

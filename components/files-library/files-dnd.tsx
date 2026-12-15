@@ -28,6 +28,7 @@ import {
 } from "@dnd-kit/core"
 import { FilesIcon, FolderIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import {
@@ -152,8 +153,10 @@ export function FilesDndProvider({
         {children}
         <DragOverlay dropAnimation={null} zIndex={60} modifiers={[snapChipToPointer]}>
           {active ? (
-            <div
-              className="inline-flex w-max items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-sm shadow-md"
+            <Surface
+              layer="overlay"
+              elevation={2}
+              className="inline-flex w-max items-center gap-2 rounded-md border px-3 py-1.5 text-sm"
               data-testid="files-drag-overlay"
             >
               {active.type === "items" ? (
@@ -162,7 +165,7 @@ export function FilesDndProvider({
                 <FolderIcon className="size-4" aria-hidden />
               )}
               {describe(active)}
-            </div>
+            </Surface>
           ) : null}
         </DragOverlay>
       </DndContext>

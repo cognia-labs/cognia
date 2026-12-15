@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 
 import { ProviderIcon } from "./provider-icon"
 import { getProviderIconPath } from "@cognia/provider-types/provider-icons"
@@ -51,5 +51,40 @@ describe("ProviderIcon", () => {
     render(<ProviderIcon providerId="private-gateway" decorative={false} />)
 
     expect(screen.getByRole("img", { name: "private-gateway" })).toHaveTextContent("P")
+  })
+
+  it("renders a plugin-owned icon from the runtime brand registry before falling back to brandId and updates reactively", () => {
+    const id = "acme-plugin:pro-plan"
+    render(<ProviderIcon providerId={id} label="Acme Pro" decorative={false} />)
+    expect(screen.getByRole("img", { name: "Acme Pro" })).toHaveTextContent("A")
+
+    act(() => {
+      registerPluginSubscriptionProvider(
+        {
+          id: "pro-plan",
+          name: "Acme Pro",
+          billingMode: "subscription",
+          brandId: "kimi",
+          icon: "assets/acme.svg",
+          baseUrl: "https://api.acme.example/v1",
+          protocol: "openai",
+          models: ["acme-1"],
+        },
+        "acme-plugin",
+        { installRoot: "builtin://acme-plugin" }
+      )
+    })
+
+    try {
+      expect(screen.getByRole("img", { name: "Acme Pro" })).toHaveAttribute(
+        "src",
+        "/_cognia/plugin-icons/acme-plugin/assets/acme.svg"
+      )
+    } finally {
+      act(() => {
+        unregisterSubscriptionProvidersByPlugin("acme-plugin")
+      })
+    }
+    expect(screen.getByRole("img", { name: "Acme Pro" })).toHaveTextContent("A")
   })
 })

@@ -62,14 +62,14 @@ describe("parseGrantedWorkspaces", () => {
             displayName: "Alpha",
             capabilities: ["files.write", "files.read"],
           },
-          { workspaceId: "ws-b", displayName: " ", capabilities: ["sessions.read"] },
+          { workspaceId: "ws-b", displayName: " ", capabilities: ["sessions.read", "unknown"] },
           { workspaceId: "", displayName: "Nameless", capabilities: ["files.read"] },
           null,
         ],
       })
     ).toEqual([
       { workspaceId: "ws-a", displayName: "Alpha", capabilities: ["files.read", "files.write"] },
-      { workspaceId: "ws-b", displayName: "ws-b", capabilities: [] },
+      { workspaceId: "ws-b", displayName: "ws-b", capabilities: ["sessions.read"] },
     ])
   })
 })
