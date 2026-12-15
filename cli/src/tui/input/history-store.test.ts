@@ -109,6 +109,15 @@ describe("history-store default filesystem", () => {
     expect(fs.existsSync(historyPath(dir))).toBe(true)
   })
 
+  it("restores literal backslashes and backslash-n after a restart (T22)", () => {
+    const entries = [String.raw`dir C:\new\notes`, String.raw`printf("a\nb")`, "two\nlines"]
+    for (const entry of entries) appendHistory(dir, entry)
+    expect(loadHistory(dir)).toEqual(entries)
+    // A later append re-reads and re-writes the file; nothing drifts.
+    appendHistory(dir, "after")
+    expect(loadHistory(dir)).toEqual([...entries, "after"])
+  })
+
   it("returns [] when the real read hits a missing file", () => {
     expect(loadHistory(path.join(dir, "nope"))).toEqual([])
   })

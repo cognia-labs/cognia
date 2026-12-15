@@ -152,6 +152,59 @@ describe("preprocessMentions", () => {
     expect(out.prompt).toBe("use here")
   })
 
+  describe("keeps every character outside the mention tokens (T14)", () => {
+    const python = "def f():\n    if yes:\n        return 1\n\treturn 2  # spaced  comment"
+
+    it("returns code with indentation, tabs and double spaces verbatim when there is no mention", async () => {
+      expect((await preprocessMentions(python, makeDeps())).prompt).toBe(python)
+      const path = "open ./My  Folder/a\tb.txt  please"
+      expect((await preprocessMentions(path, makeDeps())).prompt).toBe(path)
+    })
+
+    it("strips a skill token without touching indentation elsewhere", async () => {
+      const deps = makeDeps()
+      const out = await preprocessMentions(`@skill:cite explain\n${python}`, deps)
+      expect(deps.enabled).toEqual(["skill_cite"])
+      expect(out.prompt).toBe(`explain\n${python}`)
+    })
+
+    it("keeps the separator a user typed before the token and the indentation it sits in", async () => {
+      const deps = makeDeps()
+      expect((await preprocessMentions("a  @skill:cite  b", deps)).prompt).toBe("a  b")
+      expect((await preprocessMentions("    @skill:cite return 1", deps)).prompt).toBe(
+        "    return 1"
+      )
+      expect((await preprocessMentions("    return 1  @skill:cite\nnext", deps)).prompt).toBe(
+        "    return 1\nnext"
+      )
+    })
+
+    it("removes a token that was alone on its line together with that line", async () => {
+      const deps = makeDeps()
+      expect((await preprocessMentions("first\n  @skill:cite\n    second", deps)).prompt).toBe(
+        "first\n    second"
+      )
+      expect((await preprocessMentions("first\r\n@skill:cite\r\nsecond", deps)).prompt).toBe(
+        "first\r\nsecond"
+      )
+      expect((await preprocessMentions("first\n@skill:cite", deps)).prompt).toBe("first")
+    })
+
+    it("gives the agent the code verbatim and substitutes its block in place", async () => {
+      const deps = makeDeps()
+      const out = await preprocessMentions(`@agent:researcher review\n${python}`, deps)
+      expect(deps.dispatched).toEqual([{ id: "researcher", prompt: `review\n${python}` }])
+      expect(out.prompt).toBe(
+        `<agent id="researcher">\nresult of researcher\n</agent>\n review\n${python}`
+      )
+    })
+
+    it("keeps an unknown agent token and the spacing around it", async () => {
+      const out = await preprocessMentions("ask  @agent:ghost  now", makeDeps())
+      expect(out.prompt).toBe("ask  @agent:ghost  now")
+    })
+  })
+
   it("does not query known ids when no tokens are present", async () => {
     let skillCalls = 0
     let agentCalls = 0

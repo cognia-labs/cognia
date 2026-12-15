@@ -156,6 +156,9 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
   // Owned here (not shared with App): clears the Ctrl+C double-press window after
   // the hint expires, so a single press doesn't linger waiting for a second.
   const ctrlCTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The transcript card a plain press landed on. Click-to-expand acts on the
+  // release, so the same press can still anchor a drag selection.
+  const pressedCardRef = useRef<string | null>(null)
   // Mirror the armed timestamp synchronously. React may batch two terminal input
   // events before the CTRL_C action re-renders App; consulting state alone then
   // treats both presses as the first one and wrongly requires a third Ctrl+C.
@@ -565,11 +568,12 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
               return
             }
           }
-          // A mapped transcript card is an interactive target, so it gets the
-          // first chance at a plain press before the selection controller turns
-          // that same press into a drag anchor. Clip strictly to the visible
-          // ScrollView window so overflow rows behind the composer/popups cannot
-          // be toggled (P25).
+          if (mouse.kind === "click") pressedCardRef.current = null
+          // A press on a mapped transcript card toggles it only once the button
+          // comes back up without a drag: the selection controller still gets
+          // the press as its drag anchor, so text in any card stays selectable.
+          // Clip strictly to the visible ScrollView window so overflow rows
+          // behind the composer/popups cannot be toggled (P25).
           if (
             mouse.kind === "click" &&
             fullscreen &&
@@ -589,11 +593,22 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
               ) {
                 const cellId = cursor.cellIdAtContentRow(contentRow)
                 if (cellId) {
-                  dispatch({ type: "TOGGLE_COLLAPSE", id: cellId })
+                  // A double / triple press is the selection's (it consumes it).
+                  const consumed = selection.current?.handleMouse(mouse) === true
+                  pressedCardRef.current = consumed ? null : cellId
                   return
                 }
               }
             }
+          }
+          if (mouse.kind === "release" && pressedCardRef.current) {
+            const cellId = pressedCardRef.current
+            pressedCardRef.current = null
+            // The selection claims a release that ended a drag; an unclaimed
+            // one closes a plain click on the card.
+            if (!selection.current?.handleMouse(mouse))
+              dispatch({ type: "TOGGLE_COLLAPSE", id: cellId })
+            return
           }
           // In-app text selection owns drags (and the repeat press of a double /
           // triple click). It deliberately declines a first plain press, so every

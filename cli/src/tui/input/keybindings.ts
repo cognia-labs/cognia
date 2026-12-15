@@ -57,8 +57,9 @@ export const DEFAULT_KEYBINDINGS: Record<KeybindableAction, string> = {
   historySearch: "ctrl+r",
   pasteImage: "ctrl+v",
   // Image-attachment manager. Shares the `Ctrl+X` leader with the copy family —
-  // the single ctrl-chords are all claimed (see the copy block below).
-  attachmentsPanel: "ctrl+x ctrl+i",
+  // the single ctrl-chords are all claimed (see the copy block below). Not
+  // `ctrl+i`: a terminal without the kitty keyboard protocol sends it as Tab.
+  attachmentsPanel: "ctrl+x ctrl+f",
   workflowInspect: "ctrl+x ctrl+g",
   lineHome: "ctrl+a",
   lineEnd: "ctrl+e",
@@ -200,6 +201,9 @@ export function matchKeySpec(spec: string, input: string, key: KeyFlags): boolea
 /**
  * Merge user overrides onto the defaults. An override that doesn't parse is
  * ignored (the default is kept), so a malformed `config.json` never breaks input.
+ * An override that {@link findKeybindingConflict} rejects — the same rule
+ * `/keybind` applies before saving — is ignored too, so a hand-edited or
+ * previously saved clash can never make an action unreachable at runtime.
  */
 export function resolveKeybindings(
   overrides: Record<string, string> | undefined
@@ -210,7 +214,18 @@ export function resolveKeybindings(
     const spec = overrides[action]
     if (typeof spec === "string" && parseKeySequence(spec)) out[action] = spec
   }
-  return out
+  // Restoring a default can expose a clash with another override, so repeat
+  // until stable. Every round restores at least one default and the defaults
+  // never clash with each other, so this ends after at most one round per action.
+  for (;;) {
+    const rejected = KEYBINDABLE_ACTIONS.filter(
+      (action) =>
+        out[action] !== DEFAULT_KEYBINDINGS[action] &&
+        findKeybindingConflict(out, action, out[action]) !== null
+    )
+    if (rejected.length === 0) return out
+    for (const action of rejected) out[action] = DEFAULT_KEYBINDINGS[action]
+  }
 }
 
 /** Safe terminal fallback, offered only while the historic binding remains active
@@ -302,26 +317,65 @@ export function resolveChordEvent(
 }
 
 /**
- * Group actions that one key event cannot tell apart, by canonical key: two
- * actions bound to the same key, and a single-key binding that is also the
- * leader of two-step bindings. {@link resolveChordEvent} lets the single key win,
- * so every sequence behind that leader would become unreachable.
+ * Whether a step is a key the TUI consumes ahead of every binding, on every
+ * terminal. Ctrl+C is the critical input route's interrupt / clear-draft / exit
+ * ladder (`components/app/use-global-keys.ts`), which outranks the chord table
+ * and matches `key.ctrl && input === "c"` whatever other modifier is held, so a
+ * binding that uses it — alone or as either step of a sequence — never fires.
  */
-export function findKeybindingConflicts(
-  bindings: Record<KeybindableAction, string>
-): Record<string, KeybindableAction[]> {
-  const byKey: Record<string, KeybindableAction[]> = {}
-  const byLeader: Record<string, KeybindableAction[]> = {}
-  for (const action of KEYBINDABLE_ACTIONS) {
-    const seq = parseKeySequence(bindings[action])
-    if (!seq) continue
-    ;(byKey[seq.map(formatParsed).join(" ")] ??= []).push(action)
-    if (seq.length === 2) (byLeader[formatParsed(seq[0])] ??= []).push(action)
+function isReservedStep(step: ParsedKeySpec): boolean {
+  return step.ctrl && step.key === "c"
+}
+
+/** Why a key spec cannot be bound to an action (see {@link findKeybindingConflict}). */
+export type KeybindingConflict =
+  /** A step is a key the TUI consumes before any binding. */
+  | { kind: "reserved"; key: string }
+  /** Other actions are bound to the same whole sequence. */
+  | { kind: "duplicate"; key: string; actions: KeybindableAction[] }
+  /** The sequence's first step is other actions' whole single-key binding, which
+   * {@link resolveChordEvent} fires first, so the sequence is never reached. */
+  | { kind: "shadowed"; key: string; sequence: string; actions: KeybindableAction[] }
+  /** The single key is the first step of other actions' sequences, which it
+   * would make unreachable. */
+  | { kind: "shadows"; key: string; actions: KeybindableAction[] }
+
+/**
+ * The one conflict rule for key bindings. Saving (`/keybind <action> <key>`),
+ * resetting (`/keybind <action> default`) and {@link resolveKeybindings} — the
+ * table {@link resolveChordEvent} dispatches from — all ask whether binding
+ * `spec` to `action` within `bindings` can still be reached: no step may be a
+ * reserved key, no other action may own the same sequence, and neither may hide
+ * the other behind a shared first step. `null` means the binding is reachable,
+ * and also for a spec that does not parse (parsing is validated separately).
+ */
+export function findKeybindingConflict(
+  bindings: Record<KeybindableAction, string>,
+  action: KeybindableAction,
+  spec: string
+): KeybindingConflict | null {
+  const parsed = parseKeySequence(spec)
+  if (!parsed) return null
+  const reserved = parsed.find(isReservedStep)
+  if (reserved) return { kind: "reserved", key: formatParsed(reserved) }
+  const steps = parsed.map(formatParsed)
+  const whole = steps.join(" ")
+  const duplicate: KeybindableAction[] = []
+  const shadowed: KeybindableAction[] = []
+  const shadows: KeybindableAction[] = []
+  for (const other of KEYBINDABLE_ACTIONS) {
+    if (other === action) continue
+    const otherSteps = parseKeySequence(bindings[other])?.map(formatParsed)
+    if (!otherSteps) continue
+    if (otherSteps.join(" ") === whole) duplicate.push(other)
+    else if (steps.length === 2 && otherSteps.length === 1 && otherSteps[0] === steps[0])
+      shadowed.push(other)
+    else if (steps.length === 1 && otherSteps.length === 2 && otherSteps[0] === steps[0])
+      shadows.push(other)
   }
-  const conflicts: Record<string, KeybindableAction[]> = {}
-  for (const [k, actions] of Object.entries(byKey)) {
-    const shadowed = byLeader[k] ?? []
-    if (actions.length + shadowed.length > 1) conflicts[k] = [...actions, ...shadowed]
-  }
-  return conflicts
+  if (duplicate.length > 0) return { kind: "duplicate", key: whole, actions: duplicate }
+  if (shadowed.length > 0)
+    return { kind: "shadowed", key: steps[0], sequence: whole, actions: shadowed }
+  if (shadows.length > 0) return { kind: "shadows", key: whole, actions: shadows }
+  return null
 }

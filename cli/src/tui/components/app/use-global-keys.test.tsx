@@ -672,10 +672,9 @@ function fakeSelection(over: Partial<SelectionController> = {}) {
 }
 
 describe("useGlobalKeys — text selection", () => {
-  it("lets a tool-card click expand before the selection controller consumes it", () => {
+  function cardDeps(selection: SelectionController) {
     mockPos.mockReturnValue({ top: 0, left: 0 })
-    const selection = fakeSelection({ handleMouse: jest.fn(() => true) })
-    const deps = buildDeps({
+    return buildDeps({
       fullscreen: true,
       renderPrefs: { ...resolveRenderConfig(undefined), clickToExpand: true },
       selectionMode: "auto-copy",
@@ -686,9 +685,48 @@ describe("useGlobalKeys — text selection", () => {
         cellIdAtContentRow: jest.fn(() => "tool-1"),
       } as unknown as TranscriptCursor,
     })
+  }
+
+  it("expands a card on a plain click, once the button comes back up (T30)", () => {
+    const selection = fakeSelection()
+    const deps = cardDeps(selection)
     render(<Harness deps={deps} />)
     act(() => __fireInput("[<0;5;3M"))
+    // The press anchors a possible drag; nothing toggles yet.
+    expect(selection.handleMouse).toHaveBeenCalledWith(expect.objectContaining({ kind: "click" }))
+    expect(deps.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "TOGGLE_COLLAPSE" })
+    )
+    act(() => __fireInput("[<0;5;3m"))
     expect(deps.dispatch).toHaveBeenCalledWith({ type: "TOGGLE_COLLAPSE", id: "tool-1" })
+  })
+
+  it("lets a drag that starts on a card select its text instead of toggling it (T30)", () => {
+    // The real controller declines a first plain press and claims the drag.
+    const selection = fakeSelection({
+      handleMouse: jest.fn((event: { kind: string }) => event.kind !== "click"),
+    })
+    const deps = cardDeps(selection)
+    render(<Harness deps={deps} />)
+    act(() => __fireInput("[<0;5;3M"))
+    act(() => __fireInput("[<32;9;3M"))
+    act(() => __fireInput("[<0;9;3m"))
+    expect(selection.handleMouse).toHaveBeenCalledWith(expect.objectContaining({ kind: "drag" }))
+    expect(selection.handleMouse).toHaveBeenCalledWith(expect.objectContaining({ kind: "release" }))
+    expect(deps.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "TOGGLE_COLLAPSE" })
+    )
+  })
+
+  it("leaves a double press on a card to the selection's word snap (T30)", () => {
+    const selection = fakeSelection({ handleMouse: jest.fn(() => true) })
+    const deps = cardDeps(selection)
+    render(<Harness deps={deps} />)
+    act(() => __fireInput("[<0;5;3M"))
+    act(() => __fireInput("[<0;5;3m"))
+    expect(deps.dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "TOGGLE_COLLAPSE" })
+    )
   })
 
   it("routes mouse events to the selection controller and stops when it consumes one", () => {
@@ -930,11 +968,24 @@ describe("useGlobalKeys — copy family and mode chords", () => {
     expect(last.runCommandLine).toHaveBeenCalledWith("/select off")
   })
 
-  it("Ctrl+X Ctrl+I opens the image-attachment manager via /images", () => {
+  it("Ctrl+X Ctrl+F opens the image-attachment manager via /images", () => {
     const deps = buildDeps()
     render(<Harness deps={deps} />)
     act(() => __fireInput("x", { ctrl: true }))
-    act(() => __fireInput("i", { ctrl: true }))
+    act(() => __fireInput("f", { ctrl: true }))
+    expect(deps.runCommandLine).toHaveBeenCalledWith("/images")
+  })
+
+  it("reaches the image-attachment manager on a terminal that sends Ctrl+I as Tab", () => {
+    // Without the kitty keyboard protocol Ctrl+I arrives as a bare Tab, so a
+    // default chord ending in it could never fire there.
+    const deps = buildDeps()
+    render(<Harness deps={deps} />)
+    act(() => __fireInput("x", { ctrl: true }))
+    act(() => __fireInput("\t", { tab: true }))
+    expect(deps.runCommandLine).not.toHaveBeenCalledWith("/images")
+    act(() => __fireInput("x", { ctrl: true }))
+    act(() => __fireInput("f", { ctrl: true }))
     expect(deps.runCommandLine).toHaveBeenCalledWith("/images")
   })
 })

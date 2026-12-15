@@ -2,7 +2,7 @@
 import { statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { classifyRef, extractFileRefs } from "../../agent/attachments/classify"
+import { classifyRef, extractFileRefSpans, extractFileRefs } from "../../agent/attachments/classify"
 import { expandTilde } from "../fs-helpers"
 import type { InputBuffer, InputEditOp } from "../state/types"
 import {
@@ -214,34 +214,83 @@ export function createImagePaste(
   return { text: labels.join(" "), pastes: added }
 }
 
-/** Compact explicit image refs for history and transcripts, including missing files. */
+/**
+ * Compact explicit image refs for history and transcripts, including missing
+ * files. Uses the attachment parser's own spans over the whole text, so a label
+ * appears exactly where the sender will attach an image: an `@` glued to the
+ * preceding word is ordinary text there, and stays text here.
+ */
 export function collapseImageRefs(
   text: string,
   pastes: Record<string, string> = {}
 ): { text: string; pastes: Record<string, string> } {
   const combined = { ...pastes }
-  // Match the attachment classifier's quoted/bare grammar. Classify the
-  // extracted value through that shared parser so skill/agent refs stay text.
-  const compact = text.replace(/@"([^"\n]+)"|@([^\s"]+\.[A-Za-z0-9]+)/g, (ref) => {
-    const paths = extractFileRefs(ref)
-    if (paths.length !== 1 || classifyRef(paths[0]) !== "image" || !serializable(paths[0]))
-      return ref
-    const added = createImagePaste(paths, combined, text)
+  let compact = ""
+  let last = 0
+  for (const { ref, start, end } of extractFileRefSpans(text)) {
+    if (classifyRef(ref) !== "image" || !serializable(ref)) continue
+    const added = createImagePaste([ref], combined, text)
     // Keep the original spelling for exact submit/history round trips.
-    combined[added.text] = ref
-    return added.text
-  })
-  return { text: compact, pastes: combined }
+    combined[added.text] = text.slice(start, end)
+    compact += text.slice(last, start) + added.text
+    last = end
+  }
+  return { text: compact + text.slice(last), pastes: combined }
 }
 
-/** Expand only placeholders present in the draft, never placeholders inside their payloads. */
+/** The ref a placeholder payload consists of, when it is exactly one file ref. */
+function wholeFileRef(payload: string): string | undefined {
+  const spans = extractFileRefSpans(payload)
+  return spans.length === 1 && spans[0].start === 0 && spans[0].end === payload.length
+    ? spans[0].ref
+    : undefined
+}
+
+/** Whether `text` still parses `ref` as exactly the span `[start, start + length)`. */
+function refParsesAt(text: string, start: number, length: number, ref: string): boolean {
+  return extractFileRefSpans(text).some(
+    (span) => span.start === start && span.end === start + length && span.ref === ref
+  )
+}
+
+/**
+ * Expand only placeholders present in the draft, never placeholders inside their
+ * payloads. An attachment placeholder (a payload that is exactly one file ref)
+ * must still parse as that ref once expanded: a label typed straight after a
+ * word, as in "请分析[Image 1]" or "see[Image 1]", would otherwise expand to an
+ * `@` the attachment parser reads as part of an email or identifier, and the
+ * model would get no file. In that case one space separates the ref from its
+ * neighbour, decided by the same parser the sender uses.
+ */
 export function expandComposerPastes(raw: string, pastes: Record<string, string>): string {
   const keys = Object.keys(pastes)
     .filter(Boolean)
     .sort((a, b) => b.length - a.length)
   if (!keys.length) return raw
   const pattern = keys.map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
-  return raw.replace(new RegExp(pattern, "g"), (placeholder) => pastes[placeholder])
+  const matches = [...raw.matchAll(new RegExp(pattern, "g"))]
+  let out = ""
+  let last = 0
+  matches.forEach((match, i) => {
+    out += raw.slice(last, match.index)
+    last = match.index + match[0].length
+    const payload = pastes[match[0]]
+    const ref = wholeFileRef(payload)
+    if (ref === undefined) {
+      out += payload
+      return
+    }
+    const before = out.slice(-1)
+    if (before && !refParsesAt(before + payload, 1, payload.length, ref)) out += " "
+    out += payload
+    // A bare `@name.png` runs to the next whitespace, so a word right behind it
+    // would be read as part of its extension.
+    const next = matches[i + 1]
+    const following = next?.index === last ? pastes[next[0]] : raw.slice(last, next?.index)
+    const word = /^\S*/.exec(following)![0]
+    if (word && !refParsesAt(payload + word, 0, payload.length, ref)) out += " "
+  })
+  return out + raw.slice(last)
 }
 
 /** Match any live composer placeholder (`[Image N]` OR `[Pasted text #N]`, P29)
@@ -453,4 +502,20 @@ export function removeImagePlaceholders(
     cursorCol = colAfterRemoval(cursorCol, cursorSpans, lines[cursorRow].length)
   }
   return { ...buffer, lines, cursorRow, cursorCol }
+}
+
+/** The composer commands that manage the draft's image attachments. */
+export const ATTACHMENT_COMMANDS = ["images", "attachments"] as const
+
+const ATTACHMENT_COMMAND_LINE = new RegExp(`^/(?:${ATTACHMENT_COMMANDS.join("|")})(?=\\s|$)\\s*`)
+
+/**
+ * Split `/images <draft>` into the command and the draft it manages. A slash
+ * command needs the composer to itself, so `/images` is typed in front of the
+ * draft whose attachments it opens; the draft must survive the submit.
+ */
+export function splitAttachmentCommand(raw: string): { command: string; draft: string } | null {
+  const match = ATTACHMENT_COMMAND_LINE.exec(raw)
+  if (!match) return null
+  return { command: match[0].trim(), draft: raw.slice(match[0].length) }
 }

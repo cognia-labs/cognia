@@ -1,5 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react"
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useInput, useStdin, type Key } from "ink"
+import { parseFocusEvent } from "../screen"
 import { extractSgrMouseSequences } from "./mouse"
 
 const EMPTY_KEY: Key = {
@@ -55,36 +64,129 @@ interface InputRouterContextValue {
 
 const InputRouterContext = createContext<InputRouterContextValue | null>(null)
 
-function installSgrMouseTap(stream: unknown, onMouse: (sequence: string) => void): () => void {
-  const candidate = stream as { read?: (size?: number) => string | Buffer | null } | undefined
+/**
+ * Whether the terminal window has focus, from xterm focus reports (`CSI I` /
+ * `CSI O`, enabled with `CSI ?1004h` in `mount.tsx`). `undefined` until the first
+ * report: terminals send none at startup, and some (or a multiplexer without
+ * focus forwarding) never do, so "unknown" must not be read as "focused".
+ */
+const TerminalFocusContext = createContext<boolean | undefined>(undefined)
+
+/** A complete focus report anywhere in a chunk. */
+const FOCUS_REPORT = /\x1b\[[IO]/g
+/** How long a chunk-final `ESC [` waits for its final byte before it is handed
+ * on untouched — Ink's own pending-escape window, so a lone Alt+[ still reaches
+ * it as a key. */
+const PARTIAL_REPORT_RELEASE_MS = 20
+
+/**
+ * Pull complete focus reports out of `text`, in order. A trailing `ESC [` may be
+ * the start of a report split across reads; when `holdPartial` is set it is
+ * returned as `carry` for the next read instead of being passed on.
+ */
+export function extractFocusReports(
+  text: string,
+  holdPartial = true
+): { text: string; focus: Array<"in" | "out">; carry: string } {
+  const focus: Array<"in" | "out"> = []
+  let rest = text
+  if (text.includes("\x1b[")) {
+    rest = text.replace(FOCUS_REPORT, (report) => {
+      const event = parseFocusEvent(report)
+      if (event) focus.push(event)
+      return ""
+    })
+  }
+  if (holdPartial && rest.endsWith("\x1b[")) {
+    return { text: rest.slice(0, -2), focus, carry: "\x1b[" }
+  }
+  return { text: rest, focus, carry: "" }
+}
+
+interface TerminalReportSinks {
+  mouse: (sequence: string) => void
+  focus: (event: "in" | "out") => void
+}
+
+/**
+ * Ink ≥8 drops every CSI sequence it has no key for before `useInput` — SGR
+ * mouse reports (`ESC[<b;col;row(M|m)`) and focus reports (`ESC[I` / `ESC[O`)
+ * alike. Tap `stdin.read()` in paused mode (never attaching a `data` listener,
+ * which would starve Ink's `readable` loop) and route both report kinds before
+ * Ink parses the rest, including reports split across reads.
+ */
+export function installTerminalReportTap(
+  stream: unknown,
+  sinks: TerminalReportSinks,
+  opts: { releaseMs?: number } = {}
+): () => void {
+  const candidate = stream as
+    | {
+        read?: (size?: number) => string | Buffer | null
+        unshift?: (chunk: string) => void
+      }
+    | undefined
   if (!candidate || typeof candidate.read !== "function") return () => {}
-  const origRead = candidate.read.bind(candidate)
+  const ownRead = Object.prototype.hasOwnProperty.call(candidate, "read")
+  const originalRead = candidate.read
+  const origRead = originalRead.bind(candidate)
+  const canRelease = typeof candidate.unshift === "function"
+  const releaseMs = opts.releaseMs ?? PARTIAL_REPORT_RELEASE_MS
   let carry = ""
+  // Set while a held `ESC [` was handed back to the stream: the next read passes
+  // it on instead of holding it again.
+  let released = false
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null
+  const cancelRelease = () => {
+    if (releaseTimer) clearTimeout(releaseTimer)
+    releaseTimer = null
+  }
   const tappedRead = (size?: number): string | Buffer | null => {
     while (true) {
       const chunk = origRead(size)
       if (chunk === null) return null
+      cancelRelease()
       const isBuffer = Buffer.isBuffer(chunk)
       const str = isBuffer ? chunk.toString("utf8") : String(chunk)
-      if (!carry && !str.includes("\x1b[<")) return chunk
-      const parsed = extractSgrMouseSequences(str, carry)
-      carry = parsed.carry
-      for (const seq of parsed.mouse) {
-        onMouse(seq)
+      if (!carry && !str.includes("\x1b[")) {
+        released = false
+        return chunk
       }
-      if (parsed.text.length > 0) {
-        return isBuffer ? Buffer.from(parsed.text, "utf8") : parsed.text
+      const mouse = extractSgrMouseSequences(carry + str)
+      for (const seq of mouse.mouse) sinks.mouse(seq)
+      // A partial mouse report already follows, so text before it is complete.
+      const focus = extractFocusReports(mouse.text, canRelease && !released && !mouse.carry)
+      released = false
+      for (const event of focus.focus) sinks.focus(event)
+      carry = mouse.carry || focus.carry
+      if (focus.carry) {
+        releaseTimer = setTimeout(() => {
+          releaseTimer = null
+          if (carry !== focus.carry) return
+          carry = ""
+          released = true
+          try {
+            candidate.unshift!(focus.carry)
+          } catch {
+            // The stream already ended; there is no reader left for the byte pair.
+          }
+        }, releaseMs)
+        ;(releaseTimer as unknown as { unref?: () => void }).unref?.()
       }
-      // Only mouse bytes arrived in this chunk; keep draining `origRead` so
+      if (focus.text.length > 0) {
+        return isBuffer ? Buffer.from(focus.text, "utf8") : focus.text
+      }
+      // Only report bytes arrived in this chunk; keep draining `origRead` so
       // Ink's `while ((chunk = stdin.read()) !== null)` does not stall if
       // another chunk is already buffered.
     }
   }
   candidate.read = tappedRead
   return () => {
-    if (candidate.read === tappedRead) {
-      candidate.read = origRead
-    }
+    cancelRelease()
+    if (candidate.read !== tappedRead) return
+    if (ownRead) candidate.read = originalRead
+    else delete candidate.read
   }
 }
 
@@ -110,17 +212,32 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
 
   useInput(dispatchRoute)
 
-  // Ink ≥8 drops unrecognized CSI sequences (including SGR mouse reports
-  // `ESC[<b;col;row(M|m)`) before `useInput`. Tap `stdin.read()` in paused mode
-  // (never attaching a `data` listener) so SGR mouse events still reach routes
-  // without interfering with Ink's `readable` loop or keyboard/paste parsing.
+  // Mouse reports go through the routes like keys; focus reports are terminal
+  // state, published to every pane through `useTerminalFocus`.
+  const [focused, setFocused] = useState<boolean | undefined>(undefined)
   const { stdin } = useStdin()
   useEffect(() => {
-    return installSgrMouseTap(stdin, (seq) => dispatchRoute(seq, EMPTY_KEY))
+    return installTerminalReportTap(stdin, {
+      mouse: (seq) => dispatchRoute(seq, EMPTY_KEY),
+      focus: (event) => setFocused(event === "in"),
+    })
   }, [stdin, dispatchRoute])
 
   const value = useMemo(() => ({ register }), [register])
-  return <InputRouterContext.Provider value={value}>{children}</InputRouterContext.Provider>
+  return (
+    <InputRouterContext.Provider value={value}>
+      <TerminalFocusContext.Provider value={focused}>{children}</TerminalFocusContext.Provider>
+    </InputRouterContext.Provider>
+  )
+}
+
+/**
+ * The terminal's focus state from xterm focus reports: `true` focused, `false`
+ * blurred, `undefined` while unknown (no report yet, or no provider mounted).
+ * Callers that gate on focus treat unknown as "may be away": notify, keep polling.
+ */
+export function useTerminalFocus(): boolean | undefined {
+  return useContext(TerminalFocusContext)
 }
 
 export function useTuiInput(

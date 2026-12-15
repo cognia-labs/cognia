@@ -15,6 +15,7 @@ import {
   listImageAttachments,
   pastedImagePaths,
   removeImagePlaceholders,
+  splitAttachmentCommand,
 } from "./image-attachments"
 
 describe("image attachment paste recognition", () => {
@@ -147,6 +148,59 @@ describe("compact image labels", () => {
     expect(imagePlaceholderAt("[Image 1]", 0, {})).toBeUndefined()
     expect(imagePlaceholderAt("[Image 1]", 0, { "[Image 1]": "arbitrary text" })).toBeUndefined()
     expect(imagePlaceholderAt("[Image 1]", 0, { "[Image 1]": "@a.txt" })).toBeUndefined()
+  })
+
+  describe("an attachment label sends the file wherever it sits in the draft (T15)", () => {
+    const draft = (prefix: string, count: number, suffix = "") => {
+      const images = createImagePaste(
+        Array.from({ length: count }, (_, i) => `/shots/${i + 1}.png`),
+        {},
+        prefix
+      )
+      return { raw: `${prefix}${images.text}${suffix}`, pastes: images.pastes }
+    }
+
+    it.each([
+      ["after Chinese text", "请分析", 1, "", ["/shots/1.png"]],
+      ["after an English word", "describe", 1, "", ["/shots/1.png"]],
+      ["two images in a row after Chinese text", "比较", 2, "", ["/shots/1.png", "/shots/2.png"]],
+      ["mid-line between words", "看看", 1, "里的按钮", ["/shots/1.png"]],
+    ])("%s", (_name, prefix, count, suffix, files) => {
+      const { raw, pastes } = draft(prefix, count, suffix)
+      const sent = expandComposerPastes(raw, pastes)
+      // The sender's parser finds every image, in draft order.
+      expect(extractFileRefs(sent)).toEqual(files)
+      // The transcript shows a label exactly where an image was sent.
+      expect(collapseImageRefs(sent).text.match(/\[Image \d+\]/g)).toHaveLength(files.length)
+      // The surrounding text is untouched apart from the one separating space.
+      expect(sent.startsWith(`${prefix} @"`)).toBe(true)
+      expect(sent.endsWith(suffix)).toBe(true)
+    })
+
+    it("separates labels typed back to back and from a word right after a bare ref", () => {
+      const pastes = { "[Image 1]": "@a.png", "[Image 2]": '@"/b c.png"' }
+      expect(expandComposerPastes("[Image 1][Image 2]", pastes)).toBe('@a.png @"/b c.png"')
+      expect(extractFileRefs(expandComposerPastes("[Image 1][Image 2]", pastes))).toEqual([
+        "a.png",
+        "/b c.png",
+      ])
+      expect(expandComposerPastes("[Image 1]bak", pastes)).toBe("@a.png bak")
+      // Punctuation after a bare ref does not change it, so nothing is inserted.
+      expect(expandComposerPastes("[Image 1], ok", pastes)).toBe("@a.png, ok")
+      expect(expandComposerPastes("see [Image 2]!", pastes)).toBe('see @"/b c.png"!')
+    })
+
+    it("never inserts into a pasted-text payload that merely mentions a file", () => {
+      const pastes = { "[Pasted 9 lines #1]": "user@host.png and more" }
+      expect(expandComposerPastes("x[Pasted 9 lines #1]", pastes)).toBe("xuser@host.png and more")
+    })
+
+    it("does not collapse an @ the sender would treat as plain text", () => {
+      for (const text of ['请分析@"/tmp/x.png"', "mail user@host.png"]) {
+        expect(extractFileRefs(text)).toEqual([])
+        expect(collapseImageRefs(text)).toEqual({ text, pastes: {} })
+      }
+    })
   })
 
   it("rejects unrepresentable paths instead of silently corrupting attachment references", () => {
@@ -321,5 +375,25 @@ describe("removeImagePlaceholders", () => {
   it("keeps the paste map intact so undo still resolves the label", () => {
     removeImagePlaceholders(buf(["[Image 1]"]), ["[Image 1]"], pastes)
     expect(pastes["[Image 1]"]).toBe('@"/a.png"')
+  })
+})
+
+describe("splitAttachmentCommand (T24)", () => {
+  it("splits /images and its alias from the draft typed after it", () => {
+    expect(splitAttachmentCommand("/images compare [Image 1]")).toEqual({
+      command: "/images",
+      draft: "compare [Image 1]",
+    })
+    expect(splitAttachmentCommand("/attachments\nline two")).toEqual({
+      command: "/attachments",
+      draft: "line two",
+    })
+    expect(splitAttachmentCommand("/images")).toEqual({ command: "/images", draft: "" })
+  })
+
+  it("leaves other lines alone", () => {
+    expect(splitAttachmentCommand("/imagesx draft")).toBeNull()
+    expect(splitAttachmentCommand("see /images")).toBeNull()
+    expect(splitAttachmentCommand(" /images")).toBeNull()
   })
 })

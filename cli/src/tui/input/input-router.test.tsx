@@ -1,14 +1,19 @@
 import React from "react"
-import { act, render } from "@testing-library/react"
+import { Readable } from "node:stream"
+import { act, render, screen } from "@testing-library/react"
+import * as ink from "ink"
 import { __fireInput, __resetInk } from "ink"
 
 import {
   TuiInputProvider,
+  extractFocusReports,
+  installTerminalReportTap,
   useComposerInput,
   useCriticalInput,
   useGlobalInput,
   useModalBodyInput,
   useModalInput,
+  useTerminalFocus,
   useTuiInput,
 } from "./input-router"
 
@@ -133,5 +138,159 @@ describe("TuiInputProvider", () => {
     render(<BuiltinRoutes active="composer" calls={calls} />)
     act(() => __fireInput("x"))
     expect(calls).toEqual(["composer"])
+  })
+})
+
+/** A paused-mode stdin like Ink's: data is pushed, then pulled with `read()`. */
+function fakeStdin(): Readable {
+  const stream = new Readable({ read() {} })
+  stream.setEncoding("utf8")
+  return stream
+}
+
+/** Drain the stream the way Ink's `readable` handler does. */
+function drain(stream: Readable): string {
+  let text = ""
+  let chunk: string | null
+  while ((chunk = stream.read() as string | null) !== null) text += chunk
+  return text
+}
+
+describe("terminal focus reports (T26)", () => {
+  it("pulls complete reports out of a chunk in order and leaves other input alone", () => {
+    expect(extractFocusReports("\x1b[O\x1b[I")).toEqual({
+      text: "",
+      focus: ["out", "in"],
+      carry: "",
+    })
+    expect(extractFocusReports("ab\x1b[Icd\x1b[A")).toEqual({
+      text: "abcd\x1b[A",
+      focus: ["in"],
+      carry: "",
+    })
+    expect(extractFocusReports("plain")).toEqual({ text: "plain", focus: [], carry: "" })
+  })
+
+  it("holds a chunk-final ESC [ for the next read unless told not to", () => {
+    expect(extractFocusReports("x\x1b[")).toEqual({ text: "x", focus: [], carry: "\x1b[" })
+    expect(extractFocusReports("x\x1b[", false)).toEqual({ text: "x\x1b[", focus: [], carry: "" })
+  })
+
+  describe("stdin tap", () => {
+    function tapped(opts?: { releaseMs?: number }) {
+      const stream = fakeStdin()
+      const focus: string[] = []
+      const mouse: string[] = []
+      const uninstall = installTerminalReportTap(
+        stream,
+        { focus: (event) => focus.push(event), mouse: (seq) => mouse.push(seq) },
+        opts
+      )
+      return { stream, focus, mouse, uninstall }
+    }
+
+    it("routes focus and mouse reports and hands the remaining keys to Ink", () => {
+      const { stream, focus, mouse, uninstall } = tapped()
+      stream.push("a\x1b[Ob\x1b[<0;10;5M\x1b[Ic")
+      expect(drain(stream)).toBe("abc")
+      expect(focus).toEqual(["out", "in"])
+      expect(mouse).toEqual(["\x1b[<0;10;5M"])
+      uninstall()
+    })
+
+    it("applies a blur/focus pair delivered in one read in order", () => {
+      const { stream, focus, uninstall } = tapped()
+      stream.push("\x1b[O\x1b[I")
+      expect(drain(stream)).toBe("")
+      expect(focus).toEqual(["out", "in"])
+      uninstall()
+    })
+
+    it("joins a focus report split across reads", () => {
+      const { stream, focus, uninstall } = tapped()
+      stream.push("x\x1b[")
+      expect(drain(stream)).toBe("x")
+      stream.push("Iy")
+      expect(drain(stream)).toBe("y")
+      expect(focus).toEqual(["in"])
+      uninstall()
+    })
+
+    it("joins a mouse report split right after ESC [", () => {
+      const { stream, mouse, uninstall } = tapped()
+      stream.push("\x1b[")
+      expect(drain(stream)).toBe("")
+      stream.push("<0;3;4M")
+      expect(drain(stream)).toBe("")
+      expect(mouse).toEqual(["\x1b[<0;3;4M"])
+      uninstall()
+    })
+
+    it("releases a lone ESC [ to Ink when no report follows", async () => {
+      const { stream, focus, uninstall } = tapped({ releaseMs: 1 })
+      stream.push("\x1b[")
+      expect(drain(stream)).toBe("")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(drain(stream)).toBe("\x1b[")
+      // The released pair is not held again; the tap keeps working afterwards.
+      stream.push("\x1b[O")
+      expect(drain(stream)).toBe("")
+      expect(focus).toEqual(["out"])
+      uninstall()
+    })
+
+    it("restores the original read on uninstall", () => {
+      const stream = fakeStdin()
+      const original = stream.read
+      installTerminalReportTap(stream, { focus: () => {}, mouse: () => {} })()
+      expect(stream.read).toBe(original)
+    })
+  })
+
+  describe("useTerminalFocus", () => {
+    function FocusProbe() {
+      const focused = useTerminalFocus()
+      return <span>{focused === undefined ? "unknown" : focused ? "focused" : "blurred"}</span>
+    }
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it("is unknown until the first report, then follows every report", () => {
+      const stdin = fakeStdin()
+      jest.spyOn(ink, "useStdin").mockReturnValue({
+        stdin,
+        setRawMode: jest.fn(),
+        isRawModeSupported: true,
+        internal_exitOnCtrlC: false,
+      } as unknown as ReturnType<typeof ink.useStdin>)
+      render(
+        <TuiInputProvider>
+          <FocusProbe />
+        </TuiInputProvider>
+      )
+      expect(screen.getByText("unknown")).toBeTruthy()
+      act(() => {
+        stdin.push("\x1b[O")
+        drain(stdin)
+      })
+      expect(screen.getByText("blurred")).toBeTruthy()
+      act(() => {
+        stdin.push("\x1b[")
+        drain(stdin)
+        stdin.push("I")
+        drain(stdin)
+      })
+      expect(screen.getByText("focused")).toBeTruthy()
+      act(() => {
+        stdin.push("\x1b[I\x1b[O")
+        drain(stdin)
+      })
+      expect(screen.getByText("blurred")).toBeTruthy()
+    })
+
+    it("stays unknown without the application provider", () => {
+      render(<FocusProbe />)
+      expect(screen.getByText("unknown")).toBeTruthy()
+    })
   })
 })

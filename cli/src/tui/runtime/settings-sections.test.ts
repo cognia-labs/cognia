@@ -748,11 +748,11 @@ describe("settings locale", () => {
 
   it("uses the configured expand shortcut in the localized description", () => {
     const row = findRow(
-      cfg({ locale: "zh-CN", keybindings: { collapseAll: "ctrl+e" } }),
+      cfg({ locale: "zh-CN", keybindings: { collapseAll: "ctrl+d" } }),
       "display",
       "collapseTools"
     )
-    expect(row?.description).toContain("Ctrl+E")
+    expect(row?.description).toContain("Ctrl+D")
     expect(row?.description).not.toContain("Ctrl+T")
   })
 })

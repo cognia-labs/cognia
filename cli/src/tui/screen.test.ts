@@ -18,6 +18,7 @@ import {
   disableBracketedPaste,
   enableBracketedPaste,
   moveToRow,
+  parseFocusEvent,
   resetMouse,
   enterAltScreen,
   exitAltScreen,
@@ -163,5 +164,17 @@ describe("screen (cursor & bracketed paste)", () => {
     enableBracketedPaste(piped.stream)
     disableBracketedPaste(piped.stream)
     expect(piped.writes).toEqual([])
+  })
+})
+
+describe("screen (focus reports)", () => {
+  it("reads whole CSI I / CSI O reports and nothing else (T26)", () => {
+    expect(parseFocusEvent("\x1b[I")).toBe("in")
+    expect(parseFocusEvent("\x1b[O")).toBe("out")
+    // The stdin tap hands over whole reports; the bare tail Ink used to leave
+    // behind is ordinary typing (`[I` in a prompt), not a focus change.
+    expect(parseFocusEvent("[I")).toBeNull()
+    expect(parseFocusEvent("[O")).toBeNull()
+    expect(parseFocusEvent("\x1b[A")).toBeNull()
   })
 })

@@ -183,10 +183,14 @@ export function disableBracketedPaste(out: ScreenStream = process.stdout): void 
   if (out.isTTY) out.write(BRACKETED_PASTE_OFF)
 }
 
-/** Parse a terminal focus report (`CSI I` = focused, `CSI O` = blurred, P04). */
+/**
+ * Parse a terminal focus report (`CSI I` = focused, `CSI O` = blurred, P04).
+ * The raw stdin tap reads it before Ink, which would drop it, so it always
+ * arrives whole here.
+ */
 export function parseFocusEvent(chunk: string): "in" | "out" | null {
-  if (chunk === "\x1b[I" || chunk === "[I") return "in"
-  if (chunk === "\x1b[O" || chunk === "[O") return "out"
+  if (chunk === "\x1b[I") return "in"
+  if (chunk === "\x1b[O") return "out"
   return null
 }
 

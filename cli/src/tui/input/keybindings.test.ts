@@ -4,7 +4,7 @@
 import {
   DEFAULT_KEYBINDINGS,
   KEYBINDABLE_ACTIONS,
-  findKeybindingConflicts,
+  findKeybindingConflict,
   formatKeySpec,
   matchKeySpec,
   parseKeySequence,
@@ -89,23 +89,117 @@ describe("default keybindings avoid terminal control conflicts (P30)", () => {
   })
 })
 
-describe("findKeybindingConflicts", () => {
-  it("reports two actions bound to the same key", () => {
-    const b = resolveKeybindings({ inspect: "ctrl+o" }) // collides with verboseToggle
-    const conflicts = findKeybindingConflicts(b)
-    expect(conflicts["Ctrl+O"]).toEqual(expect.arrayContaining(["inspect", "verboseToggle"]))
+describe("findKeybindingConflict (T25)", () => {
+  it("refuses Ctrl+C alone or as either step, since the interrupt route consumes it first", () => {
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+c")).toEqual({
+      kind: "reserved",
+      key: "Ctrl+C",
+    })
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x ctrl+c")).toEqual({
+      kind: "reserved",
+      key: "Ctrl+C",
+    })
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+c ctrl+q")).toEqual({
+      kind: "reserved",
+      key: "Ctrl+C",
+    })
+    // The interrupt route ignores Shift/Alt, so those variants never fire either.
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+shift+c")).toEqual({
+      kind: "reserved",
+      key: "Ctrl+Shift+C",
+    })
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "alt+c")).toBeNull()
   })
-  it("reports a single key that is the leader of two-step bindings", () => {
-    const b = resolveKeybindings({ inspect: "ctrl+x" })
-    const conflicts = findKeybindingConflicts(b)
-    expect(conflicts["Ctrl+X"]).toEqual(
-      expect.arrayContaining(["inspect", "sidebar", "attachmentsPanel", "copyLastUser"])
+
+  it("reports another action bound to the same whole sequence", () => {
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+o")).toEqual({
+      kind: "duplicate",
+      key: "Ctrl+O",
+      actions: ["verboseToggle"],
+    })
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "Ctrl+X  Ctrl+A")).toEqual({
+      kind: "duplicate",
+      key: "Ctrl+X Ctrl+A",
+      actions: ["copyTranscript"],
+    })
+  })
+
+  it("reports a sequence whose first step is another action's whole binding", () => {
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+f ctrl+b")).toEqual({
+      kind: "shadowed",
+      key: "Ctrl+F",
+      sequence: "Ctrl+F Ctrl+B",
+      actions: ["find"],
+    })
+    // That is exactly what the dispatcher does with such a table: Ctrl+F fires
+    // find and the sequence never arms.
+    const table = { ...DEFAULT_KEYBINDINGS, inspect: "ctrl+f ctrl+b" }
+    expect(resolveChordEvent(table, ...ctrl("f"), null)).toEqual({ kind: "action", action: "find" })
+  })
+
+  it("reports a single key that is the first step of other actions' sequences", () => {
+    const conflict = findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x")
+    expect(conflict).toMatchObject({ kind: "shadows", key: "Ctrl+X" })
+    expect(conflict?.kind === "shadows" && conflict.actions).toEqual(
+      expect.arrayContaining(["sidebar", "attachmentsPanel", "copyLastUser", "selectionCycle"])
     )
-    // Under that table the single key wins and the chord never arms.
-    expect(resolveChordEvent(b, ...ctrl("x"), null)).toEqual({ kind: "action", action: "inspect" })
   })
-  it("finds no conflicts in the defaults", () => {
-    expect(findKeybindingConflicts(DEFAULT_KEYBINDINGS)).toEqual({})
+
+  it("accepts free keys, the action's own key, and leaves parsing to the caller", () => {
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+g")).toBeNull()
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+n")).toBeNull()
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x ctrl+n")).toBeNull()
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "nonsense+")).toBeNull()
+  })
+
+  it("finds no conflict for any default binding", () => {
+    for (const action of KEYBINDABLE_ACTIONS) {
+      expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, action, DEFAULT_KEYBINDINGS[action])).toBe(
+        null
+      )
+    }
+  })
+})
+
+describe("resolveKeybindings applies the same conflict rule at runtime (T25)", () => {
+  const reachable = (table: ReturnType<typeof resolveKeybindings>) =>
+    KEYBINDABLE_ACTIONS.every((a) => findKeybindingConflict(table, a, table[a]) === null)
+
+  it("ignores an override hidden behind another action's key and keeps its default reachable", () => {
+    const table = resolveKeybindings({ inspect: "ctrl+f ctrl+b" })
+    expect(table.inspect).toBe(DEFAULT_KEYBINDINGS.inspect)
+    expect(resolveChordEvent(table, ...ctrl("g"), null)).toEqual({
+      kind: "action",
+      action: "inspect",
+    })
+    expect(reachable(table)).toBe(true)
+  })
+
+  it("ignores reserved, duplicate and prefix-shadowing overrides", () => {
+    expect(resolveKeybindings({ inspect: "ctrl+c" }).inspect).toBe(DEFAULT_KEYBINDINGS.inspect)
+    expect(resolveKeybindings({ find: "ctrl+g" }).find).toBe(DEFAULT_KEYBINDINGS.find)
+    const shadowing = resolveKeybindings({ inspect: "ctrl+x" })
+    expect(shadowing.inspect).toBe(DEFAULT_KEYBINDINGS.inspect)
+    expect(resolveChordEvent(shadowing, ...ctrl("x"), null)).toEqual({
+      kind: "prefix",
+      prefix: "Ctrl+X",
+    })
+  })
+
+  it("keeps overrides that only make sense together", () => {
+    const table = resolveKeybindings({ inspect: "ctrl+q", find: "ctrl+g" })
+    expect(table).toMatchObject({ inspect: "ctrl+q", find: "ctrl+g" })
+    expect(reachable(table)).toBe(true)
+  })
+
+  it("settles a chain where restoring one default exposes the next clash", () => {
+    // inspect and verboseToggle collide, so both return to their defaults; inspect's
+    // default Ctrl+G then collides with find's override, which is dropped too.
+    const table = resolveKeybindings({ inspect: "ctrl+q", verboseToggle: "ctrl+q", find: "ctrl+g" })
+    expect(table).toEqual(DEFAULT_KEYBINDINGS)
+    const partial = resolveKeybindings({ inspect: "ctrl+q", find: "ctrl+g", undo: "ctrl+q" })
+    expect(partial.find).toBe(DEFAULT_KEYBINDINGS.find)
+    expect(reachable(partial)).toBe(true)
   })
 })
 
@@ -206,7 +300,10 @@ describe("workflow terminal fallback", () => {
     })
   })
   it("respects explicit sequence ownership and workflow overrides", () => {
-    const bindings = resolveKeybindings({ find: "ctrl+x ctrl+g" })
+    // With the historic Ctrl+I binding, Ctrl+X Ctrl+G is only an implicit
+    // fallback, so an explicit binding may claim it.
+    const bindings = resolveKeybindings({ workflowInspect: "ctrl+i", find: "ctrl+x ctrl+g" })
+    expect(bindings.find).toBe("ctrl+x ctrl+g")
     expect(resolveChordEvent(bindings, "g", { ctrl: true }, "Ctrl+X")).toEqual({
       kind: "action",
       action: "find",
@@ -223,5 +320,7 @@ describe("workflow terminal fallback", () => {
 })
 
 it("does not advertise a fallback when its leader is a bound action", () => {
-  expect(workflowInspectionFallback(resolveKeybindings({ find: "ctrl+x" }))).toBeUndefined()
+  const historic = { ...DEFAULT_KEYBINDINGS, workflowInspect: "ctrl+i" }
+  expect(workflowInspectionFallback(historic)).toBe("ctrl+x ctrl+g")
+  expect(workflowInspectionFallback({ ...historic, find: "ctrl+x" })).toBeUndefined()
 })

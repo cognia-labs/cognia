@@ -226,6 +226,57 @@ describe("useTerminalChrome — completion notification", () => {
   })
 })
 
+describe("useTerminalChrome — terminal focus gating (T26)", () => {
+  afterEach(() => jest.clearAllMocks())
+
+  const awaiting = (terminalFocused: boolean | undefined) => {
+    const { rerender } = renderHook((p: TerminalChromeOptions) => useTerminalChrome(p), {
+      initialProps: baseOpts({ notifyEnabled: true, desktopNotifyEnabled: true, terminalFocused }),
+    })
+    rerender(
+      baseOpts({
+        notifyEnabled: true,
+        desktopNotifyEnabled: true,
+        terminalFocused,
+        awaitingInput: true,
+      })
+    )
+  }
+
+  it.each([
+    ["unknown (no focus report yet)", undefined],
+    ["blurred", false],
+  ])("alerts on a pending approval while focus is %s", (_label, focused) => {
+    awaiting(focused)
+    expect(notifyMod.emitCompletionBell).toHaveBeenCalledTimes(1)
+    expect(notifyDesktopMod.emitDesktopNotification).toHaveBeenCalledWith(
+      "cognia — input needed",
+      "Waiting for approval or response",
+      titleSink,
+      undefined
+    )
+  })
+
+  it("stays quiet about a pending approval only when the terminal reported focus", () => {
+    awaiting(true)
+    expect(notifyMod.emitCompletionBell).not.toHaveBeenCalled()
+    expect(notifyDesktopMod.emitDesktopNotification).not.toHaveBeenCalled()
+  })
+
+  it("keeps the completion bell but drops the desktop popup while focused", () => {
+    const done = { kind: "activity" as const, status: "done" as const, label: "goal done" }
+    const opts = { notifyEnabled: true, desktopNotifyEnabled: true }
+    const { rerender } = renderHook((p: TerminalChromeOptions) => useTerminalChrome(p), {
+      initialProps: baseOpts({ ...opts, terminalFocused: true }),
+    })
+    rerender(baseOpts({ ...opts, terminalFocused: true, lastCompletion: done }))
+    expect(notifyMod.emitCompletionBell).toHaveBeenCalledTimes(1)
+    expect(notifyDesktopMod.emitDesktopNotification).not.toHaveBeenCalled()
+    rerender(baseOpts({ ...opts, terminalFocused: false, lastCompletion: { ...done } }))
+    expect(notifyDesktopMod.emitDesktopNotification).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("useTerminalChrome — resize repaint", () => {
   beforeEach(() => jest.useFakeTimers())
   afterEach(() => {

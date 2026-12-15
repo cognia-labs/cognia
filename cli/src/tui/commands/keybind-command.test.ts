@@ -4,13 +4,22 @@
 import { keybindHandler, KEYBIND_COMMANDS } from "./keybind-command"
 import type { CommandContext } from "./types"
 
-function ctx(args: string, keybindings?: Record<string, string>): CommandContext {
+function ctx(
+  args: string,
+  keybindings?: Record<string, string>,
+  locale?: "en" | "zh-CN"
+): CommandContext {
   return {
     args,
     state: { cells: [] },
-    config: { keybindings },
+    config: { keybindings, locale },
     version: "0",
   } as unknown as CommandContext
+}
+
+function noticeOf(effect: ReturnType<typeof keybindHandler>): string {
+  if (effect.kind !== "notice") throw new Error(`expected a notice, got ${effect.kind}`)
+  return effect.message
 }
 
 describe("keybindHandler", () => {
@@ -108,6 +117,72 @@ describe("keybindHandler", () => {
     })
     const clash = keybindHandler(ctx("inspect ctrl+x ctrl+a"))
     expect(clash.kind).toBe("notice")
+  })
+
+  describe("one conflict rule for save, reset and the live table (T25)", () => {
+    it("refuses a sequence whose first step another action already owns", () => {
+      const message = noticeOf(keybindHandler(ctx("inspect ctrl+f ctrl+b")))
+      expect(message).toBe(
+        "Ctrl+F is bound to Find in transcript, so Ctrl+F Ctrl+B could never be reached. Pick another key, or change that shortcut first with /keybind find."
+      )
+    })
+
+    it("refuses Ctrl+C alone and as a step of a sequence", () => {
+      for (const spec of ["ctrl+c", "ctrl+x ctrl+c"]) {
+        expect(noticeOf(keybindHandler(ctx(`inspect ${spec}`)))).toBe(
+          "Ctrl+C is reserved for stopping the turn and exiting, so a shortcut on it could never run. Pick another key."
+        )
+      }
+    })
+
+    it("refuses a reset whose default another action has taken since", () => {
+      const moved = { inspect: "ctrl+q", find: "ctrl+g" }
+      expect(noticeOf(keybindHandler(ctx("inspect default", moved)))).toBe(
+        "Can't restore Inspect tool output to its default Ctrl+G: Ctrl+G is already bound to Find in transcript. Change that shortcut first with /keybind find."
+      )
+      // A default that would now hide another action's sequence is refused too.
+      const leader = { inspect: "ctrl+q", find: "ctrl+g ctrl+n" }
+      expect(noticeOf(keybindHandler(ctx("inspect reset", leader)))).toBe(
+        "Can't restore Inspect tool output to its default Ctrl+G: Ctrl+G starts the shortcuts for Find in transcript; binding it alone would make them unreachable. Change that shortcut first with /keybind find."
+      )
+    })
+
+    it("allows a reset whose default is free", () => {
+      expect(keybindHandler(ctx("inspect default", { inspect: "ctrl+q" }))).toEqual({
+        kind: "keybind",
+        action: "inspect",
+        spec: "",
+      })
+    })
+
+    it("explains a saved override the live table ignores", () => {
+      const message = noticeOf(keybindHandler(ctx("inspect", { inspect: "ctrl+f ctrl+b" })))
+      expect(message).toContain("Inspect tool output = Ctrl+G")
+      expect(message).toContain(
+        "Your saved Ctrl+F Ctrl+B is not active: Ctrl+F is bound to Find in transcript, so Ctrl+F Ctrl+B could never be reached."
+      )
+      const clash = noticeOf(
+        keybindHandler(ctx("inspect", { inspect: "ctrl+q", verboseToggle: "ctrl+q" }))
+      )
+      expect(clash).toContain(
+        "Your saved Ctrl+Q is not active: it clashes with another saved shortcut."
+      )
+      expect(noticeOf(keybindHandler(ctx("inspect", { inspect: "ctrl+q" })))).not.toContain(
+        "not active"
+      )
+    })
+
+    it("localizes the conflict messages", () => {
+      expect(noticeOf(keybindHandler(ctx("inspect ctrl+o", undefined, "zh-CN")))).toBe(
+        "Ctrl+O 已绑定到 Toggle detail mode。请换一个按键，或先用 /keybind verboseToggle 修改那个快捷键。"
+      )
+      expect(noticeOf(keybindHandler(ctx("bogus", undefined, "zh-CN")))).toContain("未知操作")
+      const picker = keybindHandler(ctx("", undefined, "zh-CN"))
+      expect(picker.kind === "openOverlay" && picker.overlay.kind === "select").toBe(true)
+      if (picker.kind === "openOverlay" && picker.overlay.kind === "select") {
+        expect(picker.overlay.title).toBe("重新绑定快捷键")
+      }
+    })
   })
 
   it("reflects a current override in the picker hint", () => {

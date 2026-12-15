@@ -29,6 +29,55 @@ describe("serializeHistory / parseHistory round-trip", () => {
     expect(parseHistory(body)).toEqual(entries)
   })
 
+  // T22: a literal backslash-n must never come back as a line break.
+  const tricky = [
+    String.raw`C:\new\table\note.png`,
+    String.raw`print("a\nb")`,
+    String.raw`\\server\share\n`,
+    "real\nnewline",
+    "backslash at line end \\\nnext line",
+    "\\",
+    "trailing backslash \\",
+    String.raw`\\n and \n and \\\n`,
+  ]
+
+  it.each(tricky)("round-trips %j exactly", (entry) => {
+    const body = serializeHistory([entry])
+    expect(body.split("\n")).toHaveLength(2)
+    expect(parseHistory(body)).toEqual([entry])
+  })
+
+  it("round-trips a mixed history across repeated save/load cycles", () => {
+    let entries = [...tricky]
+    for (let i = 0; i < 3; i++) entries = parseHistory(serializeHistory(entries))
+    expect(entries).toEqual(tricky)
+  })
+
+  it("reads bodies exactly as existing history files store them", () => {
+    // Bytes the serializer has always written (`\` → `\\`, newline → `\n`).
+    const onDisk = [
+      String.raw`plain entry`,
+      String.raw`line one\nline two`,
+      String.raw`C:\\new\\table`,
+      String.raw`print("a\\nb")`,
+      String.raw`ends with a backslash\\\nthen a new line`,
+      String.raw`with a \\ backslash`,
+    ].join("\n")
+    expect(parseHistory(`${onDisk}\n`)).toEqual([
+      "plain entry",
+      "line one\nline two",
+      String.raw`C:\new\table`,
+      String.raw`print("a\nb")`,
+      "ends with a backslash\\\nthen a new line",
+      String.raw`with a \ backslash`,
+    ])
+  })
+
+  it("keeps a backslash that starts no escape as written", () => {
+    expect(parseHistory(String.raw`C:\tmp\x` + "\n")).toEqual([String.raw`C:\tmp\x`])
+    expect(parseHistory("dangling \\\n")).toEqual(["dangling \\"])
+  })
+
   it("drops blank padding lines on parse", () => {
     expect(parseHistory("a\n\nb\n")).toEqual(["a", "b"])
     expect(parseHistory("")).toEqual([])

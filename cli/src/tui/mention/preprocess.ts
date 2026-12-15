@@ -13,10 +13,10 @@
  * dispatcher, notice sink, id validators) so it unit-tests without disk/db/model.
  */
 
-/** Matches a skill mention token: `@skill:<id>` (id is non-space). */
-const SKILL_TOKEN = /@skill:(\S+)/g
-/** Matches an agent mention token: `@agent:<id>` (id is non-space). */
-const AGENT_TOKEN = /@agent:(\S+)/g
+/** Matches one mention token, `@skill:<id>` or `@agent:<id>` (id is non-space). */
+const MENTION_TOKEN = /@(skill|agent):(\S+)/g
+
+type MentionKind = "skill" | "agent"
 
 export interface MentionPreprocessDeps {
   /** Enable + persist a skill for the session (wraps `skillSetEnabled`). */
@@ -43,20 +43,64 @@ export interface PreprocessResult {
   enabledSkills: string[]
 }
 
-/** Strip every `@skill:`/`@agent:` token from `text`, collapsing leftover spaces. */
-function stripMentionTokens(text: string): string {
-  return text
-    .replace(SKILL_TOKEN, "")
-    .replace(AGENT_TOKEN, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim()
+/** Length of the line break starting at `index` (`\n` or `\r\n`), or 0. */
+function lineBreakAt(text: string, index: number): number {
+  if (text[index] === "\n") return 1
+  return text.startsWith("\r\n", index) ? 2 : 0
 }
 
-/** Collect unique capture-group-1 matches for a global regex. */
-function uniqueMatches(text: string, re: RegExp): string[] {
-  const ids = new Set<string>()
-  for (const m of text.matchAll(re)) ids.add(m[1])
-  return [...ids]
+/**
+ * Rewrite only the mention tokens in `text`. Every other character, including
+ * indentation, tabs and runs of spaces in code or paths, is kept verbatim.
+ *
+ * `replace` returns the token's substitution, or `null` to delete it. A deleted
+ * token takes one adjoining separator with it so it leaves no double space or
+ * trailing blank, and a token that was alone on its line takes the whole line.
+ * A substitution that is wrapped in line breaks (an agent block) drops the break
+ * that would only add an empty line at the start of the prompt or of a line.
+ */
+function rewriteMentionTokens(
+  text: string,
+  replace: (kind: MentionKind, id: string, token: string) => string | null
+): string {
+  let out = ""
+  let cursor = 0
+  for (const match of text.matchAll(MENTION_TOKEN)) {
+    const start = match.index
+    const end = start + match[0].length
+    out += text.slice(cursor, start)
+    cursor = end
+    const replacement = replace(match[1] as MentionKind, match[2], match[0])
+    if (replacement !== null) {
+      let block = replacement
+      if (block.startsWith("\n") && (out === "" || out.endsWith("\n"))) block = block.slice(1)
+      if (block.endsWith("\n") && (end === text.length || lineBreakAt(text, end) > 0)) {
+        block = block.slice(0, -1)
+      }
+      out += block
+      continue
+    }
+    const after = /^[ \t]*/.exec(text.slice(end))![0].length
+    const next = end + after
+    const before = /[ \t]*$/.exec(out)![0].length
+    const atLineStart = out.length === before || out[out.length - before - 1] === "\n"
+    const atLineEnd = next === text.length || lineBreakAt(text, next) > 0
+    if (atLineEnd) {
+      // Nothing follows on this line: the separator before it would dangle.
+      out = out.slice(0, out.length - before)
+      cursor = next
+      if (atLineStart) {
+        // The token was the whole line — drop the line break with it.
+        if (next < text.length) cursor = next + lineBreakAt(text, next)
+        else if (out.endsWith("\r\n")) out = out.slice(0, -2)
+        else if (out.endsWith("\n")) out = out.slice(0, -1)
+      }
+    } else if (atLineStart || before > 0) {
+      // Keep the indentation / separator in front; drop the one behind.
+      cursor = next
+    }
+  }
+  return out + text.slice(cursor)
 }
 
 export async function preprocessMentions(
@@ -64,10 +108,14 @@ export async function preprocessMentions(
   deps: MentionPreprocessDeps
 ): Promise<PreprocessResult> {
   const enabledSkills: string[] = []
+  const tokens = [...text.matchAll(MENTION_TOKEN)]
+  const idsOf = (kind: MentionKind) => [
+    ...new Set(tokens.filter((m) => m[1] === kind).map((m) => m[2])),
+  ]
 
   // ── Skills: resolve each token (slug or raw id) to its real id, enable it,
   //    warn on unknown, strip all tokens ──────────────────────────────────────
-  const skillTokens = uniqueMatches(text, SKILL_TOKEN)
+  const skillTokens = idsOf("skill")
   if (skillTokens.length > 0) {
     const byToken = await deps.skillIdsByToken()
     for (const token of skillTokens) {
@@ -82,17 +130,16 @@ export async function preprocessMentions(
   }
 
   // ── Agents: dispatch known ids in document order, warn on unknown ──────────
-  const agentMatches = [...text.matchAll(AGENT_TOKEN)]
-  const knownAgents = agentMatches.length > 0 ? await deps.knownAgentIds() : new Set<string>()
+  const agentIds = idsOf("agent")
+  const knownAgents = agentIds.length > 0 ? await deps.knownAgentIds() : new Set<string>()
   // The agent runs against the user's intent WITHOUT the mention tokens.
-  const agentPrompt = stripMentionTokens(text)
+  const agentPrompt = rewriteMentionTokens(text, () => null)
 
-  // Build the final prompt: start from the skill-stripped text, dispatch each
-  // distinct known agent id once, then replace exact `@agent:<id>` tokens in a
-  // single regex pass so overlapping prefixes (`@agent:dev` vs `@agent:devops`)
-  // can never corrupt each other (P26).
+  // Dispatch each distinct known agent id once, then substitute exact
+  // `@agent:<id>` tokens in the single tokenizing pass so overlapping prefixes
+  // (`@agent:dev` vs `@agent:devops`) can never corrupt each other (P26).
   const blocks = new Map<string, string>()
-  for (const id of new Set(agentMatches.map((m) => m[1]))) {
+  for (const id of agentIds) {
     if (!knownAgents.has(id)) {
       deps.notice(`Unknown agent "${id}" — ignored. Try /agents to list available subagents.`)
       continue
@@ -110,9 +157,8 @@ export async function preprocessMentions(
     blocks.set(id, block)
   }
 
-  const prompt = text
-    .replace(SKILL_TOKEN, "")
-    .replace(AGENT_TOKEN, (full, id: string) => blocks.get(id) ?? full)
-
-  return { prompt: prompt.replace(/[ \t]{2,}/g, " ").trim(), enabledSkills }
+  const prompt = rewriteMentionTokens(text, (kind, id, token) =>
+    kind === "skill" ? null : (blocks.get(id) ?? token)
+  )
+  return { prompt, enabledSkills }
 }
