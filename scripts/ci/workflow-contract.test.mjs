@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises"
 import { execFileSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -137,6 +137,7 @@ test("server images share one builder and retain intermediate caches and Cargo d
   const timings = job.steps.find((step) => step.with?.target === "build-timings")
   assert.ok(job.steps.indexOf(timings) > job.steps.indexOf(slim))
   assert.equal(timings.with["cache-to"], undefined)
+  assert.equal(timings.with["build-args"], full.with["build-args"])
   assert.equal(timings.with.outputs, "type=local,dest=${{ runner.temp }}/server-cargo-timings")
   assert.ok(
     job.steps.some(
@@ -190,8 +191,10 @@ test("iOS tagged releases verify the IPA before uploading to TestFlight and gate
     s.uses?.startsWith("apple-actions/upload-testflight-build@")
   )
   assert.ok(build >= 0 && build < preflight && preflight < archive && archive < upload)
-  assert.match(steps[build].run, /pnpm mobile:prepare/)
-  assert.match(steps[build].run, /pnpm --filter mobile run sync:ios/)
+  assert.equal(
+    steps[build].run.trim(),
+    "pnpm mobile:sync:ios\nnode scripts/ci/require-update-trust-root.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT"
+  )
   assert.equal(ios.env.NEXT_PUBLIC_PLATFORM, "mobile")
   assert.equal(ios.env.COGNIA_MOBILE_DEV, "0")
   assert.equal(steps[upload].with["app-path"], "${{ steps.ios-package.outputs.ipa_path }}")
@@ -440,7 +443,7 @@ test("agent bundle tags are promoted only after both native smoke jobs succeed",
   const otherMetadata = jobs["fast-images"].steps.find((step) => step.id === "meta")
   assert.equal(
     metadata.with.tags,
-    `${otherMetadata.with.tags}type=raw,value=latest-full,enable=\${{ matrix.variant == 'full' && startsWith(github.ref, 'refs/tags/v') }}\n`,
+    `${otherMetadata.with.tags}type=raw,value=latest-full,enable=\${{ matrix.variant == 'full' && needs.vars.outputs.stable_release == 'true' }}\n`,
     "preserve release and SHA tags plus the full-variant alias"
   )
   assert.deepEqual(merge.strategy.matrix.variant, ["full", "codex"])
@@ -618,7 +621,7 @@ test("expensive PR lanes follow runtime impacts without skipping Windows prerequ
       : `fromJSON(needs.jest-plan.outputs.impacts).${impact}`
     assert.equal(jobs[name].if, condition)
   }
-  assert.deepEqual(jobs["cargo-test-windows"].needs, ["jest-plan", "build"])
+  assert.equal(jobs["cargo-test-windows"].needs, "jest-plan")
   assert.match(jobs.build.if, /\.productionBuild$/)
   assert.match(jobs["cargo-test-windows"].if, /\.rust$/)
   assert.match(jobs["e2e-report"].if, /needs.e2e.result != 'skipped'/)
@@ -676,11 +679,13 @@ test("formatting and lint exclude generated test artifacts", async () => {
   assert.match(eslintConfig, /"public\/_cognia\/\*\*"/)
   assert.match(eslintConfig, /"playwright-report\/\*\*"/)
   assert.match(eslintConfig, /"test-results\/\*\*"/)
-  assert.match(eslintConfig, /"\.cache\/\*\*"/)
+  assert.match(eslintConfig, /"\*\*\/\.cache\/\*\*"/)
   assert.match(eslintConfig, /"\.tmp\/\*\*"/)
   const eslint = new ESLint({ cwd: fileURLToPath(new URL("../..", import.meta.url)) })
   for (const path of [
     ".cache/capture/chunks/app.js",
+    "mobile/.cache/build/app.js",
+    "out-profile/_next/static/chunks/app.js",
     ".tmp/coverage/report.js",
     ".codex-tmp/coverage/lcov-report/block-navigation.js",
     "tmp/repro.mjs",
@@ -884,8 +889,9 @@ test("Playwright helper unit tests belong only to the Jest Node project", async 
   assert.equal(ignored.test("/repo/tests/e2e/helpers/nested/example.test.ts"), false)
   assert.equal(ignored.test("/repo/tests/e2e/web/account-first-run.spec.ts"), true)
   assert.equal(ignored.test("/repo/tests/e2e/helpers/example.spec.ts"), true)
-  assert.ok(config.includes("${POSIX_ROOT_DIR}/tests/e2e/helpers/**/*.test.ts"))
-  assert.ok(config.includes('"<rootDir>/tests/e2e/helpers/.*\\\\.test\\\\.ts$"'))
+  const { jestProjectTestMatch, NODE_ENV_TEST_REGEXES } = await import("../test/jest-projects.mjs")
+  assert.ok(jestProjectTestMatch("/repo").node.includes("/repo/tests/e2e/helpers/**/*.test.ts"))
+  assert.ok(NODE_ENV_TEST_REGEXES.includes("<rootDir>/tests/e2e/helpers/.*\\.test\\.ts$"))
 })
 
 test("every root install restores standalone npm downloads before postinstall", async () => {
@@ -969,7 +975,7 @@ test("workspace Rust integration tests provision media, sidecar, and sandbox pre
   assert.doesNotMatch(steps[sandbox].run, /sysctl|apparmor_restrict_unprivileged_userns=0/)
 })
 
-test("Windows Rust unit tests reuse the export without staging a desktop bundle", async () => {
+test("Windows Rust unit tests compile without downloading the production web export", async () => {
   const workflow = parse(await readWorkflow("test.yml"))
   const job = workflow.jobs["cargo-test-windows"]
   const step = job.steps.find((step) => step.run === "cargo test --locked")
@@ -977,14 +983,75 @@ test("Windows Rust unit tests reuse the export without staging a desktop bundle"
     bundle: { resources: [], externalBin: [] },
   })
   assert.equal(job.env?.TAURI_CONFIG, undefined)
-  assert.ok(
-    job.steps.some((step) => step.with?.name === "nextjs-build" && step.with?.path === "out/")
-  )
+  assert.ok(!job.steps.some((step) => step.with?.name === "nextjs-build"))
   const tauri = JSON.parse(
     await readFile(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8")
   )
   assert.ok(tauri.bundle.externalBin.includes("binaries/cognia-server"))
   assert.ok(tauri.bundle.externalBin.includes("binaries/cognia-external-agent-launcher"))
+  assert.ok(tauri.build.devUrl)
+  assert.equal(tauri.build.frontendDist, "resources/frontend-dist")
+})
+
+test("macOS desktop packages resolve sidecar dependencies on native architecture", async () => {
+  const job = parse(await readWorkflow("build-tauri.yml")).jobs["build-tauri"]
+  const rows = job.strategy.matrix.include.filter((row) => row.target.endsWith("-apple-darwin"))
+  assert.deepEqual(
+    rows.map((row) => [row.arch, row.platform]),
+    [
+      ["x64", "macos-15-intel"],
+      ["arm64", "macos-latest"],
+    ]
+  )
+})
+
+test("warm server benchmarks edit the existing server binary source", async () => {
+  const workflow = await readWorkflow("server-build-benchmark.yml")
+  assert.match(workflow, /test -f crates\/cognia-server\/src\/main\.rs/)
+  assert.match(workflow, />> crates\/cognia-server\/src\/main\.rs/)
+  assert.match(workflow, /"\$GITHUB_RUN_ID" "\$GITHUB_RUN_ATTEMPT" >> crates\/cognia-server/)
+  assert.doesNotMatch(workflow, /src-tauri\/src\/bin\/cognia-server\.rs/)
+  assert.doesNotMatch(workflow, /git show .*Dockerfile\.cognia-server/)
+  assert.match(workflow, /const UNIT_DATA/)
+})
+
+test("warm benchmark ignores stale cargo-chef timings and records only the server build", async () => {
+  const job = parse(await readWorkflow("server-build-benchmark.yml")).jobs.build
+  const check = job.steps.find((s) => s.name?.startsWith("Verify warm server compilation"))
+  const tmp = await mkdtemp(join(tmpdir(), "cognia-warm-timings-"))
+  try {
+    const root = join(tmp, "server-benchmark")
+    const timings = join(root, "cargo-timings")
+    await mkdir(timings, { recursive: true })
+    const report = (units) => `const UNIT_DATA = ${JSON.stringify(units)};\n`
+    const server = { name: "cognia-server", version: "0.1.0", target: ' cognia-server "bin"' }
+    const verify = () =>
+      execFileSync("bash", ["-ec", check.run], {
+        env: { ...process.env, RUNNER_TEMP: tmp },
+        stdio: "pipe",
+      })
+    await writeFile(join(timings, "cargo-timing-chef.html"), report([server]))
+    await writeFile(join(timings, "server-build.html"), report([]))
+    assert.throws(verify, /no compiled cognia-server binary/)
+    await writeFile(join(timings, "server-build.html"), report([server]))
+    verify()
+    assert.deepEqual(JSON.parse(await readFile(join(root, "compiled-units.json"), "utf8")), [
+      server,
+    ])
+  } finally {
+    await rm(tmp, { recursive: true })
+  }
+  const dockerfile = await readFile(
+    new URL("../../deploy/docker/Dockerfile.cognia-server", import.meta.url),
+    "utf8"
+  )
+  const snapshot = dockerfile.indexOf(
+    "cp -L target/cargo-timings/cargo-timing.html target/cargo-timings/server-build.html"
+  )
+  assert.ok(
+    snapshot > dockerfile.indexOf("cargo build --release --locked --timings -p cognia-server")
+  )
+  assert.ok(snapshot < dockerfile.indexOf("cargo build --release --locked --timings -p cognia-cli"))
 })
 
 const TRUNK = "github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'"
@@ -1420,7 +1487,7 @@ test("Journey Playground P2: test.yml and storybook.yml support failed-job rerun
 
 test("Journey Playground P2: report.yml listens to both workflows with fork-safe concurrency and read-only aggregation job", async () => {
   const reportWf = parse(await readWorkflow("report.yml"))
-  assert.deepEqual(reportWf.on.workflow_run.workflows, ["CI/CD Pipeline", "Storybook"])
+  assert.deepEqual(reportWf.on.workflow_run.workflows, ["CI/CD Pipeline", "Storybook", "Nightly"])
   assert.ok(reportWf.concurrency.group.includes("head_repository.id"))
   assert.ok(reportWf.concurrency.group.includes("head_sha"))
   assert.equal(reportWf.concurrency["cancel-in-progress"], false)
@@ -1443,4 +1510,82 @@ test("Journey Playground P2: report.yml listens to both workflows with fork-safe
   assert.ok(upload, "expected playground-index upload")
   assert.equal(upload["continue-on-error"], true)
   assert.equal(upload.with.overwrite, true)
+})
+
+test("production calibration pairs explicit measured artifacts without changing active limits", async () => {
+  const wf = parse(await readWorkflow("footprint.yml"))
+  const job = wf.jobs.calibrate
+  assert.deepEqual(wf.permissions, { contents: "read", actions: "read" })
+  const downloads = job.steps.filter((s) => s.uses?.startsWith("actions/download-artifact@"))
+  assert.deepEqual(
+    downloads.map((s) => s.with.name),
+    ["bundle-size", "bundle-size-web-image"]
+  )
+  assert.match(
+    job.steps.find((s) => s.run?.includes("--calibrate")).run,
+    /budgets\.candidate\.json/
+  )
+})
+
+test("desktop packages preserve paired symbols before publication", async () => {
+  const steps = parse(await readWorkflow("build-tauri.yml")).jobs["build-tauri"].steps
+  const build = steps.findIndex((s) => s.uses?.startsWith("tauri-apps/tauri-action"))
+  assert.ok(steps.slice(0, build).some((s) => s.run?.includes("split-debuginfo")))
+  assert.ok(steps.slice(build + 1).some((s) => s.run?.includes("symbols")))
+  assert.ok(
+    steps.some(
+      (s) => s.with?.name?.startsWith("desktop-symbols-") && s.with["if-no-files-found"] === "error"
+    )
+  )
+})
+
+test("the Android CI build exercises its own mobile export before measuring long chats", async () => {
+  const { steps } = parse(await readWorkflow("test.yml")).jobs["mobile-android-build"]
+  const sync = steps.findIndex((s) => s.run === "pnpm mobile:sync:android")
+  const smoke = steps.findIndex((s) => s.run?.includes("mobile/shell-navigation.spec.ts"))
+  const perf = steps.findIndex((s) => s.run?.includes("mobile/chat-render-perf.spec.ts"))
+  assert.ok(sync >= 0 && smoke > sync && perf > smoke)
+  assert.equal(steps[sync].env.NEXT_PUBLIC_E2E, "1")
+  assert.match(steps[smoke].run, /mobile\/share-target\.spec\.ts/)
+  for (const step of [steps[smoke], steps[perf]]) {
+    assert.equal(step.env.PLAYWRIGHT_STATIC, "1")
+    assert.match(step.run, /--project=mobile-pixel-7/)
+  }
+  assert.equal(steps[perf].env.CHAT_PERF_TIER, "adr0127-long")
+  assert.equal(steps[perf].env.CHAT_PERF_GATE, "1")
+  assert.equal(steps[perf].env.CHAT_PERF_BENCH, "1")
+})
+
+test("image validation runs without package write access on pull requests", async () => {
+  const { jobs, permissions } = parse(await readWorkflow("images.yml"))
+  assert.equal(permissions.packages, "read")
+  for (const [key, job] of Object.entries(jobs)) {
+    if (job.permissions?.packages === "write")
+      assert.match(job.if, /github.event_name != 'pull_request'|should_push == 'true'/, key)
+  }
+  for (const key of ["agent-bundle", "runner-image", "fast-images", "managed-desktop-image"]) {
+    assert.deepEqual(jobs[`${key}-check`].steps, jobs[key].steps)
+    assert.equal(jobs[`${key}-check`].if, "github.event_name == 'pull_request'")
+  }
+  assert.equal(parse(await readWorkflow("report.yml")).permissions.checks, undefined)
+})
+test("release actions use immutable revisions and run blocks read untrusted fields through env", async () => {
+  for (const file of ["deploy", "release", "dual-host", "build-tauri", "test"]) {
+    for (const job of Object.values(parse(await readWorkflow(`${file}.yml`)).jobs)) {
+      for (const step of job.steps ?? []) {
+        if (
+          file !== "test" &&
+          step.uses &&
+          !step.uses.startsWith("actions/") &&
+          !step.uses.startsWith("./")
+        )
+          assert.match(step.uses, /@[a-f0-9]{40}$/)
+        if (file === "deploy" || file === "test")
+          assert.doesNotMatch(
+            step.run ?? "",
+            /\$\{\{\s*(?:inputs\.(?:target|environment)|github\.base_ref)/
+          )
+      }
+    }
+  }
 })

@@ -303,3 +303,14 @@ test("selectScannableFiles still applies the extension and scaffolding filters",
   )
   assert.deepEqual(files, ["lib/a.ts", "lib/b.ts"])
 })
+
+test("global destructuring, interpolation and regular expressions preserve executable calls", () => {
+  for (const code of [
+    "const {fetch}=globalThis; fetch(url)",
+    "const value=`ok ${fetch(url)}`",
+    "const pattern=/['\\\"]/; fetch(url)",
+  ]) {
+    assert.equal(globalFetches(code).length, 1, code)
+  }
+  assert.equal(globalFetches("const {fetch}=deps; fetch(url)").length, 0)
+})

@@ -2,13 +2,15 @@
  * Regression coverage for scripts/dev/free-port.mjs.
  *
  * The parsers and orchestration are exported with injectable command execution
- * and process termination, so tests never touch real ports or processes.
+ * and process termination. Only the non-destructive CLI probes a loopback port.
  *
  * Run with: node --test scripts/dev/free-port.test.mjs
  */
 
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { createServer } from "node:net"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -35,27 +37,42 @@ function run(args = []) {
   })
 }
 
-test("documents the non-blocking port-release CLI", async () => {
+test("documents the non-destructive port check", async () => {
   const result = await run(["--help"])
 
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stdout, /free-port\.mjs/)
   assert.match(result.stdout, /--port/)
-  assert.match(result.stdout, /without ever blocking development startup/i)
+  assert.match(result.stdout, /without stopping/i)
 })
 
-test("reports invalid ports without aborting the development command", async () => {
+test("invalid ports abort development before launch", async () => {
   const result = await run(["--port", "not-a-port"])
 
-  assert.equal(result.code, 0)
-  assert.match(result.stderr, /skipped .*--port.*integer between 1 and 65535/i)
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /--port.*integer between 1 and 65535/i)
 })
 
 test("validates the legacy positional port accepted by Tauri's beforeDevCommand", async () => {
   const result = await run(["70000"])
 
-  assert.equal(result.code, 0)
-  assert.match(result.stderr, /skipped .*integer between 1 and 65535/i)
+  assert.equal(result.code, 1)
+  assert.match(result.stderr, /integer between 1 and 65535/i)
+})
+
+test("a busy port blocks startup and its original listener stays alive", async (t) => {
+  const listener = createServer().listen(0, "127.0.0.1")
+  t.after(() => listener.close())
+  await once(listener, "listening")
+  const port = String(listener.address().port)
+  const busy = await run([port])
+  assert.equal(busy.code, 1, busy.stderr)
+  assert.match(busy.stderr, new RegExp(`:${port} is already in use`))
+  assert.ok(listener.listening)
+  listener.close()
+  await once(listener, "close")
+  const available = await run(["--port", port])
+  assert.equal(available.code, 0, available.stderr)
 })
 
 test("parseUnixPids splits lines, dedupes, and drops non-numeric noise", () => {
@@ -146,10 +163,25 @@ test("findListenerPids falls through to fuser when lsof and ss yield nothing", a
   ])
 })
 
-test("freePort kills each discovered listener and reports them", async () => {
+test("freePort refuses busy ports without the explicit headless force flag", async () => {
+  const killed = []
+  await assert.rejects(
+    freePort(3000, {
+      platform: "darwin",
+      exec: async () => "100\n200\n",
+      kill: async (pid) => killed.push(pid),
+      log: () => {},
+    }),
+    /:3000 is already in use/
+  )
+  assert.deepEqual(killed, [])
+})
+
+test("freePort kills each discovered listener and reports them only with force", async () => {
   const killed = []
   const logs = []
   const result = await freePort(3000, {
+    force: true,
     platform: "darwin",
     exec: async () => "100\n200\n",
     kill: async (pid, platform) => killed.push([pid, platform]),
@@ -177,4 +209,21 @@ test("freePort is a no-op when the port is already free", async () => {
   assert.deepEqual(result.killed, [])
   assert.deepEqual(killed, [])
   assert.match(logs[0], /:3000 is free/)
+})
+
+test("the explicit headless force operation does not report a failed signal as killed", async () => {
+  const logs = []
+  await assert.rejects(
+    freePort(3000, {
+      force: true,
+      platform: "darwin",
+      exec: async () => "100\n",
+      kill: async () => {
+        throw new Error("permission denied")
+      },
+      log: (message) => logs.push(message),
+    }),
+    /permission denied/
+  )
+  assert.deepEqual(logs, [])
 })

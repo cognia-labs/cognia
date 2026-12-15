@@ -1869,7 +1869,7 @@ export function buildMatrix({
         risk: method.risk,
         consentTier: method.consentTier,
         requiredPermissions: method.requiredPermissions,
-        headless: namespace.platforms.includes("headless"),
+        headless: (method.platforms ?? namespace.platforms).includes("headless"),
         runtimesDeclared: runtimes,
         providedTs: tsResult.value,
         providedPython,
@@ -2028,7 +2028,9 @@ export function renderNote(existing, rows, namespaces = []) {
           Object.entries(summarize(list).layers)
             .map(([k, n]) => `${k}: ${n}`)
             .join(", "),
-          list[0]?.headless ?? namespace?.platforms.includes("headless") ?? false,
+          list.length
+            ? list.some((row) => row.headless)
+            : (namespace?.platforms.includes("headless") ?? false),
           `${coverage(list, "providedTs")} / ${coverage(list, "providedPython")} / ${coverage(list, "providedWasm")} (${coverage(list, "frozenWasm")})`,
           `${list.reduce((s, r) => s + r.firstPartyCallers, 0)} / ${list.reduce((s, r) => s + r.firstPartyUnknownCallers, 0)}`,
         ]

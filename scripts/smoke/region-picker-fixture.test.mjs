@@ -92,7 +92,7 @@ describe("the fixture page", () => {
 })
 
 describe("opening and the checklist", () => {
-  it("opens in the default browser on macOS and Windows only", () => {
+  it("opens in the default browser on macOS, Windows, and Linux", () => {
     assert.deepEqual(openCommand("darwin", "/tmp/a.html"), {
       command: "open",
       args: ["/tmp/a.html"],
@@ -101,7 +101,11 @@ describe("opening and the checklist", () => {
       command: "cmd",
       args: ["/c", "start", "", "C:\\a b\\a.html"],
     })
-    assert.equal(openCommand("linux", "/tmp/a.html"), null)
+    assert.deepEqual(openCommand("linux", "/tmp/a.html"), {
+      command: "xdg-open",
+      args: ["/tmp/a.html"],
+    })
+    assert.equal(openCommand("freebsd", "/tmp/a.html"), null)
   })
 
   it("points at the app log directory of each platform", () => {

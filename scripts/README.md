@@ -151,8 +151,9 @@ evidence for one audit and have no command. They are listed under
 
 Developer CLIs: `tauri.mjs` (the `tauri dev` feature set), `headless.mjs` and
 `web-headless.mjs` (headless Host for browser development), `free-port.mjs`,
-`clean-app-databases.mjs` (`pnpm clean:db`), `ensure-cognia-cli.mjs` (predev),
+`clean-app-databases.mjs` (`pnpm clean:db`), `ensure-cognia-cli.mjs` (desktop preparation),
 `im-test-target.mjs`, `workspace-runtime.mjs`, `agent-proxy.mjs`,
+`build-footprint.mjs` (read-only disk inventory), `measure-build.mjs` (process sampling),
 `analyze-next-trace.mjs`, `fetch-live2d-corpus.mjs` (`pnpm pet:corpus:fetch`),
 `capture-pwa-screenshots.mjs` (`pnpm screenshots:pwa`), `logto-seed.mjs`
 (`pnpm logto:seed`, seeds the local Logto stack in `deploy/compose/LOGTO.md`) and `move-to-crate.mjs`

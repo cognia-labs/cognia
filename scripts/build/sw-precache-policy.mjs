@@ -4,7 +4,7 @@
  * emitted service worker honest.
  *
  * The precache is the offline shell and nothing else: `offline.html`, the
- * image it shows, and the icons `app/manifest.ts` declares. Build output and
+ * image it shows, and the icons `public/manifest.webmanifest` declares. Build output and
  * every other public file are cached as pages use them (`app/sw.ts`). The
  * 2026-12-01 audit found the opposite: every `public/` file outside
  * `plugins/` and `_cognia/` (713 files, 128.62 MiB) plus every webpack asset
@@ -38,7 +38,7 @@ export const MAX_PRECACHE_ASSET_BYTES = 2 * 1024 * 1024
 /**
  * The offline shell, relative to `public/`: the fallback document `app/sw.ts`
  * serves for an uncached navigation, the image it shows, and the icons
- * `app/manifest.ts` declares. sw-precache-policy.test.mjs keeps this in step
+ * `public/manifest.webmanifest` declares. sw-precache-policy.test.mjs keeps this in step
  * with both files.
  */
 export const PRECACHE_PUBLIC_FILES = Object.freeze([
@@ -104,18 +104,22 @@ function exportPath(outDir, url) {
  * Check an export's service worker against the export itself.
  *
  * @returns {{ present: boolean, entries: number, totalBytes: number,
- *   missing: string[], oversized: Array<{ url: string, bytes: number }> }}
+ *   invalid: string[], missing: string[], oversized: Array<{ url: string, bytes: number }> }}
  */
 export function verifyExportPrecache(outDir, { maxBytes = MAX_PRECACHE_ASSET_BYTES } = {}) {
   const worker = path.join(outDir, "sw.js")
   if (!existsSync(worker)) {
-    return { present: false, entries: 0, totalBytes: 0, missing: [], oversized: [] }
+    return { present: false, entries: 0, totalBytes: 0, missing: [], oversized: [], invalid: [] }
   }
   const entries = readPrecacheManifest(readFileSync(worker, "utf8"))
   const missing = []
   const oversized = []
   let totalBytes = 0
-  for (const { url } of entries) {
+  const expected = new Set(PRECACHE_PUBLIC_FILES.map((file) => `/${file}`))
+  const invalid = []
+  for (const { url, revision } of entries) {
+    const shellFile = expected.delete(url)
+    if (!shellFile) invalid.push(`unexpected or duplicate entry ${url}`)
     const file = exportPath(outDir, url)
     if (!existsSync(file) || !statSync(file).isFile()) {
       missing.push(url)
@@ -124,8 +128,12 @@ export function verifyExportPrecache(outDir, { maxBytes = MAX_PRECACHE_ASSET_BYT
     const { size } = statSync(file)
     totalBytes += size
     if (size > maxBytes) oversized.push({ url, bytes: size })
+    else if (shellFile && revision !== createHash("md5").update(readFileSync(file)).digest("hex")) {
+      invalid.push(`stale revision ${url}`)
+    }
   }
-  return { present: true, entries: entries.length, totalBytes, missing, oversized }
+  for (const url of expected) invalid.push(`missing shell entry ${url}`)
+  return { present: true, entries: entries.length, totalBytes, missing, oversized, invalid }
 }
 
 function main(argv) {
@@ -153,7 +161,8 @@ function main(argv) {
       )
       return 1
     }
-    if (result.missing.length || result.oversized.length) {
+    for (const issue of result.invalid) console.error(`[sw-precache] ${issue}`)
+    if (result.missing.length || result.oversized.length || result.invalid.length) {
       console.error(
         `[sw-precache] ${target}/sw.js does not match this export: ` +
           `${result.missing.length} missing, ${result.oversized.length} over the cap. ` +

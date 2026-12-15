@@ -184,7 +184,7 @@ export function createChangePlan(
     })
     if (
       plan.changedFiles.some((file) =>
-        /^(?:scripts\/(?:ci\/change-plan|test\/coverage-changed|gates\/check-all)\.mjs|\.github\/workflows\/(?:ci|test|quality)\.yml)$/.test(
+        /^(?:scripts\/(?:ci\/change-plan|test\/coverage-changed|build\/shared-web-inputs|gates\/check-all)\.mjs|\.github\/workflows\/(?:ci|test|quality)\.yml)$/.test(
           file
         )
       )

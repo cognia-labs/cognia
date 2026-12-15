@@ -8,12 +8,33 @@ import { pathToFileURL } from "node:url"
 import {
   CLI_UNAVAILABLE_PACKAGES,
   cliEsbuildOptions,
+  cliRuntimeDependencies,
   createCliEsbuildPlugins,
   loadEsbuild,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
 
 const root = path.resolve(import.meta.dirname, "../..")
+
+test("Knip sees each package used by the shipped CLI, including lazy chunks", () => {
+  const metafile = {
+    outputs: {
+      "cli.mjs": { imports: [
+        { path: "node:fs", external: true },
+        { path: "fs/promises", external: true },
+        { path: "react/jsx-runtime", external: true },
+        { path: "./chunk.mjs", external: false },
+      ] },
+      "chunk.mjs": { imports: [
+        { path: "@scope/adapter/compat", external: true },
+        { path: "@scope/adapter", external: true },
+        { path: "react", external: true },
+        { path: "bundled", external: false },
+      ] },
+    },
+  }
+  assert.deepEqual(cliRuntimeDependencies(metafile), ["@scope/adapter", "react"])
+})
 
 test("shipped CLI declares the legacy and current OpenCode SDK runtime imports", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "cli/package.json"), "utf8"))

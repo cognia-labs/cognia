@@ -120,6 +120,7 @@ test("the real tree: public entries exist and reach no application runtime modul
     "app/not-found.tsx",
     "app/(public)/layout.tsx",
     "app/(public)/share/view/page.tsx",
+    "components/share/payload-view.tsx",
     "app/(public)/status/page.tsx",
     "app/(public)/logto/callback/page.tsx",
     "app/(public)/plugin-auth/callback/page.tsx",

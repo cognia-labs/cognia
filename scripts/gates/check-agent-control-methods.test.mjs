@@ -665,6 +665,32 @@ export const CONTROL_METHOD_CAPABILITIES = {
   assert.throws(() => extractCapabilityMap(source, "NOPE", "f.mjs"), /f\.mjs: could not locate/)
 })
 
+test("session dispatch recognizes an early settings call and ignores named SDK options", () => {
+  const source = `
+export async function callSessionApi({ method, params, api }) {
+  const p = params ?? {}
+  if (method === "resolveSettings") return api.resolveSettings({ cwd: p.cwd })
+  switch (method) {
+    case "forkSession":
+      return api.forkSession(p.sessionId, {
+        ...(p.title ? { title: p.title } : {}),
+        upToMessageId: p.upToMessageId,
+      })
+    default:
+      throw new Error("unknown_method")
+  }
+}
+`
+  assert.deepEqual(extractSessionApiArgs(source), {
+    resolveSettings: [],
+    forkSession: ["sessionId"],
+  })
+  assert.throws(
+    () => extractSessionApiArgs(source.replace("api.forkSession", "api.renameSession")),
+    /forkSession/
+  )
+})
+
 test("extractSessionApiArgs reads the complete typed destructured signature", () => {
   assert.deepEqual(
     extractSessionApiArgs(`

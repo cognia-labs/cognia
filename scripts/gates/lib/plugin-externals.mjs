@@ -35,7 +35,11 @@ const read = (path, root) => readFileSync(resolve(root, path), "utf8")
 function arrayEntries(source, marker, label) {
   const parts = source.split(marker)
   if (parts.length !== 2) throw new Error(`${label}: expected one ${marker}; parser is stale`)
-  const body = parts[1]
+  return parseEntries(parts[1], label)
+}
+
+function parseEntries(source, label) {
+  const body = source
     .split("\n")
     .map((line) => line.replace(/(^|[^:])\/\/.*$/, "$1"))
     .join("\n")
@@ -82,14 +86,23 @@ export function readBuildScriptExternals(path, root = REPO_ROOT) {
   return entries
 }
 
-export function readSurfaceExternals({ path, kind }, root = REPO_ROOT) {
-  if (kind === "build-script") return readBuildScriptExternals(path, root)
+function readBuildPaths({ path, kind }, root) {
+  if (kind === "build-script") return [readBuildScriptExternals(path, root)]
   if (kind !== "shared-array") throw new Error(`${path}: unknown surface kind ${kind}`)
   const source = read(path, root)
   const shared = stringArray(source, "export const SHARED_MODULES = [", path)
-  return arrayEntries(source, "external: [", path).flatMap((entry) =>
-    entry === "...SHARED_MODULES" ? shared : [literal(entry, path)]
+  const builds = source.split("external: [").slice(1)
+  if (builds.length !== 2)
+    throw new Error(`${path}: expected both distribution builds; parser is stale`)
+  return builds.map((body) =>
+    parseEntries(body, path).flatMap((entry) =>
+      entry === "...SHARED_MODULES" ? shared : [literal(entry, path)]
+    )
   )
+}
+
+export function readSurfaceExternals(surface, root = REPO_ROOT) {
+  return readBuildPaths(surface, root)[0]
 }
 
 export function bundlerExternalsFor(shared) {
@@ -128,7 +141,8 @@ export function findExternalsDrift(root = REPO_ROOT) {
     ...BUILDER_ONLY_EXTERNALS,
   ])
   for (const surface of BUILD_SCRIPT_SURFACES)
-    check(surface.path, readSurfaceExternals(surface, root), expected)
+    for (const [index, entries] of readBuildPaths(surface, root).entries())
+      check(`${surface.path} (build ${index + 1})`, entries, expected)
   for (const path of NO_BUILD_SCRIPT_SURFACES) {
     if (typeof JSON.parse(read(path, root)).scripts?.build === "string")
       problems.push(`${path}: gained a build script; add its owner to BUILD_SCRIPT_SURFACES`)

@@ -3,7 +3,7 @@
 // Build the `sidecar/webclone` engine — the vendored web-clone snapshot library
 // (HTML + asset mirroring → self-contained file/bundle, component extraction,
 // framework codegen). This script is idempotent and runs in three situations:
-//   1. `prebuild` (root) — before `next build` / `tauri build`.
+//   1. `desktop:prepare:build` — before the Tauri bundle is staged.
 //   2. `sidecar:webclone:install` — install dependencies only (--install-only).
 //   3. Manual invocation when the vendored source changes.
 //
@@ -62,7 +62,7 @@ function run(cmd, args, opts = {}) {
 /**
  * Rebuild a `file:` workspace package only when its own sources moved. An
  * unconditional build would restamp `dist/` and cascade into a reinstall and a
- * full `tsc` on every prebuild (see ./lib/build-linked-packages.mjs).
+ * full `tsc` on every desktop build (see ./lib/build-linked-packages.mjs).
  */
 function buildWebcloneLinkedPackages() {
   buildLinkedPackages(linkedPackages, { label: "build-webclone-sidecar", repoRoot, run })

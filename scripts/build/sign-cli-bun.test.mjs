@@ -1,7 +1,19 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { signCliArtifacts } from "./sign-cli-bun.mjs"
+import { signCliArtifacts, signCliBridgeHelper } from "./sign-cli-bun.mjs"
+
+test("verifies a staged search helper before returning to the compiler", () => {
+  const calls = []
+  assert.throws(() => signCliBridgeHelper("/staged/rg", "", (_, args) => {
+    calls.push(args)
+    return { status: args.includes("--verify") ? 1 : 0 }
+  }), /codesign failed/)
+  assert.deepEqual(calls, [
+    ["--force", "--options", "runtime", "--sign", "-", "/staged/rg"],
+    ["--verify", "--verbose=3", "/staged/rg"],
+  ])
+})
 
 test("signs native helpers and the Bun executable with JIT entitlements on macOS", () => {
   const calls = []

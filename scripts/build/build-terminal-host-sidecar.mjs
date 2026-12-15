@@ -68,19 +68,16 @@ export function prepareTerminalHostSidecar({
     "cognia-terminal-host",
   ]
   if (target) buildArgs.push("--target", resolvedTarget)
+  const baseTargetDir = targetDir ? resolve(root, targetDir) : join(root, "target")
   const build = run("cargo", buildArgs, {
     cwd: root,
     encoding: "utf8",
     stdio: "inherit",
-    env: cargoBuildEnvironment(),
+    env: { ...cargoBuildEnvironment(), CARGO_TARGET_DIR: baseTargetDir },
   })
   if (build.status !== 0) throw new Error("building cognia-terminal-host failed")
 
-  const effectiveTargetDir = targetDir
-    ? resolve(root, targetDir)
-    : target
-      ? join(root, "target", resolvedTarget)
-      : join(root, "target")
+  const effectiveTargetDir = target ? join(baseTargetDir, resolvedTarget) : baseTargetDir
   const paths = sidecarPaths(root, resolvedTarget, effectiveTargetDir)
   mkdirSync(dirname(paths.destination), { recursive: true })
   copyFileSync(paths.source, paths.destination)

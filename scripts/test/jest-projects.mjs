@@ -3,10 +3,8 @@
  *
  * `jest.config.ts` builds its five projects from the globs and patterns
  * here, and `scripts/test/jest.mjs` asks `jestProjectsForTestFile` which of
- * them own the test files a run names. Every project crawls the whole
- * repository into its own Haste map before it can run a single test (about
- * 0.6 s each here, five per run), so a run that names its files selects only
- * the projects that own them.
+ * them own the test files a run names. Projects can share the initial file
+ * index, but each still resolves and filters its own test paths.
  *
  * Jest matches `testMatch` globs; the routing below is their regex twin, kept
  * beside them. `scripts/test/jest-config.test.mjs` holds the two together: for

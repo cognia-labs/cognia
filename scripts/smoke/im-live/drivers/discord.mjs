@@ -98,7 +98,11 @@ export function createDiscordDriver({ values, fetchImpl = fetch, timeoutMs, now 
         body: { content: `<@${targetBotUserId}> ${marker}` },
       })
       lease.sentMessageIds.push(sent.id)
-      return { messageId: sent.id, sentAt: Date.parse(sent.timestamp) || null }
+      return {
+        expectedThreadId: sent.id,
+        messageId: sent.id,
+        sentAt: Date.parse(sent.timestamp) || null,
+      }
     },
 
     async replyToTarget(lease, targetMessage, marker) {
@@ -116,7 +120,11 @@ export function createDiscordDriver({ values, fetchImpl = fetch, timeoutMs, now 
         },
       })
       lease.sentMessageIds.push(sent.id)
-      return { messageId: sent.id, sentAt: Date.parse(sent.timestamp) || null }
+      return {
+        expectedThreadId: sent.id,
+        messageId: sent.id,
+        sentAt: Date.parse(sent.timestamp) || null,
+      }
     },
 
     async pollTargetMessages(lease) {

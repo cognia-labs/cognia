@@ -25,10 +25,24 @@ function fixture(t) {
       : `if(process.argv[2]==="${spec.args[0]}")console.log("${id}")`)
   }
   const sdk = path.join(root, "packages/agent-codebuff/node_modules/@codebuff/sdk")
-  fs.mkdirSync(sdk, { recursive: true })
-  fs.writeFileSync(path.join(sdk, "package.json"), JSON.stringify({ name: "@codebuff/sdk", version: "0.10.7", main: "index.cjs" }))
-  fs.writeFileSync(path.join(sdk, "index.cjs"), 'exports.ready=globalThis.__bridgeReady && require("node:fs").readFileSync(__dirname+"/asset.wasm","utf8")')
-  fs.writeFileSync(path.join(sdk, "asset.wasm"), "owned-asset")
+  fs.mkdirSync(path.join(sdk, "dist/wasm"), { recursive: true })
+  fs.writeFileSync(path.join(sdk, "package.json"), JSON.stringify({
+    name: "@codebuff/sdk", version: "0.10.7", exports: { ".": { import: "./dist/index.mjs" } },
+    dependencies: { "web-tree-sitter": "0.25.6" },
+  }))
+  fs.writeFileSync(path.join(sdk, "dist/index.mjs"), 'import fs from "node:fs"; export const ready=globalThis.__bridgeReady && fs.readFileSync(new URL("./wasm/asset.wasm",import.meta.url),"utf8")')
+  fs.writeFileSync(path.join(sdk, "dist/wasm/asset.wasm"), "owned-asset")
+  fs.writeFileSync(path.join(sdk, "dist/index.mjs.map"), "dev-only")
+  fs.writeFileSync(path.join(sdk, "dist/index.d.ts"), "dev-only")
+  const parser = path.resolve(sdk, "../../web-tree-sitter")
+  fs.mkdirSync(parser)
+  for (const file of ["tree-sitter.js", "tree-sitter.cjs", "tree-sitter.wasm", "LICENSE", "package.json"])
+    fs.writeFileSync(path.join(parser, file), "{}")
+  for (const platform of ["arm64-darwin", "x64-linux", "arm64-linux", "x64-darwin"]) {
+    const dir = path.join(sdk, "dist/vendor/ripgrep", platform)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "rg"), platform)
+  }
   const sidecarOutDir = path.join(root, "output/sidecar")
   return { root, sidecarOutDir, sdk }
 }
@@ -65,13 +79,41 @@ test("stages an isolated lazy SDK closure including assets and reproducible pins
   const args = fixture(t)
   const staged = stageNativeAgentBridges({ ...args, pin: true })
   assert.equal(staged.manifest.sdk.version, "0.10.7")
-  assert.ok(staged.manifest.dependencyFiles["node_modules/@codebuff/sdk/asset.wasm"])
+  assert.ok(staged.manifest.dependencyFiles["node_modules/@codebuff/sdk/dist/wasm/asset.wasm"])
   assert.ok(staged.manifest.sources[NATIVE_AGENT_BRIDGES.codebuff.source])
   const executed = spawnSync(process.execPath, [path.join(staged.dir, "codebuff.cjs"), "--cognia-codebuff-bridge"], { cwd: os.tmpdir(), encoding: "utf8", env: {} })
   assert.equal(executed.status, 0, executed.stderr)
   assert.equal(executed.stdout.trim(), "owned-asset")
   const ordinary = stageNativeAgentBridges(args)
   assert.deepEqual(ordinary.manifest, staged.manifest)
+})
+test("ships only the selected search helper and runtime files with portable pins", (t) => {
+  const args = fixture(t)
+  const linux = stageNativeAgentBridges({ ...args, pin: true, platform: "linux", arch: "x64" })
+  assert.deepEqual(linux.files.filter((f) => f.includes("ripgrep")), ["node_modules/@codebuff/sdk/dist/vendor/ripgrep/x64-linux/rg"])
+  assert.ok(!linux.files.some((file) => /\.(map|d\.ts)$/.test(file)))
+  const darwin = stageNativeAgentBridges({ ...args, platform: "darwin", arch: "arm64" })
+  assert.deepEqual(darwin.manifest, linux.manifest)
+  assert.deepEqual(darwin.files.filter((f) => f.includes("ripgrep")), ["node_modules/@codebuff/sdk/dist/vendor/ripgrep/arm64-darwin/rg"])
+  fs.writeFileSync(path.join(args.sdk, "dist/vendor/ripgrep/arm64-darwin/rg"), "tampered")
+  assert.throws(() => stageNativeAgentBridges({ ...args, platform: "darwin", arch: "arm64" }), /dependency inventory/)
+})
+test("signs verified release helpers before embedding their final digest, leaving portable pins unchanged", (t) => {
+  const args = { ...fixture(t), platform: "darwin", arch: "arm64" }
+  const pinned = stageNativeAgentBridges({ ...args, pin: true })
+  const signed = stageNativeAgentBridges({ ...args, signHelper: (file) => fs.appendFileSync(file, "signed") })
+  assert.notDeepEqual(signed.manifest.platformFiles["arm64-darwin"], pinned.manifest.platformFiles["arm64-darwin"])
+  assert.deepEqual(signed.manifest.platformFiles["x64-darwin"], pinned.manifest.platformFiles["x64-darwin"])
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(args.root, "sidecar/native-agents/pins.json"))), pinned.manifest)
+  for (const file of ["pins.json", "integrity.json"])
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(signed.dir, file))), signed.manifest)
+  fs.writeFileSync(path.join(args.sdk, "dist/vendor/ripgrep/arm64-darwin/rg"), "changed")
+  assert.throws(() => stageNativeAgentBridges({ ...args, signHelper: () => assert.fail("signed unverified bytes") }), /dependency inventory/)
+})
+test("does not let another bridge reach SDK files outside its verification scope", (t) => {
+  const args = fixture(t)
+  fs.appendFileSync(path.join(args.root, NATIVE_AGENT_BRIDGES["hermes-probe"].source), '\nimport("@codebuff/sdk")')
+  assert.throws(() => stageNativeAgentBridges({ ...args, pin: true }), /unverified external dependency/)
 })
 test("ordinary staging refuses absent pins and source drift without replacing output", (t) => {
   const args = fixture(t)
@@ -99,7 +141,7 @@ test("unrelated workspace lockfile changes preserve verified bridge integrity", 
 test("ordinary staging refuses changed SDK files and a non-pinned installed version", (t) => {
   const args = fixture(t)
   stageNativeAgentBridges({ ...args, pin: true })
-  fs.writeFileSync(path.join(args.sdk, "asset.wasm"), "changed")
+  fs.writeFileSync(path.join(args.sdk, "dist/wasm/asset.wasm"), "changed")
   assert.throws(() => stageNativeAgentBridges(args), /dependency inventory/)
   fs.writeFileSync(path.join(args.sdk, "package.json"), JSON.stringify({ name: "@codebuff/sdk", version: "0.10.8" }))
   assert.throws(() => stageNativeAgentBridges({ ...args, pin: true }), /expected installed @codebuff\/sdk@0.10.7/)

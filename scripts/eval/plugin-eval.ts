@@ -1,5 +1,5 @@
 /**
- * Plugin AI-tool eval runner — `pnpm plugin:eval <pluginPath> [--online]`.
+ * Plugin AI-tool eval runner — `pnpm plugin:eval <pluginPath> [--online | --validate]`.
  *
  * Discovers `<pluginPath>/evals.yaml`, validates it against the eval schema,
  * and (offline) runs each case against the plugin's tools.
@@ -11,11 +11,10 @@
  *     plugin entry modules import the app (`@/lib/...`, Zustand stores) and
  *     can't be loaded outside Next. A plugin opts in by shipping
  *     `evals.harness.mjs` next to `evals.yaml`, exporting
- *     `invokeTool(name, args)` that returns the tool's output. Without it the
- *     runner validates only and says so.
+ *     `invokeTool(name, args)` that returns the tool's output. Use --validate for a structural check only.
  *   - **Online mode** (`--online`) needs a real model + OAuth token and the
  *     in-app dispatch path, so it is not available from this standalone runner;
- *     it is exercised from inside the app. The flag prints guidance and exits 0.
+ *     the flag reports unsupported execution and exits 2.
  *
  * Exit code: non-zero if the suite is malformed or any offline case fails.
  */
@@ -65,15 +64,19 @@ function printResults(results: EvalResult[]): number {
       for (const f of r.failures) console.log(`        ↳ ${f}`)
     }
   }
-  console.log(`\n[plugin:eval] ${results.length - failed}/${results.length} passed`)
+  console.log(
+    `\n[plugin:eval] executed=${results.length}, ${results.length - failed}/${results.length} passed`
+  )
   return failed
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2)
   const online = args.includes("--online")
+  const validate = args.includes("--validate")
+  if (online && validate) fail("--validate and --online are mutually exclusive")
   const pluginArg = args.find((a) => !a.startsWith("--"))
-  if (!pluginArg) fail("usage: pnpm plugin:eval <pluginPath> [--online]")
+  if (!pluginArg) fail("usage: pnpm plugin:eval <pluginPath> [--online | --validate]")
 
   const pluginDir = resolve(pluginArg)
   const evalsFile = ["evals.yaml", "evals.yml"]
@@ -81,7 +84,9 @@ async function main(): Promise<void> {
     .find((f) => existsSync(f))
 
   if (!evalsFile) {
-    console.log(`[plugin:eval] no evals.yaml in ${pluginDir} — nothing to run`)
+    if (online) fail("No evals file for the requested online run")
+    process.exitCode = 2
+    console.log(`[plugin:eval] skipped, executed=0. No evals.yaml in ${pluginDir}`)
     return
   }
 
@@ -93,18 +98,22 @@ async function main(): Promise<void> {
   }
   console.log(`[plugin:eval] ${suite.evals.length} case(s) in ${evalsFile}`)
 
-  if (online) {
-    console.log(
-      "[plugin:eval] --online needs a real model + the in-app dispatch path; run online " +
-        "evals from inside the app. Structural validation passed."
-    )
+  if (validate) {
+    console.log("[plugin:eval] validated structure only, executed=0")
+    return
+  }
+  if (online || !suite.evals.length) {
+    process.exitCode = 2
+    const reason = online ? "Online YAML evaluation is unsupported." : "The suite is empty."
+    console.log(`[plugin:eval] skipped, executed=0. ${reason}`)
     return
   }
 
   const harness = await loadHarness(pluginDir)
   if (!harness) {
+    process.exitCode = 2
     console.log(
-      "[plugin:eval] no evals.harness.mjs found — validated structure only. Add a harness " +
+      "[plugin:eval] skipped, executed=0. No evals.harness.mjs found — validated structure only. Add a harness " +
         "exporting `invokeTool(name, args)` to execute offline cases."
     )
     return

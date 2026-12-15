@@ -129,13 +129,30 @@ function deltaPct(baseVal, candVal) {
   return Number((((candVal - baseVal) / baseVal) * 100).toFixed(2))
 }
 
+// Pair by repetition first. A task contributes one vote regardless of how
+// many matching repetitions it has. Resource quantiles still describe runs.
+function indexRuns(records) {
+  const index = new Map()
+  for (const row of records) {
+    const key = JSON.stringify([row.taskId, row.runIndex])
+    if (index.has(key)) throw new Error(`duplicate run for ${key} in ${row.variant}`)
+    index.set(key, row)
+  }
+  return index
+}
 function summarizeArm(records) {
+  const tasks = new Map()
+  for (const record of records) {
+    const scores = tasks.get(record.taskId) ?? []
+    scores.push(Number(record.outcome.artifactPassed))
+    tasks.set(record.taskId, scores)
+  }
   const passed = records.filter((r) => r.outcome.artifactPassed).length
   const total = records.length
   return {
     runs: total,
     passed,
-    artifactPassRate: total > 0 ? Number((passed / total).toFixed(4)) : 0,
+    artifactPassRate: mean([...tasks.values()].map(mean)),
     durationMs: summarizeSeries(records.map((r) => r.metrics["gen_ai.client.operation.duration"])),
     modelSteps: summarizeSeries(records.map((r) => r.metrics["gen_ai.agent.steps"])),
     toolCalls: summarizeSeries(records.map((r) => r.metrics["gen_ai.tool.call.count"])),
@@ -183,13 +200,14 @@ export function compareAbEvalRuns(rawRecords, options = {}) {
   for (const bucket of byCohort.values()) {
     const baseTasks = new Set(bucket.baseline.map((r) => r.taskId))
     const candTasks = new Set(bucket.candidate.map((r) => r.taskId))
-    const matchedTasks = [...baseTasks].filter((id) => candTasks.has(id)).sort()
+    const base = indexRuns(bucket.baseline)
+    const cand = indexRuns(bucket.candidate)
+    const pairs = [...base.keys()].filter((key) => cand.has(key))
+    const matchedBaseline = pairs.map((key) => base.get(key))
+    const matchedCandidate = pairs.map((key) => cand.get(key))
+    const matchedTasks = new Set(matchedBaseline.map((row) => row.taskId))
     const unmatchedBaselineTasks = [...baseTasks].filter((id) => !candTasks.has(id)).sort()
     const unmatchedCandidateTasks = [...candTasks].filter((id) => !baseTasks.has(id)).sort()
-
-    const matchedSet = new Set(matchedTasks)
-    const matchedBaseline = bucket.baseline.filter((r) => matchedSet.has(r.taskId))
-    const matchedCandidate = bucket.candidate.filter((r) => matchedSet.has(r.taskId))
 
     const baseline = summarizeArm(matchedBaseline)
     const candidate = summarizeArm(matchedCandidate)
@@ -199,17 +217,20 @@ export function compareAbEvalRuns(rawRecords, options = {}) {
 
     let verdict = "accepted"
     let rejectionReason = null
-    if (matchedTasks.length === 0) {
+    if (matchedTasks.size === 0) {
       verdict = "inconclusive"
       rejectionReason = "no_matched_tasks"
-    } else if (deltaPassRate < minPassRateDelta) {
+    } else if (candidate.artifactPassRate - baseline.artifactPassRate < minPassRateDelta) {
       verdict = "rejected"
       rejectionReason = "artifact_pass_rate_regression"
     }
 
     cohorts.push({
       cohort: bucket.cohort,
-      matchedTaskCount: matchedTasks.length,
+      matchedTaskCount: matchedTasks.size,
+      matchedRuns: pairs.length,
+      unpairedBaselineRuns: base.size - pairs.length,
+      unpairedCandidateRuns: cand.size - pairs.length,
       unmatchedBaselineTasks,
       unmatchedCandidateTasks,
       verdict,
@@ -255,6 +276,8 @@ export function renderAbEvalMarkdown(report) {
   const lines = [
     "# Agent A/B Evaluation Report",
     "",
+    "Pass rates weight tasks equally after matching run indices. Cost and latency summarize the paired runs.",
+    "",
     "| Runtime | Model | Commit | Cache | Tasks | Verdict | Pass Rate (B→C) | Duration p50 (Δ%) | Duration p95 (Δ%) | Steps (Δ%) | Approval ms (B→C) | Result Bytes (Δ%) | Tokens (Δ%) |",
     "| --- | --- | --- | --- | ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
   ]
@@ -262,7 +285,7 @@ export function renderAbEvalMarkdown(report) {
     const passStr = `${(c.correctness.baselinePassRate * 100).toFixed(1)}% → ${(c.correctness.candidatePassRate * 100).toFixed(1)}%`
     const verdictStr = c.rejectionReason ? `${c.verdict} (${c.rejectionReason})` : c.verdict
     lines.push(
-      `| ${c.cohort.runtime} | ${c.cohort.model} | \`${c.cohort.repoCommit.slice(0, 8)}\` | ${c.cohort.cacheState} | ${c.matchedTaskCount} | ${verdictStr} | ${passStr} | ${c.baseline.durationMs.p50}→${c.candidate.durationMs.p50} (${fmtPct(c.deltas.durationP50Pct)}) | ${c.baseline.durationMs.p95}→${c.candidate.durationMs.p95} (${fmtPct(c.deltas.durationP95Pct)}) | ${c.baseline.modelSteps.mean}→${c.candidate.modelSteps.mean} (${fmtPct(c.deltas.modelStepsMeanPct)}) | ${c.baseline.approvalWaitMs.mean}→${c.candidate.approvalWaitMs.mean} | ${fmtPct(c.deltas.resultBytesMeanPct)} | ${fmtPct(c.deltas.totalTokensMeanPct)} |`
+      `| ${c.cohort.runtime} | ${c.cohort.model} | \`${c.cohort.repoCommit.slice(0, 8)}\` | ${c.cohort.cacheState} | ${c.matchedTaskCount} (unpaired runs B/C ${c.unpairedBaselineRuns}/${c.unpairedCandidateRuns}) | ${verdictStr} | ${passStr} | ${c.baseline.durationMs.p50}→${c.candidate.durationMs.p50} (${fmtPct(c.deltas.durationP50Pct)}) | ${c.baseline.durationMs.p95}→${c.candidate.durationMs.p95} (${fmtPct(c.deltas.durationP95Pct)}) | ${c.baseline.modelSteps.mean}→${c.candidate.modelSteps.mean} (${fmtPct(c.deltas.modelStepsMeanPct)}) | ${c.baseline.approvalWaitMs.mean}→${c.candidate.approvalWaitMs.mean} | ${fmtPct(c.deltas.resultBytesMeanPct)} | ${fmtPct(c.deltas.totalTokensMeanPct)} |`
     )
   }
   return lines.join("\n")

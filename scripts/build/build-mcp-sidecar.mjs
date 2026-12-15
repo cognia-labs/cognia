@@ -12,7 +12,7 @@
 // the client setup snippet printed a path that was not there.
 //
 // This mirrors `build-vscode-ext-host-sidecar.mjs` / `build-webclone-sidecar.mjs`:
-// it runs from `prebuild`, and the output is listed in `tauri.conf.json`
+// it runs from `desktop:prepare:build`, and the output is listed in `tauri.conf.json`
 // resources so `resolveResource()` finds it at runtime.
 
 import { existsSync, mkdirSync, statSync } from "node:fs"

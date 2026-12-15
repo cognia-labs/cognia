@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
+import { build } from "esbuild"
+import { nativeBridgePinsHeader, nativeBridgePinsPlugin, stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
 
 import {
   LINUX_GLIBC_BASELINE,
@@ -135,6 +139,7 @@ test("assembles the layout cognia-host-service expects, with a manifest of every
     assert.match(manifest.catalogHash, /^[0-9a-f]{64}$/)
     assert.ok(manifest.files["bin/cognia-server"])
     assert.ok(manifest.files["brain/sidecar/claude-host.mjs"])
+    assert.ok(manifest.files["resources/managed-desktop/README.md"])
     assert.ok(!("host-manifest.json" in manifest.files))
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -202,6 +207,80 @@ test("signs node and the server with the hardened runtime, ad-hoc without an ide
       signHostArchive({ root: "/r", identity: null, entitlements: "/e", run: () => ({ status: 1, stderr: "nope" }), nested: [] }),
     /codesign failed: nope/
   )
+})
+
+test("signing binds the final helper bytes into the brain without trusting adjacent metadata", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-host-sign-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { brain, brainEntry } = hostArchiveLayout(root)
+  const dir = join(brain, "sidecar/native-agents")
+  const file = "node_modules/@codebuff/sdk/dist/vendor/ripgrep/arm64-darwin/rg"
+  const helper = join(dir, file)
+  mkdirSync(join(helper, ".."), { recursive: true })
+  const hash = (value) => createHash("sha256").update(value).digest("hex")
+  const pins = (bytes) => ({ platformFiles: { "arm64-darwin": { [file]: hash(bytes) } } })
+  const script = (bytes) => `const __cogniaNativePins=${JSON.stringify(pins(bytes))};\nusePins(__cogniaNativePins)`
+  writeFileSync(brainEntry, script("original"))
+  const options = {
+    root, nested: [helper], bridgePins: pins("original"), entitlements: "/entitlements",
+    run: (_, args) => {
+      if (args.at(-1) === helper && args.includes("--sign")) writeFileSync(helper, "signed")
+      return { status: 0 }
+    },
+  }
+  writeFileSync(helper, "tampered")
+  for (const file of ["pins.json", "integrity.json"])
+    writeFileSync(join(dir, file), JSON.stringify(pins("tampered")))
+  assert.throws(() => signHostArchive(options), /native bridge/)
+  writeFileSync(helper, "original")
+  for (const file of ["pins.json", "integrity.json"])
+    writeFileSync(join(dir, file), JSON.stringify(pins("original")))
+  signHostArchive(options)
+  assert.equal(readFileSync(brainEntry, "utf8"), script("signed"))
+  for (const file of ["pins.json", "integrity.json"])
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, file), "utf8")), pins("signed"))
+  assert.deepEqual(options.bridgePins, pins("original"))
+})
+
+test("the actual signed Node layout resolves all four bridges and rejects modified rg", {
+  skip: process.platform !== "darwin",
+}, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-host-signed-layout-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const repo = join(import.meta.dirname, "../..")
+  const { brain, brainEntry, server, node } = hostArchiveLayout(root)
+  const { dir, manifest } = stageNativeAgentBridges({ root: repo, sidecarOutDir: join(brain, "sidecar") })
+  await build({
+    stdin: {
+      resolveDir: repo,
+      contents: `
+        import pins from "./sidecar/native-agents/pins.json"
+        import {NativeAgentBridgeRegistry} from "./cli/src/runtime/external/native-bridges.ts"
+        export const registry = (dir) => new NativeAgentBridgeRegistry(dir, pins, process.execPath)
+      `,
+    },
+    bundle: true, platform: "node", format: "esm", outfile: brainEntry,
+    banner: { js: nativeBridgePinsHeader(manifest) }, plugins: [nativeBridgePinsPlugin],
+  })
+  // Only the nested helper is real here. Exercise the production codesign
+  // flags on that throwaway copy without touching either host executable.
+  signHostArchive({
+    root, identity: null, entitlements: "/unused",
+    run: (tool, args, opts) => [node, server].includes(args.at(-1)) ? { status: 0 } : spawnSync(tool, args, opts),
+  })
+  const { registry } = await import(brainEntry)
+  const bridge = registry(dir)
+  for (const id of Object.keys(manifest.bridges)) {
+    const launch = bridge.resolve(id)
+    assert.ok(bridge.permits(launch.command, launch.args))
+  }
+  const { getBundledRgPath } = await import(join(dir, "node_modules/@codebuff/sdk/dist/index.mjs"))
+  const helper = getBundledRgPath()
+  const [file] = Object.keys(manifest.platformFiles[`${process.arch}-darwin`])
+  assert.equal(helper, realpathSync(join(dir, file)))
+  assert.equal(spawnSync(helper, ["--version"]).status, 0)
+  writeFileSync(helper, "changed")
+  assert.throws(() => bridge.resolve("codebuff"), /integrity mismatch/)
 })
 
 test("finds the Mach-O files under the brain and nothing else", () => {

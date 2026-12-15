@@ -2,7 +2,7 @@
 /**
  * PWA manifest screenshot capture.
  *
- * Produces the two PNGs `app/manifest.ts` advertises for the rich install
+ * Produces the two PNGs `public/manifest.webmanifest` advertises for the rich install
  * dialog:
  *   public/pwa/screenshots/chat-wide.png     1280×800  (form_factor: wide)
  *   public/pwa/screenshots/chat-narrow.png    750×1334 (form_factor: narrow)

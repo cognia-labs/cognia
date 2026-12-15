@@ -49,7 +49,7 @@ function tlsMaterial() {
   return tlsMaterialPromise
 }
 
-async function startProxy(status = 200, onRequest = () => {}) {
+async function startProxy(status = 200, onRequest = () => {}, reason = " Connection Established") {
   let tlsServer
   let tlsPort
   if (status >= 200 && status < 300) {
@@ -69,7 +69,7 @@ async function startProxy(status = 200, onRequest = () => {}) {
         return
       }
       const upstream = net.connect({ host: "127.0.0.1", port: tlsPort }, () => {
-        socket.write(`HTTP/1.1 ${status} Connection Established\r\n\r\n`)
+        socket.write(`HTTP/1.1 ${status}${reason}\r\n\r\n`)
         socket.pipe(upstream).pipe(socket)
       })
       upstream.once("error", () => socket.destroy())
@@ -251,6 +251,11 @@ test("check mode validates the proxy and sandbox without requiring an agent comm
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stdout, /ready/i)
   assert.doesNotMatch(result.stdout, /"args"/)
+})
+
+test("accepts a headerless CONNECT response without a reason phrase", async () => {
+  const port = await startProxy(200, undefined, "")
+  await probeTunnel(parseProxy(`http://127.0.0.1:${port}`), parseCheckTarget())
 })
 
 test("check mode tunnels to a caller-selected generic target", async () => {

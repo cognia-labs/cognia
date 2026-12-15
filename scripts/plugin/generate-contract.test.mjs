@@ -16,6 +16,16 @@ import assert from "node:assert/strict"
 describe("plugin contract generator", () => {
   const catalog = readCatalog()
 
+  test("documents runtime availability and delivery decision expiry", () => {
+    const docs = renderApiReference(catalog)
+    assert.match(docs, /shell\.spawn.*frontend, hybrid.*shellSpawn/)
+    assert.match(docs, /services\.describeExposedMethods.*ipc:call/)
+    for (const method of ["events.ipc.callStream", "services.callStream", "libraries.callStream"]) {
+      assert.ok(docs.split("\n").some((line) => line.includes(method) && line.includes("python")))
+    }
+    assert.match(docs, /deliveryDecisions\.expire.*agent:control/)
+  })
+
   test("parseArgs supports check mode and rejects unknown options", () => {
     assert.deepEqual(parseArgs([]), { check: false })
     assert.deepEqual(parseArgs(["--check"]), { check: true })
@@ -189,6 +199,24 @@ describe("plugin contract generator", () => {
     const shrunk = structuredClone(catalog)
     shrunk.apiNamespaces.find((namespace) => namespace.id === "session").runtimes = []
     assert.throws(() => validateApiSurfaceCompatibility(shrunk, baseline), /removed runtime/)
+  })
+
+  test("limits method platforms to a nonempty subset of the namespace", () => {
+    const changed = structuredClone(catalog)
+    const shell = changed.apiNamespaces.find((entry) => entry.id === "shell")
+    const open = shell.methods.find((entry) => entry.name === "open")
+    open.platforms = []
+    assert.throws(() => validateInterfaceCatalog(changed), /nonempty subset/)
+    open.platforms = ["desktop"]
+    assert.throws(
+      () =>
+        validateApiSurfaceCompatibility(changed, {
+          namespaces: [{ ...shell, platforms: ["desktop", "web", "mobile"], methods: [open.id] }],
+        }),
+      /removed platform web from method shell.open/
+    )
+    open.platforms = ["other"]
+    assert.throws(() => validateInterfaceCatalog(changed), /nonempty subset/)
   })
 
   test("enforces effective method runtimes and documents inherited availability", () => {

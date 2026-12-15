@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { dirname, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
@@ -290,12 +290,14 @@ test("both server compile stages carry Rust out-of-tree embedded inputs", () => 
     new URL("../../deploy/docker/Dockerfile.cognia-server", import.meta.url),
     "utf8"
   )
-  const rustFiles = execFileSync("git", ["ls-files", "-z", "crates", "src-tauri"], {
-    cwd: root,
-    encoding: "utf8",
-  })
+  // Docker uses the working tree, including new Rust sources and excluding deleted ones.
+  const rustFiles = execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "crates", "src-tauri"],
+    { cwd: root, encoding: "utf8" }
+  )
     .split("\0")
-    .filter((file) => file.endsWith(".rs"))
+    .filter((file) => file.endsWith(".rs") && existsSync(resolve(root, file)))
   const embedded = new Set()
   for (const file of rustFiles) {
     const source = readFileSync(resolve(root, file), "utf8")
@@ -401,4 +403,20 @@ test("the root Docker context excludes local caches without swallowing source fi
     encoding: "utf8",
   })
   assert.equal(tracked, "")
+})
+
+test("Docker ignores exported profiles, mobile dev and staged desktop files only", () => {
+  const rules = readFileSync(new URL("../../.dockerignore", import.meta.url), "utf8").split("\n")
+  for (const entry of [
+    ".next-mobile-dev",
+    "out-profile",
+    "src-tauri/resources/sidecar",
+    "src-tauri/resources/frontend-dist",
+    "src-tauri/resources/plugin-node",
+    "src-tauri/resources/browser-runtime",
+    "src-tauri/resources/plugins",
+  ]) {
+    assert.ok(rules.includes(entry), entry)
+  }
+  assert.ok(!rules.includes("src-tauri/resources"))
 })

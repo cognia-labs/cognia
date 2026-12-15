@@ -12,6 +12,21 @@
 import path from "node:path"
 import { isBuiltin } from "node:module"
 
+/** The CLI ships imports from the entire host graph, including lazy chunks. */
+export function cliRuntimeDependencies(metafile) {
+  const packages = new Set()
+  for (const output of Object.values(metafile.outputs)) {
+    for (const entry of output.imports) {
+      if (!entry.external || isBuiltin(entry.path) || entry.path.startsWith(".")) continue
+      const name = entry.path.startsWith("@")
+        ? entry.path.split("/").slice(0, 2).join("/")
+        : entry.path.split("/")[0]
+      packages.add(name)
+    }
+  }
+  return [...packages].sort()
+}
+
 /** The published CLI must provide every package left external in its output. */
 export function undeclaredCliRuntimeDependencies(metafile, manifest) {
   const runtime = {
@@ -19,17 +34,7 @@ export function undeclaredCliRuntimeDependencies(metafile, manifest) {
     ...manifest.peerDependencies,
     ...manifest.optionalDependencies,
   }
-  const missing = new Set()
-  for (const output of Object.values(metafile.outputs)) {
-    for (const entry of output.imports) {
-      if (!entry.external || isBuiltin(entry.path) || entry.path.startsWith(".")) continue
-      const name = entry.path.startsWith("@")
-        ? entry.path.split("/").slice(0, 2).join("/")
-        : entry.path.split("/")[0]
-      if (!Object.hasOwn(runtime, name)) missing.add(name)
-    }
-  }
-  return [...missing].sort()
+  return cliRuntimeDependencies(metafile).filter((name) => !Object.hasOwn(runtime, name))
 }
 
 // Stub Next.js runtime + RSC marker modules. The CLI reuses lib/claude/*, whose

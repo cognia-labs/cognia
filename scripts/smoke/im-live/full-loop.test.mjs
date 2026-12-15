@@ -55,11 +55,12 @@ function telegramWithBot(fixtureBaseUrl, behaviour = "normal") {
     return body.content?.[0]?.text ?? ""
   }
 
-  function postAsBot(text) {
+  function postAsBot(text, probeId) {
     updates.push({
       update_id: ++updateId,
       message: {
         message_id: ++messageId,
+        reply_to_message: { message_id: probeId },
         date: 1700,
         chat: { id: Number(CHAT) },
         from: { id: 222, is_bot: true, username: "cognia_target_bot" },
@@ -90,12 +91,12 @@ function telegramWithBot(fixtureBaseUrl, behaviour = "normal") {
         // The bot reacts asynchronously, exactly as a real one would.
         void (async () => {
           if (behaviour === "bypass-model") {
-            postAsBot("Sure, happy to help!")
+            postAsBot("Sure, happy to help!", probeId)
             return
           }
           const answer = await askModel(body.text)
-          postAsBot(answer)
-          if (behaviour === "duplicate") postAsBot(answer)
+          postAsBot(answer, probeId)
+          if (behaviour === "duplicate") postAsBot(answer, probeId)
         })()
       }
       return ok({ message_id: probeId, date: 1700, chat: { id: Number(CHAT) }, text: body.text })

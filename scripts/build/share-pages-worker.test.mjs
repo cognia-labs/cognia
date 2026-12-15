@@ -6,9 +6,10 @@ import sharePagesWorker from "../../public/_worker.js"
 // The share host's Pages Function (public/_worker.js). It lives in public/ so
 // the export uploads it; its test lives here so the export does not.
 
-function route(url) {
+function route(url, applicationId, method = "GET") {
   const served = []
   const env = {
+    SHARE_IOS_APPLICATION_ID: applicationId,
     ASSETS: {
       fetch(request) {
         served.push(new URL(request.url).pathname + new URL(request.url).search)
@@ -16,7 +17,7 @@ function route(url) {
       },
     },
   }
-  const response = sharePagesWorker.fetch(new Request(url), env)
+  const response = sharePagesWorker.fetch(new Request(url, { method }), env)
   return { response, served }
 }
 
@@ -59,5 +60,43 @@ test("redirects every other route to the viewer without its query", () => {
     assert.deepEqual(served, [], path)
     assert.equal(response.status, 302, path)
     assert.equal(response.headers.get("location"), `${HOST}/share/view`, path)
+  }
+})
+
+test("serves the signed iOS app association directly on the Pages host", async () => {
+  const url = HOST + "/.well-known/apple-app-site-association"
+  const appID = "ABCDE12345.com.cognia.mobile"
+  const { response, served } = route(url, appID)
+  assert.equal(response.status, 200)
+  assert.deepEqual(served, [])
+  assert.equal(response.headers.get("location"), null)
+  assert.match(response.headers.get("content-type"), /^application\/json/)
+  assert.deepEqual(await response.json(), {
+    applinks: {
+      details: [
+        {
+          appIDs: [appID],
+          components: [
+            { "/": "/pair" },
+            { "/": "/pair/" },
+            { "/": "/share/view" },
+            { "/": "/share/view/" },
+          ],
+        },
+      ],
+    },
+  })
+  const head = route(url, appID, "HEAD").response
+  assert.equal(head.status, 200)
+  assert.equal(await head.text(), "")
+  assert.equal(route(url, appID, "POST").response.status, 405)
+})
+
+test("an unconfigured iOS host never advertises an app or redirects to the web viewer", () => {
+  for (const id of [undefined, "", "ABCDE12345.com.cognia.mobile.share", "com.cognia.mobile"]) {
+    const { response, served } = route(HOST + "/.well-known/apple-app-site-association", id)
+    assert.equal(response.status, 404)
+    assert.equal(response.headers.get("location"), null)
+    assert.deepEqual(served, [])
   }
 })

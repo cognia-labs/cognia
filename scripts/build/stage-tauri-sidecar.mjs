@@ -23,7 +23,7 @@
  *      (zero `typescript` / `@types` devDependencies).
  *   4. Strips sourcemaps, `.d.ts`, debug symbols, C sources, wrong-OS prebuilds,
  *      tests, docs, and unused optional `@napi-rs/canvas` packages.
- *   5. Preserves `sidecar/native-agents/` byte-for-byte so Rust's embedded
+ *   5. Stages the target-specific native agent closure so Rust's embedded
  *      SHA-256 pin verification (`crates/cognia-external-agent/src/native_bridge.rs`)
  *      passes unchanged, and preserves `REQUIRED_SIDECAR_ENTRIES`
  *      (`agent-host.mjs`, `package.json`, `src`, `node_modules`).
@@ -38,6 +38,7 @@ import { copyRuntimeClosure } from "./lib/copy-runtime-closure.mjs"
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 import { stageClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
 import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
+import { stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
 import { createWebcloneBundlePlugin } from "./lib/webclone-bundle-plugin.mjs"
 import { npmBinaryPath } from "../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 
@@ -288,6 +289,30 @@ export function resolveTargetPlatformArch(
   return { platform, arch }
 }
 
+/** Mirror dsh_runtime::RUNTIME_ARTIFACTS in the fresh, target-specific staging tree. */
+export function stageDshRuntime(root, stagingDir, platform, arch) {
+  const relative = "packages/agent-dsh/runtime"
+  const files = [
+    "package.json",
+    "launcher.mjs",
+    "managed-plugins.mjs",
+    "host.root.yml",
+    "host.sdk-readonly.yml",
+    "host.sdk-workspace.yml",
+    "host.acp.yml",
+  ]
+  // stage-dsh-ops-runtime produces a native reader only on these targets.
+  if (["darwin", "linux"].includes(platform) && ["arm64", "x64"].includes(arch)) {
+    const worker = `ops-worker-${platform}-${arch}`
+    files.push(worker, `${worker}.json`, `${worker}.LICENSE`)
+  }
+  const destination = path.join(stagingDir, relative)
+  fs.mkdirSync(destination, { recursive: true })
+  for (const file of files) {
+    fs.copyFileSync(path.join(root, relative, file), path.join(destination, file))
+  }
+}
+
 /**
  * Build and stage the pruned Tauri desktop sidecar into `outDir` (default:
  * `src-tauri/resources/sidecar`).
@@ -450,13 +475,14 @@ export async function stageTauriSidecar({
     }
 
     // 4. Auxiliary sidecar directories: codex-app-control, pi-extension,
-    //    codeserver-agent-ext, ast-grep, native-agents (verbatim for SHA-256 pins).
+    //    codeserver-agent-ext, ast-grep, native-agents (verified against SHA-256 pins).
     const codexControlSrc = path.join(sidecarRoot, "codex-app-control")
     if (fs.existsSync(codexControlSrc)) {
       copyFilteredDir(codexControlSrc, path.join(stagingDir, "codex-app-control"))
     }
 
     stagePiExtension({ root, sidecarOutDir: stagingDir })
+    stageDshRuntime(root, stagingDir, targetPlatform, targetArch)
 
     const vsixSrcDir = path.join(sidecarRoot, "codeserver-agent-ext")
     const vsixFiles = ["cognia-managed-broker.vsix", "cognia-managed-broker.vsix.sha256"]
@@ -483,14 +509,7 @@ export async function stageTauriSidecar({
       if (targetPlatform !== "win32") fs.chmodSync(astGrepDest, 0o755)
     }
 
-    const nativeAgentsSrc = path.join(sidecarRoot, "native-agents")
-    if (fs.existsSync(nativeAgentsSrc)) {
-      // Copy verbatim without pruning so embedded pins.json hashes stay exact.
-      fs.cpSync(nativeAgentsSrc, path.join(stagingDir, "native-agents"), {
-        recursive: true,
-        dereference: true,
-      })
-    }
+    stageNativeAgentBridges({ root, sidecarOutDir: stagingDir, platform: targetPlatform, arch: targetArch })
 
     // 5. Pruned sidecar `node_modules/` (externals + webclone runtime closure +
     //    target-platform Claude runtime).

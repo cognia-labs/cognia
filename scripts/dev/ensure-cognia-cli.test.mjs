@@ -35,6 +35,17 @@ test("builds the CLI with cargo", { skip: process.platform === "win32" }, async 
 })
 
 test(
+  "desktop preparation also builds the CLI outside Tauri",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { env, calls } = await fakeCargo(t, 0)
+    const result = spawnSync(process.execPath, [script, "--desktop"], { env, encoding: "utf8" })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(await calls(), ["--version", "build -p cognia-cli"])
+  }
+)
+
+test(
   "a failed build is reported, not thrown",
   { skip: process.platform === "win32" },
   async (t) => {

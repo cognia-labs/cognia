@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * predev hook — auto-configure the `cognia` plugin-author CLI for desktop dev.
+ * Desktop preparation hook — auto-configure the `cognia` plugin-author CLI.
  *
  * The Plugin DevTools "cognia CLI" surface (`useCogniaCliStatus` →
  * `detect_binary("cognia")`) only lights up when a `cognia` binary is
@@ -12,10 +12,8 @@
  * is detected without touching the developer's PATH.
  *
  * Scope + safety:
- *   - Only runs when invoked by `tauri dev` — Tauri exports `TAURI_ENV_*`
- *     into the `beforeDevCommand` (`pnpm dev`) process. A plain web `pnpm dev`
- *     (no Tauri env) is a no-op, so web-only contributors never pay a cargo
- *     build and don't need a Rust toolchain.
+ *   - Enabled by `--desktop` (including LLDB) or Tauri's `TAURI_ENV_PLATFORM`.
+ *     Web-only contributors do not need a Rust toolchain.
  *   - `cargo build` is incremental: near-instant once warm, one-time cost cold.
  *   - It must NEVER abort dev startup. Missing cargo, a build failure, or any
  *     other error is logged and the process still exits 0.
@@ -47,7 +45,7 @@ function hasCargo(env) {
 /**
  * Build the CLI unless `COGNIA_SKIP_CLI_BUILD=1`. Never throws and never fails:
  * `scripts/dev/tauri.mjs` also calls this before the Tauri CLI starts its 180s
- * frontend wait, so the cargo work lands outside that budget and the `predev`
+ * frontend wait, so the cargo work lands outside that budget and the desktop
  * run below finishes as a fingerprint no-op.
  */
 export function buildCogniaCli(env = process.env) {
@@ -80,7 +78,7 @@ export function buildCogniaCli(env = process.env) {
 }
 
 function main() {
-  if (!isTauriDev()) {
+  if (!process.argv.includes("--desktop") && !isTauriDev()) {
     // Web `pnpm dev` — nothing to do.
     return
   }

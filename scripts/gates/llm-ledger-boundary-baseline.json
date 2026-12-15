@@ -2,9 +2,10 @@
   "description": "Reviewed direct LLM generation call sites (ADR-0188 D27). Checked by scripts/gates/check-llm-ledger-boundary.mjs. Reasons are a fixed vocabulary (REASONS in the script); `unwrapped` rows are WP-H4 follow-ups. The list may only shrink.",
   "files": {
     "cli/src/eval/replay/recording-proxy.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["endpoint:anthropic-messages"],
-      "note": "`cognia eval record --live` pass-through proxy: forwards real /v1/messages requests to the provider, unledgered (eval tooling only)."
+      "note": "Live Messages captures reserve through the CLI gateway passthrough adapter after the PII gate. Replay and count_tokens are free of generation charges.",
+      "seam": "cli/src/proxy-ledger.ts"
     },
     "cli/src/eval/replay/tape-server.ts": {
       "reason": "not-a-provider-call",
@@ -12,9 +13,10 @@
       "note": "Loopback replay server that answers /v1/messages from recorded tapes (ADR-0118); it never calls a provider."
     },
     "cli/src/x/proxy-server.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["endpoint:anthropic-messages", "endpoint:chat-completions", "endpoint:responses"],
-      "note": "`cognia x` Tier-1 fallback proxy used when the Rust gateway is not running: forwards /v1/messages, /v1/chat/completions and /v1/responses upstream with no passthrough ledger."
+      "note": "Tier-1 fallback accounts for Messages, Chat Completions and Responses via the passthrough gate. A read-only or unavailable account reports a bypass.",
+      "seam": "cli/src/proxy-ledger.ts"
     },
     "components/settings/network/tabs/test-tab.tsx": {
       "reason": "not-a-provider-call",
@@ -27,9 +29,9 @@
       "note": "Settings search keywords for the gateway page."
     },
     "hooks/canvas/use-canvas-suggestions.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:generateObject"],
-      "note": "Canvas AI suggestions: generateObject on the configured or custom canvas provider, never reserved or settled."
+      "note": "Canvas suggestions reserve for the selected provider and workspace before structured generation."
     },
     "lib/ai/agent/agent-executor.ts": {
       "reason": "ledgered-entry",
@@ -37,19 +39,19 @@
       "note": "executeAgent completion rail: every routing attempt's streamText is reserved through beginLedgeredGeneration (lib/ai/ledgered-model-call.ts) on agentsWorkflows and settled from the stream's usage. The tool (sidecar) rail makes no direct call here and is ledgered only for a stamped chat send."
     },
     "lib/ai/chat/standalone-engine.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:streamText"],
-      "note": "Standalone (BYOK web/mobile) chat engine: streamText in the webview with same-provider finish-reason retries; ignores SendOptions.ledger, and the chat stamp is Tauri-only, so no surface ledgers it."
+      "note": "Standalone AI SDK chat uses the stamped chat ledger per step. Plan sign-ins follow ADR-0188."
     },
     "lib/ai/eval/targets/model.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
-      "note": "Eval pure-model target: one generateText per case, no ledger."
+      "note": "Model evaluations reserve each SDK generation after the local evaluation budget check."
     },
     "lib/ai/generation/canvas-actions.ts": {
-      "reason": "unwrapped",
-      "entries": ["ai:generateText", "ai:streamText"],
-      "note": "Canvas AI actions (canvas UI and the plugin API): generateText/streamText, no ledger."
+      "reason": "ledgered-entry",
+      "entries": ["ai:experimental_streamTextLowMemory", "ai:generateText"],
+      "note": "Canvas text and single-consumer streams reserve the resolved deployment, including plugin invocations."
     },
     "lib/ai/generation/template-assist.ts": {
       "reason": "ledgered-entry",
@@ -57,20 +59,32 @@
       "seam": "lib/ai/ledgered-generation-seam.ts",
       "note": "All three template operations use generateThroughSeam. hooks/chat/use-template-assist.ts binds ledgeredGenerationSeam to the actually resolved provider (including Anthropic fallback); PII checks precede reservation, SDK calls retain schema and abort with the reserved output bound and no hidden retries."
     },
+    "lib/ai/media/provider-audio.ts": {
+      "reason": "d27-out-of-scope",
+      "entries": ["endpoint:chat-completions"],
+      "note": "Qwen ASR uses the compatible Chat Completions URL for a transcription-only audio request. No conversational model generation."
+    },
+    "lib/ai/media/provider-generation.ts": {
+      "reason": "d27-out-of-scope",
+      "entries": ["language-model:doGenerate"],
+      "note": "Google Interactions image adapter uses doGenerate for an image response. Media generation uses post-hoc accounting under ADR-0188 D27."
+    },
     "lib/ai/operations/handlers/ai-sdk-surface.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:generateObject", "ai:generateText", "ai:streamText"],
-      "note": "AI operations executor throat (ADR-0163): text, object and stream operations call the AI SDK directly, no ledger."
+      "note": "The operation handlers own language generation, tools, structured output and streaming. Media and embedding calls have separate units under D27.",
+      "seam": "lib/ai/operations/handlers/language.ts"
     },
     "lib/ai/operations/handlers/batches.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["endpoint:anthropic-messages"],
-      "note": "batches.create submits real Anthropic/OpenAI/Mistral/Gemini batch generation jobs; nothing is reserved or settled through the ledger."
+      "note": "Generation JSONL rows reserve before submission. A job id is not a bill. The durable UNKNOWN attempts reconcile when results are read.",
+      "seam": "lib/ai/operations/handlers/batch-ledger.ts"
     },
     "lib/ai/providers/bedrock-connection.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
-      "note": "Bedrock connection test: one generateText probe, no ledger."
+      "note": "Bedrock connection testing reserves its SDK probe. IAM discovery does not generate text."
     },
     "lib/ai/renderer-llm-client.ts": {
       "reason": "ledgered-entry",
@@ -84,14 +98,14 @@
       "note": "Internal native gateway search synthesis and inline-image understanding use the pinned authorized provider/model and beginLedgeredGeneration; returned usage is settled before the response is published, with deterministic gateway session usage attribution."
     },
     "lib/plugin/runtime/renderer-host-runtime.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:streamText"],
-      "note": "Ambient plugin host runtime (renderer, desktop, mobile): plugin model calls stream through streamText with no ledger."
+      "note": "Plugin chat books the deployment before the stream and settles once on completion or cancellation."
     },
     "lib/provider-diagnostics/benchmark.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:streamText"],
-      "note": "User-run provider benchmark (PONG prompt): streamText, no ledger."
+      "note": "Each model benchmark sample reserves the tested deployment above the sidecar transport."
     },
     "lib/router-fusion/calls/role-call-executor.ts": {
       "reason": "ledgered-entry",
@@ -104,9 +118,14 @@
       "note": "LLM route classifier (WP-E1, in flight): wraps its client with ledgeredLlmClient and beginLedgeredUtilityCall, one session-less utility run per classification, maxRetries: 0."
     },
     "lib/subscription/anthropic/usage-probe.ts": {
-      "reason": "unwrapped",
+      "reason": "separate-owner",
       "entries": ["endpoint:anthropic-messages"],
-      "note": "Opt-in Claude rate-limit probe: a paid, near-empty /v1/messages request, no ledger."
+      "note": "The opt-in OAuth probe consumes the Claude plan allowance and persists the rate-limit snapshot. ADR-0188 excludes subscription sign-ins."
+    },
+    "lib/sync/host-state-title.ts": {
+      "reason": "separate-owner",
+      "entries": ["llm-client:createLlmClient"],
+      "note": "The person partition uses an organization model ticket and its gateway allowance. Do not charge the renderer account for that ticket."
     },
     "lib/twin/distill/index.ts": {
       "reason": "client-factory",
@@ -149,14 +168,16 @@
       "note": "Cloud OCR through OpenAI vision on /v1/chat/completions."
     },
     "packages/provider-core/src/providers/api-key-login.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["endpoint:chat-completions"],
-      "note": "API-key login validation: a 1-token /chat/completions POST, no ledger."
+      "note": "Host-installed adapter books only one-token Chat Completions or Messages requests. GET models does not spend a generation.",
+      "seam": "lib/ai/provider-core-runtime-deps.ts"
     },
     "packages/provider-core/src/providers/api-test.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["endpoint:anthropic-messages"],
-      "note": "Custom-provider connection test: the Anthropic protocol probe is a 1-token /v1/messages POST (the others GET /models), no ledger."
+      "note": "Host-installed adapter books custom, Anthropic and CommandCode generation probes. Codex subscription transport consumes its plan and model listing is unbilled.",
+      "seam": "lib/ai/provider-core-runtime-deps.ts"
     },
     "packages/provider-core/src/providers/local-provider-service.ts": {
       "reason": "not-a-provider-call",
@@ -181,9 +202,10 @@
       "note": "Self-reflective RAG grounding judge. The call takes the host's `generate` seam (WP-L2); no app path reaches it today — the app's grounding is heuristic — and a host that runs it takes the seam from `lib/ai/ledgered-generation-seam.ts`."
     },
     "packages/rag/src/query-expansion.ts": {
-      "reason": "unwrapped",
+      "reason": "ledgered-entry",
       "entries": ["ai:generateText"],
-      "note": "Query expansion, HyDE and step-back. Every stage takes the host's `generate` seam (WP-L2) and the app's one caller, the shared retrieval search (`lib/retrieval/search.ts`, every domain including the twin), passes the ledgered one from `lib/ai/ledgered-generation-seam.ts` while `utilityLedger` is on."
+      "note": "Retrieval search injects the utility seam into all expansion, HyDE and step-back calls.",
+      "seam": "lib/ai/ledgered-generation-seam.ts"
     },
     "packages/rag/src/retrieval-grader.ts": {
       "reason": "ledgered-entry",
@@ -219,14 +241,14 @@
       "note": "Standalone (BYOK) cited web answer. The synthesis takes the host's `resolveGenerate` seam; the app binding `lib/search/standalone-answer.ts` returns the ledgered seam from `lib/ai/ledgered-generation-seam.ts`, bound to the provider it resolved."
     },
     "sidecar/src/hooks/native-executor.ts": {
-      "reason": "unwrapped",
+      "reason": "separate-owner",
       "entries": ["agent-sdk:query"],
-      "note": "Native prompt/agent hooks: an Agent SDK query under the hook's own $0.25 budget governor, not the CallLedger."
+      "note": "Native prompt and agent queries reserve the hook budget plus the parent token hold. The Claude Agent SDK envelope was retired by ADR-0188."
     },
     "sidecar/src/host/feature-call/index.ts": {
-      "reason": "unwrapped",
+      "reason": "separate-owner",
       "entries": ["language-model:doGenerate", "language-model:doStream"],
-      "note": "Sidecar feature calls for providers the renderer cannot execute (Bedrock, plugin protocols): model.doGenerate/doStream and adapter streams, with no ledger stamp on this path."
+      "note": "Transport adapter for SDK models. Diagnostic samples, provider operations and Bedrock probes reserve above this channel. Charging doGenerate/doStream again would duplicate the call."
     },
     "sidecar/src/providers/protocol-adapters/ai-sdk-adapter.ts": {
       "reason": "ledgered-entry",
@@ -234,10 +256,20 @@
       "seam": "sidecar/src/runtimes/ai-sdk/index.ts",
       "note": "streamText for every sidecar AI SDK leg; for a stamped send ai-sdk.mjs reserves each leg (and compaction summaries) through call-ledger-gate and passes maxRetries: 0. Unstamped sends and feature-call.mjs (its own row) are unledgered."
     },
-    "sidecar/src/runtimes/claude-agent-sdk/index.ts": {
-      "reason": "ledgered-entry",
+    "sidecar/src/providers/siwc-language-model.ts": {
+      "reason": "separate-owner",
+      "entries": ["language-model:doStream"],
+      "note": "Sign in with Claude consumes a subscription quota under ADR-0188. The streaming wrapper does not add an independent request."
+    },
+    "sidecar/src/runtimes/claude-agent-sdk/checkpoint-recovery.ts": {
+      "reason": "not-a-provider-call",
       "entries": ["agent-sdk:query"],
-      "note": "Agent SDK turns: an envelope ledger stamp engages createCallLedgerGate (tracked attempts, PreToolUse budget hooks, CLAUDE_CODE_MAX_RETRIES=0, no fallbackModel). A send without the stamp (anything but a routed Tauri chat turn) runs unledgered."
+      "note": "Opens a transcript with an empty prompt solely for rewindFiles and closes it without consuming query output."
+    },
+    "sidecar/src/runtimes/claude-agent-sdk/index.ts": {
+      "reason": "separate-owner",
+      "entries": ["agent-sdk:query"],
+      "note": "Native Claude Agent SDK uses the turn hold and its own retry policy. ADR-0188 removed the per-message envelope."
     },
     "sidecar/src/runtimes/claude-agent-sdk/warm-pool.ts": {
       "reason": "not-a-provider-call",

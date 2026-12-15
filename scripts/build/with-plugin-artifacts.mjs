@@ -50,6 +50,27 @@ export async function runWithPluginArtifacts({
     }))
   const signals = new Map()
   try {
+    if (args[0] === "next" && args[1] === "dev") {
+      // next-rspack selects the compiler in next.config.ts and needs an
+      // unflagged CLI. Mobile and persistent sessions keep the Webpack path.
+      const turbo = env.TURBOPACK || args.includes("--turbo") || args.includes("--turbopack")
+      const webpack =
+        args.includes("--webpack") ||
+        isMobile ||
+        env.COGNIA_DEV_CACHE === "1" ||
+        env.COGNIA_DEV_BUNDLER === "webpack"
+      const bundler = turbo ? "turbopack" : webpack ? "webpack" : "rspack"
+      if (turbo) {
+        console.warn(
+          "[dev] Turbopack can emit tens of GiB in one session. Use pnpm dev for daily development and pnpm dev:analyze to check disk usage."
+        )
+      } else if (webpack && !args.includes("--webpack")) {
+        args = [...args, "--webpack"]
+      }
+      env = { ...env, COGNIA_DEV_BUNDLER: bundler }
+      const { prepareNextDev } = await import("./clean-stale-turbopack-cache.mjs")
+      await prepareNextDev({ root: resolvedRoot, env, bundler })
+    }
     const command = args[0] === "next" || args[0] === "node" ? process.execPath : args[0]
     const commandArgs =
       args[0] === "next"

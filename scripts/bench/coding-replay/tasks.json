@@ -1,5 +1,5 @@
 {
-  "$comment": "Coding daily-driver replay set (ADR-0268, plan docs/plans/2026-12-06-coding-daily-driver.md). Each task replays a dev commit from its parent: the prompt says what a user would ask, hidden tests are the reference commit's test files overlaid after the agent finishes. Rust tasks keep their tests in the same file, so they are graded on the agent's own tests plus a scope review.",
+  "$comment": "Coding daily-driver replay set (ADR-0268, plan docs/plans/2026-12-06-coding-daily-driver.md). Each task replays a dev commit from its parent: the prompt says what a user would ask, hidden tests are the reference commit's test files overlaid after the agent finishes. Rust tasks append an independent copy of the reference test module and must execute the named regression.",
   "tasks": [
     {
       "id": "sidecar-verification-batch-stop",
@@ -93,9 +93,10 @@
     {
       "id": "rust-companion-expired-approvals",
       "commit": "e529dad38a",
+      "referenceTest": "approval_list_leaves_out_rows_past_their_deadline_and_other_kinds",
       "area": "rust",
       "kind": "fix",
-      "prompt": "The desktop Host's workflow_approval_list (crates/cognia-companion-rpc) still lists approvals whose expires_at has passed, so the phone shows buttons that can only fail. Only list approval and risk-gate rows whose deadline has not passed, matching what the TypeScript listPendingApprovals already does. Add tests.",
+      "prompt": "The desktop Host's workflow_approval_list (crates/cognia-companion-rpc) still lists approvals whose expires_at has passed, so the phone shows buttons that can only fail. Only list approval and risk-gate rows whose deadline has not passed, matching what the TypeScript listPendingApprovals already does. Expose the filter and projection as answerable_approval(row: WorkflowWaitpointRow, now: i64) -> Option<Value> for deterministic boundary tests. Add tests.",
       "scope": ["crates/cognia-companion-rpc/src/rpc/data_sync.rs"],
       "hiddenTests": [],
       "verify": ["cargo test -p cognia-companion-rpc --lib data_sync"]
@@ -103,6 +104,7 @@
     {
       "id": "rust-qq-upload-cache-scope",
       "commit": "00ed597028",
+      "referenceTest": "file_info_cache_isolates_distinct_credentials_for_the_same_endpoint",
       "area": "rust",
       "kind": "fix",
       "prompt": "The QQ connector's upload cache (crates/cognia-connectors/src/qq_upload.rs) reuses cached file_info across bots and after a credential rotation. Key the cache by a fingerprint of the credential rather than the credential itself, retry transient failures of a chunk upload or of finishing a part a bounded number of times, and name the part and stage in failure messages. Add tests.",

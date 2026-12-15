@@ -5,11 +5,11 @@ import os from "node:os"
 import path from "node:path"
 import { opsPlatform, patchOpsPaths, patchOpsReader, patchOpsCredentials, stageDshOpsRuntime, syncVerifiedSource } from "./stage-dsh-ops-runtime.mjs"
 
-test("only Cognia's supported native target families are built", () => {
+test("only Cognia's supported native target families are built", async () => {
   assert.equal(opsPlatform("aarch64-apple-darwin"), "darwin-arm64")
   assert.equal(opsPlatform("x86_64-unknown-linux-gnu"), "linux-x64")
   assert.equal(opsPlatform("aarch64-unknown-linux-gnu"), "linux-arm64")
-  assert.equal(stageDshOpsRuntime({ target: "x86_64-pc-windows-msvc" }).supported, false)
+  assert.equal((await stageDshOpsRuntime({ target: "x86_64-pc-windows-msvc" })).supported, false)
   assert.equal(opsPlatform("x86_64-unknown-linux-gnu/../../elsewhere"), undefined)
 })
 
@@ -31,10 +31,10 @@ test("verified source refresh preserves unchanged mtimes and removes stale files
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
-test("browser-only development may omit Rust while native packaging fails closed", () => {
+test("browser-only development may omit Rust while native packaging fails closed", async () => {
   const missing = () => ({ status: null, error: new Error("ENOENT") })
-  assert.equal(stageDshOpsRuntime({ optional: true, run: missing }).supported, false)
-  assert.throws(() => stageDshOpsRuntime({ run: missing }), /requires Rust/)
+  assert.equal((await stageDshOpsRuntime({ optional: true, run: missing })).supported, false)
+  await assert.rejects(() => stageDshOpsRuntime({ run: missing }), /requires Rust/)
 })
 
 test("the root patch retains no-follow opens and refuses outside-workspace paths", () => {
@@ -64,4 +64,14 @@ test("the native protocol refuses mutations, storage and tools outside the reade
   assert.match(patched, /decoded.request.storage.is_some/)
   assert.match(patched, /POLICY_DENIED/)
   assert.throws(() => patchOpsReader("unknown source"), /protocol changed/)
+})
+
+test("a stale directory left by a crashed builder cannot wedge the next invocation", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-dsh-lock-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const target = "aarch64-apple-darwin"
+  const cache = path.join(root, ".cache/dsh-ops-runtime", target)
+  fs.mkdirSync(path.join(cache, "building"), { recursive: true })
+  fs.writeFileSync(path.join(cache, "source.tgz"), "invalid")
+  await assert.rejects(async () => stageDshOpsRuntime({ root, target }), /source integrity mismatch/)
 })

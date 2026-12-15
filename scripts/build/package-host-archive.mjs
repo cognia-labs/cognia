@@ -38,6 +38,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve } from "node:path"
@@ -45,6 +46,7 @@ import { fileURLToPath } from "node:url"
 
 import { repoContractIdentity, sha256File as sha256OfFile } from "../release/update-catalog.mjs"
 import { PLUGIN_NODE_VERSION, archiveFor, verifyArchive } from "./prepare-plugin-node.mjs"
+import { nativeBridgePinsHeader } from "./lib/stage-native-agent-bridges.mjs"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const projectRoot = resolve(scriptDir, "../..")
@@ -111,6 +113,7 @@ export function hostArchiveLayout(root) {
     brain: join(root, "brain"),
     brainEntry: join(root, "brain", "cli.mjs"),
     sidecarScript: join(root, "brain", "sidecar", "claude-host.mjs"),
+    managedDesktopResources: join(root, "resources", "managed-desktop"),
     manifest: join(root, "host-manifest.json"),
     install: join(root, "INSTALL.txt"),
   }
@@ -215,6 +218,7 @@ export function assembleHostArchive({
   brainLayoutDir,
   nodeBinary,
   nodeLicense,
+  managedDesktopDir = join(projectRoot, "src-tauri", "resources", "managed-desktop"),
 }) {
   hostArchiveTarget(target)
   for (const [label, path] of Object.entries({
@@ -242,6 +246,10 @@ export function assembleHostArchive({
   chmodSync(layout.node, 0o755)
   copyFileSync(nodeLicense, layout.nodeLicense)
   cpSync(brainLayoutDir, layout.brain, { recursive: true, dereference: true })
+  if (managedDesktopDir && existsSync(managedDesktopDir)) {
+    mkdirSync(dirname(layout.managedDesktopResources), { recursive: true })
+    cpSync(managedDesktopDir, layout.managedDesktopResources, { recursive: true, dereference: true })
+  }
   writeFileSync(layout.install, installInstructions({ version, target }))
   writeHostManifest(root, { version, target })
   return root
@@ -382,6 +390,7 @@ export function signHostArchive({
   entitlements,
   run = spawnSync,
   nested = machOFilesUnder(hostArchiveLayout(root).brain),
+  bridgePins = JSON.parse(readFileSync(join(projectRoot, "sidecar/native-agents/pins.json"), "utf8")),
 }) {
   const layout = hostArchiveLayout(root)
   const signer = identity || "-"
@@ -392,9 +401,39 @@ export function signHostArchive({
       throw new Error(`codesign failed: ${result.stderr || result.stdout || result.error}`)
     }
   }
+  const nativeDir = join(layout.brain, "sidecar/native-agents")
+  const signedPins = structuredClone(bridgePins)
+  let updated = false
   for (const file of nested) {
+    const name = relative(nativeDir, file)
+    const platform = Object.values(signedPins.platformFiles).find((files) => Object.hasOwn(files, name))
+    if (file.startsWith(nativeDir + "/") && (!platform || sha256OfFile(file) !== platform[name]))
+      throw new Error(`unverified native bridge helper before signing: ${name}`)
     codesign(["--force", "--options", "runtime", ...timestamp, "--sign", signer, file])
     codesign(["--verify", "--verbose=2", file])
+    if (platform) {
+      platform[name] = sha256OfFile(file)
+      updated = true
+    }
+  }
+  if (updated) {
+    // Only the signed archive changes. Never learn pins from adjacent files,
+    // or rewrite the source checkout / reusable unsigned brain layout.
+    const before = Buffer.from(nativeBridgePinsHeader(bridgePins))
+    const after = Buffer.from(nativeBridgePinsHeader(signedPins))
+    const header = Buffer.alloc(before.length)
+    const fd = openSync(layout.brainEntry, "r+")
+    try {
+      readSync(fd, header, 0, header.length, 0)
+      if (!header.equals(before) || after.length !== before.length)
+        throw new Error("native bridge pins differ from the compiled brain, rebuild the layout")
+      if (writeSync(fd, after, 0, after.length, 0) !== after.length)
+        throw new Error("could not write signed native bridge pins")
+    } finally {
+      closeSync(fd)
+    }
+    for (const file of ["pins.json", "integrity.json"])
+      writeFileSync(join(nativeDir, file), JSON.stringify(signedPins, null, 2) + "\n")
   }
   for (const executable of [layout.node, layout.server]) {
     codesign([

@@ -18,7 +18,7 @@
  *   - sidecar/vscode-ext-host/package.json
  *   - mobile/package.json            (Capacitor shell)
  *   - mobile/android/version.properties (Android display and upgrade versions)
- *   - mobile/ios/App/App.xcodeproj/project.pbxproj (App target versions)
+ *   - mobile/ios/App/App.xcodeproj/project.pbxproj (App and share extension versions)
  *   - docs/package.json
  *
  * Deliberately EXCLUDED (they version independently of the app): everything
@@ -61,7 +61,7 @@ export const CARGO_LOCK_CRATES = [
  *   - "cargo": the first `version = "…"` line (the `[package]` version)
  *   - "cargo-lock": workspace `[[package]]` blocks in `Cargo.lock` (no `source =`)
  *   - "android-properties": generated versionName and ordered versionCode
- *   - "ios-project": App target marketing and build versions
+ *   - "ios-project": App and share extension marketing and build versions
  */
 export const TARGETS = [
   { path: "src-tauri/tauri.conf.json", kind: "json" },
@@ -150,27 +150,35 @@ function iosProperty(block, key) {
 // similarly named settings (which can belong to project, test or extension targets).
 // Preserve the Xcode-generated OpenStep text byte-for-byte outside these literals.
 function iosAppConfigurations(content) {
+  return ["App", "CogniaShare"].flatMap((target) => iosTargetConfigurations(content, target))
+}
+
+function iosTargetConfigurations(content, target) {
   const blocks = [
     ...content.matchAll(/^([\t ]+)([A-F0-9]{24})(?: \/\*[^\r\n]*?\*\/)? = \{\r?\n[\s\S]*?^\1\};/gm),
   ]
   const targets = blocks.filter(
-    (match) => /isa = PBXNativeTarget;/.test(match[0]) && /^[\t ]+name = "?App"?;/m.test(match[0])
+    (match) =>
+      /isa = PBXNativeTarget;/.test(match[0]) &&
+      new RegExp(`^[\\t ]+name = "?${target}"?;`, "m").test(match[0])
   )
-  if (targets.length !== 1) throw new Error("iOS project requires exactly one App native target")
+  if (targets.length !== 1)
+    throw new Error(`iOS project requires exactly one ${target} native target`)
   const listId = iosProperty(targets[0][0], "buildConfigurationList").match(/^[A-F0-9]{24}\b/)?.[0]
   const list = blocks.filter(
     (match) => match[2] === listId && /isa = XCConfigurationList;/.test(match[0])
   )
-  if (list.length !== 1) throw new Error("iOS App configuration list is missing or ambiguous")
+  if (list.length !== 1) throw new Error(`iOS ${target} configuration list is missing or ambiguous`)
   const references = list[0][0].match(/buildConfigurations = \(([\s\S]*?)\);/)?.[1]
   const ids = [...(references ?? "").matchAll(/\b[A-F0-9]{24}\b/g)].map((match) => match[0])
   if (ids.length !== 2 || new Set(ids).size !== 2)
-    throw new Error("iOS App requires unique Debug and Release configurations")
+    throw new Error(`iOS ${target} requires unique Debug and Release configurations`)
   const configurations = ids.map((id) => {
     const matches = blocks.filter(
       (match) => match[2] === id && /isa = XCBuildConfiguration;/.test(match[0])
     )
-    if (matches.length !== 1) throw new Error(`iOS App configuration ${id} is missing or ambiguous`)
+    if (matches.length !== 1)
+      throw new Error(`iOS ${target} configuration ${id} is missing or ambiguous`)
     const match = matches[0]
     return {
       text: match[0],
@@ -186,7 +194,7 @@ function iosAppConfigurations(content) {
       .sort()
       .join(",") !== "Debug,Release"
   )
-    throw new Error("iOS App requires Debug and Release configurations")
+    throw new Error(`iOS ${target} requires Debug and Release configurations`)
   return configurations
 }
 

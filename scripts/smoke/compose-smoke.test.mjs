@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
+import { parse } from "yaml"
 
 import {
   hostStateAction,
@@ -156,5 +157,45 @@ test("persons tier addresses each HostState action to its session channel", () =
   assert.equal(
     hostStateAction(scope, { hostId: "h", hostGeneration: 3 }, "s", 3, {}, 1).baseRevision,
     1
+  )
+})
+
+const services = (file) =>
+  parse(readFileSync(new URL("../../deploy/" + file, import.meta.url), "utf8")).services
+
+test("production Caddy mounts each data directory once", () => {
+  const base = services("compose/docker-compose.yml").caddy
+  const production = services("compose/compose.production.yaml").caddy
+  const volumeTargets = base.volumes.map((volume) => volume.split(":")[1])
+  assert.ok(volumeTargets.includes("/config"))
+  for (const temporary of production.tmpfs)
+    assert.ok(!volumeTargets.includes(temporary.split(":")[0]))
+})
+test("Logto production setup can prepare data volumes and stage seed migrations", () => {
+  const stack = services("compose/compose.production.logto.yaml")
+  for (const name of ["logto-postgres", "logto-redis"]) {
+    const service = stack[name]
+    assert.deepEqual(service.cap_drop, ["ALL"])
+    for (const capability of ["CHOWN", "SETGID", "SETUID"])
+      assert.ok(service.cap_add?.includes(capability))
+  }
+  assert.equal(stack.logto.read_only, true)
+  assert.equal(stack.logto.environment.NPM_CONFIG_CACHE, "/tmp/npm-cache")
+  assert.ok(
+    stack.logto.tmpfs.some((path) => path.startsWith("/etc/logto/packages/cli/alteration-scripts:"))
+  )
+})
+test("controller Caddy sees only the proxy token and the public CA certificate", () => {
+  const stack = services("controller/compose.yaml")
+  for (const service of [stack.caddy, stack["cognia-ops-controller"]]) {
+    assert.deepEqual(service.tmpfs, ["/tmp:size=32m,noexec,nosuid,nodev"])
+  }
+  const mounts = stack.caddy.volumes.filter((volume) => volume.includes("COGNIA_OPS_SECRET_ROOT"))
+  assert.deepEqual(
+    mounts.map((volume) => volume.split("}:")[0].split("}").at(-1)),
+    [
+      "/agent-ca.crt.pem:/run/cognia-controller-secrets/agent-ca.crt.pem:ro",
+      "/agent-proxy-token:/run/cognia-controller-secrets/agent-proxy-token:ro",
+    ]
   )
 })

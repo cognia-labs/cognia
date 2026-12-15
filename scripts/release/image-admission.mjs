@@ -336,9 +336,15 @@ export function summarizeGrype(reports) {
 export function waiverProblems(waivers) {
   if (!Array.isArray(waivers)) return ["waivers must be an array"]
   const problems = []
+  const ids = new Set()
   for (const [index, waiver] of waivers.entries()) {
     const where = `waiver ${index + 1}`
     if (typeof waiver?.id !== "string" || !waiver.id.trim()) problems.push(`${where}: needs an id`)
+    else {
+      const id = lower(waiver.id.trim())
+      if (ids.has(id)) problems.push(`${where}: duplicate waiver id ${waiver.id}`)
+      ids.add(id)
+    }
     if (typeof waiver?.reason !== "string" || !waiver.reason.trim())
       problems.push(`${where}: needs a reason`)
     if (Number.isNaN(Date.parse(waiver?.expires ?? "")))
@@ -382,7 +388,7 @@ export function judgeScan({ summary, failOn, waivers = [], now = Date.now() }) {
 }
 
 /** Every problem with a signed scan record; the rule `VulnerabilityScan::admits` repeats on a host. */
-export function scanProblems(scan) {
+export function scanProblems(scan, now = Date.now()) {
   if (!scan || typeof scan !== "object") return ["an image needs its vulnerabilityScan"]
   const problems = []
   if (Number.isNaN(Date.parse(scan.scannedAt ?? "")))
@@ -400,6 +406,12 @@ export function scanProblems(scan) {
   problems.push(
     ...waiverProblems(scan.waivers ?? []).map((problem) => `vulnerabilityScan ${problem}`)
   )
+  if (Array.isArray(scan.waivers)) {
+    for (const waiver of scan.waivers) {
+      if (Date.parse(waiver?.expires) <= now)
+        problems.push(`vulnerabilityScan waiver ${waiver.id} expired on ${waiver.expires}`)
+    }
+  }
   if (SEVERITIES.includes(scan.failOn)) {
     const blocking = SEVERITIES.slice(0, SEVERITIES.indexOf(scan.failOn) + 1).reduce(
       (sum, severity) => sum + (counts[severity] ?? 0),

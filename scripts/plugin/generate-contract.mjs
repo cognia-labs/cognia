@@ -21,7 +21,6 @@ const pluginPointSchemaPath = resolve(
   "packages/plugin-contract/contract/plugin-points.schema.json"
 )
 const pluginPointExporterPath = resolve(repoRoot, "scripts/plugin/export-plugin-points.mts")
-const tsxCliPath = resolve(repoRoot, "node_modules/tsx/dist/cli.mjs")
 const prettierCliPath = resolve(repoRoot, "node_modules/prettier/bin/prettier.cjs")
 const rustPath = resolve(repoRoot, "crates/cognia-cli/src/engine/contract.rs")
 const pythonPath = resolve(repoRoot, "plugin-sdk/python/src/cognia/_generated_contract.py")
@@ -63,6 +62,12 @@ export function validateApiSurfaceCompatibility(catalog, baseline) {
         for (const runtime of expected.methodRuntimes?.[method] ?? expected.runtimes) {
           if (!effectiveRuntimes.includes(runtime)) {
             errors.push(`removed runtime ${runtime} from method ${method}`)
+          }
+        }
+        const effectivePlatforms = currentMethod.platforms ?? current.platforms
+        for (const platform of expected.methodPlatforms?.[method] ?? expected.platforms) {
+          if (!effectivePlatforms.includes(platform)) {
+            errors.push(`removed platform ${platform} from method ${method}`)
           }
         }
         const baselineEnforcement = expected.methodEnforcement?.[method]
@@ -154,14 +159,13 @@ export function validateInterfaceCatalog(catalog) {
       if (method.id !== `${namespace.id}.${method.name}`) {
         throw new Error(`API method ${method.id} must be namespaced by ${namespace.id}`)
       }
-      if (
-        method.runtimes !== undefined &&
-        (method.runtimes.length === 0 ||
-          method.runtimes.some((runtime) => !namespace.runtimes.includes(runtime)))
-      ) {
-        throw new Error(
-          `API method ${method.id} runtimes must be a nonempty subset of namespace runtimes`
-        )
+      for (const field of ["runtimes", "platforms"]) {
+        const subset = method[field]
+        if (subset && (!subset.length || subset.some((item) => !namespace[field].includes(item)))) {
+          throw new Error(
+            `API method ${method.id} ${field} must be a nonempty subset of namespace ${field}`
+          )
+        }
       }
       for (const permission of method.requiredPermissions) {
         if (!permissions.has(permission)) {
@@ -207,7 +211,7 @@ export function validatePluginPointCatalog(pointCatalog, permissions) {
 }
 
 export function readPluginPointCatalog(permissions) {
-  const result = execaSync(process.execPath, [tsxCliPath, pluginPointExporterPath], {
+  const result = execaSync(process.execPath, ["--import", "tsx", pluginPointExporterPath], {
     cwd: repoRoot,
     reject: false,
   })
@@ -526,7 +530,7 @@ export function renderApiReference(catalog) {
         `## \`${namespace.authorPath}\`\n\n| Method | Permissions | Risk | Idempotent | Runtimes |\n| --- | --- | --- | --- | --- |\n${namespace.methods
           .map(
             (method) =>
-              `| \`${method.id}\` | ${method.requiredPermissions.map((permission) => `\`${permission}\``).join(", ") || "None"} | ${method.risk} | ${method.idempotent ? "Yes" : "No"} | ${(method.runtimes ?? namespace.runtimes).join(", ")} |`
+              `| \`${method.id}\` | ${method.requiredPermissions.map((permission) => `\`${permission}\``).join(", ") || "None"} | ${method.risk} | ${method.idempotent ? "Yes" : "No"} | ${method.id === "shell.spawn" ? "frontend, hybrid (requires `ctx.capabilities.shellSpawn`)" : (method.runtimes ?? namespace.runtimes).join(", ")} |`
           )
           .join("\n")}`
     )

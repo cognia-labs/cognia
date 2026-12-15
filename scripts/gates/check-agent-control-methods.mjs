@@ -5,7 +5,7 @@
  *
  * Why: the same eight method names are hand-written in four files, in three
  * languages —
- *   1. `SessionControlMethod`            packages/agent-config-types/src/index.ts
+ *   1. `SessionControlMethod`            packages/plugin-contract/src/types/agent-config/index.ts
  *   2. `CONTROL_METHODS`                 sidecar/src/host/control/control.ts
  *   3. `is_allowed_control_method`       crates/cognia-sidecar/src/commands.rs
  *   4. `allows_only_known_control_methods` (the Rust test re-types them again)
@@ -31,6 +31,7 @@
  * Usage: pnpm audit:agent-control-methods
  */
 
+import ts from "typescript"
 import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -38,7 +39,7 @@ import { fileURLToPath } from "node:url"
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
 const SITES = {
-  "packages/agent-config-types/src/index.ts": extractTsUnion,
+  "packages/plugin-contract/src/types/agent-config/index.ts": extractTsUnion,
   "sidecar/src/host/control/control.ts": extractSidecarSet,
   "crates/cognia-sidecar/src/commands.rs": extractRustAllowlist,
   "crates/cognia-sidecar/src/commands.rs::test": extractRustTestList,
@@ -152,29 +153,61 @@ export function extractRustSessionApiTestList(source) {
   return new Set([...m[1].matchAll(/"([A-Za-z_][\w]*)"/g)].map((x) => x[1]))
 }
 
-/**
- * `callSessionApi`'s per-method `case` bodies as `{ method: [paramName, …] }`.
- *
- * Same idea as {@link extractControlArgs}: the `p.<name>` reads inside a case
- * ARE the positional arguments the SDK receives, so a method whose args drift
- * from the manifest is calling the SDK with the wrong shape.
+/** Extract positional SDK arguments. Properties inside the options object
+ * are named arguments, even when their value comes directly from p.
+ * @param {string} source
  */
 export function extractSessionApiArgs(source) {
-  const body = source.match(
-    /export async function callSessionApi\([\s\S]*?\n\}(?=\s*(?:\n|$))/
-  )?.[0]
-  if (!body) throw new Error("session-api.ts: could not locate `callSessionApi`")
-  const sw = body.match(/switch \(method\) \{([\s\S]*)/)?.[1]
-  if (!sw) throw new Error("session-api.ts: `callSessionApi` has no method switch")
+  const file = ts.createSourceFile("session-api.ts", source, ts.ScriptTarget.Latest)
+  const fn = file.statements.find(
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "callSessionApi"
+  )
+  if (!fn?.body) throw new Error("session-api.ts: could not locate `callSessionApi`")
   /** @type {Record<string, string[]>} */
   const out = {}
-  const blocks = [...sw.matchAll(/case "([A-Za-z_]\w*)":([\s\S]*?)(?=\n {4}(?:case |default:))/g)]
-  for (const [, name, block] of blocks) {
-    // Only the `api.<fn>(…)` call line carries the positional arguments; the
-    // surrounding comments and guards may mention `p.` too.
-    const call = block.match(/return api\.\w+\(([^)]*)\)/)?.[1] ?? ""
-    out[name] = [...call.matchAll(/\bp\.([A-Za-z_]\w*)/g)].map((m) => m[1])
+  function visit(node, method) {
+    if (ts.isCaseClause(node) && ts.isStringLiteral(node.expression)) method = node.expression.text
+    if (ts.isIfStatement(node)) {
+      const test = node.expression
+      if (
+        ts.isBinaryExpression(test) &&
+        test.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        ts.isIdentifier(test.left) &&
+        test.left.text === "method" &&
+        ts.isStringLiteral(test.right)
+      ) {
+        visit(node.thenStatement, test.right.text)
+        if (node.elseStatement) visit(node.elseStatement, method)
+        return
+      }
+    }
+    if (
+      method &&
+      ts.isReturnStatement(node) &&
+      node.expression &&
+      ts.isCallExpression(node.expression)
+    ) {
+      const call = node.expression
+      const target = call.expression
+      if (
+        ts.isPropertyAccessExpression(target) &&
+        ts.isIdentifier(target.expression) &&
+        target.expression.text === "api"
+      ) {
+        if (target.name.text !== method)
+          throw new Error(`session-api.ts: ${method} calls api.${target.name.text}`)
+        out[method] = call.arguments.flatMap((arg) =>
+          ts.isPropertyAccessExpression(arg) &&
+          ts.isIdentifier(arg.expression) &&
+          arg.expression.text === "p"
+            ? [arg.name.text]
+            : []
+        )
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, method))
   }
+  visit(fn.body, undefined)
   return out
 }
 
@@ -341,7 +374,10 @@ export function verify({
   // copies exist because the sidecar cannot import TypeScript.
   for (const [site, table] of [
     ["sidecar/src/host/control/control.ts: CONTROL_METHOD_CAPABILITIES", controlCapabilities],
-    ["packages/agent-config-types/src/index.ts: SESSION_CONTROL_CAPABILITIES", tsCapabilities],
+    [
+      "packages/plugin-contract/src/types/agent-config/index.ts: SESSION_CONTROL_CAPABILITIES",
+      tsCapabilities,
+    ],
   ]) {
     if (!table) continue
     for (const entry of manifest.methods) {
@@ -458,7 +494,7 @@ export function verifySessionApi({
 
     if (mutating && entry.mutates !== mutating.has(entry.name)) {
       errors.push(
-        `packages/agent-config-types/src/index.ts: MUTATING_SESSION_API_METHODS ` +
+        `packages/plugin-contract/src/types/agent-config/index.ts: MUTATING_SESSION_API_METHODS ` +
           `${mutating.has(entry.name) ? "lists" : "omits"} \`${entry.name}\`, ` +
           `the manifest says mutates: ${entry.mutates}`
       )
@@ -482,12 +518,12 @@ export function verifySessionApi({
       const declared = capabilities[entry.name]
       if (declared === undefined) {
         errors.push(
-          `packages/agent-config-types/src/index.ts: SESSION_API_CAPABILITIES is missing ` +
+          `packages/plugin-contract/src/types/agent-config/index.ts: SESSION_API_CAPABILITIES is missing ` +
             `\`${entry.name}\``
         )
       } else if (declared !== entry.capability) {
         errors.push(
-          `packages/agent-config-types/src/index.ts: SESSION_API_CAPABILITIES.${entry.name} ` +
+          `packages/plugin-contract/src/types/agent-config/index.ts: SESSION_API_CAPABILITIES.${entry.name} ` +
             `is "${declared}", the manifest says "${entry.capability}"`
         )
       }
@@ -497,7 +533,7 @@ export function verifySessionApi({
   for (const name of Object.keys(capabilities ?? {})) {
     if (!expected.has(name)) {
       errors.push(
-        `packages/agent-config-types/src/index.ts: SESSION_API_CAPABILITIES has \`${name}\`, ` +
+        `packages/plugin-contract/src/types/agent-config/index.ts: SESSION_API_CAPABILITIES has \`${name}\`, ` +
           `which the manifest does not expose`
       )
     }
@@ -509,7 +545,7 @@ export function verifySessionApi({
 export function loadAndVerify(read = (p) => readFileSync(resolve(REPO_ROOT, p), "utf8")) {
   const manifest = JSON.parse(read("protocol/agent-control-methods.json"))
   const surface = JSON.parse(read("protocol/agent-sdk-surface.json"))
-  const contract = read("packages/agent-config-types/src/index.ts")
+  const contract = read("packages/plugin-contract/src/types/agent-config/index.ts")
   const capabilityIds = extractCapabilityIds(read("packages/agent-contracts/src/capability-ids.ts"))
 
   const sites = {}
@@ -536,13 +572,13 @@ export function loadAndVerify(read = (p) => readFileSync(resolve(REPO_ROOT, p), 
       tsCapabilities: extractCapabilityMap(
         contract,
         "SESSION_CONTROL_CAPABILITIES",
-        "packages/agent-config-types/src/index.ts"
+        "packages/plugin-contract/src/types/agent-config/index.ts"
       ),
     }),
     ...verifySessionApi({
       sessionApi: manifest.sessionApi,
       sites: {
-        "packages/agent-config-types/src/index.ts::SessionApiMethod":
+        "packages/plugin-contract/src/types/agent-config/index.ts::SessionApiMethod":
           extractSessionApiUnion(contract),
         "sidecar/src/runtimes/claude-agent-sdk/session-api.ts::SESSION_API_METHODS": new Set(
           Object.keys(extractSessionApiSpecs(sessionApiSource))
@@ -558,7 +594,7 @@ export function loadAndVerify(read = (p) => readFileSync(resolve(REPO_ROOT, p), 
       capabilities: extractCapabilityMap(
         contract,
         "SESSION_API_CAPABILITIES",
-        "packages/agent-config-types/src/index.ts"
+        "packages/plugin-contract/src/types/agent-config/index.ts"
       ),
       mutating: extractMutatingSessionApiMethods(contract),
     }),

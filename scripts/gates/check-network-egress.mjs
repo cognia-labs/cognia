@@ -57,7 +57,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { execSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import ts from "typescript"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -154,7 +154,7 @@ export function selectScannableFiles(lines, extensions, exists) {
 }
 
 function listFiles(roots, extensions) {
-  const out = execSync(`git -C "${REPO_ROOT}" ls-files ${roots.map((r) => `"${r}"`).join(" ")}`, {
+  const out = execFileSync("git", ["-C", REPO_ROOT, "ls-files", "--", ...roots], {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   })
@@ -169,7 +169,18 @@ function listFiles(roots, extensions) {
  * (each removed character becomes a space) so line/column arithmetic still
  * works on the result.
  */
-export function blankNonCode(source) {
+export function blankNonCode(source, parsed = parseTypeScript("source.ts", source)) {
+  // The TS parser already distinguishes division from regex literals and
+  // nested substitutions from the static parts of a template.
+  const literals = new Map()
+  const collect = (node) => {
+    if (ts.isRegularExpressionLiteral(node) || ts.isTemplateLiteralToken(node)) {
+      literals.set(node.getStart(parsed), node.end)
+      return
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(parsed)
   const out = source.split("")
   let index = 0
   const blank = (from, to) => {
@@ -178,6 +189,12 @@ export function blankNonCode(source) {
     }
   }
   while (index < source.length) {
+    const stopLiteral = literals.get(index)
+    if (stopLiteral !== undefined) {
+      blank(index, stopLiteral)
+      index = stopLiteral
+      continue
+    }
     const char = source[index]
     const next = source[index + 1]
     if (char === "/" && next === "/") {
@@ -458,7 +475,21 @@ export function isShadowedFetch(sourceFile, index) {
     /^(?:\(?\s*)?(?:(?:globalThis|window|self)\s*\.\s*)?fetch\b/.test(
       initializer.getText(sourceFile).trim()
     )
-  const declares = (name, initializer) => bindsFetch(name) && !aliasesGlobal(initializer)
+  const declares = (name, initializer) => {
+    if (!bindsFetch(name) || aliasesGlobal(initializer)) return false
+    if (
+      ts.isObjectBindingPattern(name) &&
+      initializer &&
+      /^(?:globalThis|window|self)$/.test(initializer.getText(sourceFile))
+    ) {
+      return !name.elements.some(
+        (element) =>
+          element.name.text === "fetch" &&
+          (!element.propertyName || element.propertyName.text === "fetch")
+      )
+    }
+    return true
+  }
   const declaresInStatements = (statements) =>
     statements.some((statement) => {
       if (ts.isVariableStatement(statement)) {
@@ -570,11 +601,11 @@ export function collectFindings(
   const findings = []
   for (const file of listFiles(TS_ROOTS, [".ts", ".tsx", ".mts", ".cts"])) {
     const source = readFile(file)
-    const code = blankNonCode(source)
-    let parsed
+    if (!/\b(?:fetch|WebSocket|EventSource)\b/.test(source)) continue
+    const parsed = parseTypeScript(file, source)
+    const code = blankNonCode(source, parsed)
     for (const hit of [...findFetchCalls(code), ...findConstructorCalls(code)]) {
       if (hit.kind === "fetch" && code.startsWith("fetch", hit.index)) {
-        parsed ??= parseTypeScript(file, source)
         if (isShadowedFetch(parsed, hit.index)) continue
       }
       findings.push({ file, line: lineAt(code, hit.index), kind: hit.kind })

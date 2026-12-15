@@ -42,6 +42,87 @@ test("recognizes the legacy per-test database recreation hook", () => {
   assert.deepEqual(result.forbiddenReasons, [])
 })
 
+test("finds unseeded, nested and named reset hooks regardless of the hook length", () => {
+  for (const source of [
+    "describe('nested', () => { beforeEach(async () => { await getDb().delete() }) })",
+    "async function reset() { await getDb().delete() } beforeEach(reset)",
+    "const reset = async () => getDb().delete(); beforeEach(async () => { await reset() })",
+    "beforeEach(async () => { const db = getDb(); await db.delete(); await db.open() })",
+    `beforeEach(async () => { /* ${"x".repeat(3000)} */ await getDb().delete() })`,
+    "beforeEach(async () => { await getDb()\n.delete() })",
+  ]) {
+    assert.equal(analyzeDbTestSource(source).hasLegacyReset, true, source.slice(0, 90))
+  }
+})
+
+test("keeps deletes in test bodies, teardown and unrelated databases out of the reset count", () => {
+  const result = analyzeDbTestSource(`
+    beforeEach(() => otherDb.delete())
+    // beforeEach(() => getDb().delete())
+    it("resets", async () => { await getDb().delete(); __resetDbForTesting(); await whenSeeded() })
+    afterEach(async () => getDb().delete())
+  `)
+  assert.equal(result.hasLegacyReset, false)
+})
+
+test("reports mixed fixture and reset use independently", () => {
+  const result = analyzeDbTestSource(`
+    const restore = setupDbTestFixture({ seeded: false })
+    beforeEach(restore)
+    beforeEach(async () => { await getDb().delete() })
+  `)
+  assert.equal(result.usesFastFixture, true)
+  assert.equal(result.hasLegacyReset, true)
+})
+
+test("resolves helpers and database aliases within the enclosing block", () => {
+  assert.equal(
+    analyzeDbTestSource(
+      `
+    const identity = <T>(value: T) => value
+    describe("one", () => {
+      const reset = async () => getDb().delete()
+      beforeEach(reset)
+    })
+    describe("two", () => { const reset = () => undefined })
+  `,
+      "sample.test.ts"
+    ).hasLegacyReset,
+    true
+  )
+  assert.equal(
+    analyzeDbTestSource(`
+    const db = getDb()
+    describe("another", () => {
+      const db = otherDb()
+      beforeEach(() => db.delete())
+    })
+  `).hasLegacyReset,
+    false
+  )
+  assert.equal(
+    analyzeDbTestSource(`
+    describe("one", () => { const reset = () => getDb().delete(); beforeEach(reset) })
+    describe("two", () => { const reset = () => null; beforeEach(reset) })
+  `).hasLegacyReset,
+    true
+  )
+})
+
+test("only literal timer settings preserving the IndexedDB queue are safe", () => {
+  const flags = (args) => analyzeDbTestSource(`jest.useFakeTimers(${args})`).forbiddenReasons
+  assert.deepEqual(flags('{ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] }'), [])
+  for (const args of [
+    "",
+    "options",
+    '{ doNotFake: ["queueMicrotask"] }',
+    '{ legacyFakeTimers: true, doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] }',
+    '{ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"], ...overrides }',
+  ]) {
+    assert.equal(flags(args)[0].code, "fake-timers")
+  }
+})
+
 test("rejects lifecycle-sensitive operations in a fast-fixture suite", () => {
   const result = analyzeDbTestSource(`
     import { createDbTestFixture } from "@/lib/db/test-fixture"

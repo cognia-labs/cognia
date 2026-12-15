@@ -16,6 +16,7 @@ import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 
 import {
+  calibrateBudgets,
   checkBudgets,
   DEFAULT_BUDGETS_FILE,
   diffBundle,
@@ -92,6 +93,14 @@ test("summarizeFiles ranks the largest JS chunks first", () => {
   )
   // Non-JS assets never appear in the chunk ranking.
   assert.ok(!summary.largestChunks.some((c) => c.path.endsWith(".css")))
+})
+
+test("plugin CommonJS belongs to export JS and is attributable separately", () => {
+  const plugin = { path: "_cognia/builtin-plugins/code/main.cjs", bytes: 45 }
+  const summary = summarizeFiles([plugin, { path: "app.js", bytes: 12 }])
+  assert.equal(summary.jsBytes, 57)
+  assert.equal(summary.pluginJsBytes, 45)
+  assert.deepEqual(summary.largestChunks[0], plugin)
 })
 
 test("summarizeFiles handles an empty export without dividing by zero", () => {
@@ -233,7 +242,13 @@ test("a real export reports each route's first load, the shared part, the precac
   assert.equal(measurement.routes["/status"].jsBytes, 4000)
   assert.equal(measurement.shared.scripts, 1)
   assert.equal(measurement.shared.jsBytes, 4000)
-  assert.deepEqual(measurement.precache, { present: true, entries: 2, totalBytes: 7, missing: 1 })
+  assert.deepEqual(measurement.precache, {
+    present: true,
+    entries: 2,
+    totalBytes: 7,
+    missing: 1,
+    invalid: 5,
+  })
 })
 
 test("a one-route regression shows even when every total is unchanged", () => {
@@ -480,5 +495,131 @@ test("the committed budgets cover the build CI measures and every public route",
   for (const dir of pages) {
     const route = `/${relative(publicRoot, dir).split("\\").join("/")}`
     assert.ok(budgets.routes[route], `public route ${route} has no budget`)
+  }
+})
+
+test("missing assets and missing measurements cannot pass as zero-byte savings", () => {
+  const result = checkBudgets(
+    {
+      ...MEASURED,
+      routes: { "/status": { jsGzipBytes: 0, missing: ["gone.js"] }, "/share/view": {} },
+      precache: { ...MEASURED.precache, missing: 1 },
+    },
+    parseBudgets(BUDGETS)
+  )
+  assert.ok(result.rows.every((row) => row.status === "missing"))
+  assert.equal(result.breaches, 4)
+})
+
+test("both shipping web builds evaluate all 23 numeric budgets", () => {
+  const raw = JSON.parse(readFileSync(DEFAULT_BUDGETS_FILE, "utf8"))
+  for (const sameOriginHost of [true, false]) {
+    const build = { ...WEB_BUILD, sameOriginHost }
+    const limits = parseBudgets(raw, build)
+    const report = checkBudgets(
+      {
+        build,
+        routes: hydratedRoutes(limits.routes),
+        precache: { present: true, ...limits.precache },
+      },
+      limits
+    )
+    assert.equal(report.rows.length, 23)
+    assert.ok(report.rows.every((row) => row.status === "ok" && Number.isInteger(row.limit)))
+  }
+})
+
+function hydratedRoutes(routes) {
+  return Object.fromEntries(
+    Object.entries(routes).map(([route, metrics]) => [
+      route,
+      { ...metrics, scripts: 1, jsBytes: 100 },
+    ])
+  )
+}
+
+test("a CSS-only or empty-script export cannot pass a hydrated route budget", () => {
+  const raw = JSON.parse(readFileSync(DEFAULT_BUDGETS_FILE, "utf8"))
+  const budgets = parseBudgets(raw)
+  for (const scripts of [[], ["/_next/static/chunks/empty.js"]]) {
+    const page = exportedPage({ scripts, styles: ["/_next/static/chunks/site.css"] })
+    const root = writeExport({
+      ...Object.fromEntries(
+        Object.keys(budgets.routes).map((r) => [
+          r === "/" ? "index.html" : r.slice(1) + ".html",
+          page,
+        ])
+      ),
+      "_next/static/chunks/site.css": "body{}",
+      "_next/static/chunks/empty.js": "",
+    })
+    const measurement = { ...measureBundle(root), precache: { present: true, ...raw.precache } }
+    const report = checkBudgets(measurement, budgets)
+    assert.equal(report.rows.filter((r) => r.status === "missing").length, 7)
+    assert.equal(
+      checkBudgets(measurement, parseBudgets({ ...raw, hydratedRoutes: [] })).breaches,
+      0
+    )
+  }
+})
+
+test("broken assets outside the size sample still fail export integrity", () => {
+  const root = writeExport({
+    "index.html": exportedPage({ scripts: ["/_next/static/chunks/app/%28public%29/a.js?v=2"] }),
+    "_next/static/chunks/app/(public)/a.js": "ok",
+    "other.html": exportedPage({ scripts: ["/_next/static/chunks/gone.js"] }),
+  })
+  const result = checkBudgets(
+    measureBundle(root),
+    parseBudgets({
+      mode: "warn",
+      build: WEB_BUILD,
+      routes: { "/": { jsGzipBytes: 1024 } },
+    })
+  )
+  assert.deepEqual(
+    result.rows.map((r) => [r.scope, r.status]),
+    [
+      ["/", "ok"],
+      ["/other", "missing"],
+    ]
+  )
+  assert.equal(result.breaches, 1)
+})
+
+test("calibration uses same-commit production artifacts and keeps the shell file count fixed", () => {
+  const raw = JSON.parse(readFileSync(DEFAULT_BUDGETS_FILE, "utf8"))
+  const web = {
+    build: { ...WEB_BUILD, sameOriginHost: false },
+    routes: hydratedRoutes(raw.routes),
+    precache: { present: true, missing: 0, invalid: 0, ...raw.precache },
+  }
+  const compose = structuredClone(web)
+  compose.build.sameOriginHost = true
+  compose.routes["/"].jsGzipBytes = 111
+  compose.precache.totalBytes = 200
+  const proposal = calibrateBudgets(raw, web, compose)
+  assert.deepEqual(proposal.hydratedRoutes, Object.keys(raw.routes))
+  assert.equal(proposal.mode, "warn")
+  assert.equal(proposal.calibration.commit, WEB_BUILD.commit)
+  assert.equal(proposal.routes["/"].jsGzipBytes, 7154842)
+  assert.equal(proposal.compose.routes["/"].jsGzipBytes, 123)
+  assert.deepEqual(proposal.compose.precache, { entries: 4, totalBytes: 220 })
+  assert.equal(checkBudgets(compose, parseBudgets(proposal, compose.build)).breaches, 0)
+  assert.throws(() => calibrateBudgets(raw, compose, web), /build/)
+  for (const change of [
+    (x) => (x.build.commit = null),
+    (x) => (x.build.commit = "different"),
+    (x) => (x.build.version = "0.2.0"),
+    (x) => (x.build.e2e = true),
+    (x) => (x.precache.invalid = 1),
+    (x) => (x.precache.entries = 3),
+    (x) => (x.routes["/"].jsGzipBytes = 0),
+    (x) => (x.routes["/"].missing = ["lost.js"]),
+    (x) => delete x.routes["/status"],
+  ]) {
+    const broken = structuredClone(compose)
+    change(broken)
+    assert.throws(() => calibrateBudgets(raw, web, broken), /calibration/)
   }
 })

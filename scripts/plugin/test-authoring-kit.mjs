@@ -151,6 +151,7 @@ try {
     "tailwindcss",
     "typescript",
     "@types/react",
+    "@types/react-dom",
     "@types/node",
     "@types/jest",
     "@types/semver",

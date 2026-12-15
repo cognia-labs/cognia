@@ -57,8 +57,8 @@ function makeExport({ withMarker = true } = {}) {
   return root
 }
 
-async function withServer(root, fn) {
-  const server = createOutServer(root)
+async function withServer(root, fn, options) {
+  const server = createOutServer(root, options)
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   try {
@@ -146,4 +146,51 @@ test("server returns plain 404 when 404.html itself is absent", async () => {
     assert.equal(await missing.text(), "Not Found")
   })
   rmSync(root, { recursive: true, force: true })
+})
+
+test("only the performance run caches build assets across visits", async () => {
+  const root = makeExport()
+  try {
+    for (const cacheBuildAssets of [false, true]) {
+      await withServer(
+        root,
+        async (base) => {
+          const script = await fetch(`${base}/_next/static/chunks/main-abc123.js`)
+          assert.equal(
+            script.headers.get("cache-control"),
+            cacheBuildAssets ? "public, max-age=31536000, immutable" : "no-store"
+          )
+          for (const route of ["/", "/_next/static/gone.js"]) {
+            const response = await fetch(base + route)
+            assert.equal(response.headers.get("cache-control"), "no-store")
+          }
+        },
+        { cacheBuildAssets }
+      )
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("docs preview serves locale routes without an app entry or test marker", async () => {
+  const root = makeExport({ withMarker: false })
+  try {
+    rmSync(join(root, "index.html"))
+    mkdirSync(join(root, "zh"))
+    writeFileSync(join(root, "zh.html"), "home")
+    writeFileSync(join(root, "zh", "docs.html"), "docs")
+    const options = parseArgs(["--docs", "--root", root])
+    await withServer(
+      root,
+      async (base) => {
+        assert.equal(await (await fetch(base + "/")).text(), "home")
+        assert.equal(await (await fetch(base + "/docs")).text(), "docs")
+        assert.equal(await (await fetch(base + "/zh/docs")).text(), "docs")
+      },
+      options
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

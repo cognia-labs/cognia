@@ -1729,6 +1729,33 @@ test("a plugin API namespace and a module bridge each have one owning module", (
   )
 })
 
+test("tools.when only accepts known conditions for loading a tool family", () => {
+  const errors = (when) =>
+    validateHostManifest(
+      {
+        id: "crate",
+        kind: "module",
+        stage: "beta",
+        tools: {
+          when,
+          declare: { crate_list: { consent: "allow", effect: "read" } },
+          load: { $lazy: "./agent-tools" },
+        },
+      },
+      "crate"
+    )
+  assert.deepEqual(errors({ hosts: ["desktop"], requires: ["session"], selfInvoke: "pet" }), [])
+  for (const when of [
+    null,
+    { platforms: [] },
+    { hosts: ["server"] },
+    { requires: ["missing"] },
+    { selfInvoke: 1 },
+  ]) {
+    assert.ok(errors(when).some((message) => message.includes("tools.when")))
+  }
+})
+
 test("validateHostManifest wants tools as { declare, load } with complete declarations", () => {
   const base = { id: "crate", kind: "module", stage: "beta" }
   const errors = (tools) => validateHostManifest({ ...base, tools }, "crate")
@@ -1844,6 +1871,7 @@ test("the tool registry carries each module's declarations and lazily imports it
         value: {
           stage: "stable",
           tools: {
+            when: { requires: ["session"] },
             declare: { filespace_list: { consent: "allow", effect: "read" } },
             load: { $lazy: "./agent-tools" },
           },
@@ -1867,6 +1895,7 @@ test("the tool registry carries each module's declarations and lazily imports it
   const registry = files[GENERATED_TOOLS]
   assert.match(registry, /export const MODULE_TOOLS: readonly ModuleToolsEntry\[\]/)
   assert.ok(registry.indexOf('module: "coordinator"') < registry.indexOf('module: "filespace"'))
+  assert.ok(registry.includes('when: {"requires":["session"]},'))
   assert.ok(registry.includes('declare: {"filespace_list":{"consent":"allow","effect":"read"}},'))
   assert.ok(registry.includes('load: () => import("@/lib/filespace/agent-tools")'))
   assert.ok(registry.includes('load: () => import("@/lib/coordinator/agent-tools")'))

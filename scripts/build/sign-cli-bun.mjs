@@ -1,5 +1,24 @@
 import { spawnSync } from "node:child_process"
 
+function codesign(args, spawnSyncImpl) {
+  const result = spawnSyncImpl("codesign", args, { encoding: "utf8" })
+  if (result.status !== 0) {
+    throw new Error(
+      `codesign failed (${result.status ?? result.signal ?? "unknown"})\n${result.stdout ?? ""}\n${result.stderr ?? ""}`
+    )
+  }
+}
+
+function signCliNativeHelper(file, identity, spawnSyncImpl) {
+  const timestamp = identity ? ["--timestamp"] : []
+  codesign(["--force", "--options", "runtime", ...timestamp, "--sign", identity || "-", file], spawnSyncImpl)
+}
+
+export function signCliBridgeHelper(file, identity, spawnSyncImpl = spawnSync) {
+  signCliNativeHelper(file, identity, spawnSyncImpl)
+  codesign(["--verify", "--verbose=3", file], spawnSyncImpl)
+}
+
 export function signCliArtifacts({
   targetName,
   executable,
@@ -14,25 +33,10 @@ export function signCliArtifacts({
   const signer = identity || "-"
   const timestampArgs = identity ? ["--timestamp"] : []
 
-  const runCodesign = (args) => {
-    const result = spawnSyncImpl("codesign", args, { encoding: "utf8" })
-    if (result.status !== 0) {
-      throw new Error(
-        `codesign failed (${result.status ?? result.signal ?? "unknown"})\n${result.stdout ?? ""}\n${result.stderr ?? ""}`
-      )
-    }
-  }
+  const runCodesign = (args) => codesign(args, spawnSyncImpl)
 
   for (const helper of nativeHelpers) {
-    runCodesign([
-      "--force",
-      "--options",
-      "runtime",
-      ...timestampArgs,
-      "--sign",
-      signer,
-      helper,
-    ])
+    signCliNativeHelper(helper, identity, spawnSyncImpl)
   }
   runCodesign([
     "--deep",

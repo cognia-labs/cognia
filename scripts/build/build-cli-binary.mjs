@@ -42,7 +42,7 @@ import {
   writeCheckedMcpSidecarOutput,
 } from "./lib/mcp-host-bridge.mjs"
 import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
-import { stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
+import { nativeBridgePinsHeader, nativeBridgePinsPlugin, stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
 import { stageClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
 import { copyRuntimeClosure } from "./lib/copy-runtime-closure.mjs"
 import { createPreferEsmEntryPlugin } from "./lib/prefer-esm-entry-plugin.mjs"
@@ -268,7 +268,7 @@ safeRm(binDir)
 fs.mkdirSync(binDir, { recursive: true })
 // These pins are imported into the CLI core. Verify/stage before compilation,
 // then preserve the exact bridge + SDK/assets closure in every copied sidecar.
-stageNativeAgentBridges({ root, sidecarOutDir })
+const nativeBridges = stageNativeAgentBridges({ root, sidecarOutDir })
 await esbuild.build({
   entryPoints: [cliEntry],
   outfile: cliBundle,
@@ -277,14 +277,14 @@ await esbuild.build({
   format: "esm",
   target: "node26",
   tsconfig: path.join(root, "tsconfig.json"),
-  banner: { js: CREATE_REQUIRE_BANNER },
+  banner: { js: nativeBridgePinsHeader(nativeBridges.manifest) + CREATE_REQUIRE_BANNER },
   // Inline every npm dep EXCEPT the TUI stack (which breaks when bundled — see
   // TUI_EXTERNALS); those resolve from the adjacent node_modules at runtime.
   external: TUI_EXTERNALS,
   loader: ASSET_LOADERS,
   // jsonc-parser's `main` is a UMD build whose internal requires cannot
   // resolve once inlined; bundle its ESM entry instead.
-  plugins: [stubNextPlugin, jsonDefaultOnlyPlugin, createPreferEsmEntryPlugin({ packages: ["jsonc-parser"] })],
+  plugins: [nativeBridgePinsPlugin, stubNextPlugin, jsonDefaultOnlyPlugin, createPreferEsmEntryPlugin({ packages: ["jsonc-parser"] })],
   logLevel: "info",
 })
 console.log(`build-cli-binary: wrote ${path.relative(root, cliBundle)}`)
@@ -607,10 +607,16 @@ for (const t of TARGETS) {
     })
     fs.cpSync(sidecarOutDir, path.join(distDir, "sidecar"), { recursive: true, dereference: true })
     const [, targetOs, targetArch] = t.pkg.split("-")
+    const targetPlatform = { win: "win32", macos: "darwin", linux: "linux" }[targetOs]
+    if (targetPlatform !== process.platform || targetArch !== process.arch) {
+      stageNativeAgentBridges({
+        root, sidecarOutDir: path.join(distDir, "sidecar"), platform: targetPlatform, arch: targetArch,
+      })
+    }
     stageClaudeRuntime({
       root,
       nodeModulesDir: path.join(distDir, "sidecar/node_modules"),
-      platform: { win: "win32", macos: "darwin", linux: "linux" }[targetOs],
+      platform: targetPlatform,
       arch: targetArch,
     })
     stageAstGrep({ outDir: distDir, platform: t.pkg.includes("win") ? "win32" : t.pkg.includes("macos") ? "darwin" : "linux", arch: t.pkg.endsWith("arm64") ? "arm64" : "x64" })

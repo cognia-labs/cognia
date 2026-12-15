@@ -228,3 +228,15 @@ export const ADAPTER_CAPABILITIES = {
     "claude-agent-sdk": new Set(["steer"]),
   })
 })
+
+test("a compact capability tuple cannot consume the next adapter", () => {
+  const table =
+    extractRuntimeCapabilities(`const RUNTIME_CAPABILITIES: Record<AgentRuntimeAdapterId, readonly AgentCapabilityId[]> = {
+  "vscode-chat": ["session.multi-turn"],
+  "claude-agent-sdk": [
+    "steer",
+  ],
+}`)
+  assert.deepEqual(table["vscode-chat"], new Set(["session.multi-turn"]))
+  assert.deepEqual(table["claude-agent-sdk"], new Set(["steer"]))
+})

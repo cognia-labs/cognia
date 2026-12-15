@@ -41,6 +41,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -115,7 +116,7 @@ export function parseArgs(argv) {
 /** Normalise a reference to a `/_next/static/…` path without query/hash. */
 export function normalizeStaticRef(ref) {
   let value = ref.replace(/\\u002F/gi, "/").replace(/\\\//g, "/")
-  value = value.split(/[?#]/)[0]
+  value = value.split(/[?#]/)[0].replaceAll("%28", "(").replaceAll("%29", ")")
   if (value.startsWith("static/")) value = `/_next/${value}`
   if (!value.startsWith("/_next/static/")) return null
   if (value.includes("..") || /["'\s\\<>]/.test(value)) return null
@@ -127,7 +128,7 @@ export function collectHtmlRefs(html) {
   const refs = new Set()
   // Inline RSC payloads may escape slashes (`\u002F`, `\/`).
   const decoded = html.replace(/\\u002F/gi, "/").replace(/\\\//g, "/")
-  for (const match of decoded.matchAll(/\/_next\/static\/[A-Za-z0-9_\-./@~%]+/g)) {
+  for (const match of decoded.matchAll(/\/_next\/static\/[A-Za-z0-9_\-./@~%()]+/g)) {
     const ref = normalizeStaticRef(match[0])
     if (ref) refs.add(ref)
   }
@@ -166,7 +167,7 @@ export function collectCssRefs(css, cssPath) {
 /** Fully literal chunk/media/css paths inside a script (no concatenation). */
 export function collectScriptRefs(js) {
   const refs = new Set()
-  for (const match of js.matchAll(/["'`](?:\/_next\/)?(static\/(?:chunks|css|media)\/[A-Za-z0-9_\-./@]+\.(?:js|css|woff2?|ttf|png|svg|webp|avif))["'`]/g)) {
+  for (const match of js.matchAll(/["'`](?:\/_next\/)?(static\/(?:chunks|css|media)\/[A-Za-z0-9_\-./@~%()]+\.(?:js|css|woff2?|ttf|png|svg|webp|avif))["'`]/g)) {
     const ref = normalizeStaticRef(match[1])
     if (ref) refs.add(ref)
   }
@@ -370,15 +371,29 @@ function copyInto(outDir, dest, relative) {
   return to
 }
 
-function clearDest(dest) {
-  mkdirSync(dest, { recursive: true })
-  for (const entry of readdirSync(dest)) {
-    if (entry === ".gitkeep") continue
-    rmSync(path.join(dest, entry), { recursive: true, force: true })
+export async function buildStatusSite(options) {
+  const { dest } = options
+  mkdirSync(path.dirname(dest), { recursive: true })
+  const stage = mkdtempSync(`${dest}.stage-`)
+  const previous = `${stage}.previous`
+  try {
+    const manifest = await assembleStatusSite({ ...options, dest: stage })
+    if (existsSync(path.join(dest, ".gitkeep"))) copyInto(dest, stage, ".gitkeep")
+    if (existsSync(dest)) renameSync(dest, previous)
+    try {
+      renameSync(stage, dest)
+    } catch (error) {
+      if (existsSync(previous)) renameSync(previous, dest)
+      throw error
+    }
+    rmSync(previous, { recursive: true, force: true })
+    return manifest
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
   }
 }
 
-export async function buildStatusSite(options) {
+async function assembleStatusSite(options) {
   const { out, dest } = options
   const htmlFile = locateStatusHtml(out)
   const html = readFileSync(htmlFile, "utf8")
@@ -391,7 +406,7 @@ export async function buildStatusSite(options) {
     }
     for (const ref of crawled.assets) refs.add(ref)
   }
-  const missing = [...refs].filter((ref) => !existsSync(fileFor(out, ref)))
+  const missing = [...refs].filter((ref) => !statSync(fileFor(out, ref), { throwIfNoEntry: false })?.isFile())
   // A reference the browser actually requested must exist; a literal found
   // only by the static scan may name a chunk of another build (ignored).
   const missingRequested = missing.filter((ref) => crawled.assets.has(ref) || collectHtmlRefs(html).has(ref))
@@ -399,7 +414,7 @@ export async function buildStatusSite(options) {
     throw new Error(`status page references missing assets:\n${missingRequested.join("\n")}`)
   }
 
-  clearDest(dest)
+  for (const ref of missing) refs.delete(ref)
   const files = []
   const record = (relative) => {
     const file = copyInto(out, dest, relative)
@@ -425,7 +440,7 @@ export async function buildStatusSite(options) {
     if (existsSync(path.join(out, link.slice(1)))) record(link.slice(1))
   }
   for (const ref of [...refs].sort()) {
-    if (existsSync(fileFor(out, ref))) record(ref.slice(1))
+    record(ref.slice(1))
   }
   if (files.length > MAX_ASSET_FILES) throw new Error(`too many assets for one Worker deployment: ${files.length}`)
 

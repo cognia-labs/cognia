@@ -116,9 +116,8 @@ const VALUE_FLAGS = new Set([
 /**
  * Selects only the projects that own the test files a run names.
  *
- * Every Jest project crawls the repository into its own Haste map before it
- * runs anything, and there are five, so a one-file run spent most of its time
- * on four maps it never used. When every positional argument is an existing
+ * Skip unrelated project filters and watch indexes for named files.
+ * When every positional argument is an existing
  * test file, the run gets `--selectProjects` with the projects that collect
  * them (`jest-projects.mjs`). Anything else (a directory, a pattern, a value
  * this parser does not know, a flag that selects on its own) keeps the old

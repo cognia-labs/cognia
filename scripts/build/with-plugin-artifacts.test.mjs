@@ -10,6 +10,53 @@ import { setTimeout } from "node:timers/promises"
 import { activePluginArtifactLeases, withPluginArtifactLock } from "./plugin-artifact-lease.mjs"
 import { runWithPluginArtifacts } from "./with-plugin-artifacts.mjs"
 
+test("Next dev prepares and starts the same bundler across web, desktop and mobile", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {})
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dev-bundler-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const bin = path.join(root, "node_modules/next/dist/bin")
+  fs.mkdirSync(bin, { recursive: true })
+  fs.writeFileSync(
+    path.join(bin, "next.js"),
+    'require("node:fs").writeFileSync("argv.json", JSON.stringify([process.env.COGNIA_DEV_BUNDLER, ...process.argv.slice(2)]))'
+  )
+  for (const [flags, env, expected] of [
+    [[], {}, "rspack"],
+    [["--port", "3001"], { TAURI_ENV_PLATFORM: "darwin" }, "rspack"],
+    [[], { COGNIA_DEV_CACHE: "1" }, "webpack"],
+    [[], { COGNIA_DEV_BUNDLER: "webpack" }, "webpack"],
+    [[], { NEXT_PUBLIC_PLATFORM: "mobile", COGNIA_NEXT_DIST_DIR: ".next-mobile-dev" }, "webpack"],
+    [["--webpack"], {}, "webpack"],
+    [
+      ["--turbopack"],
+      { NEXT_PUBLIC_PLATFORM: "mobile", COGNIA_NEXT_DIST_DIR: ".next-mobile-dev" },
+      "turbopack",
+    ],
+    [["--turbo"], {}, "turbopack"],
+    [[], { TURBOPACK: "1" }, "turbopack"],
+  ]) {
+    const args = ["next", "dev", ...flags]
+    warnings.mock.resetCalls()
+    const result = await runWithPluginArtifacts({
+      root,
+      args,
+      env,
+      prepare: async () => ({ release() {} }),
+    })
+    assert.equal(result.code, 0)
+    const argv = JSON.parse(fs.readFileSync(path.join(root, "argv.json"), "utf8"))
+    const added = expected === "webpack" && !flags.includes("--webpack") ? ["--webpack"] : []
+    assert.deepEqual(argv, [expected, "dev", ...flags, ...added])
+    const output = path.join(root, env.COGNIA_NEXT_DIST_DIR ?? ".next", "dev/cache")
+    const session = JSON.parse(fs.readFileSync(path.join(output, "cognia-session.json"), "utf8"))
+    assert.equal(session.bundler, expected)
+    assert.equal(warnings.mock.calls.length, expected === "turbopack" ? 1 : 0)
+    if (expected === "turbopack") {
+      assert.match(warnings.mock.calls[0].arguments[0], /Turbopack.*GiB.*dev:analyze/)
+    }
+  }
+})
+
 test("prepares before the real child starts and retains its lease until child exit", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "leased-compiler-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

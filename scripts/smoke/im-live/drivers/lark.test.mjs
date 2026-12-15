@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
+import { diagnoseTurn, STATUS } from "../diagnose.mjs"
 import { buildMarker } from "../marker.mjs"
 import { createLarkDriver, extractLarkText, idempotencyKey } from "./lark.mjs"
 import { withFakePlatform } from "./fake-platform.mjs"
@@ -221,7 +222,9 @@ test("the target app's messages are normalized, others are skipped", async () =>
           messageId: "om_reply1",
           text: `echo ${MARKER}`,
           at: 1700000005000,
-          threadId: "om_probe0001",
+          threadId: null,
+          parentId: "om_probe0001",
+          rootId: null,
         },
       ])
     }
@@ -391,4 +394,48 @@ test("reply response retains a topic whose root is outside the chat time window"
       assert.equal((await driver.pollTargetMessages(lease))[0].threadId, "omt_old")
     }
   )
+})
+
+test("Lark probes require the direct parent plus any topic known at send time", async () => {
+  for (const [topic, observedTopic, parent, status] of [
+    ["omt_old", "omt_old", "om_wrong", STATUS.FAIL],
+    ["omt_old", "omt_old", undefined, STATUS.FAIL],
+    ["omt_old", "omt_other", "om_probe", STATUS.FAIL],
+    ["omt_old", "omt_old", "om_probe", STATUS.PASS],
+    [undefined, "omt_new", "om_probe", STATUS.PASS],
+  ]) {
+    await withFakePlatform(
+      routes({
+        "POST /im/v1/messages": () => ({
+          json: { code: 0, data: { message_id: "om_probe", thread_id: topic } },
+        }),
+        "GET /im/v1/messages": () => ({
+          json: {
+            code: 0,
+            data: {
+              items: [
+                targetItem("om_reply", MARKER, {
+                  thread_id: observedTopic,
+                  parent_id: parent,
+                  root_id: "om_probe",
+                }),
+              ],
+            },
+          },
+        }),
+      }),
+      async ({ baseUrl }) => {
+        const driver = driverFor(baseUrl)
+        const lease = await driver.prepare()
+        const probe = await driver.injectMention(lease, MARKER)
+        const diagnosis = diagnoseTurn({
+          ...probe,
+          marker: MARKER,
+          fixtureHit: { markers: [MARKER] },
+          replies: await driver.pollTargetMessages(lease),
+        })
+        assert.equal(diagnosis.status, status, JSON.stringify({ topic, observedTopic, parent }))
+      }
+    )
+  }
 })

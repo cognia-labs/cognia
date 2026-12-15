@@ -153,6 +153,7 @@ test("replyToTarget stays in an existing thread rather than starting a new one",
       MARKER
     )
     assert.equal(callsTo("POST /chat.postMessage")[0].body.thread_ts, "1700000001.000100")
+    assert.equal(callsTo("POST /chat.postMessage")[0].body.text, `<@${TARGET}> ${MARKER}`)
   })
 })
 

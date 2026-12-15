@@ -82,6 +82,24 @@ test("an edit to plugins/ is refused: plugin changes land in the plugins reposit
   assert.equal(pluginPinProblems(root).length, 1, "an added plugin file changes the tree too")
 })
 
+test("updating the kit alone cannot ship a new plugin implementation", (t) => {
+  const { root, write, pin } = checkout(t)
+  write("plugins/alpha/src/index.ts", "export const confirmSwitch = true")
+  const kitSha256 = "c".repeat(64)
+  write(AUTHORING_KIT_PIN, { schema: 1, sha256: kitSha256, authoring: {} })
+  assert.match(pluginPinProblems(root).join("\n"), /plugins\/ is not the source/)
+
+  write(PLUGIN_RELEASE_PIN, {
+    ...pin,
+    tag: "v0.2.1",
+    revision: "d".repeat(40),
+    archive: { ...pin.archive, name: "cognia-plugin-artifacts-v0.2.1.tar.gz" },
+    sourceTreeSha256: pluginSourceTreeSha256(path.join(root, "plugins")),
+    authoring: { kitSha256 },
+  })
+  assert.deepEqual(pluginPinProblems(root), [])
+})
+
 test("an invalid authoring kit pin, wrong profile, or malformed release pin is reported, while compatible multi-version kit pins pass", (t) => {
   const { root, write, pin } = checkout(t)
   // A newer authoring-kit pin does not falsely break a compatible pinned release.

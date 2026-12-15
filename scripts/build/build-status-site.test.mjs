@@ -175,3 +175,24 @@ test("_headers carries every security header the Worker sets on assets it serves
   }
   assert.match(STATUS_ASSET_HEADERS, /\/_next\/static\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
 })
+
+test("publishes literal and escaped route groups and preserves the last site on invalid input", async () => {
+  const out = fakeExport()
+  const dest = mkdtempSync(path.join(tmpdir(), "status-site-"))
+  try {
+    const group = "_next/static/chunks/app/(public)/status"
+    mkdirSync(path.join(out, group), { recursive: true })
+    writeFileSync(path.join(out, "status.html"), `<script src="/${group}/page.js"></script>`)
+    writeFileSync(path.join(out, group, "page.js"), 'load("static/chunks/app/%28public%29/status/dialog.js")')
+    writeFileSync(path.join(out, group, "dialog.js"), "dialog")
+    await buildStatusSite({ out, dest, crawl: false })
+    const dialog = path.join(dest, group, "dialog.js")
+    assert.equal(readFileSync(dialog, "utf8"), "dialog")
+    writeFileSync(path.join(out, "status.html"), `<script src="/${group}/"></script>`)
+    await assert.rejects(buildStatusSite({ out, dest, crawl: false }), /missing assets/)
+    assert.equal(readFileSync(dialog, "utf8"), "dialog")
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+    rmSync(dest, { recursive: true, force: true })
+  }
+})

@@ -31,9 +31,15 @@ test("Lark authorization and bounded document HTTP remain closed internal host c
   }
   const ajv = new Ajv2020({ strict: false })
   const auth = ajv.compile(request.commands.connectors_lark_user_auth)
-  assert.equal(auth({ input: { action: "snapshot", adapterId: "lark" } }), true)
-  assert.equal(auth({ input: { action: "authorize", adapterId: "lark", accessToken: "a", refreshToken: "r" } }), false)
-  assert.equal(auth({ input: { action: "snapshot", adapterId: "lark", accessFingerprint: "private" } }), false)
+  const target = { adapterId: "lark", principal: "a1".repeat(32) }
+  assert.equal(auth({ input: { ...target, action: "snapshot" } }), true)
+  assert.equal(auth({ input: { action: "snapshot", adapterId: "lark" } }), false)
+  assert.equal(auth({ input: { ...target, action: "snapshot", principal: "invalid" } }), false)
+  assert.equal(auth({ input: { ...target, action: "snapshot", accessFingerprint: "private" } }), false)
+  const authorize = { ...target, action: "authorize", accessToken: "a", refreshToken: "r" }
+  assert.equal(auth({ input: authorize }), false)
+  assert.equal(auth({ input: { ...authorize, expectedAuthorizationEpoch: "epoch" } }), false)
+  assert.equal(auth({ input: { ...authorize, expectedAuthorizationEpoch: "epoch", pendingState: "pending" } }), true)
   const body = ajv.compile(request.commands.connectors_bounded_http_request)
   assert.equal(body({ req: { url: "https://example.com", method: "POST", body: "{}" }, maxResponseBytes: 1024 }), true)
   assert.equal(body({ req: { url: "https://example.com", method: "GET" }, maxResponseBytes: 0 }), false)
@@ -42,6 +48,139 @@ test("Lark authorization and bounded document HTTP remain closed internal host c
   const snapshot = { authorizationEpoch: "epoch", configured: true, accessToken: null, refreshToken: null, refreshRevision: null, accountLabel: null, scopes: [] }
   assert.equal(state(snapshot), true)
   assert.equal(state({ ...snapshot, accessFingerprint: "private" }), false)
+})
+
+test("the Host catalog validates browser actions, selections and download receipts", () => {
+  const catalog = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const ajv = new Ajv2020({ strict: false })
+  const response = (name) => ajv.compile(catalog.commands.find((entry) => entry.name === name).outputSchema)
+  const act = response("browser_act_at")
+  const action = { ok: true, error: null, generation: 2 }
+  const dialog = { type: "prompt", message: "Name", defaultValue: "" }
+  assert.ok(act(action))
+  assert.ok(act({ ...action, dialogPending: true, dialog }))
+  assert.equal(act({ ...action, generation: "2" }), false)
+  assert.equal(act({ ...action, dialogPending: true }), false)
+
+  const select = response("browser_selection_for_ref")
+  const selected = { ok: true, error: null, selection: { paneId: "local:page-1", tag: "a" } }
+  assert.ok(select(selected))
+  assert.ok(select({ ok: false, error: "Unknown or stale ref", selection: null }))
+  assert.equal(select({ ...selected, selection: {} }), false)
+  assert.equal(select({ ...selected, selection: null }), false)
+
+  const save = response("browser_download_save")
+  const saved = {
+    id: "d", sessionId: "s", filename: "notes.txt", size: 12,
+    backend: "remote", state: "saved", savedRelativePath: "files/notes.txt",
+  }
+  assert.ok(save(saved))
+  assert.equal(save({ ...saved, state: "quarantined" }), false)
+  assert.equal(save({ ...saved, quarantinePath: "/private" }), false)
+  const remove = response("browser_download_delete")
+  assert.ok(remove({ id: "d", deleted: true }))
+  assert.equal(remove({ deleted: true }), false)
+  assert.equal(remove({ id: "d", deleted: false }), false)
+})
+
+test("SSH host profile responses share the stored record shape including jump hops", () => {
+  const catalog = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const output = (name) => catalog.commands.find((entry) => entry.name === name).outputSchema
+  const record = output("ssh_host_profiles_upsert")
+  assert.deepEqual(output("ssh_host_profiles_list").items, record)
+  const validate = new Ajv2020({ strict: false }).compile(record)
+  const hop = { host: "host", port: 22, username: "member", authMethod: "agent" }
+  const profile = { ...hop, id: "profile", name: "Host", updatedAt: 123, jumpChain: [hop] }
+  assert.ok(validate(profile))
+  assert.equal(validate({}), false)
+  assert.equal(validate({ ...profile, port: 65536 }), false)
+  assert.equal(validate({ ...profile, jumpChain: [{ host: "host" }] }), false)
+})
+
+test("SSH profile writes use the same fields on both planes and add the lease only for devices", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const device = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-headless-contract/assets/device-plane-overrides.json", import.meta.url), "utf8"),
+  )
+  const profile = { id: "p", name: "Profile", host: "host", port: 22, username: "member", authMethod: "agent" }
+  for (const [name, valid, invalid] of [
+    ["ssh_host_profiles_upsert", { profile }, { profile: { ...profile, port: 0 } }],
+    ["ssh_host_profiles_delete", { id: "p" }, { id: "" }],
+  ]) {
+    const ajv = new Ajv2020({ strict: false })
+    const local = ajv.compile(commands.find((entry) => entry.name === name).inputSchema)
+    const paired = ajv.compile(device.commands[name].inputSchema)
+    assert.ok(local(valid))
+    assert.equal(local({ ...valid, adminLease: "lease" }), false)
+    assert.equal(local(invalid), false)
+    assert.ok(paired({ ...valid, adminLease: "lease" }))
+    assert.equal(paired({ ...invalid, adminLease: "lease" }), false)
+  }
+})
+
+test("Bot mutation results distinguish a projected installation from a removal receipt", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const schema = commands.find((entry) => entry.name === "bot_installation_mutate").outputSchema
+  const valid = new Ajv2020({ strict: false }).compile(schema)
+  const row = {
+    id: "b", definitionId: "d", definitionSource: "local", pinnedVersion: "1",
+    scope: { kind: "account" }, status: "enabled", createdAt: 2, updatedAt: 3,
+    config: {}, credentialBindings: {}, syncedFromHost: true,
+  }
+  assert.ok(valid(row))
+  assert.ok(valid({ id: "b", removed: true }))
+  assert.equal(valid({ id: "b" }), false)
+  assert.equal(valid({ ...row, credentialBindings: { slot: {} } }), false)
+})
+
+test("WASM calls accept a generation-scoped execution and its cancellation", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const schema = commands.find((entry) => entry.name === "plugin_wasm_call").inputSchema
+  const valid = new Ajv2020({ strict: false }).compile(schema)
+  const call = { pluginId: "p", exportName: "run", payloadJson: "null", generation: "g" }
+  assert.ok(valid(call))
+  assert.ok(valid({ ...call, execution: { id: "job" } }))
+  assert.ok(valid({ ...call, execution: { id: "job", cancel: true } }))
+  for (const execution of [{}, { id: "" }, { id: "job", cancel: "true" }, { id: "job", generation: "other" }]) {
+    assert.equal(valid({ ...call, execution }), false)
+  }
+})
+
+test("desktop diagnostics, data transfers, imports and toolbar IPC stay local", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../protocol/companion-commands.json", import.meta.url), "utf8"),
+  )
+  const { groups } = JSON.parse(
+    readFileSync(new URL("../../protocol/headless-command-dispositions.json", import.meta.url), "utf8"),
+  )
+  const remote = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  for (const name of [
+    "autostart_effective_status", "power_assertion_status",
+    "desktop_hot_backup_create", "desktop_hot_backup_verify", "desktop_hot_backup_restore",
+    "opencode_sessions_list", "opencode_sessions_read_by_ids", "session_resume_cwd_exists",
+    "selection_toolbar_action_result", "selection_toolbar_control",
+    "team_files_download_open", "team_files_download_write_chunk", "team_files_download_reset",
+    "team_files_download_commit", "team_files_download_abort",
+  ]) {
+    const command = commands.find((entry) => entry.name === name)
+    assert.equal(command?.target, "client", name)
+    assert.equal(command.capability, "client.local", name)
+    assert.deepEqual(command.transports, ["internal"], name)
+    assert.equal(groups.find((group) => group.commands.includes(name))?.disposition, "local-only", name)
+    assert.equal(remote.commands.some((entry) => entry.name === name), false, name)
+  }
 })
 
 test("managed desktops keep human leases and closed payloads on the device plane", () => {
@@ -185,6 +324,25 @@ test("IM relay admits transcript provenance on both protocol planes", () => {
       assert.equal(validate({ ...body, messageMetadata }), false)
     }
   }
+})
+
+test("scheduled task take-back can request a confirmed stop through the leased device contract", () => {
+  const overrides = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-headless-contract/assets/device-plane-overrides.json", import.meta.url), "utf8"),
+  )
+  const schema = overrides.commands.scheduled_task_delete.inputSchema
+  const validate = new Ajv2020({ strict: false }).compile(schema)
+  const request = { taskId: "task-1", adminLease: "lease" }
+  const expectedRunStats = { runCount: 3, successCount: 2, failureCount: 1 }
+  assert.equal(validate({ ...request, confirmStop: true, expectedRunStats }), true, JSON.stringify(validate.errors))
+  assert.equal(validate({ ...request, expectedRunStats: { runCount: 3 } }), false)
+  assert.equal(validate({ ...request, expectedRunStats: { ...expectedRunStats, successCount: -1 } }), false)
+  assert.equal(validate({ ...request, confirmStop: true }), true, JSON.stringify(validate.errors))
+  assert.equal(validate(request), true)
+  assert.equal(validate({ ...request, confirmStop: false }), false)
+  assert.equal(validate({ ...request, confirmStop: "true" }), false)
+  assert.equal(validate({ taskId: "task-1", confirmStop: true }), false)
+  assert.equal(validate({ ...request, extra: true }), false)
 })
 
 test("scheduler response contracts admit every persisted task type", () => {
@@ -504,6 +662,30 @@ test("declares every request schema instead of reading one back out of a match a
   assert.deepEqual([...sources].sort(), ["contract", "zod-contract"])
 })
 
+test("declares required fields locally without weakening conditional request validation", () => {
+  const { paths } = inspectCommittedContract().desiredHeadlessSpec
+  const input = (name) =>
+    paths[`/internal/_rpc/${name}`].post.requestBody.content["application/json"].schema.properties
+  for (const name of ["connectors_matrix_crypto_backup", "connectors_matrix_crypto_cross_signing"]) {
+    const { req } = input(name)
+    const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(req)
+    assert.equal(validate({ action: "status", adapterId: "a" }), true)
+    for (const branch of req.allOf) {
+      const action = branch.if.properties.action.const
+      assert.equal(validate({ action, adapterId: "a" }), false, action)
+      for (const field of branch.then.required) {
+        assert.ok(Object.hasOwn(req.properties, field), field)
+        assert.ok(Object.hasOwn(branch.then.properties ?? {}, field), field)
+      }
+    }
+  }
+  const { placement } = input("environment_task_shell_exec")
+  assert.ok(Object.hasOwn(placement.properties, "spec"))
+  const validate = new Ajv2020({ strict: false }).compile(placement)
+  assert.equal(validate({ kind: "container" }), false)
+  assert.equal(validate({ kind: "container", spec: { image: "demo" } }), true)
+})
+
 test("gives the service plane its own request shape only where the planes differ", () => {
   const catalog = JSON.parse(
     readFileSync(new URL("../../protocol/companion-request-schemas.json", import.meta.url), "utf8"),
@@ -794,7 +976,12 @@ test("generates Apifox-ready parameters for the session_list request body", () =
   // Paging is pageSize/pageToken (ADR-0175 B3), both optional, and the old
   // names are gone from the contract rather than merely deprecated.
   assert.equal(schema.required, undefined)
-  assert.deepEqual(Object.keys(schema.properties).sort(), ["pageSize", "pageToken", "updatedBefore"])
+  assert.deepEqual(Object.keys(schema.properties).sort(), ["pageSize", "pageToken", "updatedBefore", "workspaceId"])
+  const validate = new Ajv2020({ strict: false }).compile(schema)
+  assert.ok(validate({ pageSize: 20 }))
+  assert.ok(validate({ workspaceId: "workspace", pageToken: "next" }))
+  assert.equal(validate({ workspaceId: "" }), false)
+  assert.equal(validate({ workspaceId: "workspace", root: "/" }), false)
   assert.equal(schema.properties.pageSize.type, "integer")
   assert.equal(schema.properties.pageSize.minimum, 1)
   assert.equal(schema.properties.pageSize.maximum, 1000)
@@ -1451,6 +1638,10 @@ test("documents discovery, media, browser, and A2A wire interfaces", () => {
   )
   assert.ok(browser["x-websocket"].inboundFrames)
   assert.ok(browser["x-websocket"].outboundFrames)
+
+  const desktop = paths["/ws/remote-desktop/{session_id}"].get
+  assert.match(desktop.responses[101].description, /binary RFB/)
+  assert.match(desktop.responses[200]?.description ?? "", /tooling/)
 
   const a2a = paths["/a2a"].post
   assert.equal(

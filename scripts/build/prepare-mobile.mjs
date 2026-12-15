@@ -16,8 +16,11 @@ export async function prepareMobile(
   run = (command, args) => execa(command, args, { cwd: root, stdio: "inherit" })
 ) {
   for (const [script, ...args] of [
-    ["build-workflow-app-embed.mjs"],
+    // A live Web watcher owns shared public/ and generated catalogs. Fail
+    // before changing even the workflow embed, then use a separate checkout.
     ["stage-plugin-artifacts.mjs", "--mobile"],
+    ["gen-module-registry.mjs"],
+    ["build-workflow-app-embed.mjs"],
     ["download-cubism-core.mjs"],
     ["copy-monaco-assets.mjs"],
     ["build-artifact-runtime.mjs"],

@@ -146,3 +146,27 @@ test("runAbEvalFromJsonl reads JSONL files end to end", async () => {
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })
+
+test("extra easy runs cannot reverse a task-balanced regression", () => {
+  const runs = []
+  for (const variant of ["baseline", "candidate"]) {
+    runs.push(sampleRun({ taskId: "easy", variant }))
+    for (const runIndex of [0, 1]) {
+      runs.push(
+        sampleRun({
+          taskId: "hard",
+          runIndex,
+          variant,
+          artifactPassed: variant === "baseline" && runIndex === 0,
+        })
+      )
+    }
+  }
+  for (let runIndex = 1; runIndex <= 8; runIndex++)
+    runs.push(sampleRun({ taskId: "easy", runIndex, variant: "candidate" }))
+  const [c] = compareAbEvalRuns(runs).cohorts
+  assert.equal(c.verdict, "rejected")
+  assert.equal(c.correctness.baselinePassRate, 0.75)
+  assert.equal(c.correctness.candidatePassRate, 0.5)
+  assert.equal(c.unpairedCandidateRuns, 8)
+})

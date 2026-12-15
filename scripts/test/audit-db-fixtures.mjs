@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { Command, CommanderError } from "commander"
 import { execaSync } from "execa"
+import ts from "typescript"
 import { z } from "zod"
 
 const AUTO_INCREMENT_TABLES = [
@@ -42,26 +43,114 @@ const FORBIDDEN_RULES = [
     pattern: /\b(?:versionchange|deleteDatabase|onblocked)\b|\.on\(\s*["']blocked["']/,
   },
   {
-    code: "fake-timers",
-    reason: "uses fake timers that can stall fake IndexedDB reopening",
-    pattern: /\bjest\.useFakeTimers\s*\(/,
-  },
-  {
     code: "auto-increment-table",
     reason: "uses a table whose key generator is not reset by clear()",
     pattern: new RegExp(`\\b(?:${AUTO_INCREMENT_TABLES.join("|")})\\b`),
   },
 ]
 
-const LEGACY_RESET_PATTERN =
-  /beforeEach\s*\([\s\S]{0,1600}?getDb\(\)\.delete\(\)[\s\S]{0,800}?__resetDbForTesting\s*\([\s\S]{0,800}?(?:whenSeeded\s*\(|beforeEach\s*\()/
+// fake-indexeddb queues transactions on setImmediate. Its promise jobs must
+// also continue to run while a test advances its application clock.
+function preservesDatabaseTimers(options) {
+  if (!options || !ts.isObjectLiteralExpression(options)) return false
+  const props = options.properties
+  if (props.some((p) => !ts.isPropertyAssignment(p) || ts.isComputedPropertyName(p.name)))
+    return false
+  if (
+    props.some(
+      (p) => p.name.text === "legacyFakeTimers" && p.initializer.kind !== ts.SyntaxKind.FalseKeyword
+    )
+  )
+    return false
+  const filters = props.filter((p) => p.name.text === "doNotFake")
+  if (filters.length !== 1 || !ts.isArrayLiteralExpression(filters[0].initializer)) return false
+  const names = filters[0].initializer.elements.filter(ts.isStringLiteral).map((e) => e.text)
+  return ["setImmediate", "nextTick", "queueMicrotask"].every((name) => names.includes(name))
+}
 
-export function analyzeDbTestSource(source) {
-  const usesFastFixture = /\bcreateDbTestFixture\b/.test(source)
-  const hasLegacyReset = LEGACY_RESET_PATTERN.test(source)
+function inspectHooks(source, filename) {
+  const hooks = []
+  // A helper named "reset" or a variable named "db" often belongs to only
+  // one describe block. Keep unrelated bindings, including shadows, separate.
+  const scopes = new Map()
+  function bind(name, value) {
+    let scope = name.parent
+    while (!ts.isBlock(scope) && !ts.isSourceFile(scope) && !ts.isFunctionLike(scope))
+      scope = scope.parent
+    if (ts.isFunctionDeclaration(scope) && scope.name === name) scope = scope.parent
+    if (!scopes.has(scope)) scopes.set(scope, new Map())
+    scopes.get(scope).set(name.text, value)
+  }
+  function resolve(name) {
+    for (let scope = name.parent; scope; scope = scope.parent) {
+      const bindings = scopes.get(scope)
+      if (bindings?.has(name.text)) return bindings.get(name.text)
+    }
+  }
+  let unsafeTimers = false
+  const isGetDb = (expr) =>
+    expr &&
+    ts.isCallExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "getDb"
+  function collect(node) {
+    if (ts.isFunctionDeclaration(node) && node.name) bind(node.name, node)
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name))
+      bind(node.name, node.initializer)
+    if (ts.isCallExpression(node)) {
+      const fn = node.expression
+      if (ts.isIdentifier(fn) && fn.text === "beforeEach" && node.arguments.length)
+        hooks.push(node.arguments[0])
+      if (
+        ts.isPropertyAccessExpression(fn) &&
+        fn.name.text === "useFakeTimers" &&
+        ts.isIdentifier(fn.expression) &&
+        fn.expression.text === "jest"
+      )
+        unsafeTimers ||= !preservesDatabaseTimers(node.arguments[0])
+    }
+    ts.forEachChild(node, collect)
+  }
+  const visited = new Set()
+  function callsReset(callback) {
+    const fn = ts.isIdentifier(callback) ? resolve(callback) : callback
+    if (!fn || !ts.isFunctionLike(fn) || !fn.body || visited.has(fn)) return false
+    visited.add(fn)
+    return deletesDb(fn.body)
+  }
+  function deletesDb(node) {
+    if (ts.isFunctionLike(node)) return false
+    if (ts.isCallExpression(node)) {
+      const fn = node.expression
+      if (ts.isPropertyAccessExpression(fn) && fn.name.text === "delete") {
+        const target = fn.expression
+        if (isGetDb(target) || (ts.isIdentifier(target) && isGetDb(resolve(target)))) return true
+      }
+      if (callsReset(fn)) return true
+    }
+    return ts.forEachChild(node, deletesDb)
+  }
+  // Most repository tests never touch IndexedDB. Avoid parsing them.
+  if (
+    (source.includes("beforeEach") && source.includes("delete") && source.includes("getDb")) ||
+    source.includes("useFakeTimers")
+  ) {
+    collect(ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true))
+  }
+  return { hasLegacyReset: hooks.some(callsReset), unsafeTimers }
+}
+
+export function analyzeDbTestSource(source, filename = "suite.test.ts") {
+  const usesFastFixture = /\b(?:create|setup)DbTestFixture\b/.test(source)
+  const { hasLegacyReset, unsafeTimers } = inspectHooks(source, filename)
   const forbiddenReasons = FORBIDDEN_RULES.filter((rule) => rule.pattern.test(source)).map(
     ({ code, reason }) => ({ code, reason })
   )
+  if (unsafeTimers)
+    forbiddenReasons.push({
+      code: "fake-timers",
+      reason: "uses fake timers that can stall fake IndexedDB reopening",
+    })
 
   return { usesFastFixture, hasLegacyReset, forbiddenReasons }
 }
@@ -70,7 +159,7 @@ export function listFixtureCandidates() {
   const exclusions = loadExclusions()
   return listTestFiles().filter((file) => {
     if (exclusions[file]) return false
-    const result = analyzeDbTestSource(readFileSync(file, "utf8"))
+    const result = analyzeDbTestSource(readFileSync(file, "utf8"), file)
     return result.hasLegacyReset && result.forbiddenReasons.length === 0
   })
 }
@@ -119,11 +208,12 @@ export function auditDbFixtures({ strict = false } = {}) {
   let matchedExclusions = 0
 
   for (const file of listTestFiles()) {
-    const result = analyzeDbTestSource(readFileSync(file, "utf8"))
+    const result = analyzeDbTestSource(readFileSync(file, "utf8"), file)
     if (result.usesFastFixture) {
       adopted += 1
       if (result.forbiddenReasons.length > 0) unsafe.push({ file, ...result })
-    } else if (result.hasLegacyReset) {
+    }
+    if (result.hasLegacyReset) {
       if (exclusions[file]) matchedExclusions += 1
       else remaining.push(file)
     }
@@ -145,7 +235,7 @@ export function auditDbFixtures({ strict = false } = {}) {
   }
 
   console.log(
-    `[db-fixture-audit] adopted=${adopted} registeredExclusions=${Object.keys(exclusions).length} matchedExclusions=${matchedExclusions} remaining=${remaining.length} baseline=${maxLegacyResets}`
+    `[db-fixture-audit] adopted=${adopted} unsafe=${unsafe.length} registeredExclusions=${Object.keys(exclusions).length} matchedExclusions=${matchedExclusions} remaining=${remaining.length} baseline=${maxLegacyResets}`
   )
   return auditResultPasses({
     unsafeCount: unsafe.length,

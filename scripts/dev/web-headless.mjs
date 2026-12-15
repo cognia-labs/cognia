@@ -255,7 +255,7 @@ if (!workspaces.ok) {
   } else {
     if (occupiedPorts.length > 0) {
       for (const { port } of occupiedPorts) {
-        const { killed } = await freePort(port, { log: () => {} })
+        const { killed } = await freePort(port, { force, log: () => {} })
         if (killed.length > 0) {
           process.stdout.write(
             `[dev:web-headless] force-killed listener(s) on port ${port} (pid ${killed.join(", ")}).\n`

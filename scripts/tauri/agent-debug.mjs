@@ -17,6 +17,8 @@ const SESSION_FILE = path.join(CACHE_DIR, "session.json")
 const TOKEN_HEADER = "X-Cognia-Dev-Token"
 export const DEFAULT_LAUNCH_TIMEOUT_MS = 1_200_000
 export const AGENT_DEBUG_TAURI_CONFIG = "src-tauri/tauri.agent-debug.conf.json"
+/** Read by `cognia_core::sandbox_home` in the `agent-debug` desktop build. */
+export const SANDBOX_ENV = "COGNIA_AGENT_DEBUG_SANDBOX"
 const NATIVE_SMOKE_FILE = "cognia-native-automation-smoke.html"
 const NATIVE_SMOKE_HTML =
   '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cognia native automation verification</title><body><main><h1>Native automation verification</h1><p>Local test document for the current Tauri backend.</p></main></body></html>\n'
@@ -124,8 +126,12 @@ export function tauriDevArgs(
 }
 
 export function agentDebugEnvironment(baseEnv = process.env, repoRoot = REPO_ROOT, session) {
+  // The app enters a data sandbox only when this launch asked for one
+  // (`--sandbox`); an inherited value would silently move a normal run.
+  const { [SANDBOX_ENV]: _inheritedSandbox, ...inherited } = baseEnv
   return {
-    ...baseEnv,
+    ...inherited,
+    ...(session?.sandbox ? { [SANDBOX_ENV]: session.sandbox } : {}),
     COGNIA_AGENT_DEBUG: "1",
     COGNIA_DISABLE_WEBPACK_CACHE: "1",
     COGNIA_AGENT_DEBUG_WORKSPACE: repoRoot,
@@ -236,9 +242,15 @@ export function parseArgs(argv) {
     }
     const name = token.slice(2)
     if (
-      ["include-text", "foreground", "no-watch", "native-smoke", "shared", "can-write"].includes(
-        name
-      )
+      [
+        "include-text",
+        "foreground",
+        "no-watch",
+        "native-smoke",
+        "shared",
+        "can-write",
+        "sandbox",
+      ].includes(name)
     ) {
       options[name] = true
       continue
@@ -320,6 +332,19 @@ export function reconcileDebugSession(
       throw Object.assign(new Error("debug session ownership does not match the discovered app"), {
         code: "debug_session_mismatch",
       })
+    const expectedSandbox = session.sandbox ?? null
+    if (
+      (live.sandboxHome ?? null) !== expectedSandbox ||
+      (discovered.sandboxHome ?? null) !== expectedSandbox
+    )
+      throw Object.assign(
+        new Error(
+          expectedSandbox
+            ? `the app did not enter the data sandbox ${expectedSandbox}`
+            : "the app runs in a data sandbox this session did not ask for"
+        ),
+        { code: "debug_sandbox_mismatch" }
+      )
     return { ...session, healthPid: health.pid, appInstanceId: live.appInstanceId }
   }
   if (!session.healthPid || health.pid !== session.healthPid)
@@ -623,6 +648,10 @@ async function launch(options) {
       throw new Error(
         "the existing debug run watches Rust changes; stop and relaunch to select --no-watch"
       )
+    if (Boolean(options.sandbox) !== Boolean(existing.sandbox))
+      throw new Error(
+        "the existing run uses a different data sandbox policy; stop that owned run before relaunching"
+      )
     const ready = await waitForAgent(
       Date.parse(existing.startedAt),
       launchTimeout(options.timeout),
@@ -655,6 +684,9 @@ async function launch(options) {
     noWatch: options["no-watch"] === true,
     nativeSmoke: options["native-smoke"] === true,
     shared: options.shared === true,
+    // A throwaway home for every per-user location (app data, WebKit storage,
+    // logs, ~/.cognia); kept with the run's artifacts for inspection.
+    ...(options.sandbox ? { sandbox: path.join(artifactDir, "home") } : {}),
     startedAt: new Date(startedAt).toISOString(),
     artifactDir,
     logFile,

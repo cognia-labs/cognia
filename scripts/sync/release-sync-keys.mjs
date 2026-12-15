@@ -1,108 +1,80 @@
 #!/usr/bin/env node
 /**
- * Sync the Ed25519 release-signing public key from its source of truth
- * (`crates/cognia-cli/src/engine/release_key.rs`) into the two mirrors:
- *   - src-tauri/src/cli_bridge/release_key.rs
- *   - lib/cli-bridge/embedded-pubkey.ts
- *
- * The key value lives in exactly one place. This script reads it from the
- * canonical Rust constant and rewrites the `…_BASE64` literal in each
- * mirror so they can never drift. Run after rotating the key (which is
- * done out-of-band on the release runner — the private half never enters
- * the repo).
- *
- * Usage:  node scripts/release-sync-keys.mjs           (sync)
- *         node scripts/release-sync-keys.mjs --check    (CI: fail on drift)
+ * pnpm release:sync-keys mirrors the plugin CLI public key into Tauri and
+ * the renderer. The tag workflow calls the same checks before signing.
  */
-
-import { readFileSync, writeFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
-import { dirname, join } from "node:path"
 import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
-
-// The cognia-cli crate was reorganized into commands/ engine/ shared/ ui/;
-// this path followed the key constant into engine/. `commands/release_key.rs`
-// only consumes it. The stale path went unnoticed because this gate lived in
-// `check:all` but had never run in CI — it crashed with ENOENT the first time
-// the registry actually invoked it.
 const SOURCE = join(root, "crates/cognia-cli/src/engine/release_key.rs")
 const RUST_MIRROR = join(root, "src-tauri/src/cli_bridge/release_key.rs")
 const TS_MIRROR = join(root, "lib/cli-bridge/embedded-pubkey.ts")
 
-const KEY_RE = /RELEASE_PUBLIC_KEY_BASE64[^"]*"([A-Za-z0-9+/=]+)"/
-const TS_KEY_RE = /EMBEDDED_COGNIA_RELEASE_PUBKEY\s*=\s*\n?\s*"([A-Za-z0-9+/=]+)"/
+// The sentinel is a distinct constant and often occurs before the public key.
+const KEY_RE = /^(pub const RELEASE_PUBLIC_KEY_BASE64: &str = ")([^"]*)";$/m
+const TS_KEY_RE = /^(export const EMBEDDED_COGNIA_RELEASE_PUBKEY =\s*")([^"]*)"/m
 const TS_FINGERPRINT_RE =
-  /(EMBEDDED_COGNIA_RELEASE_KEY_FINGERPRINT_SHA256\s*=\s*\n?\s*")[a-f0-9]{64}(")/
+  /^(export const EMBEDDED_COGNIA_RELEASE_KEY_FINGERPRINT_SHA256 =\s*")([^"]*)"/m
 
-function readCanonicalKey() {
-  const src = readFileSync(SOURCE, "utf8")
-  const m = src.match(KEY_RE)
-  if (!m) {
-    console.error(`[release-sync-keys] could not find key in ${SOURCE}`)
-    process.exit(1)
-  }
-  return m[1]
+export const placeholder = Buffer.alloc(32).toString("base64")
+
+export function decodeReleaseKey(key) {
+  const bytes = Buffer.from(key, "base64")
+  if (bytes.length !== 32 || bytes.toString("base64") !== key)
+    throw new Error("Expected a base64-encoded 32-byte plugin CLI public key")
+  return bytes
 }
 
-function syncRustMirror(key, check) {
-  const content = readFileSync(RUST_MIRROR, "utf8")
-  const next = content.replace(
-    /(RELEASE_PUBLIC_KEY_BASE64: &str = ")[A-Za-z0-9+/=]+(")/,
-    `$1${key}$2`
+function literal(text, pattern, file) {
+  const match = text.match(pattern)
+  if (!match) throw new Error(`Missing key declaration in ${file}`)
+  return match[2]
+}
+
+function replaceLiteral(content, pattern, file, next) {
+  const current = literal(content, pattern, file)
+  return content.replace(
+    pattern,
+    (match, prefix) => prefix + next + match.slice(prefix.length + current.length)
   )
-  // Also keep the placeholder-comparison literal in sync.
-  const next2 = next.replace(
-    /(is_placeholder_key.*\n.*== ")[A-Za-z0-9+/=]+(")/,
-    `$1${key === PLACEHOLDER ? PLACEHOLDER : PLACEHOLDER}$2`
-  )
-  return maybeWrite(RUST_MIRROR, content, next2, check)
 }
 
-function syncTsMirror(key, check) {
-  const content = readFileSync(TS_MIRROR, "utf8")
-  const fingerprint = createHash("sha256").update(Buffer.from(key, "base64")).digest("hex")
-  const next = content.replace(
-    /(EMBEDDED_COGNIA_RELEASE_PUBKEY\s*=\s*\n?\s*")[A-Za-z0-9+/=]+(")/,
-    `$1${key}$2`
-  )
-  const nextWithFingerprint = next.replace(TS_FINGERPRINT_RE, `$1${fingerprint}$2`)
-  return maybeWrite(TS_MIRROR, content, nextWithFingerprint, check)
+export function syncReleaseKeys(check = true) {
+  const key = literal(readFileSync(SOURCE, "utf8"), KEY_RE, SOURCE)
+  const fingerprint = createHash("sha256").update(decodeReleaseKey(key)).digest("hex")
+  const rust = readFileSync(RUST_MIRROR, "utf8")
+  const ts = readFileSync(TS_MIRROR, "utf8")
+  const updates = [
+    [RUST_MIRROR, rust, replaceLiteral(rust, KEY_RE, RUST_MIRROR, key)],
+    [
+      TS_MIRROR,
+      ts,
+      replaceLiteral(
+        replaceLiteral(ts, TS_KEY_RE, TS_MIRROR, key),
+        TS_FINGERPRINT_RE,
+        TS_MIRROR,
+        fingerprint
+      ),
+    ],
+  ]
+  for (const [file, before, after] of updates) {
+    if (before === after) continue
+    if (check) throw new Error(`DRIFT: ${file} is out of sync. Run pnpm release:sync-keys`)
+    writeFileSync(file, after)
+    console.log(`[release-sync-keys] updated ${file}`)
+  }
+  return key
 }
 
-const PLACEHOLDER = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-
-function maybeWrite(path, before, after, check) {
-  if (before === after) return true
-  if (check) {
-    console.error(`[release-sync-keys] DRIFT: ${path} is out of sync`)
-    return false
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    syncReleaseKeys(process.argv.includes("--check"))
+    console.log("[release-sync-keys] mirrors in sync")
+  } catch (error) {
+    console.error(`[release-sync-keys] ${error.message}`)
+    process.exitCode = 1
   }
-  writeFileSync(path, after)
-  console.log(`[release-sync-keys] updated ${path}`)
-  return true
 }
-
-function main() {
-  const check = process.argv.includes("--check")
-  const key = readCanonicalKey()
-  // Validate the TS mirror parse target exists.
-  const tsContent = readFileSync(TS_MIRROR, "utf8")
-  if (!TS_KEY_RE.test(tsContent)) {
-    console.error(`[release-sync-keys] could not find key literal in ${TS_MIRROR}`)
-    process.exit(1)
-  }
-  if (!TS_FINGERPRINT_RE.test(tsContent)) {
-    console.error(`[release-sync-keys] could not find fingerprint literal in ${TS_MIRROR}`)
-    process.exit(1)
-  }
-  const ok = [syncRustMirror(key, check), syncTsMirror(key, check)].every(Boolean)
-  if (check && !ok) {
-    console.error("[release-sync-keys] run `node scripts/release-sync-keys.mjs` to fix")
-    process.exit(1)
-  }
-  if (!check) console.log("[release-sync-keys] mirrors in sync")
-}
-
-main()

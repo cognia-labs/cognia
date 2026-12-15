@@ -8,6 +8,25 @@ import { ensureTestBundle } from "./test-bundle-cache.mjs"
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
+// Inline Ink assertions and file-based probes need the same dependency resolution
+// and lazy chunks as the CLI. Their callers own the temporary output directory.
+export async function bundleInkProbe(outfile, contents) {
+  const esbuild = await loadEsbuild()
+  const options = cliEsbuildOptions({
+    root: projectRoot,
+    entry: outfile,
+    outdir: path.dirname(outfile),
+    entryNames: path.basename(outfile, ".mjs"),
+    banner: false,
+  })
+  await esbuild.build({
+    ...options,
+    entryPoints: undefined,
+    stdin: { contents, resolveDir: projectRoot, sourcefile: "ink-probe.tsx", loader: "tsx" },
+    logLevel: "silent",
+  })
+}
+
 export async function ensureFixtureBundle({ root = projectRoot } = {}) {
   return ensureTestBundle({
     root,

@@ -164,3 +164,16 @@ test("only Feishu timeouts suggest the published include_bot scopes", () => {
   assert.ok(diagnose("lark").causes.some((c) => c.code === "lark_include_bot_permission"))
   assert.ok(!diagnose("onebot").causes.some((c) => c.code === "lark_include_bot_permission"))
 })
+
+test("a marker without the expected reply target cannot pass", () => {
+  for (const threadId of [null, "unrelated", "probe"]) {
+    const verdict = diagnoseTurn({
+      fixtureHit: HIT,
+      marker: MARKER,
+      replies: [{ ...reply(MARKER), threadId }],
+      expectedThreadId: "probe",
+    })
+    assert.equal(verdict.status, threadId === "probe" ? STATUS.PASS : STATUS.FAIL)
+    if (threadId !== "probe") assert.equal(verdict.causes[0].code, "reply_target_mismatch")
+  }
+})

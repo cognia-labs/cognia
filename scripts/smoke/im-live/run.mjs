@@ -1,10 +1,9 @@
 // The P0 scenario: two turns through a real platform against a real target.
 //
-// Turn 1 @-mentions the target bot in the shared conversation. Turn 2 replies
-// to the bot's OWN message. Those are not two flavours of the same thing —
-// `lib/connectors/conversation-admission.ts` admits a group message on either
-// `selfMentioned` OR `isReplyToSelf`, so running both proves both admission
-// paths rather than the same one twice.
+// Turn 1 mentions the bot. Turn 2 replies to its message when the platform
+// can identify that parent. A Slack reply under a human root addresses the
+// human, so the driver mentions the bot again in that thread. Only a turn
+// whose root belongs to the bot exercises Slack's unmentioned reply path.
 //
 // Each turn waits on two independent observations CONCURRENTLY: the model
 // fixture's request log, and the conversation itself. Waiting on them in
@@ -75,6 +74,8 @@ export async function runTurn({
       modelRequestCount,
       matchingModelRequestCount,
       aborted: signal?.aborted,
+      expectedThreadId: probe?.expectedThreadId,
+      expectedParentId: probe?.expectedParentId,
       ...(driver.enforceReplyTiming ? { replyNotBefore: probe?.sentAt ?? NaN } : {}),
     }),
   }

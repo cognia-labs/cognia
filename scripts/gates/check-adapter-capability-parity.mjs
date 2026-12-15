@@ -67,7 +67,7 @@ export function extractRuntimeCapabilities(source) {
     /RUNTIME_CAPABILITIES: Record<AgentRuntimeAdapterId, readonly AgentCapabilityId\[\]> = \{([\s\S]*?)\n\}/
   )?.[1]
   if (!body) throw new Error("resolve-agent-execution-spec.ts: `RUNTIME_CAPABILITIES` not found")
-  return parseAdapterBlocks(body, /(?:"([^"]+)"|(\w[\w-]*)):\s*\[([\s\S]*?)\n {2}\]/g)
+  return parseAdapterBlocks(body, /(?:"([^"]+)"|(\w[\w-]*)):\s*\[([^\]]*)\]/g)
 }
 
 /**
@@ -82,14 +82,14 @@ export function extractAdapterCapabilities(source) {
   if (!body) throw new Error("capabilities.ts: `ADAPTER_CAPABILITIES` not found")
   return parseAdapterBlocks(
     body,
-    /(?:"([^"]+)"|(\w[\w-]*)):\s*new Set(?:<[^>(]*>)?\(\[([\s\S]*?)\n {2}\]\)/g
+    /(?:"([^"]+)"|(\w[\w-]*)):\s*new Set(?:<[^>(]*>)?\(\[([^\]]*)\]\)/g
   )
 }
 
 function parseAdapterBlocks(body, pattern) {
   /** @type {Record<string, Set<string>>} */
   const out = {}
-  for (const m of body.matchAll(pattern)) out[m[1] ?? m[2]] = stringsIn(m[3])
+  for (const m of stripComments(body).matchAll(pattern)) out[m[1] ?? m[2]] = stringsIn(m[3])
   return out
 }
 

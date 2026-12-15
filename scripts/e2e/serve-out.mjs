@@ -39,6 +39,7 @@ import { z } from "zod"
 export const E2E_MARKER = "__cogniaResetDb"
 
 const CONTENT_TYPES = {
+  ".md": "text/markdown; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
@@ -136,7 +137,7 @@ export function exportHasE2eMarker(root) {
 }
 
 /** Create (but do not bind) the HTTP server for a static export at `root`. */
-export function createOutServer(root) {
+export function createOutServer(root, { cacheBuildAssets = false, docs = false } = {}) {
   const absRoot = path.resolve(root)
   return createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -145,6 +146,11 @@ export function createOutServer(root) {
       return
     }
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname
+    if (docs && (pathname === "/" || pathname === "/docs" || pathname === "/docs/")) {
+      res.writeHead(302, { Location: pathname === "/" ? "/zh/" : "/zh/docs" })
+      res.end()
+      return
+    }
     let file = await resolveFilePath(absRoot, pathname)
     let status = 200
     if (!file) {
@@ -162,9 +168,11 @@ export function createOutServer(root) {
       res.writeHead(status, {
         "Content-Type": contentTypeFor(file),
         "Content-Length": body.byteLength,
-        // Fresh browser contexts per test make cross-run caching moot; keep
-        // responses uncacheable so a rebuilt out/ is always what gets served.
-        "Cache-Control": "no-store",
+        // Only immutable chunks survive a return visit in the journey benchmark.
+        "Cache-Control":
+          cacheBuildAssets && status === 200 && pathname.startsWith("/_next/static/")
+            ? "public, max-age=31536000, immutable"
+            : "no-store",
       })
       res.end(req.method === "HEAD" ? undefined : body)
     } catch {
@@ -183,6 +191,7 @@ const cliSchema = z.object({
     .max(65_535, "--port must be an integer between 0 and 65535")
     .default(3000),
   root: z.string().trim().min(1, "--root must not be empty").default("out"),
+  docs: z.boolean().optional(),
   skipMarkerCheck: z.boolean().default(false),
 })
 
@@ -196,6 +205,7 @@ function createProgram() {
     .option("--port <port>", "TCP port; use 0 to select an available port.", "3000")
     .option("--host <host>", "Network interface to bind.", "127.0.0.1")
     .option("--root <directory>", "Static export directory.", "out")
+    .option("--docs", "Serve the localized docs export and redirect bare roots.")
     .option("--skip-e2e-marker-check", "Serve exports without the E2E bridge marker.")
 }
 
@@ -215,14 +225,15 @@ async function main(argv) {
   const args = parseArgs(argv)
   if (!args) return
   const root = path.resolve(args.root)
-  if (!existsSync(path.join(root, "index.html"))) {
+  const entry = args.docs ? "zh.html" : "index.html"
+  if (!existsSync(path.join(root, entry))) {
+    const build = args.docs ? "pnpm docs:build" : "NEXT_PUBLIC_E2E=1 pnpm build"
     console.error(
-      `[serve-out] ${root}/index.html not found — build the static export first:\n` +
-        `  NEXT_PUBLIC_E2E=1 pnpm build`
+      `[serve-out] ${root}/${entry} not found — build the static export first:\n  ${build}`
     )
     process.exit(1)
   }
-  if (!args.skipMarkerCheck && !exportHasE2eMarker(root)) {
+  if (!args.docs && !args.skipMarkerCheck && !exportHasE2eMarker(root)) {
     console.error(
       `[serve-out] the export at ${root} was built WITHOUT NEXT_PUBLIC_E2E=1 — ` +
         `the test-globals bridge ("${E2E_MARKER}") is absent and every spec ` +
@@ -231,7 +242,10 @@ async function main(argv) {
     )
     process.exit(1)
   }
-  const server = createOutServer(root)
+  const server = createOutServer(root, {
+    docs: args.docs,
+    cacheBuildAssets: process.env.PLAYWRIGHT_PERF_CACHE === "1",
+  })
   await new Promise((resolvePromise, reject) => {
     server.once("error", reject)
     server.listen(args.port, args.host, resolvePromise)

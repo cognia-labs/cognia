@@ -163,6 +163,10 @@ const assetPlugin = {
 const jsonDefaultOnlyPlugin = {
   name: "json-default-only-messages",
   setup(build) {
+    build.onLoad({ filter: /sidecar[\\/]native-agents[\\/]pins\.json$/ }, () => ({
+      contents: `export default ${JSON.stringify(stagedBridgePins)}`,
+      loader: "js",
+    }))
     build.onLoad({ filter: /i18n[\\/]messages[\\/][^\\/]+\.json$/ }, async (args) => ({
       contents: `export default ${await Bun.file(args.path).text()}`,
       loader: "js",
@@ -259,14 +263,19 @@ fs.mkdirSync(coreDir, { recursive: true })
 const stageNativeBridgesScript = [
   'import {pathToFileURL} from "node:url";',
   'const {stageNativeAgentBridges}=await import(pathToFileURL(process.argv[1]).href);',
-  'stageNativeAgentBridges({root:process.argv[2],sidecarOutDir:process.argv[3]});',
+  'const {signCliBridgeHelper}=await import(pathToFileURL(process.argv[6]).href);',
+  'const signHelper=process.argv[4]==="darwin" ? file=>signCliBridgeHelper(file,process.argv[7]) : undefined;',
+  'const {manifest}=stageNativeAgentBridges({root:process.argv[2],sidecarOutDir:process.argv[3],platform:process.argv[4],arch:process.argv[5],signHelper});',
+  'process.stdout.write(JSON.stringify(manifest));',
 ].join("\n")
 const stagedNativeBridges = { dir: path.join(coreDir, "sidecar/native-agents") }
 const stageResult = Bun.spawnSync([
   resolveNativeBridgeInterpreter(), "--input-type=module", "--eval", stageNativeBridgesScript,
   path.join(root, "scripts/build/lib/stage-native-agent-bridges.mjs"), root, path.join(coreDir, "sidecar"),
-], { cwd: root, env: nativeBridgeInterpreterEnvironment(process.env), stdin: "ignore", stdout: "inherit", stderr: "inherit" })
+  ...target.name.split("-"), path.join(root, "scripts/build/sign-cli-bun.mjs"), process.env.APPLE_SIGNING_IDENTITY ?? "",
+], { cwd: root, env: nativeBridgeInterpreterEnvironment(process.env), stdin: "ignore", stdout: "pipe", stderr: "inherit" })
 if (stageResult.exitCode !== 0) throw new Error(`build-cli-bun: verified Node bridge staging failed (${stageResult.exitCode})`)
+const stagedBridgePins = JSON.parse(stageResult.stdout.toString())
 
 const result = await Bun.build({
   // Worker modules ride along as entrypoints of their own (CLI_WORKER_ENTRYPOINTS).
@@ -389,7 +398,7 @@ for (const variant of variants) {
   // The generated built-in plugin chunks. Their catalog URLs are
   // root-relative, so the Node reader resolves them against this layout
   // directory; without the tree all five refuse to enable on this host.
-  stageAstGrep({ outDir: layoutRoot, platform: target.name.split("-")[0], arch: target.name.split("-")[1] })
+  const astGrep = stageAstGrep({ outDir: layoutRoot, platform: target.name.split("-")[0], arch: target.name.split("-")[1] })
   stageBuiltinPluginAssets({ root, outDir: layoutRoot, artifactSha256: pluginArtifacts.artifactSha256 })
   // The built-in hook scripts, which the binary resolves only from beside its
   // own executable and runs with `--cognia-builtin-hook`.
@@ -430,6 +439,14 @@ for (const variant of variants) {
   const executableBytes = fs.statSync(executable).size
   const claudeRuntimeBytes = packagedClaude ? fs.statSync(packagedClaude).size : 0
   const unpackedLayoutBytes = directoryBytes(layoutRoot)
+  // Classify separately shipped dependencies by their final bytes. The
+  // application includes the Bun executable and all project-owned assets.
+  const sharedRuntimeBytes =
+    fs.statSync(astGrep).size +
+    fs.statSync(path.join(layoutRoot, "tree-sitter.wasm")).size +
+    directoryBytes(path.join(layoutRoot, "grammars")) +
+    directoryBytes(path.join(layoutRoot, "sidecar/native-agents/node_modules"))
+  const applicationBytes = unpackedLayoutBytes - sharedRuntimeBytes - claudeRuntimeBytes
   if (packagedClaude && executableBytes >= claudeRuntimeBytes) {
     throw new Error(
       "build-cli-bun: core executable is unexpectedly large enough to contain the Claude file asset"
@@ -440,6 +457,8 @@ for (const variant of variants) {
     archive: archiveFile ? path.basename(archiveFile) : null,
     executableBytes,
     claudeRuntimeBytes,
+    applicationBytes,
+    sharedRuntimeBytes,
     helperResourceBytes: unpackedLayoutBytes - executableBytes - claudeRuntimeBytes,
     unpackedLayoutBytes,
     archiveBytes: archiveFile ? fs.statSync(archiveFile).size : null,
@@ -465,7 +484,13 @@ for (const [variant, measurements] of Object.entries(sizeReport.variants)) {
   console.log(
     `build-cli-bun: Bun ${Bun.version} wrote ${measurements.layout}/${target.executable} (${sizeMiB} MiB, ${variant})`
   )
-  if (measurements.archive) console.log(`build-cli-bun: archived ${measurements.archive}`)
+  if (measurements.archive) {
+    console.log(
+      `build-cli-bun: ${measurements.archive} ${measurements.archiveBytes} B compressed, ` +
+      `${measurements.unpackedLayoutBytes} B unpacked (application ${measurements.applicationBytes}, ` +
+      `shared runtimes ${measurements.sharedRuntimeBytes}, Claude ${measurements.claudeRuntimeBytes})`
+    )
+  }
 }
 if (signingMode) console.log(`build-cli-bun: ${signingMode} signed macOS artifacts`)
 pluginArtifacts.release?.()

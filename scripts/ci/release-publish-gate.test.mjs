@@ -117,6 +117,23 @@ describe("verifyDraftReleaseCompleteness (G04, G14)", () => {
       []
     )
 
+    const checkPluginSignatures = (assets, required) =>
+      verifyDraftReleaseCompleteness({
+        release: { tagName: "v1.2.0", isDraft: true, assets },
+        requirePluginCli: true,
+        requirePluginSignatures: required,
+      })
+    const signatures = fullAssets
+      .filter(({ name }) => /^cognia-(aarch64|x86_64)-/.test(name))
+      .map(({ name }) => ({ name: `${name}.sig` }))
+    assert.equal(checkPluginSignatures(fullAssets, true).length, 5)
+    assert.deepEqual(checkPluginSignatures([...fullAssets, ...signatures], true), [])
+    for (const missing of signatures) {
+      const partial = [...fullAssets, ...signatures.filter((signature) => signature !== missing)]
+      assert.ok(checkPluginSignatures(partial, true).some((p) => p.includes(missing.name)))
+      assert.ok(checkPluginSignatures(partial, false).length > 0)
+    }
+
     // Already-published release fails closed unless explicitly allowed.
     const live = verifyDraftReleaseCompleteness({
       release: { tagName: "v1.2.0", isDraft: false, assets: fullAssets },
@@ -183,6 +200,20 @@ describe("release workflows contract (G03, G04, G09, G10, G13, G14)", () => {
     assert.match(verifyDraftStep.run, /--require-cli/)
     assert.match(verifyDraftStep.run, /--require-hosts/)
     assert.match(verifyDraftStep.run, /--require-plugin-cli/)
+    assert.match(verifyDraftStep.run, /--plugin-cli-dir/)
+    assert.match(verifyDraftStep.run, /gh release download .*--dir/)
+    const publisher = release.jobs["publish-plugin-cli"].steps
+    const signing = publisher.findIndex((s) => s.run?.includes("plugin-cli-signing.mjs"))
+    const upload = publisher.findIndex((s) => s.run?.includes("gh release upload"))
+    assert.ok(signing >= 0 && upload > signing)
+    assert.match(publisher[signing].env.COGNIA_PLUGIN_CLI_SIGNING_KEY, /secrets\./)
+    assert.equal(
+      publisher[signing].env.COGNIA_PLUGIN_CLI_PUBLIC_KEY,
+      verifyDraftStep.env.COGNIA_PLUGIN_CLI_PUBLIC_KEY
+    )
+    assert.match(publisher[upload].run, /\.tar\.gz\.sig/)
+    assert.match(publisher[upload].run, /gh release view .*isDraft[\s\S]*gh release upload/)
+    assert.equal(verifyDraftStep.env.COGNIA_PLUGIN_CLI_SIGNING_KEY, undefined)
 
     // G09: finalize-release decides --latest via SemVer gate rather than blindly
     const publishStep = finalize.steps.find((s) =>

@@ -43,7 +43,7 @@ export function buildFixturePage(template, card = renderFixtureCard()) {
   return template.replace(PLACEHOLDER, () => json)
 }
 
-/** How to open a file in the default browser; `null` where the picker does not exist. */
+/** How to open a file in the default browser; `null` on unsupported platforms. */
 export function openCommand(platform, file) {
   switch (platform) {
     case "darwin":
@@ -51,8 +51,9 @@ export function openCommand(platform, file) {
     case "win32":
       // `start` takes its first quoted argument as a window title.
       return { command: "cmd", args: ["/c", "start", "", file] }
+    case "linux":
+      return { command: "xdg-open", args: [file] }
     default:
-      // Linux and the rest: the picker is dormant there (plan D2).
       return null
   }
 }

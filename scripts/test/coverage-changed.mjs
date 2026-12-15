@@ -37,6 +37,7 @@
  *   pnpm test:coverage:changed -- --strict            # enforce 90% on changed files
  */
 
+import { SHARED_WEB_INPUTS } from "../build/shared-web-inputs.mjs"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
@@ -64,7 +65,7 @@ const EXCLUDED = [
   /^components\/ui\//,
   /^components\/ai-elements\//,
   // Explicit type-only and PTY-driver exclusions documented in jest.config.ts.
-  /^lib\/claude\/agents\/subagents\/types\.ts$/,
+  /^lib\/agent\/builtin-catalog\/agent-definition\.ts$/,
   /^packages\/agent-config-types\/src\/lsp-config\.ts$/,
   /^cli\/src\/tui\/pty\/tui-app-fixture\.tsx$/,
 ]
@@ -205,7 +206,7 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
   const all =
     mode === "full" ||
     changedFiles.some((file) =>
-      /^(?:\.github\/workflows\/(?:ci|test)\.yml|scripts\/(?:test\/coverage-changed|ci\/change-plan)\.mjs)$/.test(
+      /^(?:\.github\/workflows\/(?:ci|test)\.yml|scripts\/(?:test\/coverage-changed|ci\/change-plan|build\/shared-web-inputs)\.mjs)$/.test(
         file
       )
     )
@@ -219,6 +220,10 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|\.npmrc|patches\/.*|tsconfig(?:\.[^/]+)?\.json|\.github\/workflows\/(?:ci|test)\.yml)$/
   )
   const globalRust = any(/^(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo\/.*)$/)
+  // Both prebuilds generate the skills catalog and the support agent's corpus.
+  const sharedWeb =
+    workspaceFiles.some((file) => SHARED_WEB_INPUTS.has(file)) ||
+    any(/^(?:skills\/built-in\/|docs\/content\/docs\/.*\.mdx?$)/)
   const rust =
     globalRust ||
     any(
@@ -229,6 +234,7 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
     globalRust,
     frontend:
       globalJS ||
+      sharedWeb ||
       any(
         /^(?:(?:app|components|hooks|lib|stores|types|i18n|public|packages|scripts\/build|tests\/e2e|e2e)\/|next\.config\.|playwright\.)/
       ),
@@ -277,9 +283,15 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
       /^(?:integrations\/cognia-plugins\.json|package\.json|pnpm-lock\.yaml|tsconfig\.json|app\/(?:globals|typeset)\.css|lib\/plugin\/(?:styles\/plugin-stylesheet|core\/(?:shared-modules|sdk-subpath-loaders))\.ts|lib\/icons\/lucide-catalog\.generated\.json|src-tauri\/wit\/cognia-plugin\.wit)$|^(?:plugins|scripts\/plugin\/artifacts|packages\/(?:plugin-(?:sdk|ui|contract)|github-bot-kit)|plugin-sdk\/python|types\/plugin|lib\/plugin\/distribution)\/|^scripts\/(?:gates\/check-cognia-plugins|plugin\/(?:authoring-kit|plugin-styles|build-frontend-plugins)|build\/(?:fetch|pin|source-proof|stage)-plugin-artifacts|build\/plugin-(?:artifact-[a-z]+|release-fixture|compiler-contract|style-contract))(?:\.test)?\.mjs$/
     ),
     productionBuild:
-      rust ||
+      globalJS ||
+      sharedWeb ||
       any(
-        /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig(?:\.[^/]+)?\.json|next\.config\.[^/]+|postcss\.config\.[^/]+|\.npmrc$|patches\/|scripts\/build\/)/
+        /^(?:next\.config\.|postcss\.config\.|integrations\/cognia-plugins\.json$|scripts\/(?:build\/|ci\/report\/(?:budgets\.json|(?:bundle|frontend-journeys)(?:\.test)?\.mjs)$))/
+      ) ||
+      workspaceFiles.some(
+        (file) =>
+          !TEST_INPUT.test(file) &&
+          /^(?:app|components|hooks|lib|stores|types|i18n|public|packages)\//.test(file)
       ),
   }
 }

@@ -7,7 +7,7 @@
  * offline. esbuild can't inline `.wasm` data files, so they must be copied as
  * sibling assets — the same pattern as `copy-monaco-assets.mjs`.
  *
- * Run before `pnpm build` / `pnpm tauri build` (wired into predev/prebuild).
+ * Run from desktop preparation and the CLI release pipeline.
  * Skips silently when tree-sitter-wasms isn't installed (slim CI image).
  * Idempotent — re-copies only when missing or stale (size mismatch).
  */

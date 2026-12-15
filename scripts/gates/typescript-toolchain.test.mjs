@@ -109,28 +109,30 @@ test("workspace and sidecar scripts resolve native tsc instead of a shadowing TS
 test("Next projects resolve the intended compiler and parse their config", async () => {
   const { getTypeScriptPackageInfo } = require("next/dist/lib/typescript/runTypeScriptCli.js")
   const { default: loadJsConfig } = require("next/dist/build/load-jsconfig.js")
-  for (const workspace of ["docs", "web"]) {
-    const directory = join(root, workspace)
-    const { default: config } = await import(join(directory, "next.config.ts"))
-    assert.equal(config.experimental.useTypeScriptCli, true)
-    const compiler = getTypeScriptPackageInfo(directory)
-    assert.match(compiler.version, /^7\./)
-    assert.ok(compiler.tscPath)
-    const loaded = await loadJsConfig(directory, {
-      ...config,
-      typescript: { tsconfigPath: "tsconfig.json" },
+  const docs = join(root, "docs")
+  const { default: config } = await import(join(docs, "next.config.ts"))
+  assert.equal(config.experimental.useTypeScriptCli, true)
+  const docsCompiler = getTypeScriptPackageInfo(docs)
+  assert.match(docsCompiler.version, /^7\./)
+  assert.ok(docsCompiler.tscPath)
+  const docsConfig = await loadJsConfig(docs, {
+    ...config,
+    typescript: { tsconfigPath: "tsconfig.json" },
+  })
+  assert.equal(docsConfig.useTypeScript, true)
+  assert.ok(docsConfig.jsConfig.compilerOptions.paths)
+
+  const compiler = getTypeScriptPackageInfo(root)
+  assert.match(compiler.version, /^6\./)
+  assert.ok(compiler.apiPath, "root Next/Jest config parsing retains the legacy API")
+  for (const tsconfigPath of ["tsconfig.json", "tsconfig.build.json"]) {
+    const loaded = await loadJsConfig(root, {
+      experimental: { useTypeScriptCli: false },
+      typescript: { tsconfigPath },
     })
     assert.equal(loaded.useTypeScript, true)
     assert.ok(loaded.jsConfig.compilerOptions.paths)
   }
-  const compiler = getTypeScriptPackageInfo(root)
-  assert.match(compiler.version, /^6\./)
-  assert.ok(compiler.apiPath, "root Next/Jest config parsing retains the legacy API")
-  const loaded = await loadJsConfig(root, {
-    experimental: { useTypeScriptCli: false },
-    typescript: { tsconfigPath: "tsconfig.json" },
-  })
-  assert.equal(loaded.useTypeScript, true)
 })
 
 test("legacy AST, transpilation and ts-node tools keep working", () => {

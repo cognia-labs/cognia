@@ -70,7 +70,8 @@ async function host(t, source, onCall = () => undefined, snapshot = {}) {
         if (!pending) return
         requests.delete(frame.id)
         clearTimeout(pending.timer)
-        if (frame.type === "error") pending.reject(new Error(frame.error))
+        if (frame.type === "error")
+          pending.reject(Object.assign(new Error(frame.error), frame.errorDetails))
         else pending.resolve(frame)
       }
     })
@@ -92,6 +93,7 @@ async function host(t, source, onCall = () => undefined, snapshot = {}) {
   })
   return {
     activation,
+    write,
     frames,
     request,
     invoke: async (callbackId, args = []) =>
@@ -366,4 +368,152 @@ test("wire codec preserves secret brands, escapes collisions and rejects cycles 
   cycle.self = cycle
   assert.throws(() => bridge.encode(cycle), /cycle/)
   assert.throws(() => bridge.context.storage.__proto__, /Unsafe/)
+})
+
+test("N04 lifecycle and nested callback signals observe independent cancellation", async (t) => {
+  const runtime = await host(
+    t,
+    `export default { activate(ctx) {
+    const lifecycle = ctx.lifecycle.signal
+    if (!(lifecycle instanceof AbortSignal) || lifecycle.aborted) throw new Error("invalid lifecycle")
+    return {
+      wait: async ({nested:{signal}}) => {
+        if (!(signal instanceof AbortSignal)) throw new Error("invalid nested signal")
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}))
+        return [signal.aborted, lifecycle.aborted]
+      },
+      status: () => lifecycle.aborted
+    }
+  }}`,
+    undefined,
+    { lifecycleSignal: { $abortSignal: { id: "generation", aborted: false } } }
+  )
+  const waiting = runtime.invoke(runtime.activation.hooks.wait.$callback, [
+    { nested: { signal: { $abortSignal: { id: "job", aborted: false } } } },
+  ])
+  runtime.write({ type: "abort", signalId: "job" })
+  assert.deepEqual(await waiting, [true, false])
+  runtime.write({ type: "abort", signalId: "generation" })
+  assert.equal(await runtime.invoke(runtime.activation.hooks.status.$callback), true)
+  assert.deepEqual(
+    await runtime.invoke(runtime.activation.hooks.wait.$callback, [
+      { nested: { signal: { $abortSignal: { id: "done", aborted: true } } } },
+    ]),
+    [true, true]
+  )
+})
+
+test("N05 host and child preserve bounded error details", async (t) => {
+  const runtime = await host(
+    t,
+    `export default { activate(ctx) {
+    return { read: async () => { await ctx.storage.get("key") } }
+  }}`,
+    (frame, write) => {
+      write({
+        type: "reply",
+        id: frame.id,
+        error: "busy",
+        errorDetails: { name: "StoreError", code: 42, retryable: true, private: "omitted" },
+      })
+    }
+  )
+  await assert.rejects(runtime.invoke(runtime.activation.hooks.read.$callback), {
+    name: "StoreError",
+    message: "busy",
+    code: 42,
+    retryable: true,
+  })
+  assert.deepEqual(runtime.frames.at(-1).errorDetails, {
+    name: "StoreError",
+    code: 42,
+    retryable: true,
+  })
+})
+
+test("Node bridge encodes bytes losslessly and isolates callback ownership", () => {
+  const bridge = createBridgeContext({ snapshot: {}, send() {} })
+  const bytes = Uint8Array.of(1, 2, 255)
+  assert.deepEqual(bridge.encode(bytes), { $bytes: "AQL/" })
+  assert.deepEqual(bridge.revive({ $bytes: "AQL/" }), bytes)
+  assert.deepEqual(bridge.revive(bridge.encode({ $bytes: "opaque" })), { $bytes: "opaque" })
+  const fn = () => 42
+  const first = bridge.encode(fn).$callback
+  const second = bridge.encode(fn).$callback
+  bridge.callbacks.delete(first)
+  assert.equal(bridge.callbacks.get(second)(), 42)
+  assert.equal(bridge.callbacks.get(bridge.encode(fn).$callback)(), 42)
+})
+
+test("Node plugin sees successful config writes and pulls chat chunks on demand", async (t) => {
+  let next = 0
+  let returned = false
+  const runtime = await host(
+    t,
+    `export default { async activate(ctx) {
+    await ctx.configuration.update("key", 2)
+    const output = []
+    for await (const chunk of ctx.ai.chat([])) {
+      output.push(chunk)
+      break
+    }
+    return { read: () => [ctx.configuration.get("key"), ctx.configuration.getAll(), output] }
+  } }`,
+    (frame) => {
+      if (frame.path === "ai.chat") return { $stream: frame.id }
+      if (frame.path === "next") return { done: false, value: ++next }
+      if (frame.path === "return") {
+        returned = true
+        return { done: true }
+      }
+    },
+    { config: { key: 1 } }
+  )
+  assert.deepEqual(await runtime.invoke(runtime.activation.hooks.read.$callback), [
+    2,
+    { key: 2 },
+    [1],
+  ])
+  assert.equal(next, 1)
+  assert.equal(returned, true)
+})
+
+test("Node forwards child cancellation only while the host call is live", async () => {
+  const frames = []
+  const bridge = createBridgeContext({
+    snapshot: {},
+    requestTimeoutMs: 500,
+    send: (frame) => frames.push(frame),
+  })
+  const first = new AbortController()
+  const second = new AbortController()
+  const request = bridge.context.agent.runCharacterTurn({
+    signal: first.signal,
+    nested: [second.signal],
+  })
+  const token = frames[0].args[0].signal.$abortSignal
+  assert.equal(token.aborted, false)
+  first.abort()
+  assert.deepEqual(frames[1], { type: "abort", signalId: token.id })
+  bridge.reply({ id: frames[0].id, value: "ok" })
+  assert.equal(await request, "ok")
+  second.abort()
+  assert.equal(frames.length, 2)
+})
+
+test("Node binary write and read fit the resident frame limit", async () => {
+  const frames = []
+  const bridge = createBridgeContext({ snapshot: {}, send: (frame) => frames.push(frame) })
+  const data = Buffer.alloc(2 * 1024 * 1024, 255)
+  const write = bridge.context.fs.writeBinary("file", data)
+  const call = frames.at(-1)
+  bridge.reply({ id: call.id, value: null })
+  await write
+  const read = bridge.context.fs.readBinary("file")
+  const id = frames.at(-1).id
+  for (const part of frames.filter((f) => f.type === "bytePart"))
+    bridge.reply({ id, bytePart: part.value })
+  bridge.reply({ id, value: call.args[1] })
+  assert.deepEqual(await read, new Uint8Array(data))
+  assert.ok(frames.every((f) => Buffer.byteLength(JSON.stringify(f)) < 2 * 1024 * 1024))
 })

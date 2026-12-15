@@ -1,24 +1,8 @@
 #!/usr/bin/env node
-/**
- * Free a TCP port before `tauri dev` starts, so Next.js lands on a deterministic
- * port that matches Tauri's static `devUrl`.
- *
- * The problem: `tauri.conf.json` pins `devUrl` to http://localhost:3000, but
- * `next dev` silently auto-increments to 3001+ when 3000 is already in use
- * (Next has no Vite-style `--strictPort`). Tauri then waits on — and loads —
- * the wrong port, leaving a blank or stale window. The stale occupier is almost
- * always a `next dev` from a previous session that did not exit cleanly.
- *
- * This kills whatever is LISTENING on the port, then `next dev -p <port>` can
- * reclaim it. It must NEVER abort dev startup: every failure is swallowed and
- * the process always exits 0 (if the port is already free, or the platform
- * tooling is missing, we just move on).
- *
- * Usage:
- *   node scripts/dev/free-port.mjs            # frees 3000
- *   node scripts/dev/free-port.mjs 4000       # frees 4000
- */
-
+/** Probe the frontend port without taking ownership of another listener. */
+import { once } from "node:events"
+import { createServer } from "node:net"
+import { fileURLToPath } from "node:url"
 import { Argument, Command, CommanderError } from "commander"
 import { execa } from "execa"
 import { z } from "zod"
@@ -36,13 +20,13 @@ const cliOptionsSchema = z.object({
 function createProgram() {
   return new Command()
     .name("node scripts/dev/free-port.mjs")
-    .description("Release a stale TCP listener without ever blocking development startup.")
+    .description("Check a TCP port without stopping other processes.")
     .configureHelp({ helpWidth: 120 })
     .configureOutput({ writeErr: () => {} })
     .showHelpAfterError()
     .exitOverride()
-    .addArgument(new Argument("[port]", "TCP port to release (legacy positional form)."))
-    .option("-p, --port <port>", "TCP port to release.")
+    .addArgument(new Argument("[port]", "TCP port to check (legacy positional form)."))
+    .option("-p, --port <port>", "TCP port to check.")
     .addHelpText(
       "after",
       "\nExamples:\n  node scripts/dev/free-port.mjs\n  node scripts/dev/free-port.mjs 4000\n  node scripts/dev/free-port.mjs --port 4000\n"
@@ -140,16 +124,12 @@ async function defaultExec(command, args) {
   }
 }
 
-/** Default killer: SIGKILL on POSIX, `taskkill /F` on Windows. Never throws. */
+/** Only web-headless --force requests termination. Report failed signals to its caller. */
 async function defaultKill(pid, platform) {
-  try {
-    if (platform === "win32") {
-      await execa("taskkill", ["/F", "/PID", String(pid)], { reject: false })
-    } else {
-      process.kill(pid, "SIGKILL")
-    }
-  } catch {
-    /* process already gone, or not ours — ignore */
+  if (platform === "win32") {
+    await execa("taskkill", ["/F", "/PID", String(pid)])
+  } else {
+    process.kill(pid, "SIGKILL")
   }
 }
 
@@ -179,35 +159,57 @@ export async function findListenerPids(
   return parseFuserPids(await exec("fuser", [`${port}/tcp`]))
 }
 
-/**
- * Kill every listener on `port`. Returns `{ killed: number[] }`. Pure-ish: all
- * side effects go through injectable `exec`/`kill`, so tests never touch real
- * processes. Never throws.
- */
+function occupiedPort(port) {
+  return new Error(
+    `:${port} is already in use. Stop its owning session before starting development.`
+  )
+}
+
+/** Only the explicit web-headless --force action may stop discovered listeners. */
 export async function freePort(
   port,
-  { platform = process.platform, exec = defaultExec, kill = defaultKill, log = console.log } = {}
+  {
+    force = false,
+    platform = process.platform,
+    exec = defaultExec,
+    kill = defaultKill,
+    log = console.log,
+  } = {}
 ) {
   const pids = await findListenerPids(port, { platform, exec })
   if (pids.length === 0) {
     log(`[free-port] :${port} is free.`)
     return { killed: [] }
   }
+  if (!force) throw occupiedPort(port)
   for (const pid of pids) await kill(pid, platform)
   log(`[free-port] killed ${pids.length} stale listener(s) on :${port} (pid ${pids.join(", ")}).`)
   return { killed: pids }
 }
 
-async function main() {
-  try {
-    const options = parseCli(process.argv.slice(2))
-    if (!options) return
-    await freePort(options.port)
-  } catch (error) {
-    // Defensive: dev startup must never be blocked by this guard.
-    console.warn(`[free-port] skipped (${error?.message ?? error}).`)
+/** macOS permits a wildcard bind alongside a loopback-only listener. Check both. */
+export async function checkPort(port) {
+  for (const host of ["127.0.0.1", "::1", undefined]) {
+    const probe = createServer((socket) => socket.destroy())
+    probe.listen({ port, host })
+    try {
+      await once(probe, "listening")
+    } catch (error) {
+      if (host === "::1" && ["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes(error.code)) continue
+      if (error.code !== "EADDRINUSE") throw error
+      throw occupiedPort(port)
+    }
+    probe.close()
+    await once(probe, "close")
   }
 }
 
-// Run only when invoked directly, not when imported by the test.
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) await main()
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    const options = parseCli(process.argv.slice(2))
+    if (options) await checkPort(options.port)
+  } catch (error) {
+    console.error(`[free-port] ${error.message}`)
+    process.exitCode = 1
+  }
+}

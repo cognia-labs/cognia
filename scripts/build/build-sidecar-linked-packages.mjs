@@ -14,7 +14,7 @@
 // condition to a tsup-compiled `dist/`, which this script builds (only when a
 // source moved, ADR-0068 C4) and then verifies.
 //
-// Runs from the root postinstall, `predev`, `prebuild`, and `sidecar:test`.
+// Runs from the root postinstall, desktop preparation, and `sidecar:test`.
 
 import ts from "typescript"
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs"

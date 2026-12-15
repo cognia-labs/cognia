@@ -126,3 +126,13 @@ test("new template build owners require explicit enrollment", (t) => {
   assert.match(problems, /gained a build script/)
   assert.match(problems, /gained package.json/)
 })
+
+test("checks the second distribution build even when the first is correct", (t) => {
+  const f = fixture(t)
+  f.replace(
+    BUILD_SCRIPT_SURFACES[1].path,
+    'external: [...SHARED_MODULES, "@cognia/plugin-sdk/*"],\n      plugins: [rejectHostPrivatePlugin],',
+    "external: [...SHARED_MODULES],\n      plugins: [rejectHostPrivatePlugin],"
+  )
+  assert.match(findExternalsDrift(f.root).join("\n"), /missing: @cognia\/plugin-sdk\/\*/)
+})

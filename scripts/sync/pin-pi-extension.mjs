@@ -22,19 +22,25 @@ import { fileURLToPath } from "node:url"
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const extension = path.join(root, "sidecar", "pi-extension", "cognia-pi-extension.ts")
 const shellGuard = path.join(root, "sidecar", "pi-extension", "cognia-pi-shell-guard.ts")
+const subagentModels = path.join(root, "packages", "agent-pi", "src", "subagent-models.ts")
 const manifest = path.join(root, "sidecar", "pi-extension", "integrity.json")
 
 const NOTE =
-  "SHA-256 of cognia-pi-extension.ts and cognia-pi-shell-guard.ts. Regenerate with `pnpm pi:extension:pin` after any edit; " +
+  "SHA-256 of cognia-pi-extension.ts, cognia-pi-shell-guard.ts, and packages/agent-pi/src/subagent-models.ts. Regenerate with `pnpm pi:extension:pin` after any edit; " +
   "a stale digest refuses the extension and blocks Pi sessions."
 
-if (!fs.existsSync(extension)) {
-  console.error(`[pi:pin] missing ${path.relative(root, extension)}`)
-  process.exit(1)
+for (const file of [extension, shellGuard, subagentModels]) {
+  if (!fs.existsSync(file)) {
+    console.error(`[pi:pin] missing ${path.relative(root, file)}`)
+    process.exit(1)
+  }
 }
 
 const sha256 = createHash("sha256").update(fs.readFileSync(extension)).digest("hex")
 const shellGuardSha256 = createHash("sha256").update(fs.readFileSync(shellGuard)).digest("hex")
+const subagentModelsSha256 = createHash("sha256")
+  .update(fs.readFileSync(subagentModels))
+  .digest("hex")
 const check = process.argv.includes("--check")
 
 if (check) {
@@ -44,7 +50,11 @@ if (check) {
   } catch {
     pinned = undefined
   }
-  if (pinned?.sha256 !== sha256 || pinned?.shellGuardSha256 !== shellGuardSha256) {
+  if (
+    pinned?.sha256 !== sha256 ||
+    pinned?.shellGuardSha256 !== shellGuardSha256 ||
+    pinned?.subagentModelsSha256 !== subagentModelsSha256
+  ) {
     console.error(
       `[pi:pin] integrity.json is stale\n  expected ${sha256}\n  found    ${JSON.stringify(pinned) ?? "<none>"}\n` +
         `  run: pnpm pi:extension:pin`
@@ -55,5 +65,8 @@ if (check) {
   process.exit(0)
 }
 
-fs.writeFileSync(manifest, `${JSON.stringify({ "//": NOTE, sha256, shellGuardSha256 }, null, 2)}\n`)
+fs.writeFileSync(
+  manifest,
+  `${JSON.stringify({ "//": NOTE, sha256, shellGuardSha256, subagentModelsSha256 }, null, 2)}\n`
+)
 console.log(`[pi:pin] wrote ${path.relative(root, manifest)} — ${sha256}`)

@@ -118,7 +118,11 @@ export function createTelegramDriver({ values, fetchImpl = fetch, timeoutMs }) {
         text: `@${wantedUsername} ${marker}`,
       })
       lease.sentMessageIds.push(String(sent.message_id))
-      return { messageId: String(sent.message_id), sentAt: sent.date * 1000 }
+      return {
+        expectedThreadId: String(sent.message_id),
+        messageId: String(sent.message_id),
+        sentAt: sent.date * 1000,
+      }
     },
 
     async replyToTarget(lease, targetMessage, marker) {
@@ -128,7 +132,11 @@ export function createTelegramDriver({ values, fetchImpl = fetch, timeoutMs }) {
         reply_to_message_id: Number(targetMessage.messageId),
       })
       lease.sentMessageIds.push(String(sent.message_id))
-      return { messageId: String(sent.message_id), sentAt: sent.date * 1000 }
+      return {
+        expectedThreadId: String(sent.message_id),
+        messageId: String(sent.message_id),
+        sentAt: sent.date * 1000,
+      }
     },
 
     async pollTargetMessages(lease) {

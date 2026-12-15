@@ -38,6 +38,7 @@ const TARGETS = Object.freeze({
  */
 export const CLI_WORKER_ENTRYPOINTS = Object.freeze([
   "sidecar/src/services/code-graph/index-writer-worker.ts",
+  "sidecar/src/tools/builtin/file-extras/file-diff.ts",
 ])
 
 export function supportedCliTargets() {

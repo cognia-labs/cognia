@@ -271,6 +271,7 @@ test("the baseline vocabulary is fixed and every row is complete", () => {
     "d27-out-of-scope",
     "ledgered-entry",
     "not-a-provider-call",
+    "separate-owner",
     "unwrapped",
   ])
 })
@@ -455,4 +456,33 @@ test("an unwrapped row that was wrapped fails until it is relabelled", () => {
 test("the CLI rejects unknown arguments", () => {
   assert.throws(() => parseArgs(["--write-baseline"]), /Unknown argument/)
   assert.throws(() => parseArgs(["--root"]), /needs a value/)
+})
+
+test("sees single-consumer streams and dynamic SDK imports following a typed local", () => {
+  assert.deepEqual(
+    detectEntries("lib/canvas.ts", 'import { experimental_streamTextLowMemory } from "ai"'),
+    ["ai:experimental_streamTextLowMemory"]
+  )
+  assert.deepEqual(
+    detectEntries(
+      "lib/role.ts",
+      'let usage: RawUsage | undefined\ntry { const sdk = await import("ai")\nsdk.streamText({}) } catch {}'
+    ),
+    ["ai:streamText"]
+  )
+})
+
+test("only the reviewed plan, transport and delegated callers may name a separate owner", () => {
+  const other = { reason: "separate-owner", entries: ["ai:generateText"], note: "already paid" }
+  withFixture({}, { "lib/a.ts": other }, (_root, baselinePath) =>
+    assert.throws(() => loadBaseline(baselinePath), /separate owner/)
+  )
+  for (const marker of [
+    "withLedgeredGeneration",
+    "createStandaloneLedger",
+    "dispatchRouterFusionPassthroughCommand",
+  ]) {
+    assert.equal(hasLedgerSeam("lib/a.ts", marker + "(input)"), true)
+    assert.equal(hasLedgerSeam("lib/a.ts", "// " + marker + "(input)"), false)
+  }
 })

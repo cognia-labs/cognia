@@ -138,19 +138,28 @@ export function createSlackDriver({ values, fetchImpl = fetch, timeoutMs, now = 
         text: `<@${targetBotUserId}> ${marker}`,
       })
       lease.sentMessageIds.push(sent.ts)
-      return { messageId: sent.ts, sentAt: Math.floor(Number(sent.ts) * 1000) }
+      return {
+        expectedThreadId: sent.message?.thread_ts ?? sent.ts,
+        messageId: sent.ts,
+        sentAt: Math.floor(Number(sent.ts) * 1000),
+      }
     },
 
     async replyToTarget(lease, targetMessage, marker) {
+      // Slack addresses the root, not an intervening bot response. In a
+      // human-rooted thread mention_each needs another explicit address.
+      const root = targetMessage.threadId ?? targetMessage.messageId
       const sent = await call("chat.postMessage", {
         channel: targetChannelId,
-        // Thread onto the bot's own message: that is the `reply-to-bot`
-        // admission path, and it keeps the second turn in one thread.
-        thread_ts: targetMessage.threadId ?? targetMessage.messageId,
-        text: marker,
+        thread_ts: root,
+        text: root === targetMessage.messageId ? marker : `<@${targetBotUserId}> ${marker}`,
       })
       lease.sentMessageIds.push(sent.ts)
-      return { messageId: sent.ts, sentAt: Math.floor(Number(sent.ts) * 1000) }
+      return {
+        expectedThreadId: root,
+        messageId: sent.ts,
+        sentAt: Math.floor(Number(sent.ts) * 1000),
+      }
     },
 
     async pollTargetMessages(lease) {

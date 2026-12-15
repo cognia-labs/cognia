@@ -6,8 +6,9 @@ test("mobile preparation retains browser resources without staging desktop runti
   const calls = []
   await prepareMobile(async (command, args) => calls.push([command, ...args]))
   assert.deepEqual(calls, [
-    [process.execPath, "scripts/build/build-workflow-app-embed.mjs"],
     [process.execPath, "scripts/build/stage-plugin-artifacts.mjs", "--mobile"],
+    [process.execPath, "scripts/build/gen-module-registry.mjs"],
+    [process.execPath, "scripts/build/build-workflow-app-embed.mjs"],
     [process.execPath, "scripts/build/download-cubism-core.mjs"],
     [process.execPath, "scripts/build/copy-monaco-assets.mjs"],
     [process.execPath, "scripts/build/build-artifact-runtime.mjs"],
@@ -27,4 +28,13 @@ test("preparation stops on failure before building with missing assets", async (
     /plugin bundle failed/
   )
   assert.equal(calls, 2)
+})
+
+test("a conflicting Web lease stops preparation before any shared asset producer", async () => {
+  const started = []
+  await assert.rejects(prepareMobile(async (_, [script]) => {
+    started.push(script)
+    if (script.endsWith("stage-plugin-artifacts.mjs")) throw new Error("artifact_in_use")
+  }), /artifact_in_use/)
+  assert.deepEqual(started, ["scripts/build/stage-plugin-artifacts.mjs"])
 })

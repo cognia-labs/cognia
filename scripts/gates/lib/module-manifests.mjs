@@ -125,6 +125,7 @@ export const STAGES = ["kernel", "stable", "beta", "experimental", "deprecated"]
 
 /** Where the generator writes. Gitignored: a committed aggregate would conflict in a shared tree. */
 export const GENERATED_HOST = "lib/modules/generated/host.ts"
+export const GENERATED_TABLE_OWNERS = "lib/modules/generated/table-owners.ts"
 export const GENERATED_UI = "components/modules/generated/ui.ts"
 /** One runtime registry per host, holding only that host's adapters. */
 export const GENERATED_RUNTIMES = {
@@ -159,6 +160,7 @@ export const GENERATED_HOST_WRITE_COMMANDS = "lib/modules/generated/host-write-c
 export const GENERATED_PLUGIN_API = "lib/modules/generated/plugin-api.ts"
 export const GENERATED_FILES = [
   GENERATED_HOST,
+  GENERATED_TABLE_OWNERS,
   ...Object.values(GENERATED_RUNTIMES),
   GENERATED_PROMPTS,
   GENERATED_CAPABILITIES,
@@ -339,7 +341,30 @@ function unknownFields(entry, fields, at) {
 export function toolsErrors(tools) {
   if (!tools || typeof tools !== "object" || Array.isArray(tools))
     return ["tools is { declare, load }"]
-  const errors = unknownFields(tools, ["declare", "load"], "tools")
+  const errors = unknownFields(tools, ["declare", "load", "when"], "tools")
+  const { when } = tools
+  if (when !== undefined) {
+    if (!when || typeof when !== "object" || Array.isArray(when)) {
+      errors.push("tools.when is an object")
+    } else {
+      errors.push(...unknownFields(when, ["hosts", "requires", "selfInvoke"], "tools.when"))
+      for (const [key, allowed] of [
+        ["hosts", ["desktop", "web", "mobile", "cli", "brain"]],
+        ["requires", ["session", "project", "a2ui", "nonIm"]],
+      ]) {
+        const values = when[key]
+        if (
+          values !== undefined &&
+          (!isStringArray(values) ||
+            !values.length ||
+            values.some((item) => !allowed.includes(item)))
+        )
+          errors.push(`tools.when.${key} must be a nonempty subset of ${allowed.join(", ")}`)
+      }
+      if (when.selfInvoke !== undefined && !isText(when.selfInvoke))
+        errors.push("tools.when.selfInvoke must name a selfInvokeTools setting")
+    }
+  }
   if (!isLazy(tools.load)) errors.push('tools.load is a lazy entry `() => import("…")`')
   const declare = tools.declare
   if (!declare || typeof declare !== "object" || Array.isArray(declare)) {
@@ -926,6 +951,17 @@ function renderList(constName, entries, suffix) {
   ].join("\n")
 }
 
+// Keep the DB catalog independent of the dynamic imports in every host manifest.
+// Ownership includes dormant modules, just like the full HOST_MODULES registry.
+function renderTableOwners(modules) {
+  const claims = [...modules]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .flatMap(({ id, value }) =>
+      isStringArray(value?.tables) ? value.tables.map((table) => [table, id]) : []
+    )
+  return `${HEADER("lib/<id>/module.ts")}\n\nexport const MODULE_TABLE_OWNERS = ${JSON.stringify(claims)} as const\n`
+}
+
 /** An adapter specifier as the `@/` import a registry writes: `./x` is beside the manifest. */
 export function adapterImport(manifestFile, spec) {
   if (spec.startsWith("@/")) return spec
@@ -1069,6 +1105,7 @@ export function toolEntries(modules) {
     .map(({ id, file, value }) => ({
       module: id,
       stage: value.stage,
+      ...(value.tools.when ? { when: value.tools.when } : {}),
       declare: value.tools.declare ?? {},
       load: adapterImport(file, value.tools.load.$lazy),
     }))
@@ -1085,6 +1122,7 @@ function renderTools(modules) {
       "  {",
       `    module: ${JSON.stringify(entry.module)},`,
       `    stage: ${JSON.stringify(entry.stage)},`,
+      ...(entry.when ? [`    when: ${JSON.stringify(entry.when)},`] : []),
       `    declare: ${JSON.stringify(entry.declare)},`,
       `    load: () => import(${JSON.stringify(entry.load)}),`,
       "  },",
@@ -1263,6 +1301,7 @@ function renderLazyRegistry(registry, modules) {
  */
 export function renderRegistries({ host, ui }) {
   return {
+    [GENERATED_TABLE_OWNERS]: renderTableOwners(host),
     [GENERATED_HOST]: `${HEADER("lib/<id>/module.ts")}\n//\n// Host-neutral: per-host runtime adapters are in ./brain.ts, ./desktop.ts and ./mobile.ts.\n\n${renderList("HOST_MODULES", host, "Module")}\n`,
     ...Object.fromEntries(
       Object.entries(GENERATED_RUNTIMES).map(([name, file]) => [file, renderRuntimes(name, host)])

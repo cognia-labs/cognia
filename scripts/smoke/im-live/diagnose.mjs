@@ -148,6 +148,8 @@ export function diagnoseTurn({
   matchingModelRequestCount,
   aborted = false,
   replyNotBefore,
+  expectedThreadId,
+  expectedParentId,
 }) {
   const markerReplies = replies.filter((reply) => containsMarker(reply?.text ?? "", marker))
   const extraReplyCount = replies.length - markerReplies.length
@@ -253,6 +255,24 @@ export function diagnoseTurn({
           code: "bot_interplay_loop",
           detail: "Two adapters in the chat are replying to each other.",
           where: "lib/connectors/bus.ts step 9.6 siblingBotPolicy / botInterplayBudget.",
+        },
+      ],
+    }
+  }
+
+  if (
+    (expectedThreadId !== undefined && markerReplies[0].threadId !== expectedThreadId) ||
+    (expectedParentId !== undefined && markerReplies[0].parentId !== expectedParentId)
+  ) {
+    return {
+      ...base,
+      status: STATUS.FAIL,
+      summary: "The marked reply is missing its expected thread or reply parent.",
+      causes: [
+        {
+          code: "reply_target_mismatch",
+          detail: "The target answered outside the probe's conversation branch.",
+          where: "Compare the expected and observed thread and parent IDs in the turn report.",
         },
       ],
     }

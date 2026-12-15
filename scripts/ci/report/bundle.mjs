@@ -24,10 +24,11 @@
  * (`self.__next_f.push`), which the browser decodes before hydration, and it
  * checks representative routes and the precache against `budgets.json`
  * (plan docs/plans/2026-12-03-frontend-route-entry-split.md §4.4). In `warn`
- * mode a breach is reported; in `enforce` mode it fails this step.
+ * mode size overruns warn. Incomplete exports fail in either mode.
  *
  * Usage:
  *   node scripts/ci/report/bundle.mjs out bundle-size.json [--budgets file]
+ *   node scripts/ci/report/bundle.mjs --calibrate web.json compose.json > proposal.json
  */
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
@@ -69,16 +70,17 @@ export function walk(root, io = {}) {
  * Reduce a file list into the metrics worth tracking over time. Pure.
  *
  * @param {Array<{ path: string, bytes: number }>} files
- * @returns {{ totalBytes: number, fileCount: number, jsBytes: number, cssBytes: number, htmlBytes: number, largestChunks: Array<{ path: string, bytes: number }> }}
+ * @returns {{ totalBytes: number, fileCount: number, jsBytes: number, pluginJsBytes: number, cssBytes: number, htmlBytes: number, largestChunks: Array<{ path: string, bytes: number }> }}
  */
 export function summarizeFiles(files) {
   const sum = (pred) => files.filter(pred).reduce((n, f) => n + f.bytes, 0)
-  const isJs = (f) => f.path.endsWith(".js") || f.path.endsWith(".mjs")
+  const isJs = (f) => /\.[cm]?js$/.test(f.path)
 
   return {
     totalBytes: files.reduce((n, f) => n + f.bytes, 0),
     fileCount: files.length,
     jsBytes: sum(isJs),
+    pluginJsBytes: sum((f) => isJs(f) && f.path.startsWith("_cognia/builtin-plugins/")),
     cssBytes: sum((f) => f.path.endsWith(".css")),
     htmlBytes: sum((f) => f.path.endsWith(".html")),
     largestChunks: files
@@ -109,12 +111,12 @@ export function initialAssets(html) {
   for (const [tag] of html.matchAll(/<script\b[^>]*>/gi)) {
     // A modern browser never fetches the legacy polyfill bundle.
     if (/\snomodule\b/i.test(tag)) continue
-    const src = /\ssrc="(\/_next\/static\/[^"?#]+\.js)"/i.exec(tag)?.[1]
+    const src = /\ssrc="(\/_next\/static\/[^"?#]+\.js)(?:[?#][^"]*)?"/i.exec(tag)?.[1]
     if (src) scripts.add(src)
   }
   for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
     if (!/\srel="stylesheet"/i.test(tag)) continue
-    const href = /\shref="(\/_next\/static\/[^"?#]+\.css)"/i.exec(tag)?.[1]
+    const href = /\shref="(\/_next\/static\/[^"?#]+\.css)(?:[?#][^"]*)?"/i.exec(tag)?.[1]
     if (href) styles.add(href)
   }
   return { scripts: [...scripts].sort(), styles: [...styles].sort() }
@@ -188,7 +190,7 @@ export function measureRoutes(root, files) {
   const sizeOf = (asset) => {
     let size = sizes.get(asset)
     if (!size) {
-      const file = join(root, asset)
+      const file = join(root, asset.replaceAll("%28", "(").replaceAll("%29", ")"))
       if (existsSync(file)) {
         const bytes = readFileSync(file)
         size = { raw: bytes.length, gzip: gzipSync(bytes).length }
@@ -247,6 +249,7 @@ export function measureBundle(root, io) {
       entries: precache.entries,
       totalBytes: precache.totalBytes,
       missing: precache.missing.length,
+      invalid: precache.invalid.length + precache.oversized.length,
     },
   }
 }
@@ -291,9 +294,18 @@ export const PRECACHE_BUDGET_METRICS = ["entries", "totalBytes"]
  * An unknown metric is an error, so a typo cannot silently disable a budget.
  *
  * @param {unknown} raw
- * @returns {{ mode: "warn" | "enforce", build: { variant: string, e2e: boolean }, routes: Record<string, Record<string, number | null>>, precache: Record<string, number | null> }}
+ * @returns {{ mode: "warn" | "enforce", build: { variant: string, e2e: boolean }, hydratedRoutes: string[], routes: Record<string, Record<string, number | null>>, precache: Record<string, number | null> }}
  */
-export function parseBudgets(raw) {
+export function parseBudgets(raw, build) {
+  // Select only explicitly configured variants. Never compare two build kinds.
+  if (build?.sameOriginHost && raw?.compose?.sameOriginHost === true) {
+    raw = {
+      ...raw,
+      build: { ...raw.build, sameOriginHost: true },
+      routes: { ...raw.routes, ...raw.compose.routes },
+      precache: raw.compose.precache ?? raw.precache,
+    }
+  }
   const fail = (message) => {
     throw new Error(`budgets: ${message}`)
   }
@@ -320,8 +332,16 @@ export function parseBudgets(raw) {
     if (!route.startsWith("/")) fail(`route "${route}" must start with /`)
     routes[route] = limits(`routes["${route}"]`, value, ROUTE_BUDGET_METRICS)
   }
+  const hydratedRoutes = raw.hydratedRoutes ?? []
+  if (
+    !Array.isArray(hydratedRoutes) ||
+    hydratedRoutes.some((route) => !Object.hasOwn(routes, route))
+  ) {
+    fail("hydratedRoutes must name budgeted routes")
+  }
   return {
     mode: raw.mode,
+    hydratedRoutes,
     build: {
       variant: raw.build.variant,
       e2e: raw.build.e2e,
@@ -340,8 +360,7 @@ export function parseBudgets(raw) {
  * route (or precache) the export does not have, with `metric: null`. A missing
  * one is a breach whatever its limits: the budget would otherwise go quietly
  * stale. A measurement of
- * another build kind is not checked at all. Routes the budgets do not name
- * are not judged.
+ * another build kind is not checked. Asset integrity covers all routes.
  *
  * @param {object} measurement from {@link measureBundle}
  * @param {ReturnType<typeof parseBudgets>} budgets
@@ -360,16 +379,35 @@ export function checkBudgets(measurement, budgets) {
     rows.push({ scope, metric: null, limit: null, actual: null, status: "missing" })
   for (const [route, limits] of Object.entries(budgets.routes)) {
     const measured = measurement.routes?.[route]
-    if (!measured) missing(route)
-    else
-      for (const [metric, limit] of Object.entries(limits))
-        judge(route, metric, limit, measured[metric] ?? 0)
+    if (
+      !measured ||
+      measured.missing?.length ||
+      (budgets.hydratedRoutes.includes(route) &&
+        !(measured.scripts > 0 && measured.jsBytes > 0 && measured.inlineFlightBytes > 0)) ||
+      Object.keys(limits).some((metric) => !Number.isFinite(measured[metric]))
+    ) {
+      missing(route)
+      continue
+    }
+    for (const [metric, limit] of Object.entries(limits)) {
+      judge(route, metric, limit, measured[metric])
+    }
+  }
+  for (const [route, measured] of Object.entries(measurement.routes ?? {})) {
+    if (!budgets.routes[route] && measured.missing?.length) missing(route)
   }
   const precache = measurement.precache
-  if (Object.keys(budgets.precache).length > 0 && !precache?.present) missing("precache")
-  else {
+  if (
+    Object.keys(budgets.precache).length > 0 &&
+    (!precache?.present ||
+      precache.missing ||
+      precache.invalid ||
+      Object.keys(budgets.precache).some((metric) => !Number.isFinite(precache[metric])))
+  ) {
+    missing("precache")
+  } else {
     for (const [metric, limit] of Object.entries(budgets.precache)) {
-      judge("precache", metric, limit, precache[metric] ?? 0)
+      judge("precache", metric, limit, precache[metric])
     }
   }
   return {
@@ -476,12 +514,65 @@ export function parseCliArgs(argv) {
   return { root, outFile, budgets }
 }
 
+/** Propose independent limits for review. Never relax the offline file allowlist. */
+export function calibrateBudgets(raw, web, compose) {
+  const commit = web.build?.commit
+  if (!commit || compose.build?.commit !== commit || web.build.version !== compose.build.version) {
+    throw new Error("calibration requires the same commit for both builds")
+  }
+
+  function limits(measurement, sameOriginHost) {
+    const budgets = parseBudgets(raw, { sameOriginHost })
+    const report = checkBudgets(measurement, budgets)
+    if (report.skipped || measurement.build.sameOriginHost !== sameOriginHost) {
+      throw new Error("calibration requires production web and Compose builds in that order")
+    }
+    const routes = {}
+    const precache = {}
+    for (const { scope, metric, actual, limit } of report.rows) {
+      if (
+        !metric ||
+        !Number.isSafeInteger(actual) ||
+        actual <= 0 ||
+        (metric === "entries" && actual !== limit)
+      ) {
+        throw new Error(`calibration requires complete measurements for ${scope}`)
+      }
+      const target = scope === "precache" ? precache : (routes[scope] ??= {})
+      target[metric] = metric === "entries" ? actual : Math.ceil((actual * 11) / 10)
+    }
+    return { routes, precache }
+  }
+  return {
+    $comment:
+      "Production measurements plus 10%. Review changes against the route goals before adoption.",
+    calibration: { commit, version: web.build.version },
+    mode: "warn",
+    build: raw.build,
+    hydratedRoutes: raw.hydratedRoutes,
+    ...limits(web, false),
+    compose: { sameOriginHost: true, ...limits(compose, true) },
+  }
+}
+
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("bundle.mjs")) {
-  const { root, outFile, budgets } = parseCliArgs(process.argv.slice(2))
+  if (process.argv[2] === "--calibrate") {
+    const read = (path) => JSON.parse(readFileSync(path, "utf8"))
+    const proposal = calibrateBudgets(
+      read(DEFAULT_BUDGETS_FILE),
+      read(process.argv[3]),
+      read(process.argv[4])
+    )
+    console.log(JSON.stringify(proposal, null, 2))
+  } else reportExport(process.argv.slice(2))
+}
+
+function reportExport(args) {
+  const { root, outFile, budgets } = parseCliArgs(args)
   const measurement = measureBundle(root)
   measurement.budget = checkBudgets(
     measurement,
-    parseBudgets(JSON.parse(readFileSync(budgets, "utf8")))
+    parseBudgets(JSON.parse(readFileSync(budgets, "utf8")), measurement.build)
   )
   writeFileSync(outFile, `${JSON.stringify(measurement, null, 2)}\n`)
   const home = measurement.routes?.["/"]
@@ -496,6 +587,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   )
   const budget = measurement.budget
   if (budget.skipped) {
+    process.exitCode = 1
     console.log(
       `[bundle] budgets are calibrated for the ${describeBuildKind(budget.build)} build; not checked`
     )
@@ -503,13 +595,17 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     for (const row of budget.rows.filter((r) => r.status === "over" || r.status === "missing")) {
       console.log(
         row.status === "missing"
-          ? `[bundle] ${budget.mode === "enforce" ? "error" : "warning"}: ${row.scope} has a budget but is not in this export`
+          ? `[bundle] error: ${row.scope} missing or incomplete in this export`
           : `[bundle] ${budget.mode === "enforce" ? "error" : "warning"}: ${row.scope} ${row.metric} ${row.actual} > budget ${row.limit}`
       )
     }
     if (budget.uncalibrated > 0) {
       console.log(`[bundle] ${budget.uncalibrated} budget(s) have no limit yet and only report`)
     }
-    if (budget.mode === "enforce" && budget.breaches > 0) process.exitCode = 1
+    if (
+      budget.rows.some((row) => row.status === "missing") ||
+      (budget.mode === "enforce" && budget.breaches > 0)
+    )
+      process.exitCode = 1
   }
 }

@@ -9,6 +9,7 @@ import {
   GENERATED_FILES,
   GENERATED_HOST,
   GENERATED_RUNTIMES,
+  GENERATED_TABLE_OWNERS,
 } from "../gates/lib/module-manifests.mjs"
 import { generateModuleRegistries } from "./gen-module-registry.mjs"
 
@@ -36,6 +37,33 @@ test("writes every registry, then leaves them alone when nothing changed", () =>
     const second = generateModuleRegistries({ root })
     assert.deepEqual(second.stale, [])
     assert.equal(statSync(join(root, GENERATED_HOST)).mtimeMs, written)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("changing table claims invalidates only the ownership data and cannot use a computed value", () => {
+  const file = "lib/crew/module.ts"
+  const root = tree({ "lib/modules/define.ts": "", [file]: MANIFEST })
+  try {
+    assert.equal(generateModuleRegistries({ root }).ok, true)
+    const setTables = (tables) =>
+      writeFileSync(
+        join(root, file),
+        MANIFEST.replace('stage: "beta"', `stage: "beta", tables: ${tables}`)
+      )
+    setTables('["crewRoster"]')
+    assert.deepEqual(generateModuleRegistries({ root, check: true }).stale, [
+      GENERATED_TABLE_OWNERS,
+    ])
+    assert.deepEqual(generateModuleRegistries({ root }).stale, [GENERATED_TABLE_OWNERS])
+    const owners = readFileSync(join(root, GENERATED_TABLE_OWNERS), "utf8")
+    assert.match(owners, /"crewRoster","crew"/)
+    setTables("getTables()")
+    const result = generateModuleRegistries({ root })
+    assert.equal(result.ok, false)
+    assert.ok(result.errors.some((error) => error.includes("manifest.tables: not data")))
+    assert.equal(readFileSync(join(root, GENERATED_TABLE_OWNERS), "utf8"), owners)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

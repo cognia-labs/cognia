@@ -63,9 +63,14 @@ export function stagePiExtension({ root, sidecarOutDir, fsImpl = fs } = {}) {
 
   let pinned
   let shellGuardPinned
+  let subagentModelsPinned
   try {
     const parsed = JSON.parse(fsImpl.readFileSync(srcIntegrity, "utf8"))
     shellGuardPinned = typeof parsed?.shellGuardSha256 === "string" ? parsed.shellGuardSha256.toLowerCase() : undefined
+    subagentModelsPinned =
+      typeof parsed?.subagentModelsSha256 === "string"
+        ? parsed.subagentModelsSha256.toLowerCase()
+        : undefined
     pinned = typeof parsed?.sha256 === "string" ? parsed.sha256.toLowerCase() : undefined
   } catch (error) {
     throw new Error(
@@ -91,6 +96,17 @@ export function stagePiExtension({ root, sidecarOutDir, fsImpl = fs } = {}) {
     if (!fsImpl.existsSync(srcShellGuard)) throw new Error(`stagePiExtension: missing ${PI_SHELL_GUARD_FILE}`)
     if (digestOf(srcShellGuard, (p) => fsImpl.readFileSync(p)) !== shellGuardPinned) {
       throw new Error(`stagePiExtension: ${PI_SHELL_GUARD_FILE} does not match its pinned digest`)
+    }
+  }
+  if (subagentModelsPinned !== undefined) {
+    const srcSubagentModels = path.join(root, "packages", "agent-pi", "src", "subagent-models.ts")
+    if (!fsImpl.existsSync(srcSubagentModels)) {
+      throw new Error("stagePiExtension: missing packages/agent-pi/src/subagent-models.ts")
+    }
+    if (digestOf(srcSubagentModels, (p) => fsImpl.readFileSync(p)) !== subagentModelsPinned) {
+      throw new Error(
+        "stagePiExtension: packages/agent-pi/src/subagent-models.ts does not match its pinned digest; run: pnpm pi:extension:pin"
+      )
     }
   }
 

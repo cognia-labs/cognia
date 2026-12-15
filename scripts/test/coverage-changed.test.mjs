@@ -215,9 +215,9 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     assert.equal(classifyCiImpact([file]).browserExtension, true, file)
   const ui = classifyCiImpact(["components/chat/message.tsx"])
   assert.equal(ui.frontend, true)
+  assert.equal(ui.productionBuild, true)
   for (const key of [
     "rust",
-    "productionBuild",
     "mobile",
     "docs",
     "browserExtension",
@@ -319,8 +319,9 @@ test("shared manifests, Rust graph and workflow changes conservatively fan out t
     assert.equal(js[key], true, key)
   assert.equal(js.rust, false)
   const rust = classifyCiImpact(["Cargo.lock"])
-  for (const key of ["globalRust", "rust", "gateway", "postgres", "productionBuild"])
+  for (const key of ["globalRust", "rust", "gateway", "postgres"])
     assert.equal(rust[key], true, key)
+  assert.equal(rust.productionBuild, false)
   assert.equal(rust.cogniaServices, true)
   assert.equal(rust.frontend, false)
   assert.ok(Object.values(classifyCiImpact([".github/workflows/test.yml"])).every(Boolean))
@@ -367,12 +368,70 @@ test("embedded native inputs and shared tenant auth activate their consumers", (
   ]) {
     const impact = classifyCiImpact([file])
     assert.equal(impact.rust, true, file)
-    assert.equal(impact.productionBuild, true, file)
+    assert.equal(impact.productionBuild, file.startsWith("hooks/"), file)
   }
   assert.equal(classifyCiImpact(["crates/cognia-tenant-auth/src/lib.rs"]).postgres, true)
   assert.equal(classifyCiImpact(["tests/conformance/harness.ts"]).gateway, true)
   assert.equal(classifyCiImpact(["crates/cognia-tenant-auth/src/rls.rs"]).cogniaServices, true)
   assert.ok(Object.values(classifyCiImpact(["scripts/test/coverage-changed.mjs"])).every(Boolean))
+})
+
+test("production export follows shipping inputs and its measurement contracts", () => {
+  for (const file of [
+    "app/sw.ts",
+    "components/runtime/app-runtime.tsx",
+    "public/favicon.ico",
+    "hooks/use-login.ts",
+    "stores/settings.ts",
+    "i18n/messages/en/app.json",
+    "packages/plugin-sdk/src/index.ts",
+    "scripts/ci/report/budgets.json",
+    "scripts/ci/report/bundle.mjs",
+    "scripts/ci/report/frontend-journeys.test.mjs",
+    "integrations/cognia-plugins.json",
+    "scripts/build/sw-precache-policy.test.mjs",
+  ])
+    assert.equal(classifyCiImpact([file]).productionBuild, true, file)
+  for (const file of [
+    "crates/cognia-core/src/lib.rs",
+    "src-tauri/src/lib.rs",
+    "components/chat/message.test.tsx",
+    "tests/e2e/share/public-share-view.spec.ts",
+    "docs/README.md",
+  ])
+    assert.equal(classifyCiImpact([file]).productionBuild, false, file)
+})
+
+test("shared Web inputs retain their owning lane and run both export jobs", () => {
+  for (const [file, owner] of [
+    ["crates/cognia-bootstrap-agent/standalone/presets.json", "rust"],
+    ["crates/cognia-files/fixtures/sensitive-paths.json", "rust"],
+    ["src-tauri/icons/128x128.png", "rust"],
+    ["src-tauri/wit/cognia-plugin.wit", "cogniaPlugins"],
+    ["skills/built-in/web-research/SKILL.md"],
+    ["docs/content/docs/en/getting-started.mdx", "docs"],
+    ["docs/content/docs/zh-CN/index.md", "docs"],
+    ["sidecar/src/providers/siwc-fetch.ts", "sidecar"],
+    ["sidecar/src/providers/siwc-language-model.ts", "sidecar"],
+  ]) {
+    const impact = classifyCiImpact([file])
+    if (owner) assert.equal(impact[owner], true, file)
+    assert.equal(impact.frontend, true, file)
+    assert.equal(impact.productionBuild, true, file)
+  }
+  for (const [file, owner] of [
+    ["crates/cognia-bootstrap-agent/src/main.rs", "rust"],
+    ["crates/cognia-files/src/lib.rs", "rust"],
+    ["src-tauri/src/lib.rs", "rust"],
+    ["docs/development/CI_CD.md", "docs"],
+    ["docs/app/page.tsx", "docs"],
+    ["sidecar/src/providers/siwc-fetch.test.ts", "sidecar"],
+  ]) {
+    const impact = classifyCiImpact([file])
+    assert.equal(impact[owner], true, file)
+    assert.equal(impact.frontend, false, file)
+    assert.equal(impact.productionBuild, false, file)
+  }
 })
 
 test("incremental plans retain direct, colocated, related, and deletion-neighbor suites exactly once", () => {

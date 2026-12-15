@@ -20,6 +20,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { compareSemver, loadUpdaterNotesForVersion } from "../release/release-notes.mjs"
+import { checkPluginCliArchives, PLUGIN_CLI_TARGETS } from "../release/plugin-cli-signing.mjs"
 
 const DEFAULT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 
@@ -123,6 +124,7 @@ export function verifyDraftReleaseCompleteness({
   requireCli = false,
   requireHosts = false,
   requirePluginCli = false,
+  requirePluginSignatures = false,
   allowAlreadyPublished = false,
 }) {
   const problems = []
@@ -180,17 +182,18 @@ export function verifyDraftReleaseCompleteness({
       if (!has(shaRe)) problems.push(`draft release is missing host archive checksum for ${target}`)
     }
   }
-  if (requirePluginCli) {
+  if (requirePluginCli || requirePluginSignatures) {
     if (!has(/^checksums\.txt$/)) problems.push("draft release is missing plugin CLI checksums.txt")
-    for (const triple of [
-      "aarch64-apple-darwin",
-      "x86_64-apple-darwin",
-      "x86_64-unknown-linux-gnu",
-      "aarch64-unknown-linux-gnu",
-      "x86_64-pc-windows-msvc",
-    ]) {
-      const re = new RegExp(`^cognia-${triple}\\.tar\\.gz$`)
-      if (!has(re)) problems.push(`draft release is missing plugin CLI archive for ${triple}`)
+    for (const triple of PLUGIN_CLI_TARGETS) {
+      const archive = `cognia-${triple}.tar.gz`
+      if (!assets.includes(archive))
+        problems.push(`draft release is missing plugin CLI archive for ${triple}`)
+      if (requirePluginSignatures && !assets.includes(archive + ".sig")) {
+        problems.push(`draft release is missing plugin CLI signature ${archive}.sig`)
+      }
+      if (!requirePluginSignatures && assets.includes(archive + ".sig")) {
+        problems.push(`draft release contains an unverified plugin CLI signature ${archive}.sig`)
+      }
     }
   }
 
@@ -260,6 +263,11 @@ export function main(argv = process.argv.slice(2)) {
       const release = JSON.parse(readFileSync(resolve(need(options, "release-json")), "utf8"))
       const manifest = JSON.parse(readFileSync(resolve(need(options, "manifest")), "utf8"))
       const { updaterNotes } = loadUpdaterNotesForVersion(tag, root)
+      const pluginMode = options["require-plugin-cli"]
+        ? checkPluginCliArchives(resolve(need(options, "plugin-cli-dir")))
+        : undefined
+      if (pluginMode)
+        console.log(`[release-publish-gate] plugin CLI verification mode: ${pluginMode}`)
       const problems = verifyDraftReleaseCompleteness({
         release,
         manifest,
@@ -269,6 +277,7 @@ export function main(argv = process.argv.slice(2)) {
         requireCli: Boolean(options["require-cli"]),
         requireHosts: Boolean(options["require-hosts"]),
         requirePluginCli: Boolean(options["require-plugin-cli"]),
+        requirePluginSignatures: Boolean(pluginMode && pluginMode !== "checksum-only"),
         allowAlreadyPublished: Boolean(options["allow-already-published"]),
       })
       if (problems.length > 0) {

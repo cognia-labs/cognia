@@ -40,8 +40,11 @@ test("stages the package-owned DSH runtime for the desktop installer", async () 
     "host.sdk-workspace.yml",
     "host.acp.yml",
   ]) {
-    const source = `packages/agent-dsh/runtime/${file.replace(/^ops-worker/, `ops-worker-${process.platform}-${process.arch}`)}`
+    const source = `src-tauri/resources/sidecar/packages/agent-dsh/runtime/${file.replace(/^ops-worker/, `ops-worker-${process.platform}-${process.arch}`)}`
     assert.ok(resources.some((entry) => resourceMatcher(entry)(source)), source)
+  }
+  for (const name of ["launcher.test.mjs", "mock-deepseek.mjs", "README.md", "ops-worker-stale"]) {
+    assert.ok(!resources.some((entry) => resourceMatcher(entry)(`packages/agent-dsh/runtime/${name}`)), name)
   }
 })
 

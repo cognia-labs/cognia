@@ -1,13 +1,48 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
 import {
   cargoBuildEnvironment,
   parseRustHost,
+  prepareTerminalHostSidecar,
   sidecarPaths,
 } from "./build-terminal-host-sidecar.mjs"
+
+for (const target of [null, "x86_64-unknown-linux-gnu"]) {
+  for (const targetDir of [null, "custom-out"]) {
+    test(`stages the fresh terminal host for ${target ?? "host"} in ${targetDir ?? "target"}`, (t) => {
+      const root = mkdtempSync(join(tmpdir(), "terminal-host-"))
+      t.after(() => rmSync(root, { recursive: true, force: true }))
+      const base = join(root, targetDir ?? "target")
+      const host = "aarch64-apple-darwin"
+      const result = prepareTerminalHostSidecar({
+        root,
+        target,
+        targetDir,
+        run(command, args, { env }) {
+          if (command === "rustc") return { status: 0, stdout: `host: ${host}\n` }
+          assert.equal(command, "cargo")
+          assert.equal(args.includes("--target"), Boolean(target))
+          if (target) {
+            assert.equal(args[args.indexOf("--target") + 1], target)
+            mkdirSync(join(base, "release"), { recursive: true })
+            writeFileSync(join(base, "release/cognia-terminal-host"), "stale host build")
+          }
+          const output = join(env.CARGO_TARGET_DIR ?? join(root, "target"), target ?? "", "release")
+          mkdirSync(output, { recursive: true })
+          writeFileSync(join(output, "cognia-terminal-host"), "fresh")
+          return { status: 0 }
+        },
+      })
+      assert.equal(result.target, target ?? host)
+      assert.equal(result.source, join(base, target ?? "", "release/cognia-terminal-host"))
+      assert.equal(readFileSync(result.destination, "utf8"), "fresh")
+    })
+  }
+}
 
 test("parseRustHost extracts the canonical rust target", () => {
   assert.equal(

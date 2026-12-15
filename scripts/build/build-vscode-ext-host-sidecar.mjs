@@ -3,7 +3,7 @@
 // Build the `sidecar/vscode-ext-host` Node sidecar that hosts VS Code
 // extensions inside Tauri. This script is idempotent and ran in three
 // situations:
-//   1. `prebuild` (root) — before `next build` / `tauri build`.
+//   1. `desktop:prepare:build` — before the Tauri bundle is staged.
 //   2. `sidecar:vscode:install` — install dependencies only (--install-only flag).
 //   3. Manual invocation when the sidecar source changes.
 //

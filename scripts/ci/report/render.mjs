@@ -236,7 +236,7 @@ export function renderBudgets(budget) {
   const mode =
     budget.mode === "enforce"
       ? "Mode: **enforce**. An over-budget or missing row fails the Measure bundle size step."
-      : "Mode: **warn**. Breaches are reported and the build does not fail (enforced after two weeks without a false positive)."
+      : "Mode: **warn**. Size overruns warn. Missing or incomplete exports fail the build."
   const breaches = budget.rows.filter((row) => row.status === "over" || row.status === "missing")
   const checked = budget.rows.filter((row) => row.status === "ok" || row.status === "over")
   const lines = [...head, mode, ""]
@@ -246,7 +246,7 @@ export function renderBudgets(budget) {
       "| --- | --- | --: | --: | --- |",
       ...breaches.map((row) =>
         row.status === "missing"
-          ? `| ${row.scope} | — | — | — | **not in this export** |`
+          ? `| ${row.scope} | — | — | — | **missing or incomplete** |`
           : `| ${row.scope} | ${BUDGET_METRIC_LABEL[row.metric]} | ${budgetValue(row.metric, row.limit)} | ` +
             `${budgetValue(row.metric, row.actual)} | **over by ${budgetValue(row.metric, row.actual - row.limit)}** |`
       ),
@@ -292,6 +292,12 @@ export function renderBundle(diff) {
   const identity = buildLine(diff.current)
   const precache = precacheLine(diff.current, diff.hasBase ? diff.base : null)
   const footer = [
+    ...(diff.current.pluginJsBytes !== undefined
+      ? [
+          `Built-in plugin JavaScript (included in export JS) · ${formatBytes(diff.current.pluginJsBytes)}`,
+          "",
+        ]
+      : []),
     ...[identity, precache].filter(Boolean).flatMap((line) => [line, ""]),
     ...renderBudgets(diff.current?.budget),
   ]

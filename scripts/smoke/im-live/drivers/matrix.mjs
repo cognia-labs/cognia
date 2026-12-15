@@ -100,7 +100,7 @@ export function createMatrixDriver({ values, fetchImpl = fetch, timeoutMs, now =
         },
       })
       lease.sentMessageIds.push(sent.event_id)
-      return { messageId: sent.event_id, sentAt: now() }
+      return { expectedThreadId: sent.event_id, messageId: sent.event_id, sentAt: now() }
     },
 
     async replyToTarget(lease, targetMessage, marker) {
@@ -114,7 +114,7 @@ export function createMatrixDriver({ values, fetchImpl = fetch, timeoutMs, now =
         },
       })
       lease.sentMessageIds.push(sent.event_id)
-      return { messageId: sent.event_id, sentAt: now() }
+      return { expectedThreadId: sent.event_id, messageId: sent.event_id, sentAt: now() }
     },
 
     async pollTargetMessages(lease) {

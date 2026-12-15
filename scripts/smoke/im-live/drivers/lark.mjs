@@ -89,6 +89,19 @@ export function createLarkDriver({ values, fetchImpl = fetch, timeoutMs, now = D
     return envelope ? payload : payload?.data
   }
 
+  function recordProbe(lease, sent) {
+    if (sent.thread_id) lease.threadIds.add(sent.thread_id)
+    lease.sentMessageIds.push(sent.message_id)
+    return {
+      // The first reply may create a topic. A known topic must be preserved,
+      // and neither the topic nor its root proves which message was answered.
+      expectedThreadId: sent.thread_id || undefined,
+      expectedParentId: sent.message_id,
+      messageId: sent.message_id,
+      sentAt: Number(sent.create_time) || now(),
+    }
+  }
+
   const textContent = (text) => JSON.stringify({ text })
   const mention = `<at user_id="${targetBotOpenId}"></at>`
 
@@ -181,9 +194,7 @@ export function createLarkDriver({ values, fetchImpl = fetch, timeoutMs, now = D
           uuid: idempotencyKey(marker),
         },
       })
-      if (sent.thread_id) lease.threadIds.add(sent.thread_id)
-      lease.sentMessageIds.push(sent.message_id)
-      return { messageId: sent.message_id, sentAt: Number(sent.create_time) || now() }
+      return recordProbe(lease, sent)
     },
 
     async replyToTarget(lease, targetMessage, marker) {
@@ -194,9 +205,7 @@ export function createLarkDriver({ values, fetchImpl = fetch, timeoutMs, now = D
           body: { msg_type: "text", content: textContent(marker), uuid: idempotencyKey(marker) },
         }
       )
-      if (sent.thread_id) lease.threadIds.add(sent.thread_id)
-      lease.sentMessageIds.push(sent.message_id)
-      return { messageId: sent.message_id, sentAt: Number(sent.create_time) || now() }
+      return recordProbe(lease, sent)
     },
 
     async pollTargetMessages(lease) {
@@ -239,14 +248,16 @@ export function createLarkDriver({ values, fetchImpl = fetch, timeoutMs, now = D
         )
           continue
         if (Number(item.create_time) < lease.startTimeSec * 1000) continue
-        fresh.push(
-          observedReply({
+        fresh.push({
+          ...observedReply({
             messageId: item.message_id,
             text: extractLarkText(item.body?.content),
             at: Number(item.create_time) || null,
-            threadId: item.thread_id ?? item.parent_id ?? item.root_id ?? null,
-          })
-        )
+            threadId: item.thread_id ?? null,
+          }),
+          parentId: item.parent_id ?? null,
+          rootId: item.root_id ?? null,
+        })
       }
       return fresh
     },

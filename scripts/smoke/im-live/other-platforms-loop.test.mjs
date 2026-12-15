@@ -103,7 +103,7 @@ function wirePlatform(platform, respond, behaviour) {
         }
         assert.equal(probes[0].body.text.startsWith(`<@${target}> `), true)
         assert.equal(probes[1].body.thread_ts, probes[0].id)
-        assert.ok(!probes[1].body.text.includes(`<@${target}>`))
+        assert.ok(probes[1].body.text.startsWith(`<@${target}> `))
       },
     }
   }
@@ -238,6 +238,8 @@ function wirePlatform(platform, respond, behaviour) {
           message_id: `om_reply${++sequence}`,
           create_time: String(Date.now()),
           thread_id: thread,
+          parent_id: sent.message_id,
+          root_id: probes[0].id,
           sender: { id: app, sender_type: "app", id_type: "app_id" },
           body: { content: JSON.stringify({ text }) },
         })
@@ -390,7 +392,7 @@ async function runLoop(platform, behaviour) {
 }
 
 for (const platform of ["lark", "slack", "discord", "matrix"]) {
-  test(`${platform} CLI composes mention, pure reply, model correlation and report cleanup`, async () => {
+  test(`${platform} CLI composes mention, threaded follow-up, model correlation and report cleanup`, async () => {
     const { exitCode, report, wire, calls, errors } = await runLoop(platform, "normal")
     assert.equal(exitCode, 0, errors.join("\n"))
     assert.equal(report.status, STATUS.PASS)
@@ -402,6 +404,12 @@ for (const platform of ["lark", "slack", "discord", "matrix"]) {
       assert.equal(turn.markerReplyCount, 1)
       assert.equal(turn.extraReplyCount, 0)
       assert.ok(turn.replies.every((reply) => reply.matchedMarker))
+      if (platform === "lark") {
+        assert.equal(turn.expectedParentId, turn.probeMessageId)
+        assert.equal(turn.replies[0].parentId, turn.probeMessageId)
+        assert.equal(turn.replies[0].rootId, wire.probes[0].id)
+        assert.equal(turn.replies[0].threadId, turn.expectedThreadId)
+      }
     }
     wire.verify(calls)
     assert.equal(report.cleanup.ok, true)

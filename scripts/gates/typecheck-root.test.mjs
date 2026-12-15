@@ -88,6 +88,27 @@ function fixture(t) {
   return { root, manifest, save, install }
 }
 
+test("app typechecks leave the staged Tauri sidecar to its source project", (t) => {
+  const { root } = fixture(t)
+  const repo = join(dirname(runner), "../..")
+  const { executable, prefix } = resolveRootCompiler(repo)
+  const staged = "src-tauri/resources/sidecar/pi-extension/cognia-pi-extension.ts"
+  for (const file of ["app/page.tsx", staged]) {
+    mkdirSync(dirname(join(root, file)), { recursive: true })
+    writeFileSync(join(root, file), "export {}")
+  }
+  for (const project of ["tsconfig.json", "tsconfig.build.json"]) {
+    copyFileSync(join(repo, project), join(root, project))
+    const result = spawnSync(executable, [...prefix, "--showConfig", "-p", project], {
+      cwd: root,
+      encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const { files } = JSON.parse(result.stdout)
+    assert.deepEqual(files, ["./app/page.tsx"], project)
+  }
+})
+
 test("selects every published preview platform without a shadowing tsc shim", (t) => {
   const f = fixture(t)
   for (const [platform, arch] of platforms) {

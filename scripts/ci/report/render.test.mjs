@@ -211,12 +211,12 @@ test("renderBudgets lists each breach with how far over it is, in warn mode", ()
     uncalibrated: 1,
   }).join("\n")
   assert.match(md, /#### Budgets/)
-  assert.match(md, /Mode: \*\*warn\*\*.*does not fail/)
+  assert.match(md, /Mode: \*\*warn\*\*.*incomplete exports fail/)
   assert.match(
     md,
     /\| \/status \| first-load JS \(gzip\) \| 1\.0 KB \| 3\.0 KB \| \*\*over by 2\.0 KB\*\* \|/
   )
-  assert.match(md, /\| \/gone \| — \| — \| — \| \*\*not in this export\*\* \|/)
+  assert.match(md, /\| \/gone \| — \| — \| — \| \*\*missing or incomplete\*\* \|/)
   // Entries are a count, not bytes.
   assert.match(md, /\| precache \| entries \| 3 \| 5 \| \*\*over by 2\*\* \|/)
   assert.doesNotMatch(md, /\| \/ \|/)

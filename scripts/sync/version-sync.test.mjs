@@ -67,7 +67,7 @@ test("iOS uses numeric marketing versions and ordered four-digit build stages", 
     assert.throws(() => getIosVersion(invalid))
 })
 
-test("iOS updates only configurations referenced by the App target", () => {
+test("iOS updates only configurations referenced by the App and its bundled share extension", () => {
   const original = iosProject().replace(
     "/* End XCBuildConfiguration section */",
     "\t\tEEEEEEEEEEEEEEEEEEEEEEEE /* Unrelated */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tMARKETING_VERSION = 9.8.7;\n\t\t\t\tCURRENT_PROJECT_VERSION = 42;\n\t\t\t};\n\t\t\tname = Release;\n\t\t};\n/* End XCBuildConfiguration section */"
@@ -91,8 +91,8 @@ test("iOS updates only configurations referenced by the App target", () => {
     ),
     false
   )
-  assert.equal((updated.match(/MARKETING_VERSION = 2.3.4;/g) ?? []).length, 2)
-  assert.equal((updated.match(/CURRENT_PROJECT_VERSION = 508;/g) ?? []).length, 2)
+  assert.equal((updated.match(/MARKETING_VERSION = 2.3.4;/g) ?? []).length, 4)
+  assert.equal((updated.match(/CURRENT_PROJECT_VERSION = 508;/g) ?? []).length, 4)
   assert.equal(
     updated
       .replaceAll("MARKETING_VERSION = 2.3.4;", "MARKETING_VERSION = sentinel;")

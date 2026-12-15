@@ -6,6 +6,7 @@ import { test } from "node:test"
 
 import {
   GENERATED_HOST,
+  GENERATED_TABLE_OWNERS,
   GENERATED_UI,
   findManifestFiles,
   manifestKind,
@@ -180,4 +181,27 @@ test("renderRegistries imports every manifest in id order and lists it", () => {
   )
   assert.ok(host.endsWith("export const HOST_MODULES = [crewModule, webReaderModule] as const\n"))
   assert.ok(files[GENERATED_UI].endsWith("\n\nexport const UI_MODULES = [] as const\n"))
+})
+
+test("the catalog gets only top-level table claims in host order, without any imports", () => {
+  const files = renderRegistries({
+    host: [
+      { id: "pet", file: "lib/pet/module.ts", value: { tables: ["petProfile"] } },
+      {
+        id: "crew",
+        file: "lib/crew/module.ts",
+        value: {
+          stage: "experimental",
+          tables: ["members", "rooms"],
+          syncHandlers: { tables: ["syncOnly"], load: lazy("./sync") },
+        },
+      },
+      { id: "empty", file: "lib/empty/module.ts", value: {} },
+    ],
+    ui: [],
+  })
+  const owners = files[GENERATED_TABLE_OWNERS]
+  assert.ok(owners)
+  assert.doesNotMatch(owners, /\bimport\b|syncOnly/)
+  assert.ok(owners.includes('[["members","crew"],["rooms","crew"],["petProfile","pet"]]'))
 })

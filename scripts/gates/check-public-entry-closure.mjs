@@ -31,8 +31,13 @@ import ts from "typescript"
 
 import { createContext, importsIn, resolveModule } from "./convergence/counter.mjs"
 
-/** Files above or beside every route: the lean root and its boundaries. */
-export const ROOT_ENTRY_FILES = ["app/layout.tsx", "app/not-found.tsx", "app/global-error.tsx"]
+/** Public boundaries, including the dispatcher shared by all decrypted payloads. */
+export const ROOT_ENTRY_FILES = [
+  "app/layout.tsx",
+  "app/not-found.tsx",
+  "app/global-error.tsx",
+  "components/share/payload-view.tsx",
+]
 
 /** Every route file in these groups is a public entry. */
 export const PUBLIC_ROUTE_GROUPS = ["app/(public)"]

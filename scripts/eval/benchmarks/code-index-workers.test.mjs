@@ -3,7 +3,12 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { codeIndexBenchmark, canonical, validateFixture } from "./code-index-workers.mjs"
+import {
+  codeIndexBenchmark,
+  canonical,
+  runIndexTrial,
+  validateFixture,
+} from "./code-index-workers.mjs"
 
 async function fixture() {
   const cache = path.resolve(".cache/code-index-workers")
@@ -54,6 +59,34 @@ test("fixture validation rejects extra source, cached indexes and altered bytes"
   await fs.appendFile(path.join(directory, "a.ts"), "// changed")
   await assert.rejects(validateFixture(directory, manifest), /changed/)
 })
+
+test(
+  "a Node trial measures all three phases in a disposable copy",
+  { timeout: 30_000 },
+  async (t) => {
+    const { base, directory, manifest } = await fixture()
+    t.after(() => fs.rm(base, { recursive: true, force: true }))
+    const sample = await runIndexTrial({
+      executable: process.execPath,
+      runtime: "node",
+      workers: 0,
+      directory: base,
+      fixture: directory,
+    })
+    assert.deepEqual(
+      sample.phases.map((phase) => phase.name),
+      ["cold", "unchanged", "incremental"]
+    )
+    for (const phase of sample.phases) {
+      const bytes = await fs.readFile(path.join(sample.home, phase.name + "-graph.json"))
+      assert.equal(createHash("sha256").update(bytes).digest("hex"), phase.signature.hash)
+      assert.equal(bytes.toString(), JSON.stringify(canonical(JSON.parse(bytes))))
+    }
+    assert.equal(sample.phases[0].signature.hash, sample.phases[1].signature.hash)
+    assert.notEqual(sample.phases[1].signature.hash, sample.phases[2].signature.hash)
+    await validateFixture(directory, manifest)
+  }
+)
 
 test(
   "actual Node/Bun A/B probes validate results, worker execution, retirement and SQLite parity",

@@ -3,6 +3,8 @@ import { z } from "zod"
 const stringArray = z.array(z.string())
 const emptyRequest = z.object({})
 const browserSession = z.object({ browserSessionId: z.string().min(1) })
+const browserToolbar = browserSession.extend({ humanEpoch: z.number().int().positive().optional() })
+const browserDiagnostics = browserSession.extend({ readerId: z.string().min(1).max(128).optional() })
 const historyReferenceKind = z.enum(["message", "prompt", "result"])
 const localEngineProviderId = z.enum([
   "ollama",
@@ -740,11 +742,24 @@ const schemas = {
     workspaceId: z.string().min(1),
     profileId: z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/),
   }),
-  browser_navigate: browserSession.extend({ url: z.string().min(1) }),
+  browser_navigate: browserToolbar.extend({ url: z.string().min(1) }),
   browser_snapshot: browserSession.extend({
-    options: z.object({ includeText: z.boolean().optional() }).optional(),
+    options: z.object({ includeText: z.boolean().optional(), viewportOnly: z.boolean().optional() }).optional(),
   }),
   browser_new_page: browserSession.extend({ url: z.string().min(1).optional() }),
+  browser_selection_for_ref: browserSession.extend({ ref: z.string().min(1) }),
+  browser_download_delete: browserSession.extend({ downloadId: z.string().min(1) }),
+  browser_download_save: browserSession.extend({
+    downloadId: z.string().min(1),
+    targetPath: z.string().min(1),
+  }),
+  browser_act_at: browserSession.extend({
+    x: z.number(),
+    y: z.number(),
+    action: z.enum(["click", "double_click", "hover"]),
+    button: z.enum(["left", "middle", "right"]).optional(),
+    modifiers: z.array(z.string()).optional(),
+  }),
   browser_act: browserSession.extend({
     ref: z.string().min(1),
     action: z.string().min(1),
@@ -754,7 +769,8 @@ const schemas = {
     sourceRef: z.string().min(1),
     targetRef: z.string().min(1),
   }),
-  browser_handle_dialog: browserSession.extend({
+  browser_handle_dialog: browserToolbar.extend({
+    pageId: z.string().min(1).optional(),
     accept: z.boolean(),
     promptText: z.string().optional(),
   }),
@@ -770,16 +786,16 @@ const schemas = {
   browser_evaluate: browserSession.extend({ expression: z.string().min(1) }),
   browser_recording_control: browserSession.extend({ action: z.enum(["start", "resume", "stop", "drain"]) }),
   browser_recording_ref: browserSession.extend({ selector: z.string().min(1).max(4096) }),
-  browser_read_console: browserSession,
-  browser_read_network: browserSession,
-  browser_back: browserSession,
-  browser_forward: browserSession,
-  browser_reload: browserSession,
-  browser_stop: browserSession,
+  browser_read_console: browserDiagnostics,
+  browser_read_network: browserDiagnostics,
+  browser_back: browserToolbar,
+  browser_forward: browserToolbar,
+  browser_reload: browserToolbar,
+  browser_stop: browserToolbar,
   browser_get_page: browserSession,
   browser_pages: browserSession,
-  browser_switch_page: browserSession.extend({ pageId: z.string().min(1) }),
-  browser_close_page: browserSession.extend({ pageId: z.string().min(1) }),
+  browser_switch_page: browserToolbar.extend({ pageId: z.string().min(1) }),
+  browser_close_page: browserToolbar.extend({ pageId: z.string().min(1) }),
   browser_wait_for: browserSession.extend({
     text: z.string().optional(),
     selector: z.string().optional(),
@@ -791,6 +807,7 @@ const schemas = {
     options: z
       .object({
         scope: z.enum(["viewport", "fullPage", "element"]).optional(),
+        annotate: z.boolean().optional(),
         ref: z.string().min(1).optional(),
       })
       .optional(),
@@ -800,7 +817,7 @@ const schemas = {
     paths: stringArray,
   }),
   browser_downloads: browserSession,
-  browser_set_zoom: browserSession.extend({ zoom: z.number().positive() }),
+  browser_set_zoom: browserToolbar.extend({ zoom: z.number().positive() }),
   browser_find: browserSession.extend({
     query: z.string(),
     options: z
@@ -1073,7 +1090,11 @@ const schemas = {
     taskId: z.string().min(1),
     input: updateScheduledTaskInput,
   }),
-  scheduled_task_delete: z.object({ taskId: z.string().min(1) }),
+  scheduled_task_delete: z.object({
+    taskId: z.string().min(1),
+    confirmStop: z.literal(true).optional(),
+    expectedRunStats: scheduledTask.pick({ runCount: true, successCount: true, failureCount: true }).optional(),
+  }),
   scheduled_task_pause: z.object({ taskId: z.string().min(1) }),
   scheduled_task_resume: z.object({ taskId: z.string().min(1) }),
   scheduled_task_run_now: z.object({

@@ -2,10 +2,11 @@
 // import an SDK, and an external SDK import must still work outside this repo.
 import { createHash } from "node:crypto"
 import fs from "node:fs"
+import { isBuiltin } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import { buildSync, version as esbuildVersion } from "esbuild"
-import { copyRuntimeClosure, findInstalledPackage } from "./copy-runtime-closure.mjs"
+import { findInstalledPackage } from "./copy-runtime-closure.mjs"
 
 export const NATIVE_AGENT_BRIDGES = Object.freeze({
   codebuff: { source: "packages/agent-codebuff/src/node-bridge.ts", args: ["--cognia-codebuff-bridge"] },
@@ -15,6 +16,23 @@ export const NATIVE_AGENT_BRIDGES = Object.freeze({
 })
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const json = (value) => JSON.stringify(value, null, 2) + "\n"
+
+// Plain Node Host archives sign Mach-O helpers after copying the brain.
+// Keep these pins in the entry itself, at a fixed location independent of
+// esbuild's output syntax. Signing can then bind the final helper digest.
+export function nativeBridgePinsHeader(pins) {
+  return `const __cogniaNativePins=${JSON.stringify(pins)};\n`
+}
+
+export const nativeBridgePinsPlugin = {
+  name: "native-bridge-pins",
+  setup(build) {
+    build.onLoad({ filter: /sidecar[\\/]native-agents[\\/]pins\.json$/ }, () => ({
+      contents: "export default __cogniaNativePins",
+      loader: "js",
+    }))
+  },
+}
 
 function inventory(dir, prefix = "") {
   const files = {}
@@ -30,11 +48,52 @@ function inventory(dir, prefix = "") {
   return files
 }
 
+// Keep the SDK's dynamic import boundary: the child installs its network and
+// subprocess policy before evaluating this module. Only its ESM entry is used.
+function stageCodebuff(sdkRoot, scratch, platform, arch) {
+  const dest = path.join(scratch, "node_modules/@codebuff/sdk")
+  fs.mkdirSync(path.join(dest, "dist"), { recursive: true })
+  fs.copyFileSync(path.join(sdkRoot, "package.json"), path.join(dest, "package.json"))
+  const bundle = buildSync({
+    absWorkingDir: sdkRoot, entryPoints: ["dist/index.mjs"], bundle: true, write: false,
+    platform: "node", format: "esm", target: "node26", minifyWhitespace: true, minifyIdentifiers: true,
+    banner: { js: 'import {createRequire as __cr} from "node:module"; const require=__cr(import.meta.url);' },
+    external: ["web-tree-sitter"],
+  })
+  fs.writeFileSync(path.join(dest, "dist/index.mjs"), bundle.outputFiles[0].contents)
+  fs.cpSync(path.join(sdkRoot, "dist/wasm"), path.join(dest, "dist/wasm"), { recursive: true })
+  // The parser uses both import and require.resolve to locate its WASM.
+  const parser = findInstalledPackage("web-tree-sitter", sdkRoot)
+  const parserDest = path.join(scratch, "node_modules/web-tree-sitter")
+  fs.mkdirSync(parserDest)
+  for (const file of ["package.json", "tree-sitter.js", "tree-sitter.cjs", "tree-sitter.wasm", "LICENSE"])
+    fs.copyFileSync(path.join(parser, file), path.join(parserDest, file))
+
+  // One portable trust anchor for every build host. Only Codebuff can spawn
+  // rg and it requires the macOS/Linux network-off sandbox.
+  const platformFiles = {}
+  for (const target of ["arm64-darwin", "x64-darwin", "arm64-linux", "x64-linux"]) {
+    const file = `dist/vendor/ripgrep/${target}/rg`
+    const source = path.join(sdkRoot, file)
+    const selected = target === `${arch}-${platform}`
+    if (selected) {
+      fs.mkdirSync(path.dirname(path.join(dest, file)), { recursive: true })
+      fs.copyFileSync(source, path.join(dest, file))
+    }
+    platformFiles[target] = {
+      [`node_modules/@codebuff/sdk/${file}`]: digest(fs.readFileSync(selected ? path.join(dest, file) : source)),
+    }
+  }
+  return platformFiles
+}
+
 /** Build in isolation, then replace the owned native-agents folder.
  * `pin` is an explicit maintainer operation; ordinary staging never updates pins.
  * Pins are embedded into each host binary, independently of adjacent metadata.
  */
-export function stageNativeAgentBridges({ root, sidecarOutDir, pin = false } = {}) {
+export function stageNativeAgentBridges({
+  root, sidecarOutDir, pin = false, platform = process.platform, arch = process.arch, signHelper,
+} = {}) {
   if (!root || !sidecarOutDir) throw new Error("native bridge staging requires root and sidecarOutDir")
   root = fs.realpathSync(root)
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-native-bridges-"))
@@ -57,6 +116,10 @@ export function stageNativeAgentBridges({ root, sidecarOutDir, pin = false } = {
         target: "node26", external: ["@codebuff/sdk"], logLevel: "silent",
       })
       const bytes = result.outputFiles[0].contents
+      for (const entry of Object.values(result.metafile.outputs)[0].imports) {
+        if (!isBuiltin(entry.path) && !(id === "codebuff" && entry.path === "@codebuff/sdk"))
+          throw new Error(`unverified external dependency for ${id}: ${entry.path}`)
+      }
       fs.writeFileSync(path.join(scratch, file), bytes)
       bridges[id] = { file, args: spec.args, sha256: digest(bytes) }
       for (const input of Object.keys(result.metafile.inputs)) addSource(input)
@@ -66,24 +129,34 @@ export function stageNativeAgentBridges({ root, sidecarOutDir, pin = false } = {
     if (!sdkRoot) throw new Error("missing installed @codebuff/sdk@0.10.7; install the pinned workspace lockfile")
     const sdk = JSON.parse(fs.readFileSync(path.join(sdkRoot, "package.json"), "utf8"))
     if (sdk.version !== "0.10.7") throw new Error(`expected installed @codebuff/sdk@0.10.7, found ${sdk.version}`)
-    copyRuntimeClosure({ names: ["@codebuff/sdk"], fromDir: sdkFrom, destNodeModules: path.join(scratch, "node_modules") })
+    const platformFiles = stageCodebuff(sdkRoot, scratch, platform, arch)
     // Pin actual bridge inputs and every runtime dependency byte below. The
     // workspace lockfile also covers unrelated applications: changing one of
     // those dependencies must not invalidate an identical verified closure.
     for (const input of ["packages/agent-codebuff/package.json", "scripts/build/lib/stage-native-agent-bridges.mjs", "scripts/build/lib/copy-runtime-closure.mjs"])
       if (fs.existsSync(path.join(root, input))) addSource(input)
     const files = inventory(scratch)
-    const dependencyFiles = Object.fromEntries(Object.entries(files).filter(([file]) => file.startsWith("node_modules/")))
+    const selected = platformFiles[`${arch}-${platform}`] ?? {}
+    const dependencyFiles = Object.fromEntries(Object.entries(files).filter(([file]) => file.startsWith("node_modules/") && !Object.hasOwn(selected, file)))
     const manifest = {
-      schemaVersion: 1, esbuildVersion, sdk: { name: "@codebuff/sdk", version: sdk.version },
+      schemaVersion: 2, esbuildVersion, sdk: { name: "@codebuff/sdk", version: sdk.version },
       sources: Object.fromEntries(Object.entries(sources).sort(([a], [b]) => a.localeCompare(b, "en"))),
-      bridges, dependencyFiles,
+      bridges, dependencyFiles, platformFiles,
     }
     const pinsPath = path.join(root, "sidecar/native-agents/pins.json")
     if (!pin) {
       let expected
       try { expected = JSON.parse(fs.readFileSync(pinsPath, "utf8")) } catch { throw new Error("native bridge pins missing; run build-native-agent-bridges.mjs --pin after reviewing sources") }
       if (json(expected) !== json(manifest)) throw new Error("native bridge source, compiled output, or dependency inventory differs from embedded pins; review and explicitly --pin")
+      // A compiled Bun host cannot change its pins after compilation. Apply
+      // the release signature to the isolated copy and return its final pins.
+      if (signHelper) {
+        for (const file of Object.keys(selected)) {
+          const staged = path.join(scratch, file)
+          signHelper(staged)
+          selected[file] = digest(fs.readFileSync(staged))
+        }
+      }
     }
     fs.writeFileSync(path.join(scratch, "integrity.json"), json(manifest))
     const destination = path.join(sidecarOutDir, "native-agents")

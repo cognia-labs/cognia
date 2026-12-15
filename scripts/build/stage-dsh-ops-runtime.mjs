@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawnSync } from "node:child_process"
 import { cargoBuildEnvironment, parseRustHost } from "./build-terminal-host-sidecar.mjs"
+import { withSqliteMutex } from "./plugin-artifact-lease.mjs"
 import { sha256 } from "./source-fingerprint.mjs"
 
 export const OPS_SOURCE_REVISION = "fc11890f7668c9912fcde1df1ca89810e1cbc031"
@@ -79,7 +80,7 @@ export function patchOpsReader(source) {
         }`)
 }
 
-export function stageDshOpsRuntime({ root = rootDefault, target = process.env.TAURI_ENV_TARGET_TRIPLE ?? process.env.CARGO_BUILD_TARGET, optional = false, run = spawnSync } = {}) {
+export async function stageDshOpsRuntime({ root = rootDefault, target = process.env.TAURI_ENV_TARGET_TRIPLE ?? process.env.CARGO_BUILD_TARGET, optional = false, run = spawnSync } = {}) {
   const exec = (command, args, options = {}) => {
     const result = run(command, args, { cwd: root, encoding: "utf8", ...options })
     if (result.status !== 0) throw new Error(`dsh-ops build failed: ${command}: ${result.stderr || result.error || result.status}`)
@@ -94,10 +95,7 @@ export function stageDshOpsRuntime({ root = rootDefault, target = process.env.TA
   const platform = opsPlatform(target)
   if (!platform) return { supported: false, target }
   const cache = path.join(root, ".cache", "dsh-ops-runtime", target)
-  fs.mkdirSync(cache, { recursive: true })
-  const lock = path.join(cache, "building")
-  fs.mkdirSync(lock) // One owner; never mix parallel source/executable/receipt generations.
-  try {
+  return withSqliteMutex(path.join(cache, "build.sqlite"), () => {
     const archive = path.join(cache, "source.tgz")
     if (!fs.existsSync(archive)) {
       const temporary = `${archive}.${randomUUID()}`
@@ -134,15 +132,22 @@ export function stageDshOpsRuntime({ root = rootDefault, target = process.env.TA
     for (const [name, bytes] of [["ops-worker", worker], ["ops-worker.json", JSON.stringify(receipt, null, 2) + "\n"],
       ["ops-worker.LICENSE", fs.readFileSync(path.join(source, "LICENSE"))]]) {
       const published = name.replace("ops-worker", `ops-worker-${platform}`)
+      const destination = path.join(output, published)
+      const existing = fs.lstatSync(destination, { throwIfNoEntry: false })
+      if (existing?.isFile() && (name !== "ops-worker" || existing.mode & 0o100) &&
+          fs.readFileSync(destination).equals(Buffer.from(bytes))) continue
       const temporary = path.join(output, `${published}.${randomUUID()}`)
       fs.writeFileSync(temporary, bytes, { mode: name === "ops-worker" ? 0o755 : 0o644, flag: "wx" })
-      fs.renameSync(temporary, path.join(output, published))
+      fs.renameSync(temporary, destination)
     }
     return { supported: true, target, receipt }
-  } finally { fs.rmdirSync(lock) }
+  }, {
+    timeoutMs: 180_000,
+    busyError: () => new Error(`Another dsh-ops build is still running for ${target}`),
+  })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = stageDshOpsRuntime()
+  const result = await stageDshOpsRuntime()
   console.log(`dsh-ops reader: ${result.supported ? "prepared" : "unsupported"} (${result.target})`)
 }

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { summarize, processFootprint } from "./host-js-runtime.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const indexWorker = path.join(root, "sidecar/test-support/code-index-worker.ts")
 
 export async function sourceIdentity() {
   const digest = createHash("sha256")
@@ -118,10 +118,11 @@ export async function validateFixture(fixture, manifest) {
 }
 
 async function sqliteGraphHash(workspace) {
-  const { loadSqliteBinding } = await import("../../../sidecar/src/services/code-graph/store.ts")
-  const Database = loadSqliteBinding()
-  if (!Database) throw new Error("SQLite inspection binding unavailable")
-  const database = new Database(path.join(workspace, ".cognia/codegraph.db"))
+  // Inspect the on-disk results independently of either measured runtime.
+  const { DatabaseSync } = await import("node:sqlite")
+  const database = new DatabaseSync(path.join(workspace, ".cognia/codegraph.db"), {
+    readOnly: true,
+  })
   const graph = {}
   try {
     for (const table of ["files", "nodes", "edges", "unresolved_refs"]) {
@@ -141,167 +142,7 @@ async function sqliteGraphHash(workspace) {
   return createHash("sha256").update(JSON.stringify(graph)).digest("hex")
 }
 
-function graphSignature(service) {
-  const normalize = (value) =>
-    JSON.parse(JSON.stringify(value), (key, item) =>
-      ["updated_at", "indexed_at", "modified_at", "root"].includes(key) ? undefined : item
-    )
-  const files = service
-    .files()
-    .map(normalize)
-    .sort((a, b) => a.path.localeCompare(b.path))
-  const queries = Object.fromEntries(
-    ["create", "parse", "render", "get", "main", "test", "benchmarkIncremental"].map((query) => [
-      query,
-      service.search(query, { limit: 50 }).map(normalize),
-    ])
-  )
-  const status = service.status()
-  const snapshot = canonical({
-    files,
-    queries,
-    status: {
-      fileCount: status.fileCount,
-      nodeCount: status.nodeCount,
-      edgeCount: status.edgeCount,
-      unresolvedCount: status.unresolvedCount,
-      languages: status.languages,
-      binding: status.binding,
-    },
-  })
-  return {
-    snapshot,
-    hash: createHash("sha256").update(JSON.stringify(snapshot)).digest("hex"),
-    status: normalize(status),
-  }
-}
-
-async function childMain(workspace) {
-  const { createIndexService } =
-    await import("../../../sidecar/src/services/code-graph/index-service.ts")
-  let clock = 1_000_000
-  let workerStarts = 0,
-    liveWorkers = 0,
-    maxLiveWorkers = 0,
-    workerErrors = 0
-  const extraction = { worker: 0, serial: 0, fallback: 0 }
-  const observeWorker = (worker) => {
-    workerStarts++
-    liveWorkers++
-    maxLiveWorkers = Math.max(maxLiveWorkers, liveWorkers)
-    worker.on("exit", () => liveWorkers--)
-    worker.on("error", () => workerErrors++)
-  }
-  process.on("worker", observeWorker)
-  const service = createIndexService({
-    root: workspace,
-    watch: false,
-    now: () => clock,
-    fileOrder: "lexical",
-    onExtraction: (event) => extraction[event]++,
-  })
-  let active,
-    previous = performance.now()
-  const heartbeat = setInterval(() => {
-    const now = performance.now(),
-      lag = Math.max(0, now - previous - 5)
-    previous = now
-    if (active) active.push(lag)
-  }, 5)
-  const phases = []
-  const measure = async (name, action) => {
-    await pause(20)
-    active = []
-    process.stdout.write(JSON.stringify({ type: "phase", name }) + "\n")
-    const started = performance.now()
-    const changed = await action()
-    const elapsedMs = performance.now() - started
-    await pause(12) // flush the final blocked timer without charging elapsed
-    const lags = active
-    active = null
-    const { snapshot, ...signature } = graphSignature(service)
-    await fs.writeFile(path.join(workspace, "..", `${name}-graph.json`), JSON.stringify(snapshot))
-    const phase = {
-      name,
-      elapsedMs,
-      changed: changed ?? null,
-      maxTimerLagMs: Math.max(0, ...lags),
-      over16Ms: lags.reduce((sum, lag) => sum + Math.max(0, lag - 16), 0),
-      signature,
-    }
-    phases.push(phase)
-    process.stdout.write(JSON.stringify({ type: "phase_end", ...phase }) + "\n")
-  }
-  try {
-    await measure("cold", () => service.ensureIndexed())
-    clock += 5000
-    await measure("unchanged", () => service.syncStale())
-    const files = service
-      .files()
-      .map((f) => f.path)
-      .filter((p) => p.endsWith(".ts"))
-      .sort()
-      .slice(0, 24)
-    for (const [i, rel] of files.entries())
-      await fs.appendFile(
-        path.join(workspace, rel),
-        `\nexport function benchmarkIncremental${i}() { return ${i}; }\n`
-      )
-    await fs.writeFile(
-      path.join(workspace, "benchmark-added.ts"),
-      "export function benchmarkAdded() { return 42; }\n"
-    )
-    await fs.unlink(
-      path.join(
-        workspace,
-        service
-          .files()
-          .map((f) => f.path)
-          .sort()
-          .find((file) => !files.includes(file))
-      )
-    )
-    clock += 5000
-    await measure("incremental", () => service.syncStale())
-    await pause(1300) // retire idle worker pool before separately sampling idle RSS
-    if (
-      process.env.COGNIA_CODE_INDEX_WORKERS === "2" &&
-      (!extraction.worker ||
-        extraction.serial ||
-        extraction.fallback ||
-        workerErrors ||
-        maxLiveWorkers !== 2 ||
-        liveWorkers !== 0)
-    )
-      throw new Error(
-        `worker measurement failed: ${JSON.stringify({ extraction, workerStarts, maxLiveWorkers, liveWorkers, workerErrors })}`
-      )
-    process.stdout.write(
-      JSON.stringify({
-        type: "result",
-        phases,
-        workerStarts,
-        extraction,
-        maxLiveWorkers,
-        liveWorkers,
-        workerErrors,
-        identity: {
-          node: process.versions.node,
-          bun: process.versions.bun ?? null,
-          executable: process.execPath,
-        },
-      }) + "\n"
-    )
-    process.stdin.resume()
-    await once(process.stdin, "end")
-  } finally {
-    clearInterval(heartbeat)
-    process.off("worker", observeWorker)
-    service.dispose()
-  }
-}
-
-async function trial({ executable, runtime, workers, directory, fixture }) {
+export async function runIndexTrial({ executable, runtime, workers, directory, fixture }) {
   const home = await fs.mkdtemp(path.join(directory, `${runtime}-${workers}-`))
   const workspace = path.join(home, "repo")
   const copyStarted = performance.now()
@@ -317,12 +158,7 @@ async function trial({ executable, runtime, workers, directory, fixture }) {
   const fixtureCopyMs = performance.now() - copyStarted
   const child = spawn(
     executable,
-    [
-      ...(runtime === "bun" ? ["--no-env-file"] : []),
-      fileURLToPath(import.meta.url),
-      "--child",
-      workspace,
-    ],
+    [...(runtime === "bun" ? ["--no-env-file"] : []), indexWorker, workspace],
     {
       cwd: root,
       detached: process.platform !== "win32",
@@ -513,7 +349,7 @@ export async function codeIndexBenchmark({
     for (const runtime of Math.abs(round) % 2 ? ["bun", "node"] : ["node", "bun"])
       for (const count of Math.abs(round) % 2 ? [...workers].reverse() : workers) {
         try {
-          const sample = await trial({
+          const sample = await runIndexTrial({
             executable: runtime === "bun" ? bun : node,
             runtime,
             workers: count,
@@ -573,8 +409,7 @@ export async function codeIndexBenchmark({
   return report
 }
 
-if (process.argv[2] === "--child") await childMain(process.argv[3])
-else if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const result = await codeIndexBenchmark({ output: path.resolve(process.argv[2]) })
   if (result.failures.length) process.exitCode = 1
 }

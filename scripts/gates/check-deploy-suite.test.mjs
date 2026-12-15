@@ -510,7 +510,15 @@ test("the web image activates bounded CI static generation inside its build cont
     "utf8"
   )
   assert.match(dockerfile, /^    CI=true \\$/m)
-  assert.match(dockerfile, /^RUN pnpm build$/m)
+  assert.match(
+    dockerfile,
+    /^RUN pnpm build \\\n\s+&& if \[ -n "\$\{NEXT_PUBLIC_UPDATE_TRUST_ROOT\}" \]/m
+  )
+  assert.match(
+    dockerfile,
+    /require-update-trust-root\.mjs verify-export out --env NEXT_PUBLIC_UPDATE_TRUST_ROOT/
+  )
+  assert.doesNotMatch(dockerfile, /pnpm --dir sidecar install/)
   const { scripts } = JSON.parse(
     readFileSync(new URL("../../package.json", import.meta.url), "utf8")
   )

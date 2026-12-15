@@ -40,8 +40,10 @@ test("the offline shell lists offline.html, what it shows and the manifest icons
   for (const [, src] of offline.matchAll(/\bsrc="\/([^"]+)"/g)) {
     assert.ok(PRECACHE_PUBLIC_FILES.includes(src), `offline.html shows /${src}`)
   }
-  const manifest = fs.readFileSync(path.join(root, "app/manifest.ts"), "utf8")
-  const icons = [...manifest.matchAll(/src: "\/(icons\/[^"]+)"/g)].map((match) => match[1])
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "public/manifest.webmanifest"), "utf8"))
+  const icons = [manifest, ...manifest.shortcuts]
+    .flatMap((entry) => entry.icons)
+    .map(({ src }) => src.slice(1))
   assert.ok(icons.length > 0)
   for (const icon of icons) {
     assert.ok(PRECACHE_PUBLIC_FILES.includes(icon), `manifest icon /${icon}`)
@@ -89,11 +91,13 @@ test("next.config.ts hands Serwist the shell list and keeps build output out of 
   assert.match(config, /exclude: \[\(\) => true\]/)
   // The glob is what appended every public file after the size filter.
   assert.doesNotMatch(config, /globPublicPatterns/)
+  assert.match(config, /cacheOnNavigation: false/)
 })
 
 test("app/sw.ts caches build output cache-first, sized past Serwist's 64-entry default", () => {
   const source = fs.readFileSync(path.join(root, "app/sw.ts"), "utf8")
   assert.match(source, /NEXT_BUILD_OUTPUT_PREFIX = "\/_next\/static\/"/)
+  assert.match(source.split("...defaultCache")[0], /request.cache === "no-store"[\s\S]*new NetworkOnly\(/)
   const rule = source.slice(source.indexOf('cacheName: "next-build-output"') - 400)
   assert.match(rule, /new CacheFirst\(/)
   const maxEntries = Number(/maxEntries: (\d+)/.exec(rule)?.[1])
@@ -156,6 +160,7 @@ test("verifies an export's worker against the files the export carries", async (
       totalBytes: 0,
       missing: [],
       oversized: [],
+      invalid: [],
     })
     await put(outDir, "offline.html", "12345")
     await put(outDir, "_next/static/chunks/big.js", Buffer.alloc(20))
@@ -170,6 +175,12 @@ test("verifies an export's worker against the files the export carries", async (
       present: true,
       entries: 3,
       totalBytes: 25,
+      invalid: [
+        "stale revision /offline.html",
+        "unexpected or duplicate entry /_next/static/chunks/big.js",
+        "unexpected or duplicate entry /_next/static/chunks/from-another-build.js",
+        ...PRECACHE_PUBLIC_FILES.slice(1).map(file => `missing shell entry /${file}`),
+      ],
       missing: ["/_next/static/chunks/from-another-build.js"],
       oversized: [{ url: "/_next/static/chunks/big.js", bytes: 20 }],
     })
@@ -186,7 +197,16 @@ test("the CLI fails a build whose worker names files the export lacks", async ()
     assert.equal(empty.status, 1)
     assert.match(empty.stderr, /0 precache entries/)
     await put(outDir, "sw.js", "precacheEntries:[{'revision':'a','url':'/offline.html'}]")
+    assert.equal(run().status, 1)
+    for (const file of PRECACHE_PUBLIC_FILES) await put(outDir, file, "ok")
+    const entries = publicPrecacheEntries(outDir)
+    await put(outDir, "sw.js", JSON.stringify(entries))
     assert.equal(run().status, 0)
+    await put(outDir, "sw.js", JSON.stringify([...entries, entries[0]]))
+    assert.equal(run().status, 1)
+    await put(outDir, "sw.js", JSON.stringify(entries))
+    await put(outDir, "offline.html", "changed")
+    assert.equal(run().status, 1)
     await put(
       outDir,
       "sw.js",

@@ -149,3 +149,14 @@ test("each worker entrypoint exists and names itself by the path the executable 
     )
   }
 })
+
+test("Bun can import the plugin loader without a Node-only development hook", async (t) => {
+  const { spawnSync } = await import("node:child_process")
+  const hook = new URL("../../cli/src/plugin/esm-reload-hook.ts", import.meta.url)
+  const result = spawnSync("bun", ["--no-env-file", "-e",
+    `import { pluginEntryUrl } from ${JSON.stringify(hook.href)}; console.log(typeof pluginEntryUrl)`,
+  ], { encoding: "utf8" })
+  if (result.error?.code === "ENOENT") return t.skip("Bun is not installed")
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), "function")
+})

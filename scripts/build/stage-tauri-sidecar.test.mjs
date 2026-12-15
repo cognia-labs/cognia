@@ -7,8 +7,30 @@ import { test } from "node:test"
 import {
   pruneNodeModulesForTarget,
   resolveTargetPlatformArch,
+  stageDshRuntime,
   TAURI_SIDECAR_EXTERNALS,
 } from "./stage-tauri-sidecar.mjs"
+
+test("DSH stages only the selected worker, receipt, license and installer inputs", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-dsh-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dir = "packages/agent-dsh/runtime"
+  fs.mkdirSync(path.join(root, dir), { recursive: true })
+  const rust = fs.readFileSync(new URL("../../crates/cognia-external-agent/src/dsh_runtime.rs", import.meta.url), "utf8")
+  const artifacts = [...rust.match(/const RUNTIME_ARTIFACTS: .*?= &\[([\s\S]+?)\];/)[1].matchAll(/"(.+?)"/g)].map(([, file]) => file)
+  const needed = artifacts.map((name) => name.replace(/^ops-worker/, "ops-worker-linux-x64"))
+  for (const file of [...needed, "ops-worker-darwin-arm64", "mock-deepseek.mjs", "launcher.test.mjs", "README.md"]) {
+    fs.writeFileSync(path.join(root, dir, file), file)
+  }
+  for (const platform of ["linux", "win32"]) {
+    const staging = path.join(root, platform)
+    stageDshRuntime(root, staging, platform, "x64")
+    const expected = needed.filter((name) => platform === "linux" || !name.startsWith("ops-worker"))
+    assert.deepEqual(fs.readdirSync(path.join(staging, dir)).sort(), expected.sort())
+    for (const file of expected) assert.equal(fs.readFileSync(path.join(staging, dir, file), "utf8"), file)
+  }
+  assert.throws(() => stageDshRuntime(root, path.join(root, "missing"), "darwin", "arm64"), /ops-worker-darwin-arm64/)
+})
 
 test("resolveTargetPlatformArch maps Tauri target triples to Node platform/arch", () => {
   assert.deepEqual(resolveTargetPlatformArch("aarch64-apple-darwin"), {

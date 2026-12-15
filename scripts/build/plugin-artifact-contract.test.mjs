@@ -179,6 +179,24 @@ test("contract source symlinks cannot bypass authoring identity checks", (t) => 
   assert.throws(() => readHostAuthoringIdentity(root), /symlink in authoring source/)
 })
 
+test("a catalog and SDK change requires refreshing both parts of the kit identity", (t) => {
+  const { root, write, initial } = authoringHost(t)
+  write("packages/plugin-contract/contract/catalog.json", '{"contractVersion":"1.0.0","tools":[]}')
+  write("packages/plugin-sdk/src/extra.ts", "export const extra = true")
+  assert.throws(() => readHostAuthoringIdentity(root), /catalogSha256, sdkSourceSha256/)
+
+  const current = readHostAuthoringAbi(root)
+  const sha256 = "2".repeat(64)
+  write(AUTHORING_KIT_PIN, JSON.stringify({
+    schema: 1,
+    sha256,
+    authoring: { ...initial, catalogSha256: current.catalogSha256 },
+  }))
+  assert.throws(() => readHostAuthoringIdentity(root), /ABI mismatch \(sdkSourceSha256\)/)
+  write(AUTHORING_KIT_PIN, JSON.stringify({ schema: 1, sha256, authoring: current }))
+  assert.equal(readHostAuthoringIdentity(root).kitSha256, sha256)
+})
+
 test("the authoring dependencies include only direct kit runtime deps, imported runtime packages, toolchain and shared modules", (t) => {
   const { initial } = authoringHost(t)
   assert.deepEqual(initial.dependencies, {

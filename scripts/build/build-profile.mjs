@@ -1,53 +1,26 @@
-import { spawn } from "node:child_process"
-import { access, rename, rm, writeFile } from "node:fs/promises"
+import { writeFile } from "node:fs/promises"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { runWithPluginArtifacts } from "./with-plugin-artifacts.mjs"
 
-const root = process.cwd()
-const normalOut = path.join(root, "out")
-const profileOut = path.join(root, "out-profile")
-const preservedOut = path.join(root, `.out-normal-${process.pid}`)
-
-async function exists(target) {
-  try {
-    await access(target)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function runProfileBuild() {
-  await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(root, "scripts/build/with-plugin-artifacts.mjs"), "--", "next", "build", "--webpack", "--profile"], {
-      cwd: root,
-      stdio: "inherit",
-      env: {
-        ...process.env,
-        NODE_OPTIONS: process.env.NODE_OPTIONS ?? "--max-old-space-size=16384",
-        NEXT_PUBLIC_COGNIA_PROFILE_BUILD: "1",
-      },
-    })
-    child.once("error", reject)
-    child.once("exit", (code, signal) => {
-      if (code === 0) resolve()
-      else reject(new Error(`profiling build failed (${signal ?? code})`))
-    })
+export async function buildProfile(root, run = runWithPluginArtifacts) {
+  const { code, signal } = await run({
+    root,
+    args: ["next", "build", "--webpack", "--profile"],
+    env: {
+      ...process.env,
+      NODE_OPTIONS: process.env.NODE_OPTIONS ?? "--max-old-space-size=16384",
+      COGNIA_PROFILE_EXPORT: "1",
+      NEXT_PUBLIC_COGNIA_PROFILE_BUILD: "1",
+    },
   })
+  if (code !== 0) throw new Error(`profiling build failed (${signal ?? code})`)
+  await writeFile(
+    path.join(root, "out-profile", ".cognia-profile.json"),
+    `${JSON.stringify({ profile: "profiling", createdAt: new Date().toISOString() })}\n`
+  )
 }
 
-const hadNormalOut = await exists(normalOut)
-if (hadNormalOut) await rename(normalOut, preservedOut)
-
-try {
-  await runProfileBuild()
-  await rm(profileOut, { recursive: true, force: true })
-  await rename(normalOut, profileOut)
-  await writeFile(
-    path.join(profileOut, ".cognia-profile.json"),
-    `${JSON.stringify({ profile: "profiling", createdAt: new Date().toISOString() })}\n`,
-    "utf8"
-  )
-} finally {
-  if (await exists(normalOut)) await rm(normalOut, { recursive: true, force: true })
-  if (hadNormalOut && (await exists(preservedOut))) await rename(preservedOut, normalOut)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await buildProfile(process.cwd())
 }

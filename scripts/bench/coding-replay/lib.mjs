@@ -5,8 +5,9 @@
  * effects (git, processes, the desktop bridge) lives in `run.mjs`.
  */
 
-export const ENGINES = ["claude-code", "codex"]
-export const LANES = ["app", "cli"]
+const modes = { "ai-sdk": ["enhanced", "minimal"], "claude-agent-sdk": ["enhanced", "pure"] }
+export const ENGINES = ["claude-code", "codex", ...Object.keys(modes)]
+export const LANES = ["app", "cli", "cognia"]
 export const AREAS = ["frontend", "lib", "sidecar", "rust"]
 
 /** Validate the task list and return its tasks; throws on the first malformed one. */
@@ -31,8 +32,16 @@ export function parseTasks(document) {
     }
     if (task.scope.length === 0) throw new Error(`${where}: scope names at least one path`)
     if (task.verify.length === 0) throw new Error(`${where}: verify names at least one command`)
+    if (
+      task.area === "rust" &&
+      (typeof task.referenceTest !== "string" || !/^[a-z_][a-z0-9_]*$/.test(task.referenceTest))
+    )
+      throw new Error(`${where}: referenceTest must name a Rust regression test`)
     if (task.area !== "rust" && task.hiddenTests.length === 0)
       throw new Error(`${where}: a non-Rust task is graded by hidden tests`)
+    for (const file of task.hiddenTests)
+      if (!task.verify.some((command) => command.split(/\s+/).includes(file)))
+        throw new Error(`${where}: verify must run ${file}`)
   }
   return document.tasks
 }
@@ -51,6 +60,11 @@ export function parseRunOptions(argv) {
     if (arg === "--task") options.tasks.push(value())
     else if (arg === "--lane") options.lane = value()
     else if (arg === "--engine") options.engine = value()
+    else if (arg === "--provider") options.provider = value()
+    else if (arg === "--engine-mode") options.engineMode = value()
+    else if (arg === "--experiment") options.experiment = value()
+    else if (arg === "--worktree-root") options.worktreeRoot = value()
+    else if (arg === "--rounds") options.rounds = Number(value())
     else if (arg === "--model") options.model = value()
     else if (arg === "--endpoint") options.endpoint = value()
     else if (arg === "--keep-worktree") options.keep = true
@@ -61,11 +75,73 @@ export function parseRunOptions(argv) {
   if (!options.model) throw new Error("--model is required: name the model you confirmed")
   if (!options.endpoint)
     throw new Error("--endpoint is required: name the endpoint you confirmed (e.g. local-login)")
+  if (options.lane === "cognia") {
+    if (new Set(options.tasks).size !== options.tasks.length)
+      throw new Error("Cognia replay cannot schedule duplicate tasks in a round")
+    if (!modes[options.engine]?.includes(options.engineMode))
+      throw new Error("Cognia needs a supported --engine-mode for its --engine")
+    if (!options.experiment?.trim()) throw new Error("Cognia requires --experiment")
+    if (!options.provider) throw new Error("Cognia requires --provider")
+    if (!options.worktreeRoot)
+      throw new Error("Cognia requires a dedicated, trusted --worktree-root")
+    if (options.endpoint !== "provider-default") {
+      const url = new URL(options.endpoint)
+      if (
+        !["http:", "https:"].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash
+      )
+        throw new Error("Expected a provider base URL without credentials or a query")
+      options.endpoint = url.origin + url.pathname.replace(/\/+$/, "")
+    }
+  } else if (modes[options.engine] || options.engineMode || options.provider)
+    throw new Error("Use --lane cognia for Cognia engines and modes")
+  if (options.rounds !== undefined && (!Number.isSafeInteger(options.rounds) || options.rounds < 1))
+    throw new Error("--rounds must be a positive integer")
   return options
 }
 
 /** The CLI-lane command for a task: the same prompt, the same model, the engine's own CLI. */
-export function cliCommand({ engine, model, prompt, cwd }) {
+export function cliCommand({
+  engine,
+  model,
+  prompt,
+  cwd,
+  engineMode,
+  provider,
+  endpoint,
+  cliPath,
+}) {
+  if (Object.hasOwn(modes, engine)) {
+    return {
+      command: process.execPath,
+      cwd,
+      args: [
+        cliPath,
+        "run",
+        prompt,
+        "--cwd",
+        cwd,
+        "--engine",
+        engine,
+        "--engine-mode",
+        engineMode,
+        "--model",
+        model,
+        "--provider",
+        provider,
+        "--expect-endpoint",
+        endpoint,
+        "--require-trusted-workspace",
+        "--no-session",
+        "--yes",
+        "--output-format",
+        "json",
+      ],
+    }
+  }
   if (engine === "claude-code") {
     return {
       command: "claude",
@@ -93,6 +169,71 @@ export function cliCommand({ engine, model, prompt, cwd }) {
 }
 
 const number = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null)
+const tokenCount = (value) => Number.isSafeInteger(value) && value >= 0
+const knownCost = ({ costSource, costUsd }) =>
+  (costSource === "estimated" || costSource === "reported") &&
+  Number.isFinite(costUsd) &&
+  costUsd >= 0
+
+/** Never attribute another model's usage to the requested comparison arm. */
+export function parseCogniaResult(stdout, options, exitCode) {
+  let result
+  try {
+    result = JSON.parse(stdout.trim())
+  } catch {
+    return { ok: false, reason: "invalid_json" }
+  }
+  if (
+    result?.type !== "result" ||
+    result.workspaceRestricted !== false ||
+    !["engine", "engineMode", "model", "provider", "endpoint"].every(
+      (k) => result[k] === options[k]
+    )
+  )
+    return { ok: false, reason: "unverified_deployment" }
+  const { usage } = result
+  const cache = usage?.cacheReadTokens
+  const writes = usage?.cacheCreationTokens
+  // A missing step can leave plausible positive totals for the other steps.
+  // A fully cached request still counts even when its fresh input is zero.
+  const total =
+    usage &&
+    !usage.incomplete &&
+    tokenCount(usage.inputTokens) &&
+    tokenCount(usage.outputTokens) &&
+    (cache === undefined || tokenCount(cache)) &&
+    (writes === undefined || tokenCount(writes))
+      ? usage.inputTokens + (cache ?? 0) + (writes ?? 0)
+      : null
+  const inputTokens = tokenCount(total) && total > 0 ? total : null
+  const priced = inputTokens !== null && knownCost(result)
+  return {
+    ok: exitCode === 0 && result.is_error === false && result.ok !== false,
+    inputTokens,
+    outputTokens: inputTokens === null ? null : usage.outputTokens,
+    cacheReadTokens: inputTokens === null ? null : (cache ?? null),
+    cacheCreationTokens: inputTokens === null ? null : (writes ?? null),
+    cacheHitRatio: inputTokens && cache !== undefined ? cache / inputTokens : null,
+    costUsd: priced ? result.costUsd : null,
+    costSource: priced ? result.costSource : "unknown",
+    pruneCount: number(result.pruneCount),
+    interventions: number(result.interventions),
+    permissionRequests: number(result.permissionRequests),
+    turns: number(result.num_turns),
+    runId: result.runId,
+    effort: result.effort,
+    permissionMode: result.permissionMode,
+  }
+}
+
+/** Both Rust fixtures put all regression tests in a final private test module.
+ * Append a freshly named sibling so the candidate cannot replace the grader. */
+export function rustReferenceTests(source) {
+  const marker = "#[cfg(test)]\nmod tests {"
+  const start = source.lastIndexOf(marker)
+  if (start < 0 || !source.trimEnd().endsWith("}")) throw new Error("Missing Rust reference tests")
+  return "\n" + source.slice(start).replace("mod tests {", "mod replay_reference_tests {")
+}
 
 /** Read `claude -p --output-format json`'s result object. */
 export function parseClaudeResult(stdout) {
@@ -216,8 +357,8 @@ const cell = (value) => (value === null || value === undefined ? "–" : String(
 /** The evidence ledger's table for a set of results, one row per run. */
 export function renderReport(results) {
   const rows = [
-    "| Task | Lane | Engine | Model | Verify | Scope | Interventions | Minutes | Cost (USD) | Tokens in/out |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Task | Lane | Engine | Model | Verify | Scope | Interventions | Minutes | Cost (USD) | Tokens in/out | Endpoint | Round | Cache read % | Prunes |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ]
   for (const result of [...results].sort(
     (a, b) => a.task.localeCompare(b.task) || a.lane.localeCompare(b.lane)
@@ -228,14 +369,96 @@ export function renderReport(results) {
         ? "in scope"
         : "scope untouched"
     rows.push(
-      `| ${result.task} | ${result.lane} | ${result.engine} | ${result.model} | ${
+      `| ${result.task} | ${result.lane} | ${result.engine}${result.engineMode ? " (" + result.engineMode + ")" : ""} | ${result.model} | ${
         result.verify.passed ? "pass" : "fail"
       } | ${scope} | ${cell(result.interventions)} | ${(result.durationMs / 60000).toFixed(1)} | ${cell(
         result.metrics.costUsd
-      )} | ${cell(result.metrics.inputTokens)}/${cell(result.metrics.outputTokens)} |`
+      )}${result.metrics.costSource === "estimated" ? " (est.)" : ""} | ${cell(result.metrics.inputTokens)}/${cell(result.metrics.outputTokens)} | ${cell(result.endpoint)} | ${cell(result.round)} | ${result.metrics.cacheHitRatio == null ? "–" : (result.metrics.cacheHitRatio * 100).toFixed(1)} | ${cell(result.metrics.pruneCount)} |`
     )
   }
   const passed = results.filter((result) => result.verify.passed).length
   rows.push("", `${passed}/${results.length} runs passed their verification.`)
   return rows.join("\n")
+}
+
+const cellKey = ({ engine, engineMode }, task, round) =>
+  JSON.stringify([engine, engineMode, task, round])
+
+/** For both resume and grading, one experiment fixes the deployment and reference tasks. */
+function indexExperiment(runs, tasks, options) {
+  const commits = new Map(tasks.map((task) => [task.id, task.commit]))
+  const recorded = new Map()
+  for (const run of runs) {
+    const key = cellKey(run, run.task, run.round)
+    if (
+      ["experiment", "provider", "model", "endpoint"].some(
+        (field) => !options[field] || run[field] !== options[field]
+      ) ||
+      !Object.hasOwn(modes, run.engine) ||
+      !modes[run.engine].includes(run.engineMode) ||
+      !Number.isSafeInteger(run.round) ||
+      run.round < 1 ||
+      !run.commit ||
+      run.commit !== commits.get(run.task) ||
+      !run.metrics ||
+      run.metrics.reason ||
+      typeof run.verify?.passed !== "boolean" ||
+      recorded.has(key)
+    )
+      return null
+    recorded.set(key, run)
+  }
+  return recorded
+}
+
+/** A failed verification is still a completed trial. Never retry it for a better score. */
+export function replayHistory(results, tasks, options) {
+  const runs = results.filter((r) => r.lane === "cognia" && r.experiment === options.experiment)
+  const recorded = indexExperiment(runs, tasks, options)
+  if (!recorded) throw new Error("Conflicting or invalid results in this experiment")
+  return (task, round) => recorded.get(cellKey(options, task.id, round))
+}
+
+/** Compare matched task/round pairs. An incomplete matrix is never evidence of a saving. */
+export function compareCogniaRuns(results, tasks) {
+  const runs = results.filter((r) => r.lane === "cognia")
+  const incomplete = { passed: null, arms: [] }
+  if (!runs.length || !indexExperiment(runs, tasks, runs[0])) return incomplete
+  const rounds = new Set(runs.map((r) => r.round))
+  // Every cell is unique, has a known task and belongs to one of the four arms.
+  if (rounds.size < 2 || runs.length !== rounds.size * tasks.length * 4) return incomplete
+  const arms = []
+  for (const [engine, allowed] of Object.entries(modes)) {
+    for (const engineMode of allowed) {
+      const arm = runs.filter((r) => r.engine === engine && r.engineMode === engineMode)
+      const mean = (field, valid) =>
+        arm.every(({ metrics }) => valid(metrics))
+          ? arm.reduce((sum, { metrics }) => sum + metrics[field], 0) / arm.length
+          : null
+      arms.push({
+        engine,
+        engineMode,
+        passRate: arm.filter((r) => r.verify.passed).length / arm.length,
+        inputTokens: mean(
+          "inputTokens",
+          ({ inputTokens }) => tokenCount(inputTokens) && inputTokens > 0
+        ),
+        costUsd: mean("costUsd", knownCost),
+      })
+    }
+  }
+  const standard = arms.find((r) => r.engine === "ai-sdk" && r.engineMode === "enhanced")
+  const minimal = arms.find((r) => r.engineMode === "minimal")
+  const known = ["inputTokens", "costUsd"].every(
+    (field) => standard[field] > 0 && arms.every((arm) => arm[field] !== null)
+  )
+  return {
+    arms,
+    passed: known
+      ? minimal.passRate >= standard.passRate &&
+        minimal.inputTokens <= standard.inputTokens * 0.8 &&
+        // Summing twenty 0.8 USD cells yields a mean of 0.8000000000000002.
+        minimal.costUsd <= standard.costUsd * (0.8 + Number.EPSILON * runs.length)
+      : null,
+  }
 }

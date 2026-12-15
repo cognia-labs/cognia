@@ -220,7 +220,7 @@ export async function probeTunnel(proxy, target) {
       socket.once("error", fail)
       socket.once("end", onEnd)
     })
-    const firstLine = response.header.slice(0, response.header.indexOf("\r\n"))
+    const firstLine = response.header.split("\r\n", 1)[0]
     const status = /^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/i.exec(firstLine)?.[1]
     if (!status || Number(status) < 200 || Number(status) >= 300) {
       throw new Error(`CONNECT returned ${status ?? "an invalid response"}`)

@@ -132,6 +132,7 @@ test("the load profile adds Toxiproxy, cAdvisor and the provider stub, pinned an
 
   // Prometheus gets the load jobs beside its own config and data.
   assert.deepEqual((services.prometheus.volumes ?? []).map((volume) => volume.target).sort(), [
+    "/etc/prometheus/alerts.yml",
     "/etc/prometheus/prometheus.yml",
     "/etc/prometheus/scrape.d/load.yml",
     "/prometheus",
@@ -164,6 +165,9 @@ test("the persons overlay mounts the stub's provider profile into the multi-tena
 test("Prometheus reads the profile's jobs from scrape.d, and the load jobs scrape both", () => {
   const main = parseYaml(readFileSync(path.join(COMPOSE_DIR, "prometheus/prometheus.yml"), "utf8"))
   assert.deepEqual(main.scrape_config_files, ["/etc/prometheus/scrape.d/*.yml"])
+  assert.deepEqual(main.rule_files, ["/etc/prometheus/alerts.yml"])
+  const rules = parseYaml(readFileSync(path.join(COMPOSE_DIR, "prometheus/alerts.yml"), "utf8"))
+  assert.ok(rules.groups.some((group: { rules: unknown[] }) => group.rules.length > 0))
   const load = parseYaml(
     readFileSync(path.join(COMPOSE_DIR, "prometheus/scrape.d/load.yml"), "utf8")
   )

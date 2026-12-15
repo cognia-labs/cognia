@@ -638,6 +638,64 @@ test("managed launch identity and no-watch mode survive child rebuilds", () => {
   assert.deepEqual(parseArgs(["launch", "--no-watch"]).options, { "no-watch": true })
 })
 
+test("a sandboxed launch hands the app its throwaway home; other launches never inherit one", () => {
+  assert.deepEqual(parseArgs(["launch", "--sandbox"]).options, { sandbox: true })
+  const session = {
+    sessionId: "managed-run",
+    endpointFile: "/repo/.cache/run/endpoint.json",
+    sandbox: "/repo/.cache/run/home",
+  }
+  assert.equal(
+    agentDebugEnvironment({ COGNIA_AGENT_DEBUG_SANDBOX: "/elsewhere" }, "/repo", session)
+      .COGNIA_AGENT_DEBUG_SANDBOX,
+    "/repo/.cache/run/home"
+  )
+  const { sandbox: _sandbox, ...unsandboxed } = session
+  assert.equal(
+    "COGNIA_AGENT_DEBUG_SANDBOX" in
+      agentDebugEnvironment({ COGNIA_AGENT_DEBUG_SANDBOX: "/elsewhere" }, "/repo", unsandboxed),
+    false
+  )
+  assert.equal(
+    "COGNIA_AGENT_DEBUG_SANDBOX" in
+      agentDebugEnvironment({ COGNIA_AGENT_DEBUG_SANDBOX: "/elsewhere" }, "/repo"),
+    false
+  )
+})
+
+test("managed ownership refuses an app outside the data sandbox the launch asked for", () => {
+  const identity = { sessionId: "run-a", workspace: "/repo", pid: 202, appInstanceId: "new" }
+  const sandboxed = { sessionId: "run-a", workspace: "/repo", sandbox: "/repo/.cache/run/home" }
+  const inSandbox = { ...identity, sandboxHome: "/repo/.cache/run/home" }
+  assert.equal(
+    reconcileDebugSession(
+      sandboxed,
+      { agentDebug: true, pid: 202, debugSession: inSandbox },
+      { debugSession: inSandbox }
+    ).sandbox,
+    "/repo/.cache/run/home"
+  )
+  for (const [session, live, discovered] of [
+    // Asked for a sandbox, the app reports none (a build without the support).
+    [sandboxed, identity, identity],
+    // A different sandbox, or discovery disagreeing with the live process.
+    [sandboxed, { ...identity, sandboxHome: "/other/home" }, inSandbox],
+    [sandboxed, inSandbox, identity],
+    // Never asked for one, but the app is sandboxed.
+    [{ sessionId: "run-a", workspace: "/repo" }, inSandbox, inSandbox],
+  ]) {
+    assert.throws(
+      () =>
+        reconcileDebugSession(
+          session,
+          { agentDebug: true, pid: 202, debugSession: live },
+          { debugSession: discovered }
+        ),
+      (error) => error.code === "debug_sandbox_mismatch"
+    )
+  }
+})
+
 test("managed ownership accepts a rebuilt app with a new PID and instance", () => {
   const session = {
     pid: 100,

@@ -109,7 +109,13 @@ export const SCAN_ROOTS = [
 ]
 
 /** AI SDK text generation. Embedding, speech, image/video and rerank APIs are out of scope (D27). */
-export const GENERATION_APIS = ["generateText", "streamText", "generateObject", "streamObject"]
+export const GENERATION_APIS = [
+  "generateText",
+  "streamText",
+  "experimental_streamTextLowMemory",
+  "generateObject",
+  "streamObject",
+]
 
 /** Provider-owned SDKs. Any runtime import of one is a direct client. */
 export const PROVIDER_SDK_MODULES = [
@@ -157,7 +163,20 @@ export const GENERATION_ENDPOINTS = [
  * Why a file may make direct generation calls. Fixed vocabulary — a free-text
  * reason degrades into "because it was there".
  */
+// These six transports have an explicit owner. Do not let a generic note
+// exempt a new generation site, even if it imports one of the same clients.
+const SEPARATE_OWNERS = new Map([
+  ["lib/subscription/anthropic/usage-probe.ts", /\bAnthropicCredentialData\b/],
+  ["lib/sync/host-state-title.ts", /\bmintPersonModelTicket\s*\(/],
+  ["sidecar/src/hooks/native-executor.ts", /budget\.reserve\s*\(/],
+  ["sidecar/src/host/feature-call/index.ts", /\bcreateFeatureCallHandler\s*\(/],
+  ["sidecar/src/providers/siwc-language-model.ts", /\bwithSiwcStreamingGeneration\s*\(/],
+  ["sidecar/src/runtimes/claude-agent-sdk/index.ts", /\bcreateProtectedClaudeQuery\s*\(/],
+])
+
 export const REASONS = {
+  "separate-owner":
+    "The caller owns the reservation, or the request consumes an independent plan, ticket or native budget. Only reviewed paths qualify.",
   "ledgered-entry":
     "Every call reaches the CallLedger (utility-ledger wrapper, sidecar call-ledger gate, or a Router + Fusion role call) whenever its surface is on.",
   unwrapped:
@@ -174,6 +193,9 @@ export const REASONS = {
 export const LEDGER_SEAM_MARKERS = [
   /\bledgerUtilityCalls\b/,
   /\bbeginLedgeredGeneration\b/,
+  /\bwithLedgeredGeneration\b/,
+  /\bcreateStandaloneLedger\b/,
+  /\bdispatchRouterFusionPassthroughCommand\b/,
   /\bcreateCallLedgerGate\b/,
   /call-ledger-gate/,
   /\bledgerGate\b/,
@@ -494,7 +516,9 @@ export function moduleUse(lexed, matches) {
     loaded = true
     const wrapped = after.match(/^\s*\)\s*\.\s*([\w$]+)/) // (await import("x")).name
     const destructured = before.match(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s*)?\(?\s*$/)
-    const bound = before.match(/(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*(?:await\s*)?\(?\s*$/)
+    const bound = before.match(
+      /(?:const|let|var)\s+([\w$]+)\s*(?::[^=;\n]+)?=\s*(?:await\s*)?\(?\s*$/
+    )
     const then = after.match(/^\s*\.then\s*\(\s*(?:async\s*)?\(?\s*(\{[^}]*\}|[\w$]+)/)
     if (loader === "require" && member) names.add(member[1])
     else if (wrapped) names.add(wrapped[1])
@@ -632,6 +656,8 @@ export function loadBaseline(path = BASELINE) {
     if (!Object.hasOwn(REASONS, row?.reason))
       errors.push(`${file}: reason must be one of ${Object.keys(REASONS).join(", ")}`)
     if (typeof row?.note !== "string" || !row.note.trim()) errors.push(`${file}: note is required`)
+    if (row?.reason === "separate-owner" && !SEPARATE_OWNERS.has(file))
+      errors.push(`${file}: no reviewed separate owner`)
     if (row?.partial !== undefined) {
       if (row.reason !== "unwrapped") errors.push(`${file}: partial is only for unwrapped rows`)
       else if (typeof row.partial !== "string" || !row.partial.trim())
@@ -683,6 +709,11 @@ export function compare(found, baseline, readSource) {
     const present = found[file] ?? []
     const gone = row.entries.filter((entry) => !present.includes(entry))
     if (gone.length > 0) stale.push({ file, entries: gone })
+    if (row.reason === "separate-owner" && present.length > 0) {
+      const source = readSource(file)
+      if (source === null || !SEPARATE_OWNERS.get(file)?.test(lexSource(source).bare))
+        unproven.push({ file, seam: file })
+    }
     if (row.reason === "ledgered-entry" && present.length > 0) {
       const seamFile = row.seam ?? file
       const source = readSource(seamFile)

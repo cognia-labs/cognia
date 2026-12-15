@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 
 export const RESULT_PREFIX = "COGNIA_PLUGIN_RESULT:"
 const FRAME_LIMIT = 2 * 1024 * 1024
+const BYTE_PART_SIZE = 1024 * 1024
 const UNSAFE_PATH_SEGMENTS = new Set(["__proto__", "prototype", "constructor"])
 const WIRE_KEYS = [
   "$callback",
@@ -12,37 +13,54 @@ const WIRE_KEYS = [
   "$cogniaSecretRef",
   "$cogniaPlainObject",
   "$hostHandle",
+  "$abortSignal",
+  "$bytes",
+  "$stream",
 ]
 const HOST_PRIVATE_IMPORT_PATTERN =
   /(?:from\s*|import\s*\(|require\s*\(|import\s+(?=["']))\s*["'](@\/(?:lib|types|components|stores)(?:\/[^"']*)?)["']/g
 
+// Mirror launchPluginJs.ts. Never forward arbitrary properties or stacks.
+function errorDetails(value) {
+  const { name, code, retryable } = value ?? {}
+  return {
+    name: typeof name === "string" ? name.slice(0, 128) : "Error",
+    ...(typeof code === "string"
+      ? { code: code.slice(0, 256) }
+      : Number.isFinite(code)
+        ? { code }
+        : {}),
+    ...(typeof retryable === "boolean" ? { retryable } : {}),
+  }
+}
+
 export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000 }) {
+  const controllers = new Map()
   const callbacks = new Map()
-  const callbackIds = new WeakMap()
   const hostHandles = new WeakMap()
   const pending = new Map()
   const operations = new AsyncLocalStorage()
   let sequence = 0
   let snapshotValue
 
-  const encode = (value, seen = new WeakSet(), owner) => {
+  const encode = (value, seen = new WeakSet(), owner, onSignal) => {
     if (typeof value === "function") {
       if (hostHandles.has(value)) return { $hostHandle: hostHandles.get(value) }
-      const owners = callbackIds.get(value) ?? new Map()
-      let id = owners.get(owner)
-      if (!id) {
-        id = `cb:${++sequence}`
-        owners.set(owner, id)
-        callbackIds.set(value, owners)
-        callbacks.set(id, (...args) => value.apply(owner, args))
-      }
+      // Each revived wrapper is finalized independently, even for the same function.
+      const id = `cb:${++sequence}`
+      callbacks.set(id, (...args) => value.apply(owner, args))
       return { $callback: id }
     }
     if (value === undefined) return { $undefined: true }
     if (value === null || typeof value !== "object") return value
+    if (value instanceof Uint8Array) return { $bytes: Buffer.from(value).toString("base64") }
+    if (onSignal && value instanceof AbortSignal) return onSignal(value)
     if (seen.has(value)) throw new Error("Node plugin value contains a cycle")
     seen.add(value)
-    const entries = Object.entries(value).map(([key, item]) => [key, encode(item, seen, value)])
+    const entries = Object.entries(value).map(([key, item]) => [
+      key,
+      encode(item, seen, value, onSignal),
+    ])
     seen.delete(value)
     if (Array.isArray(value)) return entries.map(([, item]) => item)
     const encoded = Object.fromEntries(entries)
@@ -70,6 +88,10 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
     const proxy = new Proxy(() => {}, {
       get(_target, key) {
         if (key === "then") return promise?.then.bind(promise)
+        if (key === Symbol.asyncIterator && promise)
+          return async function* () {
+            yield* await promise
+          }
         if (typeof key !== "string") return undefined
         if (Object.hasOwn(properties, key)) return properties[key]
         return handle(id, safe([...path, key]))
@@ -81,11 +103,40 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
     hostHandles.set(proxy, { id, path })
     return proxy
   }
-  const revive = (value) => {
-    if (Array.isArray(value)) return value.map(revive)
+  const revive = (value, releaseSignals) => {
+    if (Array.isArray(value)) return value.map((item) => revive(item))
     if (!value || typeof value !== "object") return value
     if (Object.keys(value).length === 1) {
       if (value.$undefined === true) return undefined
+      if (typeof value.$bytes === "string")
+        return new Uint8Array(Buffer.from(value.$bytes, "base64"))
+      if (typeof value.$stream === "string") {
+        const pull = async (path) => {
+          try {
+            const result = await call({ handle: value.$stream, path }, [])
+            if (result.done) releaseSignals?.()
+            return result
+          } catch (error) {
+            releaseSignals?.()
+            throw error
+          }
+        }
+        return {
+          [Symbol.asyncIterator]() {
+            return this
+          },
+          next: () => pull("next"),
+          return: () => pull("return"),
+        }
+      }
+      if (typeof value.$abortSignal?.id === "string") {
+        const { id, aborted } = value.$abortSignal
+        const controller = controllers.get(id) ?? new AbortController()
+        controllers.set(id, controller)
+        operations.getStore()?.signals.add(id)
+        if (aborted) controller.abort()
+        return controller.signal
+      }
       if (value.$cogniaPlainObject)
         return Object.fromEntries(
           value.$cogniaPlainObject.map(([key, item]) => [key, revive(item)])
@@ -112,27 +163,70 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
     const operation = operations.getStore()
     if (operation?.expired) throw new Error("Node plugin request has expired")
     const id = `call:${++sequence}`
-    const encodedArgs = encode(args)
+    const listeners = []
+    const encodedArgs = encode(args, undefined, undefined, (signal) => {
+      const signalId = `signal:${++sequence}`
+      if (!signal.aborted)
+        listeners.push({ signal, abort: () => send({ type: "abort", signalId }) })
+      return { $abortSignal: { id: signalId, aborted: signal.aborted } }
+    })
+    const releaseSignals = () => {
+      for (const { signal, abort } of listeners) signal.removeEventListener("abort", abort)
+      listeners.length = 0
+    }
     const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id)
+        for (const { signal, abort } of listeners) if (!signal.aborted) abort()
+        releaseSignals()
         reject(new Error("Node plugin host call timed out"))
       }, requestTimeoutMs)
-      pending.set(id, { resolve, reject, timer })
-      send({
-        type: "call",
-        id,
-        requestId: operation?.id,
-        ...target,
-        args: encodedArgs,
-      })
+      pending.set(id, { resolve, reject, timer, releaseSignals })
+      for (const { signal, abort } of listeners)
+        signal.addEventListener("abort", abort, { once: true })
+      try {
+        // Prefix parts are contiguous on the single synchronous child writer.
+        if (target.path === "fs.writeBinary" && typeof encodedArgs[1]?.$bytes === "string") {
+          const data = encodedArgs[1].$bytes
+          if (data.length > Math.ceil((32 * 1024 * 1024) / 3) * 4)
+            throw new Error("Node plugin binary write exceeds 32 MiB")
+          let start = 0
+          while (data.length - start > BYTE_PART_SIZE) {
+            send({ type: "bytePart", id, value: data.slice(start, start + BYTE_PART_SIZE) })
+            start += BYTE_PART_SIZE
+          }
+          encodedArgs[1].$bytes = data.slice(start)
+        }
+        send({ type: "call", id, requestId: operation?.id, ...target, args: encodedArgs })
+      } catch (error) {
+        pending.delete(id)
+        clearTimeout(timer)
+        releaseSignals()
+        reject(error)
+      }
+    }).then((result) => {
+      if (!target.handle && target.path === "configuration.update") {
+        const [key, value] = args
+        snapshotValue.config = { ...snapshotValue.config, [key]: value }
+      }
+      return result
     })
     // Even fire-and-forget calls are part of the enclosing lifecycle request.
-    promise.catch(() => {})
-    operation?.calls.push(promise)
+    operation?.calls.add(promise)
+    promise.then(
+      () => operation?.calls.delete(promise),
+      (reason) => {
+        if (!operation) return
+        operation.failure ??= { reason }
+        operation.calls.delete(promise)
+      }
+    )
     return handle(id, [], promise)
   }
   snapshotValue = revive(snapshot)
+  const lifecycleSignal =
+    snapshotValue.lifecycleSignal ?? revive({ $abortSignal: { id: "generation" } })
+  delete snapshotValue.lifecycleSignal
   const local = snapshotValue.local ?? {}
   const localI18n = local.i18n
   const localMethods = {
@@ -197,6 +291,7 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
       get(_target, property) {
         if (property === "then" || typeof property !== "string") return undefined
         const path = safe([...segments, property])
+        if (path.join(".") === "lifecycle.signal") return lifecycleSignal
         let value = snapshotValue
         for (const segment of path) value = value?.[segment]
         if (value !== undefined) return value
@@ -223,40 +318,52 @@ export function createBridgeContext({ snapshot, send, requestTimeoutMs = 120_000
     encode,
     revive,
     callbacks,
+    abort(id) {
+      controllers.get(id)?.abort()
+    },
+    deactivate() {
+      for (const controller of controllers.values()) controller.abort()
+    },
     reply(frame) {
       const request = pending.get(frame.id)
       if (!request) return
+      if (typeof frame.bytePart === "string") {
+        ;(request.parts ??= []).push(frame.bytePart)
+        return
+      }
+      if (request.parts && typeof frame.value?.$bytes === "string")
+        frame = { ...frame, value: { $bytes: request.parts.join("") + frame.value.$bytes } }
+      if (!frame.value?.$stream) request.releaseSignals()
       pending.delete(frame.id)
       clearTimeout(request.timer)
-      if (Object.hasOwn(frame, "error")) request.reject(new Error(String(frame.error)))
-      else request.resolve(revive(frame.value))
+      if (Object.hasOwn(frame, "error"))
+        request.reject(
+          Object.assign(new Error(String(frame.error)), errorDetails(frame.errorDetails))
+        )
+      else request.resolve(revive(frame.value, request.releaseSignals))
     },
     async run(id, action, timeoutMs, failOnHostError = false) {
-      const operation = { id, calls: [], expired: false }
+      const operation = { id, calls: new Set(), signals: new Set(), expired: false }
       let timer
       try {
         return await Promise.race([
           operations.run(operation, async () => {
             const result = await action()
-            let settled = 0
-            while (settled < operation.calls.length) {
-              const batch = operation.calls.slice(settled)
-              settled += batch.length
-              const results = await Promise.allSettled(batch)
-              const failure = results.find((result) => result.status === "rejected")
-              if (failOnHostError && failure) throw failure.reason
-            }
+            while (operation.calls.size) await Promise.allSettled(operation.calls)
+            if (failOnHostError && operation.failure) throw operation.failure.reason
             return result
           }),
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               operation.expired = true
+              for (const id of operation.signals) controllers.get(id)?.abort()
               reject(new Error("Node plugin request timed out"))
             }, timeoutMs)
           }),
         ])
       } finally {
         clearTimeout(timer)
+        for (const id of operation.signals) controllers.delete(id)
       }
     },
   }
@@ -311,6 +418,10 @@ async function main() {
   let activating = false
   let deactivating = false
   const dispatch = async (frame) => {
+    if (frame.type === "abort") {
+      bridge?.abort(frame.signalId)
+      return
+    }
     if (frame.type === "reply") {
       bridge?.reply(frame)
       return
@@ -346,13 +457,21 @@ async function main() {
           throw new Error("Node plugin is not active")
         const callback = bridge.callbacks.get(frame.callbackId)
         if (!callback) throw new Error(`Node plugin callback not found: ${frame.callbackId}`)
-        const args = bridge.revive(frame.args)
-        if (!Array.isArray(args)) throw new Error("Node plugin callback arguments must be an array")
-        const result = await bridge.run(id, () => callback(...args), 120_000)
+        const result = await bridge.run(
+          id,
+          () => {
+            const args = bridge.revive(frame.args)
+            if (!Array.isArray(args))
+              throw new Error("Node plugin callback arguments must be an array")
+            return callback(...args)
+          },
+          120_000
+        )
         send({ type: "result", id, value: bridge.encode(result) })
       } else if (frame.type === "deactivate") {
         if (!bridge || deactivating) throw new Error("Node plugin is not active")
         deactivating = true
+        bridge.deactivate()
         await bridge.run(id, () => definition?.deactivate?.(bridge.context), 5_000)
         bridge.callbacks.clear()
         activated = false
@@ -365,7 +484,8 @@ async function main() {
       send({
         type: "error",
         id,
-        error: error instanceof Error ? error.message : String(error),
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 8192),
+        errorDetails: errorDetails(error),
       })
     }
   }

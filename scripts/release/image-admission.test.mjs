@@ -376,3 +376,17 @@ describe("admitImage", () => {
     )
   })
 })
+
+it("rejects duplicate or elapsed waivers on a stored scan", () => {
+  const waiver = { id: "CVE-1", expires: "2026-12-14T00:00:00Z", reason: "reviewed" }
+  const scan = {
+    scanner: "scanner",
+    scannedAt: "2026-01-01",
+    findings: { high: 2 },
+    failOn: "high",
+    waivers: [waiver, { ...waiver, id: "cve-1" }],
+  }
+  const errors = scanProblems(scan, Date.parse(waiver.expires)).join()
+  assert.match(errors, /expired/)
+  assert.match(errors, /duplicate/)
+})

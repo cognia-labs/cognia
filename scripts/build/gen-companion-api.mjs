@@ -588,7 +588,7 @@ const HOST_CATEGORIES = [
     // run of several agent members (ADR-0177), and the arm lives next to
     // `agent_send`, not next to the transcript reads.
     pattern:
-      /^(agent_|claude_|codex_app_|external_agent_|spawn_external_agent$|send_to_external_agent$|kill_external_agent$|get_external_agent_status$|resolve_pi_extension$|fleet_|team_|goal_|room_)/,
+      /^(agent_|claude_|codex_app_|external_agent_|spawn_external_agent$|send_to_external_agent$|kill_external_agent$|get_external_agent_status$|resolve_pi_extension$|list_pi_sessions$|fleet_|team_|goal_|room_)/,
   },
   {
     id: "tasks",
@@ -2012,6 +2012,7 @@ function normalizePublicPaths(paths, contract) {
     }
     remoteDesktop.responses = {
       101: { description: "WebSocket upgrade accepted; binary RFB frames follow." },
+      200: { description: "WebSocket handshake accepted by tooling that models upgrades as success." },
       401: { $ref: "#/components/responses/AuthenticationRejected" },
       403: publicApiError,
       404: publicApiError,

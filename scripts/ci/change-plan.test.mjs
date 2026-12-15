@@ -251,3 +251,14 @@ test("Cargo dependency selection is nonempty, complete, and fails closed", () =>
   ])
     assert.equal(isCargoDependencyChange({ ...plan, ...override }), false)
 })
+
+test("changing the shared Web input inventory validates all lanes", (t) => {
+  const f = fixture(t)
+  f.commit("scripts/build/shared-web-inputs.mjs")
+  const head = f.clone()
+  const plan = createChangePlan(
+    { eventName: "pull_request", head, prBaseSha: f.base },
+    { cwd: f.checkout }
+  )
+  assert.equal(plan.reason, "selection-policy-changed")
+})
