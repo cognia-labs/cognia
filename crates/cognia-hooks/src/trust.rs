@@ -312,7 +312,9 @@ impl TrustStore {
         };
         match self.read() {
             Ok(file) => {
-                let covering = covering_entries(&file, &canonical, &root).into_iter().next();
+                let covering = covering_entries(&file, &canonical, &root)
+                    .into_iter()
+                    .next();
                 let grant = covering
                     .as_ref()
                     .and_then(|entry| file.grants.get(&entry.stored).cloned());
@@ -691,25 +693,35 @@ fn repository_root_below(canonical: &Path, home: Option<&Path>) -> Option<PathBu
         if meta.is_dir() {
             return Some(dir.to_path_buf());
         }
-        // A `.git` file: `gitdir: <path>`, a linked worktree or a submodule.
-        let gitdir = std::fs::read_to_string(&dot_git).ok().and_then(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("gitdir:"))
-                .map(|rest| dir.join(rest.trim()))
-        });
-        let common = gitdir.as_ref().and_then(|gitdir| {
-            let text = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-            Some(canonical_path(&gitdir.join(text.trim())))
-        });
-        return Some(match common {
-            Some(common) if common.file_name().is_some_and(|n| n == ".git") => common
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| dir.to_path_buf()),
-            _ => dir.to_path_buf(),
-        });
+        // A submodule or an unconfirmed link is its own trust boundary.
+        return Some(linked_worktree_root(dir, home).unwrap_or_else(|| dir.to_path_buf()));
     }
     None
+}
+
+/// A checkout's pointer alone cannot confer authority. Require a reciprocal
+/// registration inside the main repository's canonical worktrees directory.
+fn linked_worktree_root(dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    if !dot_git.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let pointer = text.trim().strip_prefix("gitdir:")?.trim();
+    let admin = dir.join(pointer).canonicalize().ok().map(strip_verbatim)?;
+    let shared = std::fs::read_to_string(admin.join("commondir")).ok()?;
+    let common = strip_verbatim(admin.join(shared.trim()).canonicalize().ok()?);
+    let root = common.parent()?;
+    if common.file_name()? != ".git"
+        || admin.parent()? != common.join("worktrees")
+        || root.parent().is_none()
+        || home.is_some_and(|home| home.starts_with(root))
+    {
+        return None;
+    }
+    let backlink = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let registered = strip_verbatim(admin.join(backlink.trim()).canonicalize().ok()?);
+    (registered == dot_git).then(|| root.to_path_buf())
 }
 
 /// The folder a grant for `canonical` records.
@@ -740,9 +752,8 @@ pub fn resolve_trusted_cwd(cwd: Option<&str>) -> Option<String> {
 ///   so nobody ever reads a half-written lock.
 /// - A lock is stale when its process is gone (on Unix `kill(pid, 0)` answers
 ///   `ESRCH`) or it is older than [`STALE_AFTER`]: no writer holds it longer
-///   than a read, an fsync and a rename. A stale lock is renamed aside; when what
-///   was moved is not the lock judged stale (a writer replaced it meanwhile), it
-///   is linked back.
+///   than a read, an fsync and a rename. The CLI and desktop both hold the
+///   sibling `.guard` through stale lock recovery, publication and release.
 /// - A holder checks the lock still carries its token right before publishing,
 ///   and release removes the lock only while it does.
 pub(crate) mod lock {
@@ -769,7 +780,10 @@ pub(crate) mod lock {
 
     /// `<file>.lock` beside the trust file.
     pub fn path_for(file: &Path) -> PathBuf {
-        let mut name = file.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let mut name = file
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
         name.push(".lock");
         file.with_file_name(name)
     }
@@ -786,6 +800,8 @@ pub(crate) mod lock {
     pub struct Held {
         path: PathBuf,
         token: String,
+        // Dropped after the lock's own token-checked removal.
+        _guard: Option<Box<Held>>,
     }
 
     impl Held {
@@ -875,25 +891,47 @@ pub(crate) mod lock {
         }
     }
 
-    /// Move a stale lock aside; put it back if it changed after it was judged.
-    fn reap(path: &Path, judged: &[u8]) {
-        let mut aside = path.as_os_str().to_os_string();
-        aside.push(format!(".stale.{}", uuid::Uuid::new_v4().simple()));
-        let aside = PathBuf::from(aside);
-        if std::fs::rename(path, &aside).is_err() {
-            return;
+    fn guard_path(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".guard");
+        name.into()
+    }
+
+    fn guard_is_dead(path: &Path) -> bool {
+        let Ok(raw) = std::fs::read(path) else {
+            return false;
+        };
+        // CLI guard records omit 'at'. An active guard is never abandoned by
+        // age on platforms where process liveness can be probed.
+        if let Some(pid) = serde_json::from_slice::<serde_json::Value>(&raw)
+            .ok()
+            .and_then(|v| v["pid"].as_u64())
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 0)
+        {
+            if cfg!(unix) || pid == std::process::id() {
+                return process_gone(pid);
+            }
         }
-        if std::fs::read(&aside).ok().as_deref() != Some(judged) {
-            // A live writer's lock: give it back. If a third writer got in
-            // meanwhile, the restored holder's `assert_held` refuses to publish.
-            let _ = std::fs::hard_link(&aside, path);
-        }
-        let _ = std::fs::remove_file(&aside);
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > STALE_AFTER)
     }
 
     /// Take the lock at `path`, waiting at most `wait` for another writer.
     pub fn acquire(path: &Path, wait: Duration) -> Result<Held, TrustError> {
         let deadline = Instant::now() + wait;
+        let guard = acquire_inner(&guard_path(path), deadline, None)?;
+        acquire_inner(path, deadline, Some(Box::new(guard)))
+    }
+
+    fn acquire_inner(
+        path: &Path,
+        deadline: Instant,
+        guard: Option<Box<Held>>,
+    ) -> Result<Held, TrustError> {
         let token = uuid::Uuid::new_v4().simple().to_string();
         loop {
             match try_create(path, &token) {
@@ -901,6 +939,7 @@ pub(crate) mod lock {
                     return Ok(Held {
                         path: path.to_path_buf(),
                         token,
+                        _guard: guard,
                     })
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -910,27 +949,28 @@ pub(crate) mod lock {
                     )))
                 }
             }
-            let held = std::fs::read(path).ok().map(|raw| {
-                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-                (raw, modified)
-            });
-            match held {
-                // Released in between: try again at once.
-                None => continue,
-                Some((raw, modified)) if is_stale(&raw, modified) => {
-                    reap(path, &raw);
-                    continue;
-                }
-                Some((raw, _)) => {
-                    if Instant::now() >= deadline {
-                        let holder = serde_json::from_slice::<Record>(&raw)
-                            .map(|record| format!(" (process {})", record.pid))
-                            .unwrap_or_default();
-                        return Err(TrustError::Write(format!(
-                            "another writer is changing the file{holder}; try again"
-                        )));
+            if guard.is_some() {
+                if let Ok(raw) = std::fs::read(path) {
+                    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                    if is_stale(&raw, modified) && std::fs::remove_file(path).is_ok() {
+                        continue;
                     }
                 }
+            } else if guard_is_dead(path) {
+                // Match the CLI's dead-guard recovery. Serialize reapers and
+                // recheck the current owner before touching the guard.
+                let _recovery = acquire_inner(&guard_path(path), deadline, None)?;
+                if guard_is_dead(path) && std::fs::remove_file(path).is_ok() {
+                    continue;
+                }
+            }
+            if Instant::now() >= deadline {
+                let holder = read_record(path)
+                    .map(|record| format!(" (process {})", record.pid))
+                    .unwrap_or_default();
+                return Err(TrustError::Write(format!(
+                    "another writer is changing the file{holder}; try again"
+                )));
             }
             std::thread::sleep(RETRY);
         }
@@ -974,6 +1014,20 @@ mod tests {
             }
         }
         Layout { _tmp: tmp, root }
+    }
+
+    #[test]
+    fn worktree_must_not_expand_grants_to_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = canonical_path(dir.path());
+        let tree = home.join("tree");
+        let admin = home.join(".git/worktrees/tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: ../.git/worktrees/tree").unwrap();
+        std::fs::write(admin.join("commondir"), "../..").unwrap();
+        std::fs::write(admin.join("gitdir"), "../../../tree/.git").unwrap();
+        assert_eq!(grant_key_below(&tree, Some(&home)), tree);
     }
 
     fn case_insensitive(root: &Path) -> bool {
@@ -1109,7 +1163,12 @@ mod tests {
         let layout = build_layout(&table);
         let store = store_with(&layout, &[], None);
         let mut saved: HashMap<String, String> = HashMap::new();
-        for (index, step) in table["grantIdentity"].as_array().unwrap().iter().enumerate() {
+        for (index, step) in table["grantIdentity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
             let at = |key: &str| {
                 layout
                     .root
@@ -1189,14 +1248,19 @@ mod tests {
     fn a_write_waits_for_another_writers_lock_and_never_overwrites_it() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("trusted-folders.json");
-        let store =
-            TrustStore::at(&file).with_lock_wait(std::time::Duration::from_millis(200));
+        let store = TrustStore::at(&file).with_lock_wait(std::time::Duration::from_millis(200));
         // A live process (this test's parent) holds the lock right now.
         foreign_lock(&file, std::os::unix::process::parent_id(), now_ms());
         let refused = store.set_enforce(false);
         assert!(matches!(refused, Err(TrustError::Write(_))), "{refused:?}");
-        assert!(!file.exists(), "nothing published while another writer holds the lock");
-        assert!(lock::path_for(&file).exists(), "the other writer's lock is left alone");
+        assert!(
+            !file.exists(),
+            "nothing published while another writer holds the lock"
+        );
+        assert!(
+            lock::path_for(&file).exists(),
+            "the other writer's lock is left alone"
+        );
         // Once it lets go, the write goes through and leaves no lock behind.
         std::fs::remove_file(lock::path_for(&file)).unwrap();
         store.set_enforce(false).unwrap();
@@ -1230,13 +1294,33 @@ mod tests {
     }
 
     #[test]
+    fn cli_guard_covers_stale_takeover_and_is_released_after_publication() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("trusted-folders.json.lock");
+        let guard = tmp.path().join("trusted-folders.json.lock.guard");
+        let cli = serde_json::json!({"pid": std::process::id(), "token": "cli"});
+        std::fs::write(&guard, cli.to_string()).unwrap();
+        assert!(lock::acquire(&path, std::time::Duration::ZERO).is_err());
+        assert!(!path.exists());
+        std::fs::remove_file(&guard).unwrap();
+        let held = lock::acquire(&path, std::time::Duration::from_secs(1)).unwrap();
+        assert!(guard.exists());
+        drop(held);
+        assert!(!guard.exists());
+    }
+
+    #[test]
     fn a_holder_whose_lock_was_taken_over_does_not_publish_or_release_it() {
         let tmp = tempfile::tempdir().unwrap();
         let path = lock::path_for(&tmp.path().join("trusted-folders.json"));
         let held = lock::acquire(&path, std::time::Duration::from_millis(200)).unwrap();
         held.assert_held().unwrap();
         // A successor's lock replaced ours (we stalled past STALE_AFTER).
-        foreign_lock(&tmp.path().join("trusted-folders.json"), std::process::id(), now_ms());
+        foreign_lock(
+            &tmp.path().join("trusted-folders.json"),
+            std::process::id(),
+            now_ms(),
+        );
         assert!(matches!(held.assert_held(), Err(TrustError::Write(_))));
         drop(held);
         assert!(path.exists(), "the successor's lock survives our release");

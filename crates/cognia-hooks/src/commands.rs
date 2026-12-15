@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::audit::HookEntryAudit;
-use super::trust::{self, TrustError, TrustListing, TrustRevocation, TrustStatus, TrustStore};
+use super::trust::{TrustError, TrustListing, TrustRevocation, TrustStatus, TrustStore};
 use super::{
     hook_event_name, load_effective_settings, managed_events_for, run_session_scoped,
     run_tool_scoped, HookAgentIdentity, HookDecision, HookEvent,
@@ -64,8 +64,7 @@ pub async fn managed_hook_events(
     agent_kind: Option<String>,
     agent_ref: Option<String>,
 ) -> Result<Vec<String>, String> {
-    let resolved_cwd = trust::resolve_trusted_cwd(cwd.as_deref());
-    let settings = load_effective_settings(resolved_cwd.as_deref());
+    let settings = load_effective_settings(cwd.as_deref());
     let identity = HookAgentIdentity {
         kind: agent_kind,
         agent_ref,
@@ -97,8 +96,8 @@ pub async fn run_agent_hook(
     let Some(hook_event) = parse_event(&event) else {
         return Err(format!("unknown hook event: {event}"));
     };
-    let resolved_cwd = trust::resolve_trusted_cwd(cwd.as_deref());
-    let settings = load_effective_settings(resolved_cwd.as_deref());
+    let settings = load_effective_settings(cwd.as_deref());
+    let resolved_cwd = &settings.trusted_cwd;
     let fields = payload.unwrap_or(Value::Null);
     let identity = HookAgentIdentity {
         kind: agent_kind,

@@ -12,14 +12,16 @@
 // The scripts live in the install's `hooks/builtin/` resource dir and run with
 // the process-wide Node runtime selected during desktop setup. They are product
 // code, so they resolve only from install-owned locations (see
-// [`builtin_dir_candidates`]); when none holds every script, the hooks still
-// point at the install, so the gap fails loudly at run time and is logged.
+// [`builtin_dir_candidates`]). An unavailable guard keeps its selectors and
+// failure policy in both the Rust and sidecar runners.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use crate::sources::{BuiltinEntry, HookSource};
+use crate::sources::{
+    BuiltinEntry, DiagnosticSeverity, HookDiagnostic, HookDiagnosticCode, HookSource,
+};
 
 /// One bundled hook contribution. Keep in lockstep with the TS `BUILTIN_HOOKS`.
 pub struct BuiltinHookDef {
@@ -124,17 +126,25 @@ pub fn build_builtin_hooks(
     node_bin: &str,
     enabled: &[String],
 ) -> Map<String, Value> {
+    build_groups(enabled, |def| {
+        command_handler(node_bin, &base_dir.join(def.script))
+    })
+}
+
+fn command_handler(node: &str, script: &Path) -> Value {
+    let command = format!("{} {}", quote(node), quote(&script.to_string_lossy()));
+    json!({ "type": "command", "command": command })
+}
+
+fn build_groups(
+    enabled: &[String],
+    mut handler: impl FnMut(&BuiltinHookDef) -> Value,
+) -> Map<String, Value> {
     let mut out: Map<String, Value> = Map::new();
     for def in BUILTIN_HOOKS {
         if !enabled.iter().any(|id| id == def.id) {
             continue;
         }
-        let script_path = base_dir.join(def.script);
-        let command = format!(
-            "{} {}",
-            quote(node_bin),
-            quote(&script_path.to_string_lossy())
-        );
         let mut group = Map::new();
         if let Some(m) = def.matcher {
             group.insert("matcher".to_string(), json!(m));
@@ -144,10 +154,7 @@ pub fn build_builtin_hooks(
         }
         group.insert("source".to_string(), json!(HookSource::Builtin));
         group.insert("origin".to_string(), json!(format!("builtin:{}", def.id)));
-        group.insert(
-            "hooks".to_string(),
-            json!([{ "type": "command", "command": command }]),
-        );
+        group.insert("hooks".to_string(), json!([handler(def)]));
         let arr = out
             .entry(def.event.to_string())
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -246,16 +253,13 @@ fn select_builtin_dir(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     None
 }
 
-/// The directory the built-in hooks point at: the first complete candidate,
-/// else the first candidate at all, so the hooks still name the install and a
-/// missing script fails loudly when it runs instead of the guard silently
-/// disappearing. `None` only when there is no install location (a release
-/// build without a host).
+/// Prefer a complete install. Otherwise check each enabled script at the
+/// expected location and report the ones the package lacks.
 fn resolve_builtin_dir(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let expected = candidates.first().cloned();
     select_builtin_dir(candidates).or_else(|| {
         log::error!(
-            "no install location holds hooks/builtin with every script ({}); built-in hooks point at {} and will fail when they run",
+            "no install location holds hooks/builtin with every script ({}); checking enabled scripts at {}",
             builtin_scripts().join(", "),
             expected
                 .as_deref()
@@ -278,23 +282,47 @@ fn builtin_base_dir() -> Option<PathBuf> {
     resolve_builtin_dir(builtin_dir_candidates(resource_dir.as_deref()))
 }
 
-/// The groups of the `enabled` built-ins (`sources::merge_hook_layers` decided
-/// which), or `None` when none is on, the scripts cannot be found, or Node.js
-/// is unavailable — each of which is logged.
-pub fn builtin_groups(enabled: &[String]) -> Option<Map<String, Value>> {
+/// Emit one entry per enabled guard, including when its runtime is unavailable.
+pub fn builtin_groups(
+    enabled: &[String],
+    diagnostics: &mut Vec<HookDiagnostic>,
+) -> Map<String, Value> {
     if enabled.is_empty() {
-        return None;
+        return Map::new();
     }
-    let base = builtin_base_dir()?;
-    let node = match cognia_core::node_runtime::node_executable() {
-        Ok(node) => node,
-        Err(error) => {
-            log::warn!("built-in hooks disabled because Node.js is unavailable: {error}");
-            return None;
-        }
-    };
-    let groups = build_builtin_hooks(&base, &node.to_string_lossy(), enabled);
-    (!groups.is_empty()).then_some(groups)
+    materialize_groups(
+        enabled,
+        builtin_base_dir().as_deref(),
+        cognia_core::node_runtime::node_executable().map_err(|error| error.to_string()),
+        diagnostics,
+    )
+}
+
+fn materialize_groups(
+    enabled: &[String],
+    base: Option<&Path>,
+    node: Result<PathBuf, String>,
+    diagnostics: &mut Vec<HookDiagnostic>,
+) -> Map<String, Value> {
+    build_groups(enabled, |def| {
+        let script = base.map(|dir| dir.join(def.script));
+        let reason = match (&node, script) {
+            (Err(error), _) => format!("Node.js is unavailable: {error}"),
+            (Ok(node), Some(script)) if script.is_file() => {
+                return command_handler(&node.to_string_lossy(), &script);
+            }
+            _ => format!("Built-in hook script is missing: {}", def.script),
+        };
+        diagnostics.push(HookDiagnostic {
+            code: HookDiagnosticCode::BuiltinUnavailable,
+            severity: DiagnosticSeverity::Error,
+            source: HookSource::Builtin,
+            origin: format!("builtin:{}", def.id),
+            event: Some(def.event.to_string()),
+            detail: Some(reason.clone()),
+        });
+        json!({ "type": "builtin-unavailable", "reason": reason })
+    })
 }
 
 #[cfg(test)]
@@ -339,7 +367,7 @@ mod tests {
         // Every shipped entry is a guard that waits for the user's opt-in.
         assert!(BUILTIN_HOOKS.iter().all(|def| !def.default_enabled));
         assert!(build_builtin_hooks(Path::new("/base"), "node", &[]).is_empty());
-        assert!(builtin_groups(&[]).is_none());
+        assert!(builtin_groups(&[], &mut Vec::new()).is_empty());
         assert!(builtin_entries().iter().all(|entry| !entry.default_enabled));
     }
 
@@ -561,6 +589,42 @@ mod tests {
             Some(mapped)
         );
         assert_eq!(resolve_builtin_dir(Vec::new()), None);
+    }
+
+    #[test]
+    fn unavailable_guards_keep_their_identity_selectors_and_diagnostics() {
+        let tmp = tempfile::tempdir().unwrap();
+        stub_scripts(tmp.path(), &["command-auth-gate.mjs"]);
+        let enabled = ids(&["pii-safety-guard", "command-auth-gate"]);
+        for (base, node, detail) in [
+            (
+                Some(tmp.path()),
+                Ok(PathBuf::from("node")),
+                "command-auth-gate.mjs",
+            ),
+            (None, Ok(PathBuf::from("node")), "command-auth-gate.mjs"),
+            (
+                Some(tmp.path()),
+                Err("runtime missing".to_string()),
+                "Node.js",
+            ),
+        ] {
+            let mut diagnostics = Vec::new();
+            let groups = materialize_groups(&enabled, base, node, &mut diagnostics);
+            let gate = &groups["PreToolUse"][0];
+            assert_eq!(gate["source"], "builtin");
+            assert_eq!(gate["origin"], "builtin:command-auth-gate");
+            assert_eq!(gate["toolKinds"], "execute");
+            assert_eq!(gate["hooks"][0]["type"], "builtin-unavailable");
+            let diagnostic = json!(diagnostics.last().unwrap());
+            assert_eq!(diagnostic["origin"], gate["origin"]);
+            assert_eq!(diagnostic["code"], "builtin-unavailable");
+            assert_eq!(diagnostic["detail"], gate["hooks"][0]["reason"]);
+            assert!(diagnostic["detail"].as_str().unwrap().contains(detail));
+            if diagnostics.len() == 1 {
+                assert_eq!(groups["UserPromptSubmit"][0]["hooks"][0]["type"], "command");
+            }
+        }
     }
 
     #[test]

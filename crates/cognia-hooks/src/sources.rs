@@ -159,6 +159,7 @@ pub enum HookDiagnosticCode {
     ManagedOnlyIgnored,
     ManagedOnlySkipped,
     BuiltinDisableIgnored,
+    BuiltinUnavailable,
     UnknownBuiltin,
     Duplicate,
 }
@@ -183,6 +184,7 @@ impl HookDiagnosticCode {
             HookDiagnosticCode::ManagedOnlyIgnored => "managed-only-ignored",
             HookDiagnosticCode::ManagedOnlySkipped => "managed-only-skipped",
             HookDiagnosticCode::BuiltinDisableIgnored => "builtin-disable-ignored",
+            HookDiagnosticCode::BuiltinUnavailable => "builtin-unavailable",
             HookDiagnosticCode::UnknownBuiltin => "unknown-builtin",
             HookDiagnosticCode::Duplicate => "duplicate",
         }
@@ -387,17 +389,6 @@ fn target_of(handler: &Map<String, Value>) -> String {
     }
 }
 
-fn dedupe_key(event: &str, matcher: Option<&str>, handler: &Map<String, Value>) -> String {
-    let handler_type = handler.get("type").and_then(Value::as_str).unwrap_or("");
-    [
-        event,
-        matcher.unwrap_or(""),
-        handler_type,
-        &target_of(handler),
-    ]
-    .join("\u{0}")
-}
-
 /// Settings-file scopes, whose identical handlers run once (Claude Code).
 fn is_deduped(source: HookSource) -> bool {
     matches!(
@@ -468,7 +459,16 @@ fn merge_groups(
                 let Some(handler) = clean_handler(raw_handler, layer, event, diagnostics) else {
                     continue;
                 };
-                if is_deduped(layer.source) && !seen.insert(dedupe_key(event, matcher, &handler)) {
+                // Audit ids omit header values. Compare the full rule only in memory.
+                if is_deduped(layer.source)
+                    && !seen.insert(crate::audit::canonical_json(&json!([
+                        event,
+                        matcher.unwrap_or(""),
+                        agents,
+                        tool_kinds,
+                        handler,
+                    ])))
+                {
                     let detail = match target_of(&handler) {
                         t if t.is_empty() => handler
                             .get("type")

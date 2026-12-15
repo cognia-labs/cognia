@@ -185,8 +185,22 @@ pub async fn run_command_handler(
         // resolve immediately. The reaper ends it at its deadline; how it
         // ended is only ever logged, never a decision.
         let deadline_secs = async_timeout_secs(configured_timeout);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
         tokio::spawn(async move {
-            let waited = timeout(Duration::from_secs(deadline_secs), child.wait()).await;
+            let waited = tokio::time::timeout_at(deadline, async {
+                let status = child.wait().await?;
+                // A shell can exit before its background jobs. Only poll when
+                // something in the command's process group is still running.
+                #[cfg(unix)]
+                if let Some(group) = pid.and_then(|id| libc::pid_t::try_from(id).ok()) {
+                    // SAFETY: signal zero checks group existence without sending a signal.
+                    while unsafe { libc::killpg(group, 0) } == 0 {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                Ok::<_, std::io::Error>(status)
+            })
+            .await;
             match waited {
                 Ok(Ok(status)) if !status.success() => {
                     if let Some(code) = status.code() {
@@ -329,6 +343,17 @@ fn extract_decision(json: &Value) -> HookOutcome {
     // the nested object first, then fall back to the top level, so BOTH shapes
     // are honoured — otherwise a user hook's nested context is silently dropped.
     let hso = json.get("hookSpecificOutput");
+    if let Some(decision) = hso.and_then(|output| output.get("decision")) {
+        if decision.get("behavior").and_then(Value::as_str) == Some("deny") {
+            let reason = decision
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("hook denied permission");
+            return HookOutcome::Block {
+                reason: reason.into(),
+            };
+        }
+    }
     let field = |key: &str| -> Option<String> {
         hso.and_then(|h| h.get(key))
             .or_else(|| json.get(key))
@@ -686,6 +711,22 @@ mod tests {
     }
 
     #[test]
+    fn permission_outputs_follow_the_runner_conformance_table() {
+        for case in runner_table()["permissionOutputs"].as_array().unwrap() {
+            let expected = match case["block"].as_str() {
+                Some(reason) => HookOutcome::Block {
+                    reason: reason.into(),
+                },
+                None => HookOutcome::Allow,
+            };
+            assert_eq!(
+                parse_zero_exit_output(&case["output"].to_string()),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn timeouts_follow_the_runner_conformance_table() {
         let table = runner_table();
         for case in table["timeouts"].as_array().expect("timeouts") {
@@ -784,5 +825,23 @@ mod tests {
         let (outcome, wrote) = deadline_case(true).await;
         assert_eq!(outcome, HookOutcome::Allow);
         assert!(!wrote, "the async command's child outlived its deadline");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn async_deadline_survives_an_early_shell_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let outcome = run_command_handler(
+            "echo started > started; (sleep 2; echo late > late) & exit 0",
+            Some(1),
+            true,
+            root.path().to_str(),
+            "{}",
+        )
+        .await;
+        assert_eq!(outcome, HookOutcome::Allow);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(root.path().join("started").exists());
+        assert!(!root.path().join("late").exists());
     }
 }

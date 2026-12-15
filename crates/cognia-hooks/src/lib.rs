@@ -29,11 +29,11 @@ use std::path::PathBuf;
 
 use crate::settings::{ClaudeSettings, EffectiveSettings};
 
-/// One handler of an event's group: its stable id (F09) and the handler, or
-/// why it could not be read (with the `failClosed` the merge left on it).
+/// Keep the policy even when the handler itself is unreadable or unknown.
 struct EventEntry {
     entry: audit::HookEntryRef,
-    handler: Result<HookHandler, (String, bool)>,
+    policy: HookPolicy,
+    handler: Result<HookHandler, String>,
 }
 
 /// One group of an event: its selectors and source (`hooks` left empty) and
@@ -47,15 +47,14 @@ struct EventGroup {
 /// its own, so one this runner cannot read is reported as invalid instead of
 /// taking its group down with it. A group that is not an object holding a
 /// `hooks` array has no entries; an empty vec when the event has no hooks.
-fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<EventGroup> {
+fn groups_for_event(settings: &ClaudeSettings, event_name: &str) -> Vec<EventGroup> {
     let Some(hooks) = settings.hooks.as_ref() else {
         return Vec::new();
     };
-    let event_name = hook_event_name(event);
-    let Some(arr) = hooks.get(&event_name).and_then(|v| v.as_array()) else {
+    let Some(arr) = hooks.get(event_name).and_then(|v| v.as_array()) else {
         return Vec::new();
     };
-    let ids = audit::hook_entry_ids(&event_name, arr);
+    let ids = audit::hook_entry_ids(event_name, arr);
     arr.iter()
         .zip(ids)
         .filter_map(|(raw, ids)| {
@@ -78,7 +77,7 @@ fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<EventGro
                 .map(|(handler, entry_id)| EventEntry {
                     entry: audit::HookEntryRef {
                         entry_id,
-                        event: event_name.clone(),
+                        event: event_name.to_string(),
                         source,
                         origin: record
                             .get("origin")
@@ -89,13 +88,14 @@ fn groups_for_event(settings: &ClaudeSettings, event: HookEvent) -> Vec<EventGro
                             .and_then(Value::as_str)
                             .map(String::from),
                     },
-                    handler: {
-                        let fail_closed = handler.get("failClosed") == Some(&Value::Bool(true));
-                        match &group {
-                            Err(error) => Err((format!("group: {error}"), fail_closed)),
-                            Ok(_) => serde_json::from_value::<HookHandler>(handler.clone())
-                                .map_err(|error| (error.to_string(), fail_closed)),
-                        }
+                    policy: policy_for_entry(
+                        source,
+                        handler.get("failClosed") == Some(&Value::Bool(true)),
+                    ),
+                    handler: match &group {
+                        Err(error) => Err(format!("group: {error}")),
+                        Ok(_) => serde_json::from_value::<HookHandler>(handler.clone())
+                            .map_err(|error| error.to_string()),
                     },
                 })
                 .collect();
@@ -367,19 +367,16 @@ pub fn managed_events_for(settings: &ClaudeSettings, identity: &HookAgentIdentit
         return Vec::new();
     };
     let mut events: Vec<String> = hooks
-        .iter()
-        .filter(|(_, groups)| {
-            groups.as_array().is_some_and(|groups| {
-                groups
-                    .iter()
-                    .filter_map(|group| serde_json::from_value::<HookGroup>(group.clone()).ok())
-                    .any(|group| {
-                        group.source == Some(HookSource::Managed)
-                            && agents_match(group.agents.as_deref(), identity)
-                    })
-            })
+        .keys()
+        .filter(|event| {
+            groups_for_event(settings, event)
+                .iter()
+                .any(|EventGroup { group, .. }| {
+                    group.source == Some(HookSource::Managed)
+                        && agents_match(group.agents.as_deref(), identity)
+                })
         })
-        .map(|(event, _)| event.clone())
+        .cloned()
         .collect();
     events.sort();
     events
@@ -393,7 +390,7 @@ async fn run_event(
     identity: &HookAgentIdentity,
     payload: &HookEventPayload,
 ) -> HookDecision {
-    let groups = groups_for_event(settings, event);
+    let groups = groups_for_event(settings, &payload.hook_event_name);
     if groups.is_empty() {
         return HookDecision::default();
     }
@@ -413,14 +410,14 @@ async fn run_event(
         .and_then(Value::as_str)
         .map(String::from);
     let narrow = uses_narrow_exact_set(event);
-    // A command runs in the session's folder while the Host trusts it — the
-    // payload names it only then — and in the home directory otherwise, as the
+    // A command runs in the session's folder while the Host trusts it
+    // and in the home directory otherwise, as the
     // sidecar and the CLI run theirs (`hooks/runner-conformance.json`): a
     // repository's own configuration never runs through a user's hook.
     let run_cwd = payload
         .cwd
         .clone()
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|cwd| payload.cwd_trusted && !cwd.is_empty())
         .or_else(|| dirs::home_dir().map(|home| home.to_string_lossy().into_owned()));
     let run_cwd = run_cwd.as_deref();
     // Every applicable handler runs — none can keep another from running — in
@@ -438,48 +435,64 @@ async fn run_event(
                 tool_kind.as_deref(),
                 identity,
             );
-            let source = group.source;
-            entries
-                .into_iter()
-                .map(move |EventEntry { entry, handler }| async move {
+            entries.into_iter().map(
+                move |EventEntry {
+                          entry,
+                          policy,
+                          handler,
+                      }| async move {
                     if let Some(by) = excluded {
                         return (None, audit::HookEntryAudit::unmatched(entry, by));
                     }
                     let started_at = audit::now_ms();
                     let clock = std::time::Instant::now();
                     let (raw, outcome, detached) =
-                        settle_entry(source, handler, payload_json, run_cwd).await;
+                        settle_entry(&entry, policy, handler, payload_json, run_cwd).await;
                     let latency_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let record = audit::HookEntryAudit::settled(
                         entry, &raw, &outcome, detached, started_at, latency_ms,
                     );
                     (Some(outcome), record)
-                })
+                },
+            )
         });
-    let (outcomes, records): (Vec<_>, Vec<_>) = futures_util::future::join_all(runs)
-        .await
-        .into_iter()
-        .unzip();
-    let mut decision = HookDecision::fold(outcomes.into_iter().flatten());
-    decision.audit = records;
+    let mut decision = HookDecision::default();
+    for (outcome, mut record) in futures_util::future::join_all(runs).await {
+        if decision.is_blocked() {
+            if record.effect == Some(audit::HookEntryEffect::Applied) {
+                record.effect = Some(audit::HookEntryEffect::Observed);
+            }
+        } else if let Some(outcome) = outcome {
+            decision.merge(outcome);
+        }
+        decision.audit.push(record);
+    }
+    if decision.is_blocked() && matches!(event, HookEvent::PreToolUse | HookEvent::UserPromptSubmit)
+    {
+        for record in &mut decision.audit {
+            if record.result == Some(audit::HookEntryResult::Context) {
+                record.effect = Some(audit::HookEntryEffect::Observed);
+            }
+        }
+    }
     decision
 }
 
 /// Run one applicable entry: what its handler produced, what the entry's
 /// failure policy made of it, and whether it was detached.
 async fn settle_entry(
-    source: Option<HookSource>,
-    handler: Result<HookHandler, (String, bool)>,
+    entry: &audit::HookEntryRef,
+    policy: HookPolicy,
+    handler: Result<HookHandler, String>,
     payload_json: &str,
     run_cwd: Option<&str>,
 ) -> (HookOutcome, HookOutcome, bool) {
     let handler = match handler {
         Ok(handler) => handler,
-        Err((error, fail_closed)) => {
+        Err(error) => {
             // An entry this runner cannot read fails like any other: the
             // policy of where it came from decides whether that blocks.
             let raw = HookOutcome::invalid(error);
-            let policy = policy_for_entry(source, fail_closed);
             return (raw.clone(), apply_failure_contract(policy, raw), false);
         }
     };
@@ -487,7 +500,7 @@ async fn settle_entry(
     // guarded. Only the merge places this handler, and only in a managed
     // group; anywhere else it is inert.
     if let HookHandler::ManagedFailure { reason } = &handler {
-        let outcome = if source == Some(HookSource::Managed) {
+        let outcome = if entry.source == Some(HookSource::Managed) {
             HookOutcome::Block {
                 reason: reason.clone(),
             }
@@ -496,27 +509,30 @@ async fn settle_entry(
         };
         return (outcome.clone(), outcome, false);
     }
-    let policy = policy_for_entry(source, handler.fail_closed());
     // A detached handler only reports a spawn failure; no policy can promote
     // that into a decision.
     let detached = matches!(handler, HookHandler::Command { is_async: true, .. });
-    let raw = run_handler(handler, payload_json, run_cwd).await;
-    let outcome = if detached {
-        raw.clone()
-    } else {
-        apply_failure_contract(policy, raw.clone())
-    };
-    (raw, outcome, detached)
-}
-
-async fn run_handler(handler: HookHandler, payload_json: &str, cwd: Option<&str>) -> HookOutcome {
-    match handler {
+    let raw = match handler {
+        HookHandler::BuiltinUnavailable { reason } if entry.source == Some(HookSource::Builtin) => {
+            HookOutcome::Failed {
+                kind: HookFailureKind::Unavailable,
+                warning: reason,
+            }
+        }
+        HookHandler::Unsupported => {
+            let raw = HookOutcome::unavailable(entry.handler_type.as_deref().unwrap_or("unknown"));
+            // Unknown user entries stay quiet, but still leave a skipped record.
+            if policy == HookPolicy::default() {
+                return (raw, HookOutcome::Allow, false);
+            }
+            raw
+        }
         HookHandler::Command {
             command,
             timeout,
             is_async,
             ..
-        } => command::run_command_handler(&command, timeout, is_async, cwd, payload_json).await,
+        } => command::run_command_handler(&command, timeout, is_async, run_cwd, payload_json).await,
         HookHandler::Webhook {
             url,
             headers,
@@ -536,11 +552,16 @@ async fn run_handler(handler: HookHandler, payload_json: &str, cwd: Option<&str>
         HookHandler::Prompt { .. } => HookOutcome::unavailable("prompt"),
         HookHandler::Agent { .. } => HookOutcome::unavailable("agent"),
         HookHandler::McpTool { .. } => HookOutcome::unavailable("mcp_tool"),
-        // Answered in `run_event` before a handler is dispatched.
-        HookHandler::ManagedFailure { .. } => HookOutcome::Allow,
-        // A kind this version does not know round-trips with no opinion.
-        HookHandler::Unsupported => HookOutcome::Allow,
-    }
+        HookHandler::ManagedFailure { .. } | HookHandler::BuiltinUnavailable { .. } => {
+            HookOutcome::Allow
+        }
+    };
+    let outcome = if detached {
+        raw.clone()
+    } else {
+        apply_failure_contract(policy, raw.clone())
+    };
+    (raw, outcome, detached)
 }
 
 // PreToolUse execution moved into the sidecar (`dispatch/agent-hooks.mjs`) as an
@@ -696,24 +717,26 @@ pub fn load_effective_settings_from(
     let local = scope(HookSource::Local);
     layers.extend(plugin_layers);
 
-    let effective = sources::merge_hook_layers(&layers, &builtin::builtin_entries());
+    let mut effective = sources::merge_hook_layers(&layers, &builtin::builtin_entries());
+    let builtin_groups =
+        builtin::builtin_groups(&effective.enabled_builtins, &mut effective.diagnostics);
     for diagnostic in &effective.diagnostics {
         log_diagnostic(diagnostic);
     }
     let mut hooks = effective.hooks;
-    if let Some(builtin_groups) = builtin::builtin_groups(&effective.enabled_builtins) {
-        builtin::append_builtin_groups(&mut hooks, builtin_groups);
-    }
+    builtin::append_builtin_groups(&mut hooks, builtin_groups);
     sources::with_managed_failure(&mut hooks, effective.managed_failure.as_deref());
 
     let mut merged = settings::shallow_merge(&user, &project, &local);
     merged.hooks = (!hooks.is_empty()).then_some(serde_json::Value::Object(hooks));
     EffectiveSettings {
+        trusted_cwd: trusted,
         user,
         project,
         local,
         merged,
         hook_diagnostics: effective.diagnostics,
+        hook_preview: None,
     }
 }
 
@@ -1138,7 +1161,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        let groups = groups_for_event(&s, HookEvent::UserPromptSubmit);
+        let groups = groups_for_event(&s, "UserPromptSubmit");
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].entries.len(), 1);
         assert!(groups[0].entries[0].entry.entry_id.starts_with("hk_"));
@@ -1153,6 +1176,197 @@ mod tests {
                 ..Default::default()
             },
             ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_preflight_keeps_a_group_with_an_unreadable_sibling() {
+        let settings = settings_with(json!({
+            "PreToolUse": [{ "source": "managed", "agents": "codex", "hooks": [
+                { "type": "command", "command": "exit 0", "timeout": 1.5 },
+                { "type": "command", "command": "exit 2" }
+            ] }]
+        }));
+        let agent = identity(Some("external"), Some("codex"));
+        assert_eq!(managed_events_for(&settings.merged, &agent), ["PreToolUse"]);
+        let decision = run_tool_scoped(
+            &settings,
+            HookEvent::PreToolUse,
+            "s",
+            None,
+            false,
+            "Read",
+            agent,
+            json!({}),
+        )
+        .await;
+        assert_eq!(decision.audit.len(), 2);
+        assert_eq!(
+            decision.audit[0].skipped_because,
+            Some(audit::HookSkippedBecause::Invalid)
+        );
+        assert_eq!(decision.audit[1].stage, audit::HookEntryStage::Ran);
+        assert_eq!(
+            decision.audit[1].result,
+            Some(audit::HookEntryResult::Blocked)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn untrusted_worktree_commands_run_in_home_and_keep_the_operation_in_stdin() {
+        let folder = tempfile::tempdir().unwrap();
+        let settings = settings_with(json!({
+            "WorktreeCreate": [{ "source": "user", "hooks": [
+                { "type": "command", "command": "pwd -P; cat" }
+            ] }]
+        }));
+        let decision = run_session_scoped(
+            &settings,
+            HookEvent::WorktreeCreate,
+            "s",
+            folder.path().to_str(),
+            false,
+            HookAgentIdentity::default(),
+            json!({ "worktree_path": folder.path() }),
+        )
+        .await;
+        let output = decision.additional_context.unwrap();
+        let (dir, input) = output.split_once('\n').unwrap();
+        assert_eq!(
+            std::fs::canonicalize(dir).unwrap(),
+            std::fs::canonicalize(dirs::home_dir().unwrap()).unwrap()
+        );
+        let input: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(input["worktree_path"], json!(folder.path()));
+        assert_eq!(input["cwd_trusted"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_later_tool_denial_leaves_earlier_context_observed() {
+        let settings = settings_with(json!({
+            "PreToolUse": [{ "source": "user", "hooks": [
+                { "type": "command", "command": "printf context" },
+                { "type": "command", "command": "exit 2" }
+            ] }]
+        }));
+        let decision = run_tool_scoped(
+            &settings,
+            HookEvent::PreToolUse,
+            "s",
+            None,
+            false,
+            "Read",
+            HookAgentIdentity::default(),
+            json!({}),
+        )
+        .await;
+        assert!(decision.is_blocked());
+        assert_eq!(
+            decision.audit[0].result,
+            Some(audit::HookEntryResult::Context)
+        );
+        assert_eq!(
+            decision.audit[0].effect,
+            Some(audit::HookEntryEffect::Observed)
+        );
+        assert_eq!(
+            decision.audit[1].effect,
+            Some(audit::HookEntryEffect::Applied)
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_first_policy_block_applies() {
+        let settings = settings_with(json!({
+            "PreToolUse": [{ "source": "managed", "hooks": [
+                { "type": "prompt" }, { "type": "agent" }
+            ] }]
+        }));
+        let decision = run_tool_scoped(
+            &settings,
+            HookEvent::PreToolUse,
+            "s",
+            None,
+            false,
+            "Read",
+            HookAgentIdentity::default(),
+            json!({}),
+        )
+        .await;
+        let records = serde_json::to_value(decision.audit).unwrap();
+        assert_eq!(records[0]["effect"], "applied");
+        assert_eq!(records[1]["effect"], "observed");
+        assert_eq!(records[1]["result"], "blocked");
+    }
+
+    #[tokio::test]
+    async fn unknown_handlers_are_skipped_and_obey_the_entry_policy() {
+        for (source, fail_closed, blocked) in [
+            ("managed", false, true),
+            ("user", true, true),
+            ("user", false, false),
+        ] {
+            let settings = settings_with(json!({
+                "PreToolUse": [{ "source": source, "hooks": [
+                    { "type": "future-kind", "failClosed": fail_closed }
+                ] }]
+            }));
+            let decision = run_tool_scoped(
+                &settings,
+                HookEvent::PreToolUse,
+                "s",
+                None,
+                false,
+                "Read",
+                HookAgentIdentity::default(),
+                json!({}),
+            )
+            .await;
+            assert_eq!(decision.is_blocked(), blocked);
+            assert_eq!(
+                decision.audit[0].skipped_because,
+                Some(audit::HookSkippedBecause::Unavailable)
+            );
+            assert_eq!(decision.warnings.is_empty(), !blocked);
+            if blocked {
+                assert_eq!(
+                    decision.warnings,
+                    ["hook type future-kind cannot run on this runner"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_builtin_blocks_only_its_matching_calls() {
+        let settings = settings_with(json!({
+            "PreToolUse": [{ "source": "builtin", "origin": "builtin:command-auth-gate",
+                "toolKinds": "execute", "hooks": [
+                    { "type": "builtin-unavailable", "reason": "Node.js unavailable" }
+                ] }]
+        }));
+        for (tool, blocked) in [("Bash", true), ("Read", false)] {
+            let decision = run_tool_scoped(
+                &settings,
+                HookEvent::PreToolUse,
+                "s",
+                None,
+                false,
+                tool,
+                HookAgentIdentity::default(),
+                json!({}),
+            )
+            .await;
+            assert_eq!(decision.is_blocked(), blocked);
+            if blocked {
+                assert_eq!(decision.warnings, ["Node.js unavailable"]);
+                assert_eq!(
+                    decision.audit[0].skipped_because,
+                    Some(audit::HookSkippedBecause::Unavailable)
+                );
+            }
         }
     }
 
@@ -1416,6 +1630,7 @@ mod tests {
             [("user".into(), "user.sh".into())]
         );
         assert!(settings.project.is_none());
+        assert!(settings.trusted_cwd.is_none());
     }
 
     #[test]

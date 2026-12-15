@@ -52,6 +52,9 @@ pub struct ClaudeSettings {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveSettings {
+    /// Host-only command directory from the same trust decision as the hook scopes.
+    #[serde(skip)]
+    pub trusted_cwd: Option<String>,
     pub user: Option<ClaudeSettings>,
     pub project: Option<ClaudeSettings>,
     pub local: Option<ClaudeSettings>,
@@ -63,8 +66,45 @@ pub struct EffectiveSettings {
     /// group tagged with its source (`crate::sources`).
     pub merged: ClaudeSettings,
     /// Why a scope, event or hook entry was skipped or changed while the hooks
-    /// were combined. Empty unless `crate::load_effective_settings` built this.
+    /// were combined by the Host.
     pub hook_diagnostics: Vec<crate::sources::HookDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_preview: Option<Value>,
+}
+
+/// Send only the selectors, stable audit IDs and policy of the requested
+/// event. Never serialize command text, HTTP headers or plugin arguments.
+fn preview_settings(settings: EffectiveSettings, event: &str) -> EffectiveSettings {
+    use crate::{HookHandler, PolicyClass};
+    let mut entries = Vec::new();
+    for group in crate::groups_for_event(&settings.merged, event) {
+        for item in group.entries {
+            entries.push(serde_json::json!({
+                "entryId": item.entry.entry_id,
+                "source": item.entry.source,
+                "origin": item.entry.origin,
+                "matcher": group.group.matcher,
+                "agents": group.group.agents,
+                "toolKinds": group.group.tool_kinds,
+                "handlerType": item.entry.handler_type,
+                "failClosed": item.policy.policy_class == PolicyClass::Managed || item.policy.fail_closed,
+                "detached": matches!(item.handler, Ok(HookHandler::Command { is_async: true, .. })),
+            }));
+        }
+    }
+    EffectiveSettings {
+        hook_preview: Some(serde_json::json!({
+            "entries": entries,
+            "projectTrusted": settings.trusted_cwd.is_some(),
+        })),
+        hook_diagnostics: settings
+            .hook_diagnostics
+            .into_iter()
+            .filter(|d| d.event.as_deref().is_none_or(|name| name == event))
+            .map(|d| crate::HookDiagnostic { detail: None, ..d })
+            .collect(),
+        ..Default::default()
+    }
 }
 
 /// Read `~/.claude/settings.json`. `Ok(None)` when the file does not exist,
@@ -95,8 +135,38 @@ pub fn read_claude_local_settings(cwd: String) -> Result<Option<ClaudeSettings>,
 /// Read all three scopes, plus the shallow merge. Pass `None` for `cwd` to
 /// only resolve the user scope.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
-pub fn read_claude_effective_settings(cwd: Option<String>) -> Result<EffectiveSettings, String> {
+pub fn read_claude_effective_settings(
+    cwd: Option<String>,
+    hook_diagnostics: Option<bool>,
+    hook_preview_event: Option<String>,
+) -> Result<EffectiveSettings, String> {
+    if let Some(event) = hook_preview_event {
+        return Ok(preview_settings(
+            crate::load_effective_settings(cwd.as_deref()),
+            &event,
+        ));
+    }
     let user = read_claude_user_settings()?;
+    let diagnostics =
+        (hook_diagnostics == Some(true)).then(|| crate::load_effective_settings(cwd.as_deref()));
+    settings_for_reader(cwd, user, diagnostics)
+}
+
+fn settings_for_reader(
+    cwd: Option<String>,
+    user: Option<ClaudeSettings>,
+    diagnostics: Option<EffectiveSettings>,
+) -> Result<EffectiveSettings, String> {
+    // The built-in editor writes user overrides only. Keep that read strict,
+    // but reuse the Host's per-scope recovery and diagnostics for this folder.
+    if let Some(snapshot) = diagnostics {
+        let merged = shallow_merge(&user, &snapshot.project, &snapshot.local);
+        return Ok(EffectiveSettings {
+            user,
+            merged,
+            ..snapshot
+        });
+    }
     let project = match cwd.as_ref() {
         Some(c) if !c.is_empty() => read_claude_project_settings(c.clone())?,
         _ => None,
@@ -107,6 +177,8 @@ pub fn read_claude_effective_settings(cwd: Option<String>) -> Result<EffectiveSe
     };
     let merged = shallow_merge(&user, &project, &local);
     Ok(EffectiveSettings {
+        trusted_cwd: None,
+        hook_preview: None,
         user,
         project,
         local,
@@ -317,6 +389,72 @@ pub(crate) fn shallow_merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_reader_keeps_user_overrides_even_when_folder_json_is_broken() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(".claude");
+        std::fs::create_dir(&path).unwrap();
+        let cwd = Some(folder.path().to_string_lossy().into_owned());
+        let trust = crate::trust::TrustStore::at(folder.path().join("trusted.json"));
+        trust.grant(cwd.as_deref().unwrap()).unwrap();
+        let roots = crate::SettingsRoots {
+            managed_dir: None,
+            home: None,
+            trust: Some(trust),
+        };
+        let user = Some(
+            serde_json::from_value::<ClaudeSettings>(serde_json::json!({
+                "builtinHookOverrides": {"command-auth-gate": true}
+            }))
+            .unwrap(),
+        );
+        for file in ["settings.json", "settings.local.json"] {
+            std::fs::write(path.join(file), "{").unwrap();
+            assert!(settings_for_reader(cwd.clone(), user.clone(), None).is_err());
+            let snapshot = crate::load_effective_settings_from(&roots, cwd.as_deref(), vec![]);
+            let settings = settings_for_reader(cwd.clone(), user.clone(), Some(snapshot)).unwrap();
+            assert!(settings
+                .hook_diagnostics
+                .iter()
+                .any(|d| d.code == crate::sources::HookDiagnosticCode::SourceUnusable));
+            assert_eq!(
+                settings.user.unwrap().extra["builtinHookOverrides"]["command-auth-gate"],
+                true
+            );
+            std::fs::write(path.join(file), "{}").unwrap();
+        }
+    }
+
+    #[test]
+    fn preview_uses_merged_selectors_and_policy_without_handler_contents() {
+        let mut settings = EffectiveSettings::default();
+        settings.merged.hooks = Some(serde_json::json!({
+            "PreToolUse": [{
+                "source": "managed", "origin": "machine", "toolKinds": "execute",
+                "agents": "worker", "matcher": "Bash",
+                "hooks": [
+                    {"type":"http","url":"https://example.org/hidden", "headers":{"X":"hidden"}},
+                    {"type":"command","command":"hidden","async":true}
+                ]
+            }],
+            "Stop": [{"source":"user","hooks":[{"type":"command","command":"hidden"}]}]
+        }));
+        let preview = super::preview_settings(settings, "PreToolUse");
+        let wire = serde_json::to_value(preview).unwrap();
+        assert!(!wire.to_string().contains("hidden"));
+        let entries = wire["hookPreview"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["handlerType"], "http");
+        assert_eq!(entries[0]["source"], "managed");
+        assert_eq!(entries[0]["origin"], "machine");
+        assert_eq!(entries[0]["toolKinds"], "execute");
+        assert_eq!(entries[0]["matcher"], "Bash");
+        assert_eq!(entries[0]["agents"], "worker");
+        assert_eq!(entries[0]["failClosed"], true);
+        assert_eq!(entries[1]["detached"], true);
+        assert_ne!(entries[0]["entryId"], entries[1]["entryId"]);
+    }
     use serde_json::json;
 
     fn settings(model: Option<&str>, effort: Option<&str>) -> ClaudeSettings {

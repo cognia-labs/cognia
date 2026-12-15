@@ -162,8 +162,10 @@ pub enum HookHandler {
         #[serde(default)]
         reason: String,
     },
-    /// A handler kind this version does not know. It round-trips and has no
-    /// opinion, as on the TypeScript kernel.
+    /// An enabled guard that the Host could not materialize.
+    #[serde(rename = "builtin-unavailable")]
+    BuiltinUnavailable { reason: String },
+    /// A handler kind this version cannot run. The entry policy governs the skip.
     #[serde(other)]
     Unsupported,
 }
@@ -179,7 +181,9 @@ impl HookHandler {
             | HookHandler::Prompt { fail_closed }
             | HookHandler::Agent { fail_closed }
             | HookHandler::McpTool { fail_closed } => *fail_closed,
-            HookHandler::ManagedFailure { .. } | HookHandler::Unsupported => false,
+            HookHandler::ManagedFailure { .. }
+            | HookHandler::BuiltinUnavailable { .. }
+            | HookHandler::Unsupported => false,
         }
     }
 }

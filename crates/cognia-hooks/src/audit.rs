@@ -194,13 +194,13 @@ pub enum HookEntryResult {
     None,
 }
 
-/// Whether an entry's decision took effect. This runner hands its decision to
-/// a caller that acts on it; `observed` is the kernel's `refineEntryEffect`,
-/// read where the entry point's capability cell is known.
+/// The fold marks superseded decisions observed. The caller further
+/// refines this against the capabilities of the entry point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HookEntryEffect {
     Applied,
+    Observed,
     None,
 }
 
@@ -223,6 +223,8 @@ pub struct HookEntryAudit {
     pub skipped_because: Option<HookSkippedBecause>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<HookEntryResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handler_result: Option<HookEntryResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,6 +272,7 @@ impl HookEntryAudit {
             unmatched_by: None,
             skipped_because: None,
             result: None,
+            handler_result: None,
             failure: None,
             effect: None,
             started_at: None,
@@ -315,6 +318,8 @@ impl HookEntryAudit {
             HookEntryResult::Blocked | HookEntryResult::Context => HookEntryEffect::Applied,
             _ => HookEntryEffect::None,
         });
+        let handler_result = (raw_failure.is_some() && result == HookEntryResult::Blocked)
+            .then_some(HookEntryResult::Failed);
         let skipped = match raw_failure {
             Some(HookFailureKind::Unavailable) => Some(HookSkippedBecause::Unavailable),
             Some(HookFailureKind::Invalid) => Some(HookSkippedBecause::Invalid),
@@ -324,12 +329,14 @@ impl HookEntryAudit {
             return HookEntryAudit {
                 skipped_because: Some(because),
                 result: Some(result),
+                handler_result,
                 effect,
                 ..Self::at(entry, HookEntryStage::Skipped)
             };
         }
         HookEntryAudit {
             result: Some(result),
+            handler_result,
             failure: raw_failure.map(failure_name),
             effect,
             started_at: Some(started_at),
@@ -437,6 +444,10 @@ mod tests {
             reason: "r".into(),
         };
         let record = HookEntryAudit::settled(entry(), &raw, &closed, false, 10, 2);
+        assert_eq!(
+            serde_json::to_value(&record).unwrap()["handlerResult"],
+            "failed"
+        );
         assert_eq!(record.stage, HookEntryStage::Skipped);
         assert_eq!(
             record.skipped_because,
