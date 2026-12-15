@@ -1,12 +1,18 @@
 /**
  * Pure formatters for `/export` — render a session's on-disk transcript
- * (`TranscriptEntry[]`, the CLI's append-only JSONL store) to markdown / json /
- * jsonl. `jsonl` is the portable checkpoint shape (one record per line); `json` is a
- * pretty array; `markdown` is a readable document. Kept pure so the controller's
- * fs side is the only thing that needs a fake in tests.
+ * (`TranscriptEntry` rows, the CLI's append-only JSONL store) to markdown / json /
+ * jsonl. `jsonl` is the portable shape (one record per line, the provider
+ * conversation once, on the last checkpoint — see {@link lastCheckpointRows});
+ * `json` is a pretty array of the same records; `markdown` is a readable
+ * document. Kept pure so the controller's fs side is the only thing that needs
+ * a fake in tests.
  */
 import { cellToText } from "./scrollback-search"
-import type { TranscriptEntry, TranscriptRole } from "../../agent/transcript"
+import {
+  TranscriptSnapshots,
+  type TranscriptEntry,
+  type TranscriptRole,
+} from "../../agent/transcript"
 import type { Cell } from "../state/types"
 
 export type ExportFormat = "markdown" | "json" | "jsonl"
@@ -38,20 +44,94 @@ const ROLE_HEADING: Record<TranscriptRole, string> = {
   system: "System",
 }
 
-/** Render the transcript to the requested format. */
-export function formatTranscriptExport(entries: TranscriptEntry[], format: ExportFormat): string {
+/** The provider conversation a decoded row restores from, when it has one. */
+function checkpointMessages(entry: TranscriptEntry): unknown[] | undefined {
+  const history = entry.meta?.runtimeHistory as { messages?: unknown } | undefined
+  return Array.isArray(history?.messages) ? history.messages : undefined
+}
+
+/**
+ * `entry` without its provider history when that history carries messages: a
+ * full checkpoint (`messages`) or a stored delta (`addedMessages`, plus the
+ * chain `base` it only makes sense against). History without messages — a
+ * native SDK session reference — is kept: it never repeats the conversation.
+ */
+function withoutProviderMessages(entry: TranscriptEntry): TranscriptEntry {
+  const history = entry.meta?.runtimeHistory as Record<string, unknown> | undefined
+  if (!history || !(Array.isArray(history.messages) || Array.isArray(history.addedMessages))) {
+    return entry
+  }
+  const { runtimeHistory: _dropped, ...meta } = entry.meta ?? {}
+  if (Object.keys(meta).length > 0) return { ...entry, meta }
+  const { meta: _empty, ...rest } = entry
+  return rest
+}
+
+/**
+ * The records a json/jsonl export writes: every stored row in order, with the
+ * provider conversation written once. The last row whose provider checkpoint
+ * decodes completely carries it expanded in full — exactly the history a
+ * resume restores from, and the same record the session's expanded view holds
+ * at that row. Every other row drops a provider history that carries messages,
+ * so the export grows with the conversation instead of with its square.
+ *
+ * `stored` yields the rows as written (provider deltas included) and is called
+ * twice: once to find that last checkpoint, then again to emit. Both calls must
+ * yield the same rows. The scan keeps only an index (each decoded row is
+ * dropped once checked); the emitting pass pulls one stored row per record and
+ * materializes only the final checkpoint.
+ */
+export function* lastCheckpointRows(
+  stored: () => Iterable<TranscriptEntry>
+): Generator<TranscriptEntry> {
+  const scan = new TranscriptSnapshots()
+  let last = -1
+  let index = 0
+  for (const row of stored()) {
+    if (checkpointMessages(scan.read(row)) !== undefined) last = index
+    index += 1
+  }
+  const decode = new TranscriptSnapshots()
+  index = 0
+  for (const row of stored()) {
+    // Every row advances the decoder, so the last checkpoint expands against
+    // the chain the session wrote; only that one is materialized.
+    yield index === last ? decode.read(row) : withoutProviderMessages(decode.read(row, false))
+    index += 1
+  }
+}
+
+/**
+ * Render the transcript to the requested format as a sequence of chunks, one
+ * per row, pulling each row only when its chunk is requested, so memory stays
+ * at one row instead of every row plus their concatenation. The concatenated
+ * chunks are exactly the document the formats produce (`json` matches
+ * `JSON.stringify(rows, null, 2)`).
+ */
+export function* transcriptExportChunks(
+  entries: Iterable<TranscriptEntry>,
+  format: ExportFormat
+): Generator<string> {
   if (format === "jsonl") {
-    if (entries.length === 0) return ""
-    return entries.map((e) => JSON.stringify(e)).join("\n") + "\n"
+    for (const e of entries) yield `${JSON.stringify(e)}\n`
+    return
   }
   if (format === "json") {
-    return JSON.stringify(entries, null, 2) + "\n"
+    let empty = true
+    for (const e of entries) {
+      // An array element is the element's own pretty form, indented one level.
+      // JSON escapes newlines inside strings, so every raw newline is layout.
+      const element = JSON.stringify(e, null, 2).replaceAll("\n", "\n  ")
+      yield `${empty ? "[\n  " : ",\n  "}${element}`
+      empty = false
+    }
+    yield empty ? "[]\n" : "\n]\n"
+    return
   }
-  const parts: string[] = ["# Conversation export", ""]
+  yield "# Conversation export\n"
   for (const e of entries) {
-    parts.push(`## ${ROLE_HEADING[e.role] ?? e.role}`, "", e.content.trim(), "")
+    yield `\n## ${ROLE_HEADING[e.role] ?? e.role}\n\n${e.content.trim()}\n`
   }
-  return parts.join("\n")
 }
 
 /**
@@ -84,7 +164,7 @@ const FENCED_KINDS = new Set<Cell["kind"]>(["tool", "bash"])
  * Render the LIVE transcript (the in-memory cells the TUI is showing) as
  * markdown, for the copy-transcript chord.
  *
- * Distinct from {@link formatTranscriptExport}, which renders the persisted
+ * Distinct from {@link transcriptExportChunks}, which renders the persisted
  * `TranscriptEntry[]` store and therefore only knows user/assistant/system
  * turns. This one covers every cell kind on screen — tool calls, shell output,
  * thinking, plans — because "copy the conversation" should hand over what you

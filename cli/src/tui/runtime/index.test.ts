@@ -174,6 +174,20 @@ describe("runRuntimeRequest", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, expect.objectContaining({ home: deps.home }))
   })
 
+  it("routes the session, working directory and UI locale into /export", async () => {
+    const { deps, impl } = harness()
+    deps.config = { ...deps.config, locale: "zh-CN" }
+    const exportSession = jest.fn(async () => undefined)
+    await runRuntimeRequest({ feature: "export", action: "run", arg: "jsonl" }, deps, {
+      ...impl,
+      exportSession,
+    })
+    expect(exportSession).toHaveBeenCalledWith(
+      "jsonl",
+      expect.objectContaining({ home: "/home", sessionId: "s1", cwd: "/w", locale: "zh-CN" })
+    )
+  })
+
   it.each(["limits", "provider"] as const)(
     "routes the live backend identity into %s quota reads",
     async (feature) => {

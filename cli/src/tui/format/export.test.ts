@@ -1,12 +1,14 @@
 import {
   exportExtension,
   formatCellsAsMarkdown,
-  formatTranscriptExport,
+  lastCheckpointRows,
   markdownFence,
   normalizeExportFormat,
+  transcriptExportChunks,
   wrapMarkdownFence,
+  type ExportFormat,
 } from "./export"
-import type { TranscriptEntry } from "../../agent/transcript"
+import { TranscriptSnapshots, type TranscriptEntry } from "../../agent/transcript"
 import type { Cell } from "../state/types"
 import { getCommand } from "../commands/registry"
 import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
@@ -69,27 +71,225 @@ describe("exportExtension", () => {
   })
 })
 
-describe("formatTranscriptExport", () => {
+describe("transcriptExportChunks", () => {
+  const render = (rows: Iterable<TranscriptEntry>, format: ExportFormat) =>
+    Array.from(transcriptExportChunks(rows, format)).join("")
+
   it("renders jsonl as one record per line with a trailing newline", () => {
-    const out = formatTranscriptExport(entries, "jsonl")
+    const out = render(entries, "jsonl")
     expect(out).toBe(`${JSON.stringify(entries[0])}\n${JSON.stringify(entries[1])}\n`)
   })
 
   it("renders empty jsonl as the empty string", () => {
-    expect(formatTranscriptExport([], "jsonl")).toBe("")
+    expect(render([], "jsonl")).toBe("")
   })
 
-  it("renders json as a pretty array", () => {
-    expect(formatTranscriptExport(entries, "json")).toBe(JSON.stringify(entries, null, 2) + "\n")
+  it("renders json as exactly the pretty array, nested and multi-line values included", () => {
+    expect(render(entries, "json")).toBe(JSON.stringify(entries, null, 2) + "\n")
+    expect(render([], "json")).toBe(JSON.stringify([], null, 2) + "\n")
+    const nested: TranscriptEntry[] = [
+      { ts: 1, role: "user", content: "line one\nline two", parts: [] },
+      {
+        ts: 2,
+        role: "assistant",
+        content: '{ "quoted": [1, 2] }',
+        meta: {
+          runtimeHistory: { version: 1, messages: [{ role: "user", content: "a\n  b" }] },
+          empty: {},
+          list: [],
+        },
+      },
+    ]
+    expect(render(nested, "json")).toBe(JSON.stringify(nested, null, 2) + "\n")
   })
 
   it("renders markdown with role headings and trimmed content", () => {
-    const md = formatTranscriptExport(entries, "markdown")
-    expect(md).toContain("# Conversation export")
-    expect(md).toContain("## User")
-    expect(md).toContain("## Assistant")
-    expect(md).toContain("hello")
-    expect(md).not.toContain("  hello  ")
+    const md = render(entries, "markdown")
+    expect(md).toBe("# Conversation export\n\n## User\n\nhello\n\n## Assistant\n\nhi there\n")
+    expect(render([], "markdown")).toBe("# Conversation export\n")
+  })
+
+  it.each(["jsonl", "json", "markdown"] as const)(
+    "pulls one row per %s chunk instead of materializing the transcript",
+    (format) => {
+      let pulled = 0
+      function* rows(): Generator<TranscriptEntry> {
+        for (const entry of entries) {
+          pulled += 1
+          yield entry
+        }
+      }
+      const chunks = transcriptExportChunks(rows(), format)
+      if (format === "markdown") chunks.next() // the document heading needs no row
+      chunks.next()
+      expect(pulled).toBe(1)
+      chunks.next()
+      expect(pulled).toBe(2)
+    }
+  )
+})
+
+describe("lastCheckpointRows", () => {
+  const history = (messages: unknown[], provider = "local") => ({
+    runtimeHistory: { version: 1, runtime: "ai-sdk", provider, messages },
+  })
+
+  /** A session as the CLI writes it (provider deltas) and as the expanded view
+   * decodes it (a full checkpoint on every assistant row — the old export). */
+  function session(turns: number) {
+    const encoder = new TranscriptSnapshots()
+    const messages: unknown[] = []
+    const stored: TranscriptEntry[] = []
+    for (let i = 0; i < turns; i++) {
+      const content = `turn ${i} ${"x".repeat(40)}`
+      messages.push({ role: "user", content }, { role: "assistant", content })
+      stored.push({ ts: i, role: "user", content })
+      stored.push(
+        encoder.encode({
+          ts: i,
+          role: "assistant",
+          content,
+          meta: { model: "m", ...history(messages.slice()) },
+        })
+      )
+    }
+    const decoder = new TranscriptSnapshots()
+    return { stored, expanded: stored.map((row) => decoder.read(row)) }
+  }
+
+  const rows = (stored: TranscriptEntry[]) => Array.from(lastCheckpointRows(() => stored))
+  const jsonl = (records: Iterable<TranscriptEntry>) =>
+    Array.from(transcriptExportChunks(records, "jsonl")).join("")
+  const snapshotRows = (records: TranscriptEntry[]) =>
+    records.filter((row) =>
+      Array.isArray((row.meta?.runtimeHistory as { messages?: unknown } | undefined)?.messages)
+    )
+
+  it("expands only the last checkpoint, exactly as the expanded view holds it", () => {
+    const { stored, expanded } = session(12)
+    const out = rows(stored)
+    expect(out).toHaveLength(stored.length)
+    expect(snapshotRows(out)).toEqual([expanded.at(-1)])
+    expect(out.at(-1)).toEqual(expanded.at(-1))
+    const last = out.at(-1)!.meta!.runtimeHistory as { messages: unknown[] }
+    expect(last.messages).toHaveLength(24)
+    // Earlier rows keep everything but the provider history.
+    expect(out.slice(0, -1)).toEqual(
+      expanded
+        .slice(0, -1)
+        .map((row) => (row.meta ? { ...row, meta: { model: row.meta.model } } : row))
+    )
+  })
+
+  it("grows linearly with the conversation where the expanded view grows quadratically", () => {
+    const sizes = [100, 200, 400].map((turns) => {
+      const { stored, expanded } = session(turns)
+      return { exported: jsonl(rows(stored)).length, expanded: jsonl(expanded).length }
+    })
+    expect(sizes[1]!.exported).toBeLessThan(2.2 * sizes[0]!.exported)
+    expect(sizes[2]!.exported).toBeLessThan(2.2 * sizes[1]!.exported)
+    // The bound is not loose: the old per-row checkpoints break it.
+    expect(sizes[1]!.expanded).toBeGreaterThan(3 * sizes[0]!.expanded)
+    expect(sizes[2]!.expanded).toBeGreaterThan(3 * sizes[1]!.expanded)
+  })
+
+  it("keeps the last complete checkpoint when a later row's chain is broken", () => {
+    const { stored, expanded } = session(3)
+    const broken: TranscriptEntry = {
+      ts: 9,
+      role: "assistant",
+      content: "after a lost line",
+      meta: {
+        runtimeHistory: {
+          version: 2,
+          runtime: "ai-sdk",
+          provider: "local",
+          base: "not-the-chain",
+          addedMessages: [{ role: "assistant", content: "orphan" }],
+        },
+      },
+    }
+    const out = rows([...stored, broken])
+    expect(snapshotRows(out)).toEqual([expanded.at(-1)])
+    expect(out.at(-2)).toEqual(expanded.at(-1))
+    // A delta with no chain to apply to is not written; the row's text is.
+    expect(out.at(-1)).toEqual({ ts: 9, role: "assistant", content: "after a lost line" })
+  })
+
+  it("writes one snapshot across a new chain (compaction) and keeps native SDK references", () => {
+    const encoder = new TranscriptSnapshots()
+    const native = {
+      runtimeHistory: {
+        version: 1,
+        runtime: "claude-agent-sdk",
+        provider: "anthropic",
+        sdkSessionId: "sdk-1",
+        sdkEntryId: "e-1",
+      },
+    }
+    const stored = [
+      encoder.encode({ ts: 1, role: "assistant", content: "a", meta: history(["u1", "a1"]) }),
+      encoder.encode({
+        ts: 2,
+        role: "assistant",
+        content: "b",
+        meta: history(["u1", "a1", "u2", "b2"]),
+      }),
+      // Compaction rewrites the conversation, so the writer starts a fresh chain.
+      encoder.encode({ ts: 3, role: "assistant", content: "c", meta: history(["summary", "c3"]) }),
+      encoder.encode({ ts: 4, role: "assistant", content: "d", meta: native }),
+      encoder.encode({
+        ts: 5,
+        role: "assistant",
+        content: "e",
+        meta: history(["summary", "c3", "u5", "e5"]),
+      }),
+      { ts: 6, role: "user" as const, content: "pending" },
+    ]
+    const out = rows(stored)
+    expect(out).toEqual([
+      { ts: 1, role: "assistant", content: "a" },
+      { ts: 2, role: "assistant", content: "b" },
+      { ts: 3, role: "assistant", content: "c" },
+      { ts: 4, role: "assistant", content: "d", meta: native },
+      {
+        ts: 5,
+        role: "assistant",
+        content: "e",
+        meta: history(["summary", "c3", "u5", "e5"]),
+      },
+      { ts: 6, role: "user", content: "pending" },
+    ])
+  })
+
+  it("passes rows through untouched when no row carries a provider checkpoint", () => {
+    const plain: TranscriptEntry[] = [
+      { ts: 1, role: "user", content: "hi" },
+      { ts: 2, role: "assistant", content: "hello", meta: { usage: { totalTokens: 3 } } },
+    ]
+    expect(rows(plain)).toEqual(plain)
+    expect(rows([])).toEqual([])
+  })
+
+  it("scans the rows once, then pulls one stored row per record", () => {
+    const { stored } = session(3)
+    let reads = 0
+    let pulled = 0
+    const source = () => {
+      reads += 1
+      return (function* () {
+        for (const row of stored) {
+          pulled += 1
+          yield row
+        }
+      })()
+    }
+    const out = lastCheckpointRows(source)
+    out.next()
+    expect(reads).toBe(2)
+    expect(pulled).toBe(stored.length + 1)
+    out.next()
+    expect(pulled).toBe(stored.length + 2)
   })
 })
 

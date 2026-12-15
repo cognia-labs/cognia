@@ -584,7 +584,13 @@ export async function runRuntimeRequest(
       }
     }
     case "export":
-      return impl.exportSession(arg, { dispatch, home: deps.home, sessionId, cwd })
+      return impl.exportSession(arg, {
+        dispatch,
+        home: deps.home,
+        sessionId,
+        cwd,
+        locale: config.locale,
+      })
     case "doctor":
       return impl.runDoctor({
         dispatch,
