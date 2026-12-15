@@ -7,7 +7,9 @@ use super::SigError;
 /// Returns `Ok(())` when `provided` matches `expected`; otherwise returns the
 /// appropriate `SigError` variant.
 pub fn verify_secret_token(provided: Option<&str>, expected: &str) -> Result<(), SigError> {
-    let provided = provided.ok_or(SigError::Missing)?;
+    let provided = provided
+        .filter(|_| !expected.is_empty())
+        .ok_or(SigError::Missing)?;
     if provided.as_bytes().ct_eq(expected.as_bytes()).into() {
         Ok(())
     } else {
@@ -22,6 +24,7 @@ mod tests {
     #[test]
     fn present_and_match_returns_ok() {
         assert!(verify_secret_token(Some("correct-token"), "correct-token").is_ok());
+        assert!(verify_secret_token(Some(""), "").is_err());
     }
 
     #[test]

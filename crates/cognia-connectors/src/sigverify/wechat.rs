@@ -15,6 +15,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use sha1::{Digest, Sha1};
 
 use super::SigError;
+use subtle::ConstantTimeEq;
 
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
@@ -40,7 +41,11 @@ pub fn verify_signature(
     }
     let mut parts = [token, timestamp, nonce];
     let computed = sha1_of_sorted(&mut parts);
-    if computed.eq_ignore_ascii_case(signature) {
+    if bool::from(
+        computed
+            .as_bytes()
+            .ct_eq(signature.to_ascii_lowercase().as_bytes()),
+    ) {
         Ok(())
     } else {
         Err(SigError::Mismatch)
@@ -61,7 +66,11 @@ pub fn verify_msg_signature(
     }
     let mut parts = [token, timestamp, nonce, encrypt];
     let computed = sha1_of_sorted(&mut parts);
-    if computed.eq_ignore_ascii_case(msg_signature) {
+    if bool::from(
+        computed
+            .as_bytes()
+            .ct_eq(msg_signature.to_ascii_lowercase().as_bytes()),
+    ) {
         Ok(())
     } else {
         Err(SigError::Mismatch)

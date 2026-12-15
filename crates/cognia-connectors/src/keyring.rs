@@ -58,6 +58,9 @@ pub fn set_with_writer(
     writer: Option<cognia_secrets::host_secrets::SecretWriter>,
     now_ms: i64,
 ) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("connector credential cannot be empty".into());
+    }
     let _guard = USER_AUTH_LOCK.lock();
     let write = || {
         cognia_secrets::host_secrets::set(
@@ -571,6 +574,11 @@ pub fn list(adapter_id: &str, accounts: &[String]) -> Result<Vec<String>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_values_are_rejected_before_storage() {
+        assert!(set("empty-test", "signingSecret", "").is_err());
+    }
 
     /// The one person these fixtures authorize: a hex SHA-256, as the Host derives it.
     const PERSON: &str = "4d2c1b0a99887766554433221100ffeeddccbbaa99887766554433221100ffee";

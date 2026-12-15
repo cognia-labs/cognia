@@ -62,6 +62,10 @@ pub struct ConnectorMediaUploadRequest {
     pub content_type: Option<String>,
     pub multipart: Option<ConnectorMediaMultipart>,
     pub response_mode: Option<MediaUploadResponseMode>,
+    /// Optional lowercase/uppercase hex SHA-256 expected for the uploaded
+    /// payload. Verified in Rust before any network request is initiated.
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +115,7 @@ impl From<MatrixEncryptedMediaUploadRequest> for ConnectorMediaUploadRequest {
             multipart: None,
             response_mode: None,
             qq: None,
+            expected_sha256: None,
         }
     }
 }

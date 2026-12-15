@@ -49,7 +49,7 @@ pub const DISCORD_REPLAY_WINDOW_SECS: i64 = 300;
 /// unlike the lenient Lark path — it can be enforced strictly.
 pub fn check_timestamp(timestamp: &str, now_secs: i64) -> Result<(), SigError> {
     let ts: i64 = timestamp.trim().parse().map_err(|_| SigError::Stale)?;
-    if (now_secs - ts).abs() > DISCORD_REPLAY_WINDOW_SECS {
+    if now_secs.abs_diff(ts) > DISCORD_REPLAY_WINDOW_SECS as u64 {
         return Err(SigError::Stale);
     }
     Ok(())
@@ -84,6 +84,14 @@ mod tests {
         let (public_key_hex, signature_hex) = make_test_vector(timestamp, body);
 
         assert!(verify_ed25519(timestamp, body, &signature_hex, &public_key_hex).is_ok());
+    }
+
+    #[test]
+    fn extreme_timestamps_are_stale() {
+        assert!(matches!(
+            check_timestamp(&i64::MIN.to_string(), 100),
+            Err(SigError::Stale)
+        ));
     }
 
     #[test]

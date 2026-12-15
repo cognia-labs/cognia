@@ -9,9 +9,39 @@
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
+use sha2::{Digest, Sha256};
 
 use super::types::{ConnectorMediaUploadRequest, MediaUploadResponseMode, TauriHttpResponse};
 use cognia_net::proxy_config;
+
+/// Error prefix marking failures that happened strictly BEFORE any outbound
+/// HTTP request was sent, so non-idempotent adapters (e.g. Telegram) can
+/// classify them as deterministic `validation` failures rather than ambiguous
+/// `delivery_unknown` states.
+pub(crate) const PRE_SEND_ERROR_PREFIX: &str = "pre_send_error: ";
+
+fn pre_send_err(message: impl std::fmt::Display) -> String {
+    format!("{PRE_SEND_ERROR_PREFIX}{message}")
+}
+
+fn verify_expected_sha256(bytes: &[u8], expected: Option<&str>) -> Result<(), String> {
+    let Some(raw) = expected else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(pre_send_err(
+            "expectedSha256 must be a 64-character hex digest",
+        ));
+    }
+    let actual = hex::encode(Sha256::digest(bytes));
+    if !actual.eq_ignore_ascii_case(trimmed) {
+        return Err(pre_send_err(
+            "media payload failed SHA-256 integrity verification before upload",
+        ));
+    }
+    Ok(())
+}
 
 /// Hard cap on the bytes loaded into memory for a single outbound upload. The
 /// source (remote URL or local file) is streamed/checked against this so a
@@ -125,22 +155,22 @@ pub(crate) fn inline_source_bytes(
         use base64::Engine as _;
         let (header, encoded) = source
             .split_once(',')
-            .ok_or_else(|| "invalid inline media data URL".to_string())?;
+            .ok_or_else(|| pre_send_err("invalid inline media data URL"))?;
         if !header.ends_with(";base64") {
-            return Err("inline media must be base64 encoded".into());
+            return Err(pre_send_err("inline media must be base64 encoded"));
         }
         if encoded.len() > max_bytes.div_ceil(3) * 4 {
-            return Err(format!(
+            return Err(pre_send_err(format!(
                 "inline media exceeds the {max_bytes}-byte upload cap"
-            ));
+            )));
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(encoded)
-            .map_err(|_| "invalid inline media base64".to_string())?;
+            .map_err(|_| pre_send_err("invalid inline media base64"))?;
         if decoded.len() > max_bytes {
-            return Err(format!(
+            return Err(pre_send_err(format!(
                 "inline media exceeds the {max_bytes}-byte upload cap"
-            ));
+            )));
         }
         Ok(bytes::Bytes::from(decoded))
     })())
@@ -163,43 +193,47 @@ pub(crate) async fn read_source_bytes(
         (None, Some(local_path)) => {
             // std has no async file API here (tokio built without the `fs`
             // feature), so read on a blocking pool to avoid stalling the async
-            // executor, and stat-then-cap so an oversized file is never slurped.
+            // executor, reject symlinks via `symlink_metadata`, and stat-then-cap
+            // so an oversized file is never slurped.
             let local_path = local_path.clone();
             tokio::task::spawn_blocking(move || {
-                let meta = std::fs::metadata(&local_path)
-                    .map_err(|e| format!("stat local media failed: {e}"))?;
+                let meta = std::fs::symlink_metadata(&local_path)
+                    .map_err(|e| pre_send_err(format!("stat local media failed: {e}")))?;
+                if meta.file_type().is_symlink() {
+                    return Err(pre_send_err("local media must not be a symlink"));
+                }
                 if meta.len() > max_bytes as u64 {
-                    return Err(format!(
+                    return Err(pre_send_err(format!(
                         "local media is {} bytes, exceeding the {max_bytes}-byte upload cap",
                         meta.len()
-                    ));
+                    )));
                 }
                 if !meta.is_file() {
-                    return Err("local media must be a regular file".into());
+                    return Err(pre_send_err("local media must be a regular file"));
                 }
                 // Bound the read itself as well as metadata: files may grow
                 // between stat and read, and special files may report size 0.
                 use std::io::Read;
                 let file = std::fs::File::open(&local_path)
-                    .map_err(|e| format!("open local media failed: {e}"))?;
+                    .map_err(|e| pre_send_err(format!("open local media failed: {e}")))?;
                 let mut bytes = Vec::new();
                 file.take(max_bytes as u64 + 1)
                     .read_to_end(&mut bytes)
-                    .map_err(|e| format!("read local media failed: {e}"))?;
+                    .map_err(|e| pre_send_err(format!("read local media failed: {e}")))?;
                 if bytes.len() > max_bytes {
-                    return Err(format!(
+                    return Err(pre_send_err(format!(
                         "local media exceeds the {max_bytes}-byte upload cap"
-                    ));
+                    )));
                 }
                 Ok(bytes::Bytes::from(bytes))
             })
             .await
-            .map_err(|e| format!("local media read task failed: {e}"))?
+            .map_err(|e| pre_send_err(format!("local media read task failed: {e}")))?
         }
-        (Some(_), Some(_)) => {
-            Err("media upload accepts either sourceUrl or localPath, not both".into())
-        }
-        (None, None) => Err("media upload requires sourceUrl or localPath".into()),
+        (Some(_), Some(_)) => Err(pre_send_err(
+            "media upload accepts either sourceUrl or localPath, not both",
+        )),
+        (None, None) => Err(pre_send_err("media upload requires sourceUrl or localPath")),
     }
 }
 
@@ -247,10 +281,12 @@ async fn upload_bytes(
     let client = build_client(&req.upload_url)?;
     let builder = if let Some(multipart) = &req.multipart {
         if multipart.field_name.is_empty() || multipart.filename.is_empty() {
-            return Err("multipart upload requires fieldName and filename".into());
+            return Err(pre_send_err(
+                "multipart upload requires fieldName and filename",
+            ));
         }
         if multipart.fields.contains_key(&multipart.field_name) {
-            return Err("multipart file field duplicates a text field".into());
+            return Err(pre_send_err("multipart file field duplicates a text field"));
         }
         let field_bytes = multipart
             .fields
@@ -261,14 +297,14 @@ async fn upload_bytes(
                     .and_then(|size| size.checked_add(value.len()))
             });
         if field_bytes.is_none_or(|size| size > MAX_FORM_FIELDS_BYTES) {
-            return Err("multipart text fields exceed upload cap".into());
+            return Err(pre_send_err("multipart text fields exceed upload cap"));
         }
         let mut file = reqwest::multipart::Part::stream(reqwest::Body::from(bytes))
             .file_name(multipart.filename.clone());
         if let Some(content_type) = &req.content_type {
             file = file
                 .mime_str(content_type)
-                .map_err(|e| format!("invalid media contentType: {e}"))?;
+                .map_err(|e| pre_send_err(format!("invalid media contentType: {e}")))?;
         }
         let mut form = reqwest::multipart::Form::new().part(multipart.field_name.clone(), file);
         for (name, value) in &multipart.fields {
@@ -325,6 +361,7 @@ pub async fn upload_media(req: ConnectorMediaUploadRequest) -> Result<String, St
         return crate::qq_upload::upload(&req).await;
     }
     let bytes = read_source_bytes(&req, MAX_UPLOAD_BYTES).await?;
+    verify_expected_sha256(&bytes, req.expected_sha256.as_deref())?;
     upload_bytes(&req, bytes).await
 }
 
@@ -558,6 +595,7 @@ mod tests {
             content_type: Some("image/png".to_string()),
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         })
         .await
         .unwrap();
@@ -617,6 +655,7 @@ mod tests {
             content_type: Some("image/png".into()),
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         })
         .await
         .unwrap();
@@ -654,6 +693,7 @@ mod tests {
             content_type: None,
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         })
         .await
         .unwrap();
@@ -708,11 +748,13 @@ mod tests {
             content_type: None,
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         })
         .await
         .unwrap_err();
         assert!(
-            err.contains("requires sourceUrl or localPath"),
+            err.starts_with(PRE_SEND_ERROR_PREFIX)
+                && err.contains("requires sourceUrl or localPath"),
             "got: {err}"
         );
     }
@@ -737,8 +779,10 @@ mod tests {
             content_type: None,
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         };
         let err = read_source_bytes(&req, 8).await.unwrap_err();
+        assert!(err.starts_with(PRE_SEND_ERROR_PREFIX), "got: {err}");
         assert!(err.contains("upload cap"), "got: {err}");
     }
 
@@ -760,6 +804,7 @@ mod tests {
             content_type: None,
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         };
         let err = read_source_bytes(&req, 8).await.unwrap_err();
         assert!(err.contains("upload cap"), "got: {err}");
@@ -779,8 +824,92 @@ mod tests {
             content_type: None,
             multipart: None,
             response_mode: None,
+            expected_sha256: None,
         };
         let bytes = read_source_bytes(&req, 1024).await.unwrap();
         assert_eq!(bytes.as_ref(), &[1u8, 2, 3]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_media_rejects_symlink_before_sending() {
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("secret.txt");
+        let link = dir.path().join("link.xlsx");
+        std::fs::write(&target, b"secret").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = upload_media(ConnectorMediaUploadRequest {
+            qq: None,
+            upload_url: format!("{}/sendDocument", server.uri()),
+            headers: None,
+            source_url: None,
+            local_path: Some(link.to_string_lossy().into_owned()),
+            content_type: None,
+            multipart: None,
+            response_mode: Some(MediaUploadResponseMode::Http),
+            expected_sha256: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(err.starts_with(PRE_SEND_ERROR_PREFIX), "got: {err}");
+        assert!(err.contains("symlink"), "got: {err}");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn upload_media_verifies_expected_sha256_before_sending() {
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/sendDocument"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let wrong_err = upload_media(ConnectorMediaUploadRequest {
+            qq: None,
+            upload_url: format!("{}/sendDocument", server.uri()),
+            headers: None,
+            source_url: Some("data:application/octet-stream;base64,AQID".into()),
+            local_path: None,
+            content_type: Some("application/octet-stream".into()),
+            multipart: None,
+            response_mode: Some(MediaUploadResponseMode::Http),
+            expected_sha256: Some("0".repeat(64)),
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            wrong_err.starts_with(PRE_SEND_ERROR_PREFIX),
+            "got: {wrong_err}"
+        );
+        assert!(wrong_err.contains("SHA-256"), "got: {wrong_err}");
+
+        let actual = hex::encode(Sha256::digest([1u8, 2, 3]));
+        let ok = upload_media(ConnectorMediaUploadRequest {
+            qq: None,
+            upload_url: format!("{}/sendDocument", server.uri()),
+            headers: None,
+            source_url: Some("data:application/octet-stream;base64,AQID".into()),
+            local_path: None,
+            content_type: Some("application/octet-stream".into()),
+            multipart: None,
+            response_mode: Some(MediaUploadResponseMode::Http),
+            expected_sha256: Some(actual),
+        })
+        .await
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&ok).unwrap();
+        assert_eq!(parsed["status"], 200);
+        server.verify().await;
     }
 }

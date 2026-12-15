@@ -31,13 +31,13 @@ pub fn verify_v0(
     signing_secret: &str,
     now_unix_secs: i64,
 ) -> Result<(), SigError> {
-    if signature_header.is_empty() {
+    if signature_header.is_empty() || signing_secret.is_empty() {
         return Err(SigError::Missing);
     }
 
     // Parse timestamp for replay protection
     let ts: i64 = timestamp.parse().map_err(|_| SigError::Stale)?;
-    if (now_unix_secs - ts).abs() > 300 {
+    if now_unix_secs.abs_diff(ts) > 300 {
         return Err(SigError::Stale);
     }
 
@@ -87,6 +87,14 @@ mod tests {
 
         let sig = make_signature(timestamp, body, secret);
         assert!(verify_v0(timestamp, body, &sig, secret, now).is_ok());
+        assert!(matches!(
+            verify_v0(timestamp, body, &sig, "", now),
+            Err(SigError::Missing)
+        ));
+        assert!(matches!(
+            verify_v0(&i64::MIN.to_string(), body, &sig, secret, now),
+            Err(SigError::Stale)
+        ));
     }
 
     #[test]

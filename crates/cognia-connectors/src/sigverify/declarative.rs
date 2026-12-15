@@ -186,6 +186,9 @@ impl WebhookVerificationSpec {
 
     /// Run the declared scheme against one request.
     pub fn verify(&self, req: &DeclarativeRequest<'_>) -> Result<(), SigError> {
+        if req.secret.is_empty() {
+            return Err(SigError::Missing);
+        }
         match self {
             Self::SharedSecretHeader { header, .. } => {
                 let provided = (req.header)(header).ok_or(SigError::Missing)?;
@@ -217,7 +220,9 @@ impl WebhookVerificationSpec {
                     Some(name) => {
                         let raw = (req.header)(name).ok_or(SigError::Missing)?;
                         let ts: i64 = raw.parse().map_err(|_| SigError::Stale)?;
-                        if (req.now_unix_secs - ts).abs() > *tolerance_secs {
+                        if *tolerance_secs < 0
+                            || req.now_unix_secs.abs_diff(ts) > *tolerance_secs as u64
+                        {
                             return Err(SigError::Stale);
                         }
                         Some(raw)
@@ -385,6 +390,10 @@ mod tests {
         let lookup = |name: &str| map.get(&name.to_ascii_lowercase()).cloned();
         let req = request(body, &map, "s3cret", 1_700_000_000, &lookup);
         assert!(spec.verify(&req).is_ok());
+        let empty = request(body, &map, "", 1_700_000_000, &lookup);
+        assert!(matches!(spec.verify(&empty), Err(SigError::Missing)));
+        let extreme = request(body, &map, "s3cret", i64::MIN, &lookup);
+        assert!(matches!(spec.verify(&extreme), Err(SigError::Stale)));
     }
 
     #[test]

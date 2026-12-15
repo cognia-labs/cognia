@@ -893,6 +893,7 @@ mod tests {
                 content_type: Some("image/png".to_string()),
                 multipart: None,
                 response_mode: None,
+                expected_sha256: None,
             })
             .await
             .unwrap();

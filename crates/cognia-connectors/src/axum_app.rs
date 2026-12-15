@@ -455,10 +455,44 @@ async fn webhook_handler(
             if let Some(resp) = url_verification_challenge_response(&payload) {
                 return resp;
             }
+            if adapter_type == "telegram" {
+                return await_webhook_acceptance(
+                    &adapter_id,
+                    payload,
+                    emitter.as_ref(),
+                    ok_response,
+                )
+                .await;
+            }
             emitter.emit_webhook(&adapter_id, &payload);
             ok_response()
         }
         Err((status, msg)) => error_response(status, msg),
+    }
+}
+
+async fn await_webhook_acceptance(
+    adapter_id: &str,
+    mut payload: serde_json::Value,
+    emitter: &dyn EventEmitter,
+    accepted: fn() -> Response,
+) -> Response {
+    let Some(fields) = payload.as_object_mut() else {
+        return error_response(StatusCode::BAD_REQUEST, "expected a webhook object");
+    };
+    let (id, reply) = super::lark_callback_reply::register();
+    fields.insert(
+        super::lark_callback_reply::INGEST_ACK_ID_FIELD.into(),
+        id.into(),
+    );
+    emitter.emit_webhook(adapter_id, &payload);
+    if reply.receive_ack().await {
+        accepted()
+    } else {
+        error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "webhook acceptance unconfirmed",
+        )
     }
 }
 
@@ -499,8 +533,12 @@ async fn lark_webhook_handler(
         .get("header")
         .and_then(|h| h.get("event_id"))
         .and_then(|v| v.as_str())
-        .filter(|id| !id.is_empty())
+        .filter(|id| !id.trim().is_empty())
         .map(|event_id| format!("lark:{adapter_id}:{event_id}"));
+
+    if !signed_request && (create_time.is_none() || replay_key.is_none()) {
+        return error_response(StatusCode::UNAUTHORIZED, "missing event timestamp or id");
+    }
 
     if let Some(key) = replay_key.as_ref() {
         match super::replay_guard::global().begin(key.clone()) {
@@ -561,7 +599,7 @@ async fn lark_webhook_handler(
                 if let Some(key) = replay_key.as_deref() {
                     super::replay_guard::global().remove(key);
                 }
-                Json(serde_json::json!({})).into_response()
+                error_response(StatusCode::SERVICE_UNAVAILABLE, "card callback timed out")
             }
         };
     }
@@ -683,21 +721,10 @@ async fn slack_webhook_handler(
             if let Some(resp) = url_verification_challenge_response(&payload) {
                 return resp;
             }
-            emitter.emit_webhook(adapter_id, &payload);
-            ok_response()
+            await_webhook_acceptance(adapter_id, payload, emitter, ok_response).await
         }
-        SlackBody::Interactivity(inner) => {
-            // Forward the decoded inner interaction JSON on the same
-            // `connectors://webhook/<adapterId>` channel the Events API uses;
-            // the TS router detects block_actions / view_submission /
-            // shortcut / message_action shapes there. An empty 200 tells
-            // Slack "acknowledged, no message replacement".
-            emitter.emit_webhook(adapter_id, &inner);
-            empty_ok_response()
-        }
-        SlackBody::SlashCommand(payload) => {
-            emitter.emit_webhook(adapter_id, &payload);
-            empty_ok_response()
+        SlackBody::Interactivity(inner) | SlackBody::SlashCommand(inner) => {
+            await_webhook_acceptance(adapter_id, inner, emitter, empty_ok_response).await
         }
         SlackBody::SslCheck => empty_ok_response(),
         SlackBody::Invalid => error_response(StatusCode::BAD_REQUEST, "invalid body"),
@@ -757,7 +784,9 @@ async fn qq_official_webhook_handler(
         None => return error_response(StatusCode::UNAUTHORIZED, "missing signature header"),
     };
 
-    if super::sigverify::qq::verify_ed25519(proof.secret(), timestamp, body, signature).is_err() {
+    if !fresh_callback(timestamp)
+        || super::sigverify::qq::verify_ed25519(proof.secret(), timestamp, body, signature).is_err()
+    {
         return error_response(StatusCode::UNAUTHORIZED, "signature verification failed");
     }
 
@@ -802,12 +831,22 @@ async fn qq_official_webhook_handler(
                     )
                 }
             };
+            let replay_key = format!("qq:{adapter_id}:{}", signature.to_ascii_lowercase());
             let pending = match tokio::task::spawn_blocking(move || {
-                super::webhook_ingress::enqueue_verified(&adapter_for_store, &raw_payload, &proof)
+                journal_callback(replay_key, || {
+                    super::webhook_ingress::enqueue_verified(
+                        &adapter_for_store,
+                        &raw_payload,
+                        &proof,
+                    )
+                })
             })
             .await
             {
-                Ok(Ok(pending)) => pending,
+                Ok(Ok(None)) => {
+                    return json_response(StatusCode::OK, &serde_json::json!({ "op": 12, "d": 0 }))
+                }
+                Ok(Ok(Some(pending))) => pending,
                 Ok(Err(err)) if err == "webhook credentials changed" => {
                     return error_response(StatusCode::UNAUTHORIZED, "client secret changed")
                 }
@@ -1012,6 +1051,36 @@ fn extract_xml_field(xml: &str, field: &str) -> Result<Option<String>, ()> {
     Ok(found)
 }
 
+// Run inside the same blocking task as the durable write. An HTTP disconnect
+// must not leave a pending key or make an accepted callback deliver twice.
+fn journal_callback<T>(
+    key: String,
+    write: impl FnOnce() -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    use super::replay_guard::{global, ReplayState};
+    match global().begin(key.clone()) {
+        ReplayState::Accepted => return Ok(None),
+        ReplayState::InFlight => return Err("callback already in progress".to_owned()),
+        ReplayState::Fresh => {}
+    }
+    match write() {
+        Ok(row) => {
+            global().mark_accepted(&key);
+            Ok(Some(row))
+        }
+        Err(error) => {
+            global().remove(&key);
+            Err(error)
+        }
+    }
+}
+
+fn fresh_callback(timestamp: &str) -> bool {
+    timestamp
+        .parse::<i64>()
+        .is_ok_and(|value| chrono::Utc::now().timestamp().abs_diff(value) <= 300)
+}
+
 /// WeChat Official Account webhook handler.
 ///
 /// GET  → URL verification: verify `signature` over (token, timestamp, nonce)
@@ -1030,6 +1099,9 @@ async fn wechat_oa_handler(
     let params = parse_query(raw_query);
     let timestamp = params.get("timestamp").map(String::as_str).unwrap_or("");
     let nonce = params.get("nonce").map(String::as_str).unwrap_or("");
+    if !fresh_callback(timestamp) || nonce.is_empty() {
+        return error_response(StatusCode::UNAUTHORIZED, "missing or stale callback");
+    }
 
     let credential_adapter = adapter_id.to_string();
     let credentials = match tokio::task::spawn_blocking(move || {
@@ -1095,7 +1167,8 @@ async fn wechat_oa_handler(
                 {
                     return error_response(StatusCode::UNAUTHORIZED, "appid mismatch");
                 }
-                accept_wechat_oa_inbound(adapter_id, msg_xml, &credentials, emitter).await
+                accept_wechat_oa_inbound(adapter_id, msg_signature, msg_xml, &credentials, emitter)
+                    .await
             }
             Err(_) => error_response(StatusCode::UNAUTHORIZED, "decryption failed"),
         }
@@ -1105,24 +1178,36 @@ async fn wechat_oa_handler(
         if super::sigverify::wechat::verify_signature(token, timestamp, nonce, signature).is_err() {
             return error_response(StatusCode::UNAUTHORIZED, "signature verification failed");
         }
-        accept_wechat_oa_inbound(adapter_id, xml.to_string(), &credentials, emitter).await
+        accept_wechat_oa_inbound(
+            adapter_id,
+            signature,
+            xml.to_string(),
+            &credentials,
+            emitter,
+        )
+        .await
     }
 }
 
 async fn accept_wechat_oa_inbound(
     adapter_id: &str,
+    signature: &str,
     xml: String,
     credentials: &super::wechat_oa_ingress::WechatOaVerification,
     emitter: &dyn EventEmitter,
 ) -> Response {
     let id = adapter_id.to_string();
     let verified = credentials.clone();
+    let replay_key = format!("wechat-oa:{adapter_id}:{}", signature.to_ascii_lowercase());
     match tokio::task::spawn_blocking(move || {
-        super::wechat_oa_ingress::enqueue_verified(&id, &xml, &verified)
+        journal_callback(replay_key, || {
+            super::wechat_oa_ingress::enqueue_verified(&id, &xml, &verified)
+        })
     })
     .await
     {
-        Ok(Ok(row)) => {
+        Ok(Ok(None)) => text_response("success".to_string()),
+        Ok(Ok(Some(row))) => {
             emitter.emit_webhook(
                 adapter_id,
                 &serde_json::json!({
@@ -1407,6 +1492,10 @@ fn lark_replay_check(
         .and_then(|h| h.get("event_id"))
         .and_then(|v| v.as_str());
 
+    if !signed_request && (create_time.is_none() || event_id.is_none_or(|id| id.trim().is_empty()))
+    {
+        return Err((StatusCode::UNAUTHORIZED, "missing event timestamp or id"));
+    }
     if let Some(create_time) = create_time.filter(|_| !signed_request) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         super::sigverify::lark::check_create_time_retry_window(Some(create_time), now_ms)
@@ -1953,6 +2042,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn telegram_only_acknowledges_confirmed_ingress() {
+        let id = "tg-durable";
+        super::super::keyring::set(id, "secretToken", "test-secret").unwrap();
+        for (ack, status) in [
+            (false, StatusCode::SERVICE_UNAVAILABLE),
+            (true, StatusCode::OK),
+        ] {
+            let state = ConnectorsState::new();
+            register(&state, id, "telegram");
+            let emitter = Arc::new(IngestAckEmitter {
+                events: Mutex::new(Vec::new()),
+                ack: Some(ack),
+            });
+            let app = build_router(state, emitter);
+            let resp = post_webhook(
+                app,
+                "/webhook/telegram/tg-durable",
+                vec![("x-telegram-bot-api-secret-token", "test-secret".into())],
+                br#"{"update_id":1}"#.to_vec(),
+            )
+            .await;
+            assert_eq!(resp.status(), status);
+        }
+        super::super::keyring::delete(id, "secretToken").unwrap();
+    }
+
+    #[tokio::test]
     async fn verify_telegram_wrong_token_returns_401() {
         let adapter_id = "tg-bad";
         super::super::keyring::set(adapter_id, "secretToken", "expected").unwrap();
@@ -2184,7 +2300,19 @@ mod tests {
         register(&state, adapter_id, "lark");
 
         let body = br#"{"schema":"2.0","header":{"token":"vtok-1","event_type":"x"}}"#;
-        let payload = verify_webhook(&state, adapter_id, &HeaderMap::new(), body)
+        assert_eq!(
+            verify_webhook(&state, adapter_id, &HeaderMap::new(), body)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let body = lark_event_body(
+            "vtok-1",
+            "lark-plain-id",
+            chrono::Utc::now().timestamp_millis(),
+        );
+        let payload = verify_webhook(&state, adapter_id, &HeaderMap::new(), &body)
             .await
             .unwrap();
         assert_eq!(payload["header"]["token"], "vtok-1");
@@ -2500,7 +2628,11 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "slack");
-        let (app, emitter) = test_router_with(state);
+        let emitter = Arc::new(IngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, emitter.clone());
 
         let body: &[u8] = br#"{"type":"event_callback","event":{"type":"message"}}"#;
         let resp = post_webhook(
@@ -2528,7 +2660,11 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "slack");
-        let (app, emitter) = test_router_with(state);
+        let emitter = Arc::new(IngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, emitter.clone());
 
         let inner = serde_json::json!({
             "type": "block_actions",
@@ -2549,7 +2685,14 @@ mod tests {
 
         let events = emitter.events.lock();
         assert_eq!(events.len(), 1, "decoded inner payload must be emitted");
-        assert_eq!(events[0].1, inner);
+        let mut delivered = events[0].1.clone();
+        assert!(delivered
+            .as_object_mut()
+            .unwrap()
+            .remove(super::super::lark_callback_reply::INGEST_ACK_ID_FIELD)
+            .unwrap()
+            .is_string());
+        assert_eq!(delivered, inner);
 
         super::super::keyring::delete(adapter_id, "signingSecret").unwrap();
     }
@@ -2587,7 +2730,11 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "slack");
-        let (app, emitter) = test_router_with(state);
+        let emitter = Arc::new(IngestAckEmitter {
+            events: Mutex::new(Vec::new()),
+            ack: Some(true),
+        });
+        let app = build_router(state, emitter.clone());
 
         let form_body = serde_urlencoded::to_string([
             ("command", "/cognia"),
@@ -2681,17 +2828,17 @@ mod tests {
         super::super::keyring::delete(adapter_id, "verificationToken").unwrap();
     }
 
-    struct LarkIngestAckEmitter {
+    struct IngestAckEmitter {
         events: Mutex<Vec<(String, serde_json::Value)>>,
         ack: Option<bool>,
     }
 
-    impl EventEmitter for LarkIngestAckEmitter {
+    impl EventEmitter for IngestAckEmitter {
         fn emit(&self, topic: &str, payload: serde_json::Value) {
             if let Some(ack) = self.ack {
                 let id = payload[super::super::lark_callback_reply::INGEST_ACK_ID_FIELD]
                     .as_str()
-                    .expect("ordinary lark event carries ingest ack id");
+                    .expect("webhook carries ingest ack id");
                 assert!(super::super::lark_callback_reply::respond(
                     id,
                     serde_json::json!({ "ack": ack })
@@ -2708,7 +2855,7 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let emitter = Arc::new(LarkIngestAckEmitter {
+        let emitter = Arc::new(IngestAckEmitter {
             events: Mutex::new(Vec::new()),
             ack: Some(true),
         });
@@ -2733,7 +2880,7 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let nack_emitter = Arc::new(LarkIngestAckEmitter {
+        let nack_emitter = Arc::new(IngestAckEmitter {
             events: Mutex::new(Vec::new()),
             ack: Some(false),
         });
@@ -2746,7 +2893,7 @@ mod tests {
         // duplicate replay — replay_guard must have rolled back the key (F01).
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let retry_ack_emitter = Arc::new(LarkIngestAckEmitter {
+        let retry_ack_emitter = Arc::new(IngestAckEmitter {
             events: Mutex::new(Vec::new()),
             ack: Some(true),
         });
@@ -2757,7 +2904,7 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let timeout_emitter = Arc::new(LarkIngestAckEmitter {
+        let timeout_emitter = Arc::new(IngestAckEmitter {
             events: Mutex::new(Vec::new()),
             ack: None,
         });
@@ -2804,7 +2951,7 @@ mod tests {
             "im.interactive_message.action_triggered_v1",
         ] {
             let body = serde_json::json!({
-                "header": {"token": "vtok-card", "event_type": event_type},
+                "header": {"token":"vtok-card", "event_type": event_type, "event_id":event_type,"create_time":chrono::Utc::now().timestamp_millis().to_string()},
                 "event": {"action": {"value": "approve"}}
             })
             .to_string()
@@ -2875,7 +3022,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lark_card_callback_timeout_returns_empty_http_object() {
+    async fn lark_card_callback_timeout_returns_retry() {
         let adapter_id = "lark-card-timeout-http";
         super::super::keyring::set(adapter_id, "verificationToken", "vtok-card").unwrap();
         let state = ConnectorsState::new();
@@ -2883,9 +3030,20 @@ mod tests {
         let (app, emitter) = test_router_with(state);
         let body =
             br#"{"header":{"token":"vtok-card","event_type":"card.action.trigger"}}"#.to_vec();
+        assert_eq!(
+            post_webhook(
+                app.clone(),
+                &format!("/webhook/lark/{adapter_id}"),
+                vec![],
+                body
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let body = serde_json::json!({"header":{"token":"vtok-card","event_type":"card.action.trigger","create_time":chrono::Utc::now().timestamp_millis().to_string(),"event_id":"evt-timeout"}}).to_string().into_bytes();
         let resp = post_webhook(app, &format!("/webhook/lark/{adapter_id}"), vec![], body).await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(body_string(resp).await, "{}");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         let events = emitter.events.lock();
         let id = events[0].1[super::super::lark_callback_reply::CALLBACK_ID_FIELD]
             .as_str()
@@ -2904,7 +3062,7 @@ mod tests {
 
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
-        let emitter = Arc::new(LarkIngestAckEmitter {
+        let emitter = Arc::new(IngestAckEmitter {
             events: Mutex::new(Vec::new()),
             ack: Some(true),
         });
@@ -3141,7 +3299,7 @@ mod tests {
         register(&state, adapter_id, "wechat-oa");
         let (app, emitter) = test_router_with(state);
 
-        let ts = "1700000000";
+        let ts = &chrono::Utc::now().timestamp().to_string();
         let nonce = "n0nce";
         let sig = wechat_sig(&mut ["wtok", ts, nonce]);
         let uri = format!(
@@ -3188,13 +3346,13 @@ mod tests {
         register(&state, adapter_id, "wechat-oa");
         let (app, emitter) = test_router_with(state);
 
-        let ts = "1700000001";
+        let ts = &chrono::Utc::now().timestamp().to_string();
         let nonce = "pn0nce";
         let sig = wechat_sig(&mut ["wtok-p", ts, nonce]);
         let xml = "<xml><Content><![CDATA[hi]]></Content></xml>";
         let uri =
             format!("/webhook/wechat-oa/{adapter_id}?signature={sig}&timestamp={ts}&nonce={nonce}");
-        let resp = post_webhook(app, &uri, vec![], xml.to_string()).await;
+        let resp = post_webhook(app.clone(), &uri, vec![], xml.to_string()).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(body_string(resp).await, "success");
 
@@ -3209,6 +3367,15 @@ mod tests {
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].id, events[0].1["ingressId"].as_str().unwrap());
         assert_eq!(retained[0].xml, xml);
+        drop(events);
+        assert!(super::super::wechat_oa_ingress::claim(adapter_id, &retained[0].id).unwrap());
+        super::super::wechat_oa_ingress::acknowledge(adapter_id, &retained[0].id).unwrap();
+        let retry = post_webhook(app, &uri, vec![], xml.to_string()).await;
+        assert_eq!(body_string(retry).await, "success");
+        assert_eq!(emitter.events.lock().len(), 1);
+        assert!(super::super::wechat_oa_ingress::list(adapter_id)
+            .unwrap()
+            .is_empty());
 
         super::super::keyring::delete(adapter_id, "token").unwrap();
     }
@@ -3251,6 +3418,7 @@ mod tests {
         let emitter = RecordingEmitter::default();
         let response = accept_wechat_oa_inbound(
             adapter,
+            "verified-signature",
             "<xml>pending</xml>".to_string(),
             &verified_token,
             &emitter,
@@ -3282,6 +3450,7 @@ mod tests {
             let emitter = RecordingEmitter::default();
             let response = accept_wechat_oa_inbound(
                 &adapter,
+                "verified-signature",
                 "<xml>obsolete</xml>".into(),
                 &captured,
                 &emitter,
@@ -3310,6 +3479,7 @@ mod tests {
         let emitter = RecordingEmitter::default();
         let response = accept_wechat_oa_inbound(
             adapter,
+            "verified-signature",
             "<xml>overflow</xml>".to_string(),
             &credentials,
             &emitter,
@@ -3332,8 +3502,9 @@ mod tests {
         let state = ConnectorsState::new();
         register(&state, adapter, "wechat-oa");
         let (app, emitter) = test_router_with(state);
-        let sig = wechat_sig(&mut ["cdata-token", "1", "n"]);
-        let uri = format!("/webhook/wechat-oa/{adapter}?signature={sig}&timestamp=1&nonce=n");
+        let ts = &chrono::Utc::now().timestamp().to_string();
+        let sig = wechat_sig(&mut ["cdata-token", ts, "n"]);
+        let uri = format!("/webhook/wechat-oa/{adapter}?signature={sig}&timestamp={ts}&nonce=n");
         let xml = "<xml><Content><![CDATA[<Encrypt>spoof</Encrypt>]]></Content></xml>";
         let response = post_webhook(app, &uri, vec![], xml.to_string()).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -3354,7 +3525,7 @@ mod tests {
 
         let inner_xml = "<xml><Content><![CDATA[safe hi]]></Content></xml>";
         let encrypt = wechat_encrypt(&aes_key, inner_xml, "wx-good-appid");
-        let ts = "1700000002";
+        let ts = &chrono::Utc::now().timestamp().to_string();
         let nonce = "sn0nce";
         let msg_sig = wechat_sig(&mut ["wtok-s", ts, nonce, encrypt.as_str()]);
         let body = format!("<xml><Encrypt><![CDATA[{encrypt}]]></Encrypt></xml>");
@@ -3388,7 +3559,7 @@ mod tests {
 
         // Correctly signed + encrypted, but for a DIFFERENT appid.
         let encrypt = wechat_encrypt(&aes_key, "<xml>x</xml>", "wx-other");
-        let ts = "1700000003";
+        let ts = &chrono::Utc::now().timestamp().to_string();
         let nonce = "mn0nce";
         let msg_sig = wechat_sig(&mut ["wtok-m", ts, nonce, encrypt.as_str()]);
         let body = format!("<xml><Encrypt><![CDATA[{encrypt}]]></Encrypt></xml>");
@@ -3417,7 +3588,7 @@ mod tests {
         let (app, emitter) = test_router_with(state);
 
         let encrypt = wechat_encrypt(&aes_key, "<xml>y</xml>", "wx-whatever");
-        let ts = "1700000004";
+        let ts = &chrono::Utc::now().timestamp().to_string();
         let nonce = "nn0nce";
         let msg_sig = wechat_sig(&mut ["wtok-n", ts, nonce, encrypt.as_str()]);
         let body = format!("<xml><Encrypt><![CDATA[{encrypt}]]></Encrypt></xml>");
@@ -3475,7 +3646,11 @@ mod tests {
         let resp = post_webhook(
             app,
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers(QQ_TEST_SECRET, "1725442341", body.as_bytes()),
+            qq_sig_headers(
+                QQ_TEST_SECRET,
+                &chrono::Utc::now().timestamp().to_string(),
+                body.as_bytes(),
+            ),
             body,
         )
         .await;
@@ -3503,6 +3678,13 @@ mod tests {
         super::super::keyring::delete(adapter_id, "clientSecret").unwrap();
     }
 
+    #[test]
+    fn callback_timestamp_must_be_recent_and_well_formed() {
+        for invalid in ["", "0", "not-seconds", &i64::MIN.to_string()] {
+            assert!(!fresh_callback(invalid));
+        }
+    }
+
     #[tokio::test]
     async fn qq_dispatch_event_is_emitted_and_acked_with_op_12() {
         let adapter_id = "qq-dispatch";
@@ -3519,10 +3701,11 @@ mod tests {
             "d": { "id": "msg-1", "content": "hi", "author": { "user_openid": "u1" } },
         })
         .to_string();
+        let ts = chrono::Utc::now().timestamp().to_string();
         let resp = post_webhook(
-            app,
+            app.clone(),
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers(QQ_TEST_SECRET, "1725442342", body.as_bytes()),
+            qq_sig_headers(QQ_TEST_SECRET, &ts, body.as_bytes()),
             body.clone(),
         )
         .await;
@@ -3552,6 +3735,18 @@ mod tests {
             .unwrap()
             .is_empty());
 
+        let retry = post_webhook(
+            app,
+            &format!("/webhook/qq-official/{adapter_id}"),
+            qq_sig_headers(QQ_TEST_SECRET, &ts, body.as_bytes()),
+            body,
+        )
+        .await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        assert_eq!(emitter.events.lock().len(), 1);
+        assert!(super::super::webhook_ingress::list(adapter_id)
+            .unwrap()
+            .is_empty());
         super::super::keyring::delete(adapter_id, "clientSecret").unwrap();
     }
 
@@ -3593,7 +3788,11 @@ mod tests {
         let resp = post_webhook(
             app.clone(),
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers(QQ_TEST_SECRET, "1725442343", overflow.as_bytes()),
+            qq_sig_headers(
+                QQ_TEST_SECRET,
+                &chrono::Utc::now().timestamp().to_string(),
+                overflow.as_bytes(),
+            ),
             overflow,
         )
         .await;
@@ -3604,7 +3803,11 @@ mod tests {
         let dup_resp = post_webhook(
             app,
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers(QQ_TEST_SECRET, "1725442344", first_body.as_bytes()),
+            qq_sig_headers(
+                QQ_TEST_SECRET,
+                &chrono::Utc::now().timestamp().to_string(),
+                first_body.as_bytes(),
+            ),
             first_body,
         )
         .await;
@@ -3628,7 +3831,11 @@ mod tests {
         let resp = post_webhook(
             app,
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers("wrong-secret-here", "1725442343", body.as_bytes()),
+            qq_sig_headers(
+                "wrong-secret-here",
+                &chrono::Utc::now().timestamp().to_string(),
+                body.as_bytes(),
+            ),
             body.to_string(),
         )
         .await;
@@ -3693,7 +3900,11 @@ mod tests {
         let resp = post_webhook(
             app,
             &format!("/webhook/qq-official/{adapter_id}"),
-            qq_sig_headers(QQ_TEST_SECRET, "1725442344", body.as_bytes()),
+            qq_sig_headers(
+                QQ_TEST_SECRET,
+                &chrono::Utc::now().timestamp().to_string(),
+                body.as_bytes(),
+            ),
             body.to_string(),
         )
         .await;

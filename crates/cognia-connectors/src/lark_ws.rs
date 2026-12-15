@@ -868,14 +868,10 @@ async fn handle_frame(
                     lark_callback_reply::CallbackReply::Response(response) => {
                         build_callback_ack(frame, started.elapsed().as_millis() as i64, response)
                     }
-                    lark_callback_reply::CallbackReply::Retry => {
+                    lark_callback_reply::CallbackReply::Retry
+                    | lark_callback_reply::CallbackReply::TimedOut => {
                         build_ack_with_code(frame, started.elapsed().as_millis() as i64, 500)
                     }
-                    lark_callback_reply::CallbackReply::TimedOut => build_callback_ack(
-                        frame,
-                        started.elapsed().as_millis() as i64,
-                        serde_json::json!({}),
-                    ),
                 };
                 let _ = tx.send(Message::Binary(ack.encode_to_vec().into())).await;
             });
@@ -1077,7 +1073,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn card_frame_timeout_ack_contains_empty_object() {
+    async fn card_frame_timeout_requests_retry() {
         let emitter = RecordingEmitter::default();
         let mut reassembler = Reassembler::default();
         let (tx, mut rx) = mpsc::channel(1);
@@ -1091,8 +1087,9 @@ mod tests {
         .await;
         let id = emitted_callback_id(&emitter);
         assert_eq!(
-            callback_ack_reply(&receive_ack(&mut rx).await),
-            serde_json::json!({})
+            serde_json::from_slice::<serde_json::Value>(&receive_ack(&mut rx).await.payload)
+                .unwrap()["code"],
+            500
         );
         assert!(!lark_callback_reply::respond(&id, serde_json::json!({})));
     }
