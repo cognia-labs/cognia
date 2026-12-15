@@ -17,21 +17,15 @@
  * to navigate or exfiltrate.
  */
 
-import { useEffect, useId, useMemo, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { z } from "zod"
-import { AnimatedActionIcon, CopyFeedbackIcon } from "@/components/shared/animated-action-icon"
-import { DownloadIcon as AnimatedDownloadIcon } from "@/components/ui/download"
+import { CheckIcon, CopyIcon, DownloadIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { downloadBlob, copyBlobToClipboard } from "@/lib/files/download"
-import { useA2UIStore } from "@/stores/a2ui/a2ui-store"
-import { createA2UISurface } from "@cognia/a2ui-core/parser"
-import { A2UISurface } from "@/components/a2ui/a2ui-surface"
-import type { A2UIComponent, A2UISurfaceType } from "@/types/a2ui/schema"
 import type { SharePayload } from "@/lib/share/types"
 import type { ShareFilesAccess } from "@/lib/share/load"
-import { ShareFilesSection } from "@/components/share/share-files-section"
 import type { SharedDiscoverDefinition } from "@/lib/share/discover-item"
 import { parseSharedTemplateDefinition } from "@/lib/share/template-definition"
 import { parseSharedChatTemplate } from "@/lib/share/chat-template"
@@ -43,10 +37,20 @@ import {
 import type { TemplateTrust } from "@/lib/templates/contracts"
 import { listParamTokens } from "@/lib/chat/template/param-segments"
 import { Surface } from "@/components/surface/surface"
-import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
-import { useMessageDisplay } from "@/hooks/chat/use-message-display"
-import { RunStatusPill } from "@/components/workflow/runs/run-status-pill"
-import { DataJsonView } from "@/components/workflow/editor/inspector/data/data-json-view"
+
+const A2UIShareView = lazy(() => import("./a2ui-share-view"))
+const MarkdownText = lazy(() => import("./markdown-share-view"))
+const ShareFilesSection = lazy(() =>
+  import("@/components/share/share-files-section").then((m) => ({ default: m.ShareFilesSection }))
+)
+const RunStatusPill = lazy(() =>
+  import("@/components/workflow/runs/run-status-pill").then((m) => ({ default: m.RunStatusPill }))
+)
+const DataJsonView = lazy(() =>
+  import("@/components/workflow/editor/inspector/data/data-json-view").then((m) => ({
+    default: m.DataJsonView,
+  }))
+)
 
 export function PayloadView({
   payload,
@@ -72,6 +76,7 @@ export function PayloadView({
    */
   canImport?: boolean
 }) {
+  const t = useTranslations("share.view")
   const hasTwinProvenance = payload.provenance?.some(
     (entry) => entry.source === "digital-twin" && entry.disclosure === "ai-generated"
   )
@@ -80,21 +85,23 @@ export function PayloadView({
   // A column of its own: the viewer centres this in a flex row, where the
   // disclosure, the body and the files would otherwise sit side by side.
   return (
-    <div className="flex w-full min-w-0 flex-col gap-6">
-      {hasTwinProvenance ? <TwinDisclosure /> : null}
-      {bundle ? null : (
-        <PayloadBody payload={payload} className={className} canImport={canImport} />
-      )}
-      {sharedFiles.length > 0 || bundle ? (
-        <ShareFilesSection
-          files={sharedFiles}
-          access={files}
-          title={bundle ? payload.title : undefined}
-          variant={bundle ? "page" : "attachments"}
-          className={className}
-        />
-      ) : null}
-    </div>
+    <Suspense fallback={<p role="status">{t("loading")}</p>}>
+      <div className="flex w-full min-w-0 flex-col gap-6">
+        {hasTwinProvenance ? <TwinDisclosure /> : null}
+        {bundle ? null : (
+          <PayloadBody payload={payload} className={className} canImport={canImport} />
+        )}
+        {sharedFiles.length > 0 || bundle ? (
+          <ShareFilesSection
+            files={sharedFiles}
+            access={files}
+            title={bundle ? payload.title : undefined}
+            variant={bundle ? "page" : "attachments"}
+            className={className}
+          />
+        ) : null}
+      </div>
+    </Suspense>
   )
 }
 
@@ -594,41 +601,6 @@ function KindPill({ children }: { children: React.ReactNode }) {
   )
 }
 
-function MarkdownText({
-  text,
-  title,
-  className,
-}: {
-  text: string
-  title?: string
-  className?: string
-}) {
-  // ADR-0127: the share view reads the *global* message-display preference
-  // only (there is no session to override it); a visitor without settings
-  // simply gets the balanced preset defaults.
-  const display = useMessageDisplay()
-  return (
-    <article
-      className={cn("mx-auto w-full max-w-3xl", className)}
-      data-body-font={display.bodyFont}
-    >
-      {title ? <h1 className="mb-4 text-xl font-semibold text-foreground">{title}</h1> : null}
-      {/* A share link is someone else's text rendered in this app's origin:
-          no raw HTML, live A2UI, file links or app-scheme links. HTML
-          payloads get a sandboxed frame for the same reason. Math stays,
-          because the text is a document, not a chat message. */}
-      <MarkdownRenderer
-        content={text}
-        enableEnhancedImages={false}
-        markdown={display.markdown}
-        untrusted
-        untrustedMath
-        className="rounded-lg border border-transparent bg-muted/50 p-4"
-      />
-    </article>
-  )
-}
-
 function DiscoverItemView({ payload, className }: { payload: SharePayload; className?: string }) {
   const t = useTranslations("share.view")
   const def = useMemo<SharedDiscoverDefinition | null>(() => {
@@ -803,14 +775,14 @@ function ImageView({
 }) {
   const t = useTranslations("share.view")
   const [copied, setCopied] = useState(false)
-  const blob = useMemo(
-    () => new Blob([base64ToBytes(dataB64) as BlobPart], { type: mime || "image/png" }),
-    [dataB64, mime]
-  )
+  // The browser can display the data URL directly. Only an explicit copy
+  // or download needs a second, decoded representation of the image.
+  const imageBlob = () =>
+    new Blob([base64ToBytes(dataB64) as BlobPart], { type: mime || "image/png" })
   const filename = `${slug(title) || "cognia-image"}.${mime.includes("png") ? "png" : "img"}`
 
   const onCopy = async () => {
-    if (await copyBlobToClipboard(blob)) {
+    if (await copyBlobToClipboard(imageBlob())) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }
@@ -830,13 +802,13 @@ function ImageView({
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => downloadBlob(blob, filename)}
+          onClick={() => downloadBlob(imageBlob(), filename)}
         >
-          <AnimatedActionIcon icon={AnimatedDownloadIcon} size={14} />
+          <DownloadIcon size={14} aria-hidden />
           {t("downloadImage")}
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={() => void onCopy()}>
-          <CopyFeedbackIcon copied={copied} size={14} />
+          {copied ? <CheckIcon size={14} aria-hidden /> : <CopyIcon size={14} aria-hidden />}
           {copied ? t("copyImageDone") : t("copyImage")}
         </Button>
       </div>
@@ -866,64 +838,6 @@ function BackupCard({ payload, className }: { payload: SharePayload; className?:
       >
         {t("download")}
       </a>
-    </div>
-  )
-}
-
-interface ExportedA2UIApp {
-  components?: unknown
-  dataModel?: Record<string, unknown>
-  surfaceType?: A2UISurfaceType
-  title?: string
-}
-
-function A2UIShareView({ payload, className }: { payload: SharePayload; className?: string }) {
-  const t = useTranslations("share.view")
-  const processMessages = useA2UIStore((s) => s.processMessages)
-  const deleteSurface = useA2UIStore((s) => s.deleteSurface)
-  const surfaceId = useId()
-
-  // Validity is a pure function of the payload, so derive it during render
-  // instead of pushing it through an effect's setState (cascading renders).
-  const app = useMemo<ExportedA2UIApp | null>(() => {
-    try {
-      const parsed = JSON.parse(payload.data) as { app?: ExportedA2UIApp }
-      const candidate = parsed?.app
-      if (candidate && Array.isArray(candidate.components)) {
-        return candidate
-      }
-    } catch {
-      // fall through to the invalid state below
-    }
-    return null
-  }, [payload.data])
-
-  useEffect(() => {
-    if (!app) return
-    const messages = createA2UISurface(
-      surfaceId,
-      app.components as A2UIComponent[],
-      app.dataModel ?? {},
-      { surfaceType: app.surfaceType ?? "inline", title: app.title }
-    )
-    processMessages(messages)
-    return () => deleteSurface(surfaceId)
-  }, [app, surfaceId, processMessages, deleteSurface])
-
-  if (!app) {
-    return (
-      <div className={cn("mx-auto max-w-md text-center text-sm text-muted-foreground", className)}>
-        {t("appInvalid")}
-      </div>
-    )
-  }
-
-  return (
-    <div className={cn("mx-auto flex w-full max-w-4xl flex-col gap-2", className)}>
-      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        {t("a2uiReadonly")}
-      </p>
-      <A2UISurface surfaceId={surfaceId} readOnly showLoading={false} />
     </div>
   )
 }

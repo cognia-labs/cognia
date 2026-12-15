@@ -43,6 +43,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { downloadBlob } from "@/lib/files/download"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
@@ -489,12 +490,12 @@ function PreviewPane({
 
   if (!file) {
     return (
-      <div className={frame} aria-label={t("previewRegion")} role="region">
+      <Surface className={frame} aria-label={t("previewRegion")} role="region">
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
           <EyeIcon aria-hidden className="size-6" />
           {t("selectPrompt")}
         </div>
-      </div>
+      </Surface>
     )
   }
 
@@ -502,7 +503,7 @@ function PreviewPane({
     state.status === "loading" && file.size > 0 ? Math.floor((state.done / file.size) * 100) : 0
 
   return (
-    <div className={frame} aria-label={t("previewRegion")} role="region">
+    <Surface className={frame} aria-label={t("previewRegion")} role="region">
       <div className="flex items-center gap-3 border-b border-border px-4 py-3">
         <FileGlyph file={file} size="lg" />
         <div className="min-w-0 flex-1">
@@ -551,7 +552,7 @@ function PreviewPane({
           </Centered>
         )}
       </div>
-    </div>
+    </Surface>
   )
 }
 
@@ -596,7 +597,7 @@ function FilePreview({ kind, blob, name }: { kind: PreviewKind; blob: Blob; name
         <img
           src={url}
           alt={name}
-          className="max-h-[70vh] max-w-full rounded-md object-contain shadow-sm"
+          className="max-h-[70vh] max-w-full rounded-md object-contain shadow-(--elevation-1)"
         />
       </div>
     )

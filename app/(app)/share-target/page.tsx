@@ -33,7 +33,7 @@
  * an account or Host switch writes nothing and keeps them for another try.
  */
 
-import { Suspense, useEffect, useMemo, useState } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -141,7 +141,7 @@ function buildLocalShareMessage(
 export default function ShareTargetPage() {
   return (
     <Suspense fallback={null}>
-      <ShareTargetPageInner />
+      <ShareTargetRoute />
     </Suspense>
   )
 }
@@ -187,10 +187,22 @@ function deriveTitle(
   return t("derivedTitle.fallback")
 }
 
-function ShareTargetPageInner() {
+function ShareTargetRoute() {
+  const params = useSearchParams()
+  // A second share can replace the query while this same page stays mounted.
+  return <ShareTargetPageInner key={params.toString()} params={params} />
+}
+
+function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchParams> }) {
   const t = useTranslations("mobile.shareTarget")
   const router = useRouter()
-  const params = useSearchParams()
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
   const platform = usePlatform()
   const mobileRuntimeMode = useMobileRuntimeMode()
   const runtimeTarget = useRuntimeSnapshot().target
@@ -211,13 +223,13 @@ function ShareTargetPageInner() {
   const paramTitle = params?.get("title") ?? ""
   const shareId = parseShareId(params?.get("shareId"))
   // Files ride under the shell's share id, never on the link (F6).
-  const withFiles = params?.get("files") === "1" && shareId !== undefined
+  const nativeIntake = params?.get("files") === "1" && shareId !== undefined
 
   const [intake, setIntake] = useState<FileIntake>(() =>
-    withFiles ? { kind: "loading" } : { kind: "none" }
+    nativeIntake ? { kind: "loading" } : { kind: "none" }
   )
   useEffect(() => {
-    if (!withFiles || !shareId) return
+    if (!nativeIntake || !shareId) return
     let cancelled = false
     let timer: number | undefined
     const attempt = async () => {
@@ -244,8 +256,10 @@ function ShareTargetPageInner() {
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [withFiles, shareId])
+  }, [nativeIntake, shareId])
   const sharedFiles = intake.kind === "ready" ? intake.items : []
+  // The iOS inbox also carries text-only shares, without exposing them on the URL.
+  const withFiles = nativeIntake && (intake.kind !== "ready" || sharedFiles.length > 0)
   const copiedFiles = sharedFiles.filter((file) => file.path && !file.skipped)
   const leftOutFiles = sharedFiles.filter((file) => file.skipped)
   // P02: Recover accompanying title/text/url persisted in Android's intake
@@ -409,14 +423,19 @@ function ShareTargetPageInner() {
     const previous = existing?.text ?? ""
     const draftText = previous.trim() ? (body ? `${previous}\n${body}` : previous) : body
     scope.assertActive()
-    await setDraft(session.id, draftText, [...kept, ...added])
+    await setDraft(session.id, draftText, [...kept, ...added], { requireStored: true })
     scope.assertActive()
+  }
+
+  const finishShare = async () => {
+    markShareFinished(shareId)
+    if (nativeIntake && shareId) await releaseSharedFiles(shareId)
   }
 
   /** The draft holds the share now: drop the shell's copies and open the conversation. */
   const finishFileShare = async (session: ChatSession, unreadable: number) => {
-    if (shareId) await releaseSharedFiles(shareId)
-    markShareFinished(shareId)
+    await finishShare()
+    if (!active.current) return
     toast.success(t("files.addedToast"))
     if (unreadable > 0) toast.warning(t("files.someUnreadable", { count: unreadable }))
     router.replace(`/?session=${encodeURIComponent(session.id)}`)
@@ -438,6 +457,7 @@ function ShareTargetPageInner() {
       try {
         const scope = captureOutboundQueueScope()
         const files = await readShareFiles()
+        if (!active.current) return
         await putShareInDraft(scope, session, files.read)
         await finishFileShare(session, files.unreadable)
       } catch (err) {
@@ -451,7 +471,8 @@ function ShareTargetPageInner() {
     try {
       const scope = captureOutboundQueueScope()
       const mode = await deliverTextShare(scope, session)
-      markShareFinished(shareId)
+      await finishShare()
+      if (!active.current) return
       toast.success(mode === "saved" ? t("savedToast") : t("queuedToast"))
       router.replace(mode === "saved" ? `/?session=${encodeURIComponent(session.id)}` : "/")
     } catch (err) {
@@ -471,9 +492,13 @@ function ShareTargetPageInner() {
     try {
       const scope = captureOutboundQueueScope()
       const files = withFiles ? await readShareFiles() : null
-      const session = await createSession({
-        title: deriveTitle(title, text, url, t, copiedFiles[0]?.name),
-      })
+      if (!active.current) return
+      const session = await createSession(
+        {
+          title: deriveTitle(title, text, url, t, copiedFiles[0]?.name),
+        },
+        scope
+      )
       scope.assertActive()
       if (files) {
         await putShareInDraft(scope, session, files.read)
@@ -481,7 +506,8 @@ function ShareTargetPageInner() {
         return
       }
       const mode = await deliverTextShare(scope, session)
-      markShareFinished(shareId)
+      await finishShare()
+      if (!active.current) return
       toast.success(mode === "saved" ? t("savedToast") : t("queuedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
@@ -506,13 +532,14 @@ function ShareTargetPageInner() {
     setBusyId("__draft__")
     try {
       const scope = captureOutboundQueueScope()
-      const session = await createSession({ title: deriveTitle(title, text, url, t) })
+      const session = await createSession({ title: deriveTitle(title, text, url, t) }, scope)
       // `setDraft` pins itself to the database active when it is called, so
       // the check must come right before it, with no await in between.
       scope.assertActive()
-      await setDraft(session.id, body)
+      await setDraft(session.id, body, [], { requireStored: true })
       scope.assertActive()
-      markShareFinished(shareId)
+      await finishShare()
+      if (!active.current) return
       toast.success(t("draftSavedToast"))
       router.replace(`/?session=${encodeURIComponent(session.id)}`)
     } catch (err) {
@@ -525,8 +552,7 @@ function ShareTargetPageInner() {
 
   const onCancel = () => {
     // Dismissed: the shell's copies of its files go too.
-    if (withFiles && shareId) void releaseSharedFiles(shareId)
-    markShareFinished(shareId)
+    void finishShare()
     router.back()
   }
 

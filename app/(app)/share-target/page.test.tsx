@@ -36,7 +36,7 @@ jest.mock("dexie-react-hooks", () => ({
 }))
 
 const listSessionsMock = jest.fn(async () => mockSessions)
-const createSessionMock = jest.fn(async (partial?: { title?: string }) => ({
+const createSessionMock = jest.fn(async (partial?: { title?: string }, _scope?: unknown) => ({
   id: "new-session-id",
   title: partial?.title ?? "New chat",
   createdAt: 0,
@@ -45,7 +45,7 @@ const createSessionMock = jest.fn(async (partial?: { title?: string }) => ({
 }))
 jest.mock("@/lib/db/sessions", () => ({
   listSessions: () => listSessionsMock(),
-  createSession: (partial?: unknown) => createSessionMock(partial as never),
+  createSession: (partial?: unknown, scope?: unknown) => createSessionMock(partial as never, scope),
 }))
 
 const commitMessageDeltaMock: jest.Mock = jest.fn(async () => undefined)
@@ -449,7 +449,10 @@ describe("ShareTargetPage", () => {
       fireEvent.click(screen.getByTestId("share-target-inbox-draft"))
     })
     expect(createSessionMock).toHaveBeenCalledTimes(1)
-    expect(setDraftMock).toHaveBeenCalledWith("new-session-id", "hello world")
+    expect(createSessionMock.mock.calls[0][1]).toBe(mockScope)
+    expect(setDraftMock).toHaveBeenCalledWith("new-session-id", "hello world", [], {
+      requireStored: true,
+    })
     expect(enqueueMock).not.toHaveBeenCalled()
     expect(toastSuccessMock).toHaveBeenCalledWith("draftSavedToast")
   })
@@ -514,7 +517,7 @@ describe("shared title", () => {
     render(<ShareTargetPage />)
     fireEvent.click(screen.getByTestId("share-target-new-session"))
     await waitFor(() => expect(createSessionMock).toHaveBeenCalled())
-    expect(createSessionMock).toHaveBeenCalledWith({ title: "Some Headline" })
+    expect(createSessionMock).toHaveBeenCalledWith({ title: "Some Headline" }, mockScope)
   })
 
   it("still falls back to the url hostname when no title was sent", async () => {
@@ -639,6 +642,65 @@ describe("shared files (F6)", () => {
     mockParams = new URLSearchParams(`shareId=${SHARE_ID}&files=1${query}`)
   }
 
+  it("discards the previous intake synchronously when a second share reuses the route", async () => {
+    share()
+    takeSharedFilesMock.mockResolvedValueOnce({
+      status: "ready",
+      items: [photo],
+      title: "Original",
+    })
+    const { rerender } = render(<ShareTargetPage />)
+    await screen.findByTestId("share-target-file")
+    mockParams = new URLSearchParams("shareId=9f2b1c9e-7a44-4d0b-9b8f-2c1d5e6f7a81&files=1")
+    takeSharedFilesMock.mockReturnValueOnce(new Promise(() => {}))
+    rerender(<ShareTargetPage />)
+    expect(screen.queryByText("Original")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("share-target-file")).not.toBeInTheDocument()
+    expect(screen.getByTestId("share-target-new-session")).toBeDisabled()
+    mockParams = new URLSearchParams("text=plain")
+    rerender(<ShareTargetPage />)
+    expect(screen.getByTestId("share-target-new-session")).toBeEnabled()
+    expect(screen.queryByTestId("share-target-file")).not.toBeInTheDocument()
+  })
+
+  it("keeps shell files when the destination disappeared during the draft save", async () => {
+    share()
+    mockSessions = [{ id: "s1", title: "Alpha" }]
+    takeSharedFilesMock.mockResolvedValueOnce({ status: "ready", items: [photo] })
+    setDraftMock.mockRejectedValueOnce(new Error("deleted"))
+    render(<ShareTargetPage />)
+    await screen.findByTestId("share-target-file")
+    fireEvent.click(screen.getByTestId("share-target-pick-s1"))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(releaseSharedFilesMock).not.toHaveBeenCalled()
+    expect(finished()).toEqual([])
+    expect(routerReplaceMock).not.toHaveBeenCalled()
+  })
+
+  it("routes a text-only native inbox item as a text share and releases it after queueing", async () => {
+    share()
+    takeSharedFilesMock.mockResolvedValue({
+      status: "ready",
+      items: [],
+      title: "News",
+      text: "Today",
+    })
+    render(<ShareTargetPage />)
+    const route = await screen.findByTestId("share-target-inbox-draft")
+    expect(route).toBeEnabled()
+    fireEvent.click(screen.getByTestId("share-target-new-session"))
+    await waitFor(() => expect(releaseSharedFilesMock).toHaveBeenCalledWith(SHARE_ID))
+    expect(enqueueOnceMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ segments: [{ type: "text", text: "News\nToday" }] }),
+      })
+    )
+    expect(enqueueOnceMock.mock.invocationCallOrder[0]).toBeLessThan(
+      releaseSharedFilesMock.mock.invocationCallOrder[0]!
+    )
+    expect(setDraftMock).not.toHaveBeenCalled()
+  })
+
   it("lists what arrived and what was left out, as drafts rather than sends", async () => {
     share("&text=look")
     takeSharedFilesMock.mockResolvedValue({
@@ -677,10 +739,15 @@ describe("shared files (F6)", () => {
     })
 
     await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith("/?session=new-session-id"))
-    expect(setDraftMock).toHaveBeenCalledWith("new-session-id", "look at this", [
-      { name: "photo.jpg", mediaType: "image/jpeg", size: 3, bytes: bytesOf(3) },
-      { name: "notes.pdf", mediaType: "application/pdf", size: 2, bytes: bytesOf(2) },
-    ])
+    expect(setDraftMock).toHaveBeenCalledWith(
+      "new-session-id",
+      "look at this",
+      [
+        { name: "photo.jpg", mediaType: "image/jpeg", size: 3, bytes: bytesOf(3) },
+        { name: "notes.pdf", mediaType: "application/pdf", size: 2, bytes: bytesOf(2) },
+      ],
+      { requireStored: true }
+    )
     expect(readSharedFileMock).toHaveBeenCalledWith(photo, { maxBytes: 10 * 1024 * 1024 })
     // Released only after the draft was written.
     expect(releaseSharedFilesMock).toHaveBeenCalledWith(SHARE_ID)
@@ -700,7 +767,9 @@ describe("shared files (F6)", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("share-target-new-session"))
     })
-    await waitFor(() => expect(createSessionMock).toHaveBeenCalledWith({ title: "photo.jpg" }))
+    await waitFor(() =>
+      expect(createSessionMock).toHaveBeenCalledWith({ title: "photo.jpg" }, mockScope)
+    )
   })
 
   it("adds to an existing conversation after what its draft already holds", async () => {
@@ -717,10 +786,12 @@ describe("shared files (F6)", () => {
     })
 
     await waitFor(() => expect(routerReplaceMock).toHaveBeenCalledWith("/?session=s1"))
-    expect(setDraftMock).toHaveBeenCalledWith("s1", "draft so far\nmore", [
-      kept,
-      { name: "photo (2).jpg", mediaType: "image/jpeg", size: 3, bytes: bytesOf(3) },
-    ])
+    expect(setDraftMock).toHaveBeenCalledWith(
+      "s1",
+      "draft so far\nmore",
+      [kept, { name: "photo (2).jpg", mediaType: "image/jpeg", size: 3, bytes: bytesOf(3) }],
+      { requireStored: true }
+    )
     expect(createSessionMock).not.toHaveBeenCalled()
   })
 
@@ -960,7 +1031,8 @@ describe("shared files (F6)", () => {
     expect(setDraftMock).toHaveBeenCalledWith(
       "s1",
       "Trip receipt\nPlease log this expense\nhttps://receipt.example/42",
-      [expect.objectContaining({ name: "receipt.png", mediaType: "image/png" })]
+      [expect.objectContaining({ name: "receipt.png", mediaType: "image/png" })],
+      { requireStored: true }
     )
   })
 })

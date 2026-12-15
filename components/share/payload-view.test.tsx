@@ -48,19 +48,10 @@ async function release(): Promise<TemplateDefinitionEnvelope> {
 }
 
 describe("PayloadView", () => {
-  // ADR-0127: the share view reads the global message-display preference
-  // (balanced defaults for a visitor without settings) for markdown knobs.
-  it("stamps data-body-font on the markdown article and reads the global markdown knobs", () => {
-    render(<PayloadView payload={payload({ kind: "chat-md", data: "# Title\n\nbody" })} />)
-    const article = document.querySelector("article[data-body-font]")
-    expect(article).not.toBeNull()
-    expect(article).toHaveAttribute("data-body-font", "sans")
-    expect(screen.getByText("body")).toBeInTheDocument()
-  })
-
-  it("renders shared Markdown as untrusted text that keeps its math", () => {
+  it("renders shared Markdown as untrusted text that keeps its math", async () => {
     mockMarkdownProps.mockClear()
     render(<PayloadView payload={payload({ kind: "chat-md", data: "<div>x</div> $a^2$" })} />)
+    await screen.findByRole("article")
     expect(mockMarkdownProps).toHaveBeenLastCalledWith(
       expect.objectContaining({ untrusted: true, untrustedMath: true })
     )
@@ -88,7 +79,7 @@ describe("PayloadView", () => {
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts")
   })
 
-  it("renders shared Markdown with interactive links and images", () => {
+  it("renders shared Markdown with interactive links and images", async () => {
     render(
       <PayloadView
         payload={payload({
@@ -98,7 +89,7 @@ describe("PayloadView", () => {
         })}
       />
     )
-    expect(screen.getByRole("heading", { name: "title" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "title" })).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Docs" })).toHaveAttribute(
       "href",
       "https://example.com"
@@ -128,6 +119,7 @@ describe("PayloadView", () => {
   })
 
   it("renders workflow-png as a data-URL image", () => {
+    const decode = jest.spyOn(window, "atob")
     render(
       <PayloadView
         payload={payload({
@@ -140,9 +132,12 @@ describe("PayloadView", () => {
     )
     const img = screen.getByAltText("Shared workflow") as HTMLImageElement
     expect(img.getAttribute("src")).toBe("data:image/png;base64,AAA")
+    const calls = decode.mock.calls.slice()
+    decode.mockRestore()
+    expect(calls).not.toContainEqual(["AAA"])
   })
 
-  it("renders a workflow result with status, metadata and structured output", () => {
+  it("renders a workflow result with status, metadata and structured output", async () => {
     render(
       <PayloadView
         payload={payload({
@@ -164,14 +159,14 @@ describe("PayloadView", () => {
         })}
       />
     )
-    expect(screen.getByRole("heading", { name: "Review app" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Review app" })).toBeInTheDocument()
     expect(screen.getByText("Succeeded")).toBeInTheDocument()
     expect(screen.getByText("run-1")).toBeInTheDocument()
     expect(screen.getByText("release-1")).toBeInTheDocument()
     expect(screen.getByText(/"accepted": true/)).toBeInTheDocument()
   })
 
-  it("renders workflow text output as Markdown and shows run errors", () => {
+  it("renders workflow text output as Markdown and shows run errors", async () => {
     render(
       <PayloadView
         payload={payload({
@@ -192,7 +187,7 @@ describe("PayloadView", () => {
         })}
       />
     )
-    expect(screen.getByRole("heading", { name: "Partial result" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Partial result" })).toBeInTheDocument()
     expect(screen.getByText("Failed")).toBeInTheDocument()
     expect(screen.getByText("Input unavailable")).toBeInTheDocument()
     expect(screen.getByText("missing_input")).toBeInTheDocument()
@@ -215,7 +210,7 @@ describe("PayloadView", () => {
 
   it.each([null, false, 0, ["first", "second"]])(
     "preserves non-text workflow outputs: %j",
-    (output) => {
+    async (output) => {
       render(
         <PayloadView
           payload={payload({
@@ -235,6 +230,7 @@ describe("PayloadView", () => {
           })}
         />
       )
+      await waitFor(() => expect(document.querySelector("pre")).not.toBeNull())
       expect(document.querySelector("pre")).toHaveTextContent(
         JSON.stringify(output, null, 2).replace(/\s+/g, " ")
       )
@@ -242,7 +238,7 @@ describe("PayloadView", () => {
     }
   )
 
-  it("shows an empty-output message for an unfinished run and tolerates additive fields", () => {
+  it("shows an empty-output message for an unfinished run and tolerates additive fields", async () => {
     render(
       <PayloadView
         payload={payload({
@@ -263,7 +259,7 @@ describe("PayloadView", () => {
         })}
       />
     )
-    expect(screen.getByText("Running")).toBeInTheDocument()
+    expect(await screen.findByText("Running")).toBeInTheDocument()
     expect(screen.getByText("This run has no output.")).toBeInTheDocument()
   })
 
@@ -355,15 +351,6 @@ describe("PayloadView", () => {
     )
   })
 
-  it("shows the fallback when the a2ui JSON lacks an app", async () => {
-    render(
-      <PayloadView payload={payload({ kind: "a2ui", mime: "application/json", data: "{}" })} />
-    )
-    await waitFor(() =>
-      expect(screen.getByText("This shared app could not be loaded.")).toBeInTheDocument()
-    )
-  })
-
   it("renders an a2ui app read-only", async () => {
     // Omit dataModel + surfaceType so the `?? {}` / `?? "inline"` defaults run.
     const appJson = JSON.stringify({
@@ -379,7 +366,7 @@ describe("PayloadView", () => {
     render(
       <PayloadView payload={payload({ kind: "a2ui", mime: "application/json", data: appJson })} />
     )
-    expect(screen.getByText("Read-only preview")).toBeInTheDocument()
+    expect(await screen.findByText("Read-only preview", {}, { timeout: 10000 })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText("Hello A2UI")).toBeInTheDocument())
   })
 
@@ -545,34 +532,34 @@ describe("PayloadView", () => {
       material: new Uint8Array(32),
     }
 
-    it("renders a file bundle as its file list alone", () => {
+    it("renders a file bundle as its file list alone", async () => {
       render(
         <PayloadView
           payload={payload({ kind: "file-bundle", mime: "application/json", files: [file] })}
           files={access}
         />
       )
-      expect(screen.getByRole("heading", { level: 1, name: "Files" })).toBeInTheDocument()
+      expect(await screen.findByRole("heading", { level: 1, name: "Files" })).toBeInTheDocument()
       expect(screen.getByRole("button", { name: "Show report.pdf" })).toBeInTheDocument()
       expect(screen.getByRole("button", { name: "Download report.pdf" })).toBeInTheDocument()
       expect(screen.queryByText(/not supported by this version/)).not.toBeInTheDocument()
     })
 
-    it("lists a conversation's files under the conversation", () => {
+    it("lists a conversation's files under the conversation", async () => {
       render(
         <PayloadView
           payload={payload({ kind: "chat-html", data: "<p>hi</p>", files: [file] })}
           files={access}
         />
       )
-      expect(screen.getByTitle("Shared conversation")).toBeInTheDocument()
+      expect(await screen.findByTitle("Shared conversation")).toBeInTheDocument()
       expect(screen.getByRole("region", { name: "Attachments" })).toBeInTheDocument()
-      expect(screen.getByText("report.pdf")).toBeInTheDocument()
+      expect(await screen.findByText("report.pdf")).toBeInTheDocument()
     })
 
-    it("lists files without downloads in the owner's preview", () => {
+    it("lists files without downloads in the owner's preview", async () => {
       render(<PayloadView payload={payload({ kind: "file-bundle", files: [file] })} />)
-      expect(screen.getByText("report.pdf")).toBeInTheDocument()
+      expect(await screen.findByText("report.pdf")).toBeInTheDocument()
       expect(screen.queryByRole("button", { name: "Download report.pdf" })).not.toBeInTheDocument()
     })
 

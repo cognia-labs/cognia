@@ -27,35 +27,31 @@
  *
  * The public route renders with the `share` namespace alone
  * (`i18n/route-messages.ts`), so a link that turns out to be gone, broken or
- * locked costs no full message catalog. The payload renderers read many more
- * namespaces: there the payload mounts inside a full-catalog gate, whose
- * download starts with the envelope's. The app copy already has every
- * namespace.
+ * locked costs no full message catalog. Rich renderers that need more
+ * namespaces load them after decryption. The app copy has every namespace.
  */
 
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { useLocale, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { FullMessagesGate } from "@/components/providers/full-messages-gate"
-import { preloadMessages } from "@/i18n/messages"
-import type { Locale } from "@/i18n/config"
 import { defaultShareBaseUrl } from "@/lib/share/default-endpoint"
 import {
   decryptEnvelope,
-  hasValidShareLocation,
   loadShare,
   openShare,
   type ShareLoadErrorReason,
   type ShareLoadState,
 } from "@/lib/share/load"
+import type { SharePayload } from "@/lib/share/types"
 import { shareImportHref, shareViewerRunsInApp } from "@/lib/share/viewer-context"
 import { detectPlatform } from "@/lib/platform/detect"
 import { WEBSITE_URL } from "@/lib/constants/external-urls"
 
-/** What the payload view weighs: chat Markdown, A2UI, workflow and image renderers. */
+/** The payload dispatcher loads rich renderers by kind. */
 const loadPayloadView = () => import("@/components/share/payload-view")
 const PayloadView = lazy(() =>
   loadPayloadView().then((module) => ({ default: module.PayloadView }))
@@ -86,12 +82,11 @@ const ERROR_KEY: Record<ShareLoadErrorReason, string> = {
 
 export function ShareView({ source }: { source: ShareViewSource }) {
   const t = useTranslations("share.view")
-  const locale = useLocale() as Locale
   const appServesOrigin = useAppServesThisOrigin()
   // The public page on the public share deployment: there `/` redirects back
   // to the viewer, and there is no app to open. Default to the product site
   // before hydration (`appServesOrigin === null`) so the static HTML of
-  // `/share/view` never emits `<Link href="/">` on the public share host.
+  // `/share/view` never emits `<Link prefetch={false} href="/">` on the public share host.
   const publicHost = source.mode === "public" && appServesOrigin !== true
   const importHref = useImportHref(source.mode === "public" && appServesOrigin === true)
   const [state, setState] = useState<ShareLoadState>({ status: "loading" })
@@ -110,11 +105,6 @@ export function ShareView({ source }: { source: ShareViewSource }) {
   useEffect(() => {
     let active = true
     if (!initialLoad.current || initialLoad.current.source !== source) {
-      const hasShareLink = hasValidShareLocation(window.location.search, window.location.hash)
-      // Download the renderer while the envelope is in flight, only when the
-      // URL carries a share code and valid key (bare or malformed /share/view
-      // never renders a payload).
-      if (hasShareLink) void loadPayloadView().catch(() => undefined)
       initialLoad.current = {
         source,
         promise: (async () => {
@@ -135,19 +125,13 @@ export function ShareView({ source }: { source: ShareViewSource }) {
     }
   }, [source])
 
-  // The public route's payload mounts under the full catalog: download it
-  // while the envelope is in flight, only when the URL actually carries a
-  // share link (otherwise a bare or invalid visit keeps only the small
-  // `publicShare` catalog). The bundler keeps one request per chunk, so the
-  // gate's own load later resolves from it.
+  // The catalog gate owns the locale request. Start the renderer alongside
+  // it only after a successful read, including passphrase and burn-after-read.
   useEffect(() => {
-    if (
-      source.mode === "public" &&
-      hasValidShareLocation(window.location.search, window.location.hash)
-    ) {
-      preloadMessages(locale)
+    if (state.status === "ready" && source.mode === "public" && needsCatalog(state.payload.kind)) {
+      void loadPayloadView().catch(() => undefined)
     }
-  }, [source.mode, locale])
+  }, [state, source.mode])
 
   useEffect(() => {
     let active = true
@@ -194,7 +178,7 @@ export function ShareView({ source }: { source: ShareViewSource }) {
         </HomeLink>
         {importHref ? (
           <Button asChild variant="outline" size="sm">
-            <Link href={importHref} data-testid="share-open-in-app">
+            <Link prefetch={false} href={importHref} data-testid="share-open-in-app">
               {t("openInApp")}
             </Link>
           </Button>
@@ -283,9 +267,19 @@ function HomeLink({
     )
   }
   return (
-    <Link href="/" className={className}>
+    <Link prefetch={false} href="/" className={className}>
       {children}
     </Link>
+  )
+}
+
+function needsCatalog(kind: SharePayload["kind"]) {
+  return (
+    kind === "chat-md" ||
+    kind === "workflow-result" ||
+    kind === "a2ui" ||
+    kind === "template-definition" ||
+    kind === "chat-template"
   )
 }
 
@@ -368,7 +362,7 @@ function Body({
           />
         </Suspense>
       )
-      return fullCatalog ? (
+      return fullCatalog && needsCatalog(state.payload.kind) ? (
         <FullMessagesGate fullCatalog fallback={loading}>
           {payload}
         </FullMessagesGate>

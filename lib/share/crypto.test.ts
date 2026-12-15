@@ -175,3 +175,20 @@ describe("share key material (ADR-0222)", () => {
     await expect(decryptShareEnvelope(env, key, passphrase)).resolves.toEqual(PAYLOAD)
   })
 })
+
+it("refuses unknown KDF parameters before deriving share material", async () => {
+  const key = generateShareKey()
+  const env = await encryptSharePayload(PAYLOAD, key, "password")
+  for (const change of [
+    { iterations: 1.2 },
+    { iterations: 600001 },
+    { hash: "unknown" },
+    { kdf: "unknown" },
+    { salt: "" },
+  ]) {
+    const pp = { ...env.pp, ...change } as typeof env.pp
+    await expect(recoverShareKeyMaterial({ ...env, pp }, key, "password")).rejects.toThrow(
+      "Invalid share"
+    )
+  }
+})

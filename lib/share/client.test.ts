@@ -29,7 +29,7 @@ import {
   DatabaseScopeChangedError,
   getDb,
 } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type { SharePayload, ShareEnvelopeV1 } from "./types"
 import { bindPersonalShareSnapshot } from "./personal-snapshot"
@@ -46,7 +46,7 @@ const PAYLOAD: SharePayload = {
 
 let fetchMock: jest.Mock
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
@@ -577,5 +577,73 @@ it("reports revoked=false on ShareLocalRecordError when withdrawal also fails (S
     )
   } finally {
     putSpy.mockRestore()
+  }
+})
+
+it("retains the local share record and ownerToken when post-upload abort withdrawal fails (F06)", async () => {
+  const controller = new AbortController()
+  fetchMock
+    .mockImplementationOnce(async () => {
+      // Simulate user cancelling right as the remote creation finishes.
+      controller.abort()
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({ code: "ABT1", ownerToken: "tok-abt1", expiresAt: 12345 }),
+      } as Response
+    })
+    // Withdrawal DELETE fails.
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      json: async () => ({ error: "server down" }),
+    } as Response)
+
+  const caught = await createShareLink(
+    { payload: PAYLOAD, signal: controller.signal },
+    ENDPOINT
+  ).catch((e: unknown) => e)
+  expect(caught).toBeInstanceOf(ShareFilesUploadError)
+  expect((caught as ShareFilesUploadError).revoked).toBe(false)
+
+  // The local mirror must retain ownerToken so the user can retry revoking from My Shares.
+  const stored = await getSharedLinkByCode("ABT1")
+  expect(stored).toBeDefined()
+  expect(stored?.ownerToken).toBe("tok-abt1")
+  expect(stored?.revoked).toBe(false)
+})
+
+it("does not write to the switched account when post-upload abort withdrawal fails after scope change (F06)", async () => {
+  const controller = new AbortController()
+  fetchMock
+    .mockImplementationOnce(async () => {
+      controller.abort()
+      activateAccountDatabase("acct-switched-post-abort")
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({ code: "ABT2", ownerToken: "tok-abt2", expiresAt: 12345 }),
+      } as Response
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      json: async () => ({ error: "server down" }),
+    } as Response)
+
+  try {
+    const caught = await createShareLink(
+      { payload: PAYLOAD, signal: controller.signal },
+      ENDPOINT
+    ).catch((e: unknown) => e)
+    expect(caught).toBeInstanceOf(ShareLocalRecordError)
+    expect((caught as ShareLocalRecordError).revoked).toBe(false)
+    expect(await listSharedLinks({ includeRevoked: true })).toEqual([])
+  } finally {
+    clearAccountDatabaseSelection()
   }
 })

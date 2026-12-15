@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { useMembershipAdmin } from "@/hooks/workspace/use-membership-admin"
 import {
@@ -56,7 +57,7 @@ function settingsOf(
 export function FileSharingPolicyCard() {
   const t = useTranslations("share.policy")
   return (
-    <div
+    <Surface
       className="space-y-4 rounded-lg border border-transparent bg-muted/50 p-4"
       data-setting-id={FILE_SHARING_POLICY_SETTING_ID}
     >
@@ -66,7 +67,7 @@ export function FileSharingPolicyCard() {
       </div>
       <PersonalPolicySection />
       <OrgPolicySection />
-    </div>
+    </Surface>
   )
 }
 

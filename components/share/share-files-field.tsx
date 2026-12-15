@@ -14,6 +14,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, Loader2Icon, PaperclipIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -147,7 +148,7 @@ function SensitiveConfirmations({
   const t = useTranslations("share.files")
   if (files.length === 0) return null
   return (
-    <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
+    <Surface className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 p-2">
       <p className="flex items-center gap-1.5 text-xs font-medium">
         <AlertTriangleIcon className="size-3.5 text-amber-600" aria-hidden />
         {t("sensitiveTitle")}
@@ -163,7 +164,7 @@ function SensitiveConfirmations({
           <span className="truncate font-mono">{file.path}</span>
         </label>
       ))}
-    </div>
+    </Surface>
   )
 }
 

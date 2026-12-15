@@ -438,7 +438,9 @@ export async function createShareLink(
   }
 
   // Honor a cancellation that landed right after remote creation / last blob upload
-  // before committing the local mirror (S05).
+  // before committing the local mirror (S05). When remote withdrawal fails and the
+  // original account scope is still active, persist the local mirror (including
+  // ownerToken) so the user can retry revocation from My Shares (F06).
   if (input.signal?.aborted) {
     const revoked = await withdrawShare(
       ep.baseUrl,
@@ -448,6 +450,15 @@ export async function createShareLink(
       ep.uploadSecret
     )
     if (revoked) throw abortError()
+    if (dbScope.isActive()) {
+      try {
+        await recordSharedLink(row, dbScope)
+      } catch (recordError) {
+        if (recordError instanceof DatabaseScopeChangedError) throw recordError
+        throw new ShareLocalRecordError(false, code, url, recordError)
+      }
+      throw new ShareFilesUploadError(false, abortError())
+    }
     throw new ShareLocalRecordError(false, code, url, abortError())
   }
 

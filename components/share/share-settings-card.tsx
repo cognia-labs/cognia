@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -53,7 +54,7 @@ export function ShareSettingsCard() {
   }
 
   return (
-    <div className="space-y-4 rounded-lg border border-transparent bg-muted/50 p-4">
+    <Surface className="space-y-4 rounded-lg border border-transparent bg-muted/50 p-4">
       <div>
         <h3 className="text-sm font-medium">{t("title")}</h3>
         <p className="text-xs text-muted-foreground">{t("description")}</p>
@@ -98,6 +99,6 @@ export function ShareSettingsCard() {
       <div className="border-t pt-4">
         <MySharesPanel />
       </div>
-    </div>
+    </Surface>
   )
 }

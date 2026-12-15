@@ -273,7 +273,7 @@ describe("ShareView", () => {
       jest.mocked(loadMessages).mockReturnValue(new Promise((resolve) => (deliver = resolve)))
       mockLoadShare.mockResolvedValue({ status: "ready", payload: PAYLOAD })
       render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
-      expect(preloadMessages).toHaveBeenCalledWith("en")
+      expect(preloadMessages).not.toHaveBeenCalled()
       await waitFor(() => expect(loadMessages).toHaveBeenCalledWith("en"))
       expect(screen.queryByTestId("payload")).toBeNull()
       expect(screen.getByText("Decrypting…")).toBeInTheDocument()
@@ -289,6 +289,19 @@ describe("ShareView", () => {
         expect(screen.getByText("This link is no longer available")).toBeInTheDocument()
       )
       expect(loadMessages).not.toHaveBeenCalled()
+      expect(preloadMessages).not.toHaveBeenCalled()
+    })
+
+    it("renders plain text from the public catalog", async () => {
+      window.history.replaceState(null, "", `/share/view?c=code-1#k=${VALID_SHARE_KEY}`)
+      mockLoadShare.mockResolvedValue({
+        status: "ready",
+        payload: { ...PAYLOAD, kind: "chat-text" },
+      })
+      render(<ShareView source={PUBLIC_SHARE_VIEW_SOURCE} />)
+      expect(await screen.findByTestId("payload")).toHaveTextContent("chat-text")
+      expect(loadMessages).not.toHaveBeenCalled()
+      expect(preloadMessages).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -334,7 +347,7 @@ describe("ShareView", () => {
   it("does not load the payload renderer with the page", () => {
     // Chat Markdown, A2UI and workflow renderers stay out of the public page's
     // initial scripts: the unavailable, passphrase and confirm states never
-    // need them, and a ready link loads them while its envelope is in flight.
+    // need them, and only a decrypted payload can select a renderer.
     let payloadLoaded = false
     jest.isolateModules(() => {
       jest.doMock("@/components/share/payload-view", () => {

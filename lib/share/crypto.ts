@@ -132,13 +132,21 @@ export async function recoverShareKeyMaterial(
   passphrase?: string
 ): Promise<Uint8Array> {
   if (!envelope.pp) return rawKey
+  const { kdf, hash, salt, iterations } = envelope.pp
+  // Older shares used fewer iterations. Never exceed the current writer cost.
+  if (
+    kdf !== "PBKDF2" ||
+    hash !== "SHA-256" ||
+    !Number.isSafeInteger(iterations) ||
+    iterations <= 0 ||
+    iterations > PASSPHRASE_PBKDF2_ITERATIONS ||
+    typeof salt !== "string" ||
+    !/^[a-zA-Z0-9+/]{22}==$/.test(salt)
+  ) {
+    throw new Error("Invalid share passphrase parameters")
+  }
   if (!passphrase) throw new SharePassphraseRequiredError()
-  return derivePassphraseMaterial(
-    rawKey,
-    passphrase,
-    decodeBase64(envelope.pp.salt),
-    envelope.pp.iterations
-  )
+  return derivePassphraseMaterial(rawKey, passphrase, decodeBase64(salt), iterations)
 }
 
 /**

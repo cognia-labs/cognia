@@ -1,8 +1,8 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { MySharesPanel } from "./my-shares-panel"
 import { recordSharedLink, markSharedLinkRevoked } from "@/lib/db/shared-links"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 // revokeShareLink (client) hits the network + flips the Dexie row. Here we stub
 // the network half and keep the real Dexie mark so useLiveQuery refreshes. The
@@ -28,11 +28,9 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().sharedLinks.clear()
   jest.clearAllMocks()
   Object.assign(navigator, { clipboard: { writeText: jest.fn().mockResolvedValue(undefined) } })
