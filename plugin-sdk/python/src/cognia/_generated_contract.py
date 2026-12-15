@@ -1290,6 +1290,42 @@ RUNTIME_ENTRY_CONTRACTS = {
 
 PLUGIN_PATH_FIELD_CONTRACTS = [
     {
+        "path": "subscriptionProviders[].icon",
+        "runtime": "asset",
+        "requiredFor": [],
+        "executable": False,
+    },
+    {
+        "path": "subscriptionProviders[].iconDark",
+        "runtime": "asset",
+        "requiredFor": [],
+        "executable": False,
+    },
+    {
+        "path": "subscriptionProviders[].usage.parser.entry",
+        "runtime": "javascript",
+        "requiredFor": [],
+        "executable": True,
+    },
+    {
+        "path": "subscriptionProviders[].variants[].icon",
+        "runtime": "asset",
+        "requiredFor": [],
+        "executable": False,
+    },
+    {
+        "path": "subscriptionProviders[].variants[].iconDark",
+        "runtime": "asset",
+        "requiredFor": [],
+        "executable": False,
+    },
+    {
+        "path": "subscriptionProviders[].variants[].usage.parser.entry",
+        "runtime": "javascript",
+        "requiredFor": [],
+        "executable": True,
+    },
+    {
         "path": "main",
         "runtime": "javascript",
         "requiredFor": [
@@ -4120,7 +4156,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.a2ui",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -4130,7 +4166,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.createSurface",
                 "name": "createSurface",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -4142,7 +4180,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.deleteSurface",
                 "name": "deleteSurface",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -4154,7 +4194,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.getSurface",
                 "name": "getSurface",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -4166,31 +4208,45 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.registerComponent",
                 "name": "registerComponent",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
             },
             {
                 "id": "a2ui.registerTemplate",
                 "name": "registerTemplate",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
+                "runtimes": [
+                    "frontend",
+                    "hybrid",
+                ],
             },
             {
                 "id": "a2ui.setReady",
                 "name": "setReady",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -4202,7 +4258,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.updateComponents",
                 "name": "updateComponents",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -4214,7 +4272,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "a2ui.updateDataModel",
                 "name": "updateDataModel",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -4313,7 +4373,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -4363,7 +4423,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -4439,7 +4499,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -4463,7 +4523,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -4475,7 +4535,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -4564,7 +4624,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "agent.sessions.create",
                 "name": "sessions.create",
                 "requiredPermissions": [
-                    "agent:control",
+                    "session:write",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -4578,7 +4638,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "agent.sessions.resume",
                 "name": "sessions.resume",
                 "requiredPermissions": [
-                    "agent:control",
+                    "session:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -4756,7 +4816,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.ai",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -4870,7 +4930,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.artifact",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -5064,7 +5124,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.auth",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "secret",
         "timeoutMs": None,
         "retry": "never",
@@ -5227,12 +5287,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.automation",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -5644,7 +5702,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.backup",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -5774,7 +5832,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.bots",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -6178,7 +6236,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.canvas",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -6217,7 +6275,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.closeCollaborationSession",
                 "name": "closeCollaborationSession",
                 "requiredPermissions": [
-                    "canvas:write",
+                    "canvas:collaborate",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -6231,7 +6289,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.createCollaborationSession",
                 "name": "createCollaborationSession",
                 "requiredPermissions": [
-                    "canvas:write",
+                    "canvas:collaborate",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -6287,7 +6345,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.executeAction",
                 "name": "executeAction",
                 "requiredPermissions": [
-                    "canvas:write",
+                    "canvas:run",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -6301,7 +6359,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.executeActionStreaming",
                 "name": "executeActionStreaming",
                 "requiredPermissions": [
-                    "canvas:write",
+                    "canvas:run",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -6315,7 +6373,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.executePython",
                 "name": "executePython",
                 "requiredPermissions": [
-                    "canvas:write",
+                    "canvas:run",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -6324,6 +6382,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "canvas.getActiveCollaborationSession",
@@ -6441,7 +6502,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.insertText",
                 "name": "insertText",
                 "requiredPermissions": [
-                    "canvas:read",
+                    "canvas:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -6511,7 +6572,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.replaceSelection",
                 "name": "replaceSelection",
                 "requiredPermissions": [
-                    "canvas:read",
+                    "canvas:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -6525,7 +6586,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.replyToComment",
                 "name": "replyToComment",
                 "requiredPermissions": [
-                    "canvas:read",
+                    "canvas:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -6539,7 +6600,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "canvas.resolveComment",
                 "name": "resolveComment",
                 "requiredPermissions": [
-                    "canvas:read",
+                    "canvas:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -6652,7 +6713,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.capabilities",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -6677,7 +6738,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.characterPacks",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -6711,7 +6772,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "characterPacks.register",
                 "name": "register",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -6741,7 +6804,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.chat",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -6821,7 +6884,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "chat.use",
                 "name": "use",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "hooks:chat-intercept",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -6849,7 +6914,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.clipboard",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -6974,7 +7039,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.commands",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -7108,12 +7173,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.companion",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -7279,7 +7342,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.configuration",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -7375,7 +7438,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.connectors",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -8293,7 +8356,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.contextMenu",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8344,7 +8407,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.contextPanels",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8505,12 +8568,11 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
+            "headless",
         ],
         "transport": "direct",
         "factory": "context.db",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8620,7 +8682,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.docsProviders",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -8662,7 +8724,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.decisions",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -8754,7 +8816,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.prompts",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8805,7 +8867,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.dexie",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8856,7 +8918,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.editor",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -8867,7 +8929,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "editor.notify",
                 "name": "notify",
                 "requiredPermissions": [
-                    "editor:read",
+                    "editor:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -8951,7 +9013,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "editor.runInTerminal",
                 "name": "runInTerminal",
                 "requiredPermissions": [
-                    "editor:write",
+                    "terminal:write",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -8979,7 +9041,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "editor.showDiff",
                 "name": "showDiff",
                 "requiredPermissions": [
-                    "editor:read",
+                    "editor:write",
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
@@ -9115,7 +9177,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.events",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -9300,7 +9362,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
                 "runtimes": [
                     "frontend",
@@ -9437,6 +9499,7 @@ API_NAMESPACE_CONTRACTS = [
                 "runtimes": [
                     "frontend",
                     "hybrid",
+                    "python",
                 ],
             },
         ],
@@ -9458,7 +9521,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.export",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -9596,7 +9659,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.extensions",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -9734,7 +9797,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.externalAgents",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -10050,12 +10113,11 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
+            "headless",
         ],
         "transport": "direct",
         "factory": "context.fs",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -10329,12 +10391,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.git",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -10387,7 +10447,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.commitFiles",
                 "name": "commitFiles",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10513,7 +10573,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.fileHistory",
                 "name": "fileHistory",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10583,7 +10643,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.onStatusChange",
                 "name": "onStatusChange",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10625,7 +10685,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.remotes",
                 "name": "remotes",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10653,7 +10713,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.repoState",
                 "name": "repoState",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10723,7 +10783,7 @@ API_NAMESPACE_CONTRACTS = [
                 "id": "git.stashList",
                 "name": "stashList",
                 "requiredPermissions": [
-                    "git:write",
+                    "git:read",
                 ],
                 "consentTier": "policy",
                 "risk": "high",
@@ -10823,7 +10883,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.glance",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -10885,7 +10945,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.goals",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -11149,7 +11209,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.issues",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -11432,7 +11492,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.executionRoots",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -11556,13 +11616,27 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.deliveryDecisions",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
         "errorPolicy": "preserve",
         "lifecycle": "plugin",
         "methods": [
+            {
+                "id": "deliveryDecisions.expire",
+                "name": "expire",
+                "requiredPermissions": [
+                    "agent:control",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
             {
                 "id": "deliveryDecisions.get",
                 "name": "get",
@@ -11639,7 +11713,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.changesets",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -11819,7 +11893,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.i18n",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -11955,7 +12029,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -11989,7 +12063,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.import",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -12035,7 +12109,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "import.registerImporter",
                 "name": "registerImporter",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "filesystem:read",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -12076,7 +12152,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.integrations",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -12408,7 +12484,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.logger",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -12530,7 +12606,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.logs",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -12752,7 +12828,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.media",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -12892,6 +12968,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.getFrame",
@@ -12906,6 +12985,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.getMetadata",
@@ -12920,6 +13002,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.analyze",
@@ -12934,6 +13019,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.cleanupAnalysis",
@@ -12948,6 +13036,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.trim",
@@ -12962,6 +13053,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.concatenate",
@@ -12976,6 +13070,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.applyEffect",
@@ -12990,6 +13087,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.addTransition",
@@ -13004,6 +13104,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.video.export",
@@ -13014,10 +13117,13 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "confirm",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "media.filters.register",
@@ -13028,7 +13134,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -13088,7 +13194,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -13136,7 +13242,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -13354,7 +13460,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
         ],
@@ -13376,7 +13482,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.memory",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -13500,7 +13606,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.messagePart",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -13540,7 +13646,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.modal",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -13550,7 +13656,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "modal.closeAll",
                 "name": "closeAll",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -13562,7 +13670,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "modal.openById",
                 "name": "openById",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -13575,7 +13685,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "modal.openModal",
                 "name": "openModal",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -13604,7 +13716,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.network",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -13743,7 +13855,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.notifications",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -13853,7 +13965,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.ocr",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -13890,6 +14002,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "ocr.extractScreen",
@@ -13907,6 +14022,9 @@ API_NAMESPACE_CONTRACTS = [
                 "resourceEffect": {
                     "kind": "none",
                 },
+                "platforms": [
+                    "desktop",
+                ],
             },
             {
                 "id": "ocr.isReady",
@@ -13987,12 +14105,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.perf",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -14088,7 +14204,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.permissions",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -14174,7 +14290,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.pet",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -14298,7 +14414,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.project",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -14655,12 +14771,11 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
+            "headless",
         ],
         "transport": "direct",
         "factory": "context.python",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -14670,7 +14785,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "python.call",
                 "name": "call",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "python:execute",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -14682,7 +14799,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "python.eval",
                 "name": "eval",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "python:execute",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -14694,7 +14813,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "python.import",
                 "name": "import",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "python:execute",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -14722,7 +14843,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.quickActions",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -14772,7 +14893,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.resources",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -15041,7 +15162,10 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "recorder.publishAvailability",
                 "name": "publishAvailability",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "native:input",
+                    "native:screen",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -15179,7 +15303,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.remoteDesktop",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -15219,7 +15343,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.sandbox",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -15292,7 +15416,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -15344,7 +15468,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.scheduler",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -15608,10 +15732,11 @@ API_NAMESPACE_CONTRACTS = [
             "desktop",
             "web",
             "mobile",
+            "headless",
         ],
         "transport": "direct",
         "factory": "context.secrets",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "secret",
         "timeoutMs": None,
         "retry": "never",
@@ -15731,6 +15856,20 @@ API_NAMESPACE_CONTRACTS = [
         "lifecycle": "plugin",
         "methods": [
             {
+                "id": "services.describeExposedMethods",
+                "name": "describeExposedMethods",
+                "requiredPermissions": [
+                    "ipc:call",
+                ],
+                "consentTier": "none",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "services.getProvider",
                 "name": "getProvider",
                 "requiredPermissions": [],
@@ -15824,6 +15963,7 @@ API_NAMESPACE_CONTRACTS = [
                 "runtimes": [
                     "frontend",
                     "hybrid",
+                    "python",
                 ],
             },
             {
@@ -15954,7 +16094,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.session",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -16204,7 +16344,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.settings",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -16214,7 +16354,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "settings.get",
                 "name": "get",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "settings:read",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -16226,7 +16368,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "settings.onChange",
                 "name": "onChange",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "settings:read",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -16238,7 +16382,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "settings.set",
                 "name": "set",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "settings:write",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -16266,7 +16412,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.share",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -16371,12 +16517,11 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
+            "headless",
         ],
         "transport": "direct",
         "factory": "context.shell",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -16399,6 +16544,9 @@ API_NAMESPACE_CONTRACTS = [
             },
             {
                 "id": "shell.open",
+                "platforms": [
+                    "desktop",
+                ],
                 "name": "open",
                 "requiredPermissions": [
                     "shell:execute",
@@ -16413,6 +16561,9 @@ API_NAMESPACE_CONTRACTS = [
             },
             {
                 "id": "shell.showInFolder",
+                "platforms": [
+                    "desktop",
+                ],
                 "name": "showInFolder",
                 "requiredPermissions": [
                     "shell:execute",
@@ -16434,10 +16585,10 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "returned-handle",
-                    "disposeMethod": "kill",
+                    "disposeMethod": "dispose",
                 },
             },
         ],
@@ -16455,11 +16606,10 @@ API_NAMESPACE_CONTRACTS = [
         "platforms": [
             "desktop",
             "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.shortcuts",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -16631,7 +16781,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.storage",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -16801,7 +16951,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.subscription",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -16851,6 +17001,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "subscription.getLimits",
+                "name": "getLimits",
+                "requiredPermissions": [
+                    "subscription:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "subscription.getUsage",
                 "name": "getUsage",
                 "requiredPermissions": [
@@ -16876,6 +17040,20 @@ API_NAMESPACE_CONTRACTS = [
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "none",
+                },
+            },
+            {
+                "id": "subscription.onLimitsUpdate",
+                "name": "onLimitsUpdate",
+                "requiredPermissions": [
+                    "subscription:read",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
                 },
             },
             {
@@ -16926,7 +17104,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.team",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "sensitive",
         "timeoutMs": None,
         "retry": "never",
@@ -17373,7 +17551,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.templates",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -17646,12 +17824,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.terminal",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -17831,7 +18007,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.theme",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -17877,7 +18053,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "none",
+                    "kind": "returned-disposer",
                 },
             },
             {
@@ -18017,7 +18193,7 @@ API_NAMESPACE_CONTRACTS = [
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
-                    "kind": "returned-disposer",
+                    "kind": "host-owned",
                 },
             },
             {
@@ -18081,7 +18257,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.toolResult",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18116,12 +18292,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.tray",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18172,7 +18346,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.ui",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18182,7 +18356,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "ui.showConfirmDialog",
                 "name": "showConfirmDialog",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -18194,7 +18370,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "ui.showDialog",
                 "name": "showDialog",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -18206,7 +18384,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "ui.showInputDialog",
                 "name": "showInputDialog",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -18242,7 +18422,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "ui.navigate",
                 "name": "navigate",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -18513,7 +18695,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.uri",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18551,7 +18733,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.vector",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18759,7 +18941,7 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "transport": "direct",
         "factory": "context.webview",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18769,7 +18951,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "webview.create",
                 "name": "create",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -18793,12 +18977,10 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
         ],
         "transport": "direct",
         "factory": "context.window",
-        "enforcement": "shadow",
+        "enforcement": "active",
         "dataClassification": "internal",
         "timeoutMs": None,
         "retry": "never",
@@ -18808,7 +18990,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "window.create",
                 "name": "create",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -18821,7 +19005,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "window.focus",
                 "name": "focus",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": False,
@@ -18833,7 +19019,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "window.getAll",
                 "name": "getAll",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -18845,7 +19033,9 @@ API_NAMESPACE_CONTRACTS = [
             {
                 "id": "window.getMain",
                 "name": "getMain",
-                "requiredPermissions": [],
+                "requiredPermissions": [
+                    "extension:ui",
+                ],
                 "consentTier": "none",
                 "risk": "low",
                 "idempotent": True,
@@ -19443,8 +19633,6 @@ API_NAMESPACE_CONTRACTS = [
         ],
         "platforms": [
             "desktop",
-            "web",
-            "mobile",
             "headless",
         ],
         "transport": "gateway",
@@ -19653,6 +19841,7 @@ API_NAMESPACE_CONTRACTS = [
                 "runtimes": [
                     "frontend",
                     "hybrid",
+                    "python",
                 ],
             },
             {
@@ -20168,6 +20357,12 @@ API_NAMESPACE_CONTRACTS = [
 ]
 
 PLUGIN_PATH_FIELDS = (
+    "subscriptionProviders[].icon",
+    "subscriptionProviders[].iconDark",
+    "subscriptionProviders[].usage.parser.entry",
+    "subscriptionProviders[].variants[].icon",
+    "subscriptionProviders[].variants[].iconDark",
+    "subscriptionProviders[].variants[].usage.parser.entry",
     "main",
     "pythonMain",
     "wasmMain",

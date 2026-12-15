@@ -30,7 +30,8 @@ list of what is available instead of after a host round trip.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Awaitable, Dict, FrozenSet, Optional
+import itertools
+from typing import Any, AsyncGenerator, Awaitable, Dict, FrozenSet, Optional
 
 from ._generated_contract import API_NAMESPACE_CONTRACTS
 from .runtime import HostCallError, Runtime, get_active_runtime
@@ -179,6 +180,20 @@ class HostNamespace:
         namespace = self._name
         runtime = self._runtime
 
+        if attribute == "callStream":
+            def call_stream(
+                target: str,
+                method: str,
+                args: Optional[list] = None,
+                options: Optional[Dict[str, Any]] = None,
+            ) -> AsyncGenerator[Any, None]:
+                return _pull_stream(
+                    runtime, f"{namespace}.{path}",
+                    [target, method, [] if args is None else args, options or {}],
+                )
+
+            return call_stream
+
         async def call(*args: Any, **kwargs: Any) -> Any:
             return await runtime.host_call(
                 f"{namespace}.{path}", pack_params(args, kwargs)
@@ -195,6 +210,36 @@ class HostNamespace:
     def __repr__(self) -> str:
         path = f".{self._prefix.rstrip('.')}" if self._prefix else ""
         return f"<cognia.ctx.{self._name}{path} ({len(self._children())} members)>"
+
+
+_STREAM_IDS = itertools.count(1)
+
+
+async def _pull_stream(runtime: Runtime, method: str, args: list) -> AsyncGenerator[Any, None]:
+    stream_id = str(next(_STREAM_IDS))
+
+    async def request(action, **params):
+        return await runtime.host_call(method, {
+            "$stream": {"action": action, "id": stream_id}, **params,
+        })
+
+    await request("open", args=args)
+    try:
+        while True:
+            item = await request("next")
+            if item["done"]:
+                return
+            yield item["value"]
+    except GeneratorExit:
+        await request("close")
+        raise
+    except BaseException:
+        try:
+            await request("close")
+        except Exception:
+            # Preserve the original error from the consumer or upstream.
+            pass
+        raise
 
 
 class Ctx:
@@ -239,6 +284,12 @@ class Ctx:
         error, not silence.
         """
         return await self.runtime.host_call(method, params)
+
+    def chat_stream(
+        self, messages: list, options: Optional[Dict[str, Any]] = None
+    ) -> AsyncGenerator[Any, None]:
+        """Pull one ai.chat chunk per iteration. Use aclosing for early exit."""
+        return _pull_stream(self.runtime, "ai.chat", [messages, options or {}])
 
     def run_sync(
         self, awaitable: Awaitable[Any], timeout: Optional[float] = None

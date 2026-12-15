@@ -26,6 +26,10 @@ _DEFINE_REL = Path("packages/plugin-sdk/src/define")
 # fetch-read-write methods). These have NO declarative manifest form a pure /
 # hybrid Python plugin can construct, so they are intentionally not mirrored.
 JS_RUNTIME_ONLY: dict[str, str] = {
+    "backup-destination": "the host invokes readiness, upload and download callbacks",
+    "docs-provider": "the host invokes listAccounts, fetch and search callbacks",
+    "issue-sync-provider": "the host invokes pull and pullPage callbacks",
+    "sync-driver": "the host invokes paging and reconciliation callbacks",
     "interceptors": "carries JavaScript handler() functions executed by the host interceptor chain",
     "plugin": "carries JavaScript activate/deactivate callbacks in a PluginDefinition",
     "plugin-tool": "carries a JavaScript execute() callback for ctx.agent.registerTool()",
@@ -75,6 +79,7 @@ PYTHON_MIRRORS: dict[str, str] = {
     "workspace-backend": "WorkspaceBackendDef",
     "session-importer": "SessionImporterDef",
     "link-matcher": "LinkMatcherDef",
+    "library": "define_library_contract",
     "subscription-provider": "define_subscription_provider",
     # glance module declaration (ADR-0225 §6); data goes through ctx.glance.update
     "glance-module": "define_glance_module",
@@ -160,3 +165,13 @@ def test_every_ts_define_is_mirrored_or_allowlisted():
 def test_mirror_and_allowlist_are_disjoint():
     overlap = set(PYTHON_MIRRORS) & set(JS_RUNTIME_ONLY)
     assert not overlap, f"slug in both PYTHON_MIRRORS and JS_RUNTIME_ONLY: {sorted(overlap)}"
+
+def test_python_library_rpc_contract_is_json_metadata():
+    import json
+
+    method = cognia.LibraryRpcMethod(
+        description="Add", risk="read", inputSchema={"type": "array"},
+        outputSchema=True, requiredPermissions=[], handler="add",
+    )
+    contract = cognia.define_library_contract({"rpc": {"add": method}})
+    assert json.loads(json.dumps(contract)) == {"rpc": {"add": method}}

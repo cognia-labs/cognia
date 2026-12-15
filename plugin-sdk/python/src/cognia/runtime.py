@@ -399,17 +399,38 @@ class Runtime:
         if entry is None:
             raise RuntimeError(f"unknown tool: {name}")
         result = entry.fn(**(args or {}))
-        if isinstance(result, collections.abc.Iterator):
-            chunks: List[Any] = []
-            for chunk in result:
-                ensure_serializable(chunk, f"tool '{name}' stream chunk")
-                self.emit_event("chunk", chunk, self._current_call_id)
-                chunks.append(chunk)
+        chunks: List[Any] = []
+
+        def emit(chunk: Any) -> None:
+            ensure_serializable(chunk, f"tool '{name}' stream chunk")
+            self.emit_event("chunk", chunk, self._current_call_id)
+            chunks.append(chunk)
+
+        def finish() -> Any:
             self.emit_event("chunk_end", None, self._current_call_id)
             if chunks and all(isinstance(c, str) for c in chunks):
                 return "".join(chunks)
             return chunks
-        return ensure_serializable(result, f"tool '{name}'")
+
+        def collect_sync(value: Any) -> Any:
+            if not isinstance(value, collections.abc.Iterator):
+                return ensure_serializable(value, f"tool '{name}'")
+            for chunk in value:
+                emit(chunk)
+            return finish()
+
+        async def collect(value: Any) -> Any:
+            if inspect.isawaitable(value):
+                value = await value
+            if isinstance(value, collections.abc.AsyncIterator):
+                async for chunk in value:
+                    emit(chunk)
+                return finish()
+            return collect_sync(value)
+
+        if inspect.isawaitable(result) or isinstance(result, collections.abc.AsyncIterator):
+            return asyncio.run(collect(result))
+        return collect_sync(result)
 
     def call_hook(self, event: str, name: str, payload: Any = None) -> Any:
         """Invoke a named hook for an event (mirrors host `_handle_call_hook`).
@@ -465,6 +486,11 @@ class Runtime:
         self._tools.clear()
         self._hooks.clear()
         self._config.clear()
+        self._config_listeners.clear()
+        self._contributions.clear()
+        self._contribution_factories.clear()
+        self._contribution_instances.clear()
+        self._contribution_shared_owner.clear()
         self._external_agent_presets.clear()
         self._external_agent_adapters.clear()
         self._current_call_id = None

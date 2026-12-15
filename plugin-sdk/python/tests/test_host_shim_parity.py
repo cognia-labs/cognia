@@ -216,3 +216,62 @@ finally:
         "result": 5,
         "seen": [["events.ipc.call", {"args": ["math", "add", [1, 2]]}]],
     }
+
+
+def test_embedded_host_binary_and_pull_stream(tmp_path):
+    import subprocess
+    import sys
+
+    script = r"""
+import asyncio, importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("library_host", sys.argv[1])
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+seen = []
+def reply(frame):
+    json.dumps(frame)
+    method = frame["method"]
+    params = frame["params"]
+    result = None
+    if method == "fs.writeBinary":
+        assert params["args"][1] == {"$bytes":"AQL/"}
+    elif method == "fs.readBinary":
+        result = {"$bytes":"AQL/"}
+    elif method == "services.describeExposedMethods":
+        assert params == {"args": ["weather"]}
+        result = [{"name": "watch", "streaming": True}]
+    else:
+        action = params["$stream"]["action"]
+        seen.append((method, action))
+        if method != "ai.chat" and action == "open":
+            assert params["args"] == ["numbers", "watch", [1], {"timeoutMs": 1000}]
+        if action == "next":
+            result = {"done":False, "value":"one"}
+    host._HOST_PENDING[frame["id"]].set_result({"ok":True,"result":result})
+host._write_frame = reply
+async def run():
+    ctx = host._CTX
+    await ctx.fs.writeBinary("path", bytes([1,2,255]))
+    assert await ctx.fs.readBinary("path") == bytes([1,2,255])
+    assert await ctx.services.describeExposedMethods("weather") == [{"name": "watch", "streaming": True}]
+    stream = ctx.chat_stream(["hello"])
+    assert await stream.__anext__() == "one"
+    await stream.aclose()
+    assert seen == [("ai.chat", action) for action in ["open", "next", "close"]]
+    for method, namespace in [
+        ("events.ipc.callStream", ctx.events.ipc),
+        ("services.callStream", ctx.services),
+        ("libraries.callStream", ctx.libraries),
+    ]:
+        seen.clear()
+        stream = namespace.callStream("numbers", "watch", [1], {"timeoutMs": 1000})
+        assert not seen
+        assert await stream.__anext__() == "one"
+        await stream.aclose()
+        assert seen == [(method, action) for action in ["open", "next", "close"]]
+asyncio.run(run())
+host._STDIN_POOL.shutdown(wait=False)
+host._WORK_POOL.shutdown(wait=False)
+"""
+    subprocess.run([sys.executable, "-c", script, str(_rendered_host(tmp_path))],
+                   capture_output=True, text=True, check=True, timeout=10)

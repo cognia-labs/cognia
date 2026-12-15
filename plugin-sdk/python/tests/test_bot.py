@@ -633,3 +633,26 @@ class TestLifecycle:
             asyncio.run(
                 fresh_runtime.dispatch_contribution("tesseract", "onInstall", [{}])
             )
+
+
+def test_bad_trigger_does_not_register_a_bot():
+    from cognia.bot import is_bot_contribution
+
+    with pytest.raises(ValueError):
+        define_bot("bad-trigger", "Broken", "1.0.0", "handler", [{"kind": "invalid"}])
+    assert not is_bot_contribution("bad-trigger")
+
+
+def test_parked_step_does_not_fail(fresh_runtime):
+    calls = _host_recorder(
+        fresh_runtime,
+        {"bots.stepBegin": {"memoized": False, "attempt": 1, "idempotencyKey": "k"}},
+    )
+    run = bot_run(cognia.ctx, SNAPSHOT)
+
+    async def park():
+        raise BotRunParked("review", 42)
+
+    with pytest.raises(BotRunParked):
+        asyncio.run(run.step_run("review", park))
+    assert [name for name, _ in calls] == ["bots.stepBegin"]

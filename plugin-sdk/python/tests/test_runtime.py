@@ -202,3 +202,43 @@ def test_reset_clears_everything():
     assert rt.get_tools() == []
     assert rt.get_hooks() == []
     assert rt.get_config() == {}
+
+
+def test_async_tool_and_stream_results():
+    rt = Runtime()
+    events = []
+    rt.set_event_sink(lambda event, data, call_id: events.append((event, data)))
+
+    async def greet():
+        return {"status": "ok"}
+
+    async def chunks():
+        yield "first"
+        yield "second"
+
+    rt.register_tool(greet)
+    rt.register_tool(chunks)
+    assert rt.call_tool("greet") == {"status": "ok"}
+    assert rt.call_tool("chunks") == "firstsecond"
+    assert events == [("chunk", "first"), ("chunk", "second"), ("chunk_end", None)]
+
+
+def test_reset_clears_listeners_and_contribution_registries():
+    class Contribution:
+        def echo(self):
+            return True
+
+    rt = Runtime()
+    seen = []
+    rt.on_config_changed(seen.append)
+    rt.register_contribution("shared", Contribution())
+    rt.register_contribution("unique", Contribution)
+    rt._contribution_instance_methods("unique", "id")
+    rt._contribution_instance_methods("shared", "id")
+    rt.reset()
+    rt.push_config({"x": 1})
+    assert seen == []
+    assert not rt._contributions
+    assert not rt._contribution_factories
+    assert not rt._contribution_instances
+    assert not rt._contribution_shared_owner

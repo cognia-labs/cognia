@@ -12,14 +12,14 @@ the names below exist at run time. A plugin that imports anything else from
 `cognia` (a `define_*` helper, `PluginHook`, `Plugin`, a `*Def` dataclass) runs
 here and fails with an `ImportError` in the app.
 
-| Available under the host          | What it is                                                                                     |
-| --------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `tool`, `hook`                    | Register a tool or a hook handler (hook names are plain strings, e.g. `"onCommand"`)           |
-| `progress`, `log`                 | Report progress (`pct` is 0-100) and log a line                                                |
-| `get_config`, `on_config_changed` | The user's `configSchema` values, and a listener for changes                                   |
-| `contribution`, `emit`            | Python-backed contributions and their event channel                                            |
-| `ctx`                             | The `ctx.*` host APIs open to Python (each call is a coroutine; `ctx.run_sync` from sync code) |
-| `HostCallError`                   | What a failed `ctx` call raises                                                                |
+| Available under the host          | What it is                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------ |
+| `tool`, `hook`                    | Register a tool or a hook handler (hook names are plain strings, e.g. `"onCommand"`) |
+| `progress`, `log`                 | Report progress (`pct` is 0-100) and log a line                                      |
+| `get_config`, `on_config_changed` | The user's `configSchema` values, and a listener for changes                         |
+| `contribution`, `emit`            | Python-backed contributions and their event channel                                  |
+| `ctx`                             | The `ctx.*` host APIs open to Python (coroutines and async generators)               |
+| `HostCallError`                   | What a failed `ctx` call raises                                                      |
 
 Everything else here is for **authoring and tests**: build manifest entries in
 a script and paste or write the JSON into `plugin.json`, validate what the
@@ -33,6 +33,47 @@ Stdlib only; targets Python ≥ 3.9.
 Most authoring helpers are re-exported from the package root, including the
 typed manifest entry mirrors. Import from `cognia.types` when you want the
 module namespace, or from `cognia` for brevity, in build scripts and tests.
+
+## Streaming and binary data
+
+Use `await ctx.ai.chat(messages, options)` for the aggregate response.
+For incremental output, `ctx.chat_stream` pulls one chunk per iteration.
+Close the generator on early exit to cancel a pending provider stream.
+
+```python
+from cognia import ctx
+
+async def first_chunk(messages):
+    stream = ctx.chat_stream(messages)
+    try:
+        async for chunk in stream:
+            return chunk
+    finally:
+        await stream.aclose()
+```
+
+Streaming RPC uses the same pull protocol. Declare `ipc:call` and iterate
+`ctx.events.ipc.callStream(plugin_id, method, args, options)` for a plugin,
+`ctx.services.callStream(service_id, method, args, options)` for a declared
+service or `ctx.libraries.callStream(provider_id, method, args, options)` for
+a library dependency. The host resolves the caller and checks access.
+`args` defaults to an empty list and `options` can supply `timeoutMs`.
+Use `await ctx.services.describeExposedMethods(service_id)` to discover which
+methods have `streaming: true`.
+
+```python
+async def first_update():
+    stream = ctx.services.callStream("weather", "watch", ["Shanghai"], {"timeoutMs": 5000})
+    try:
+        async for update in stream:
+            return update
+    finally:
+        await stream.aclose()
+```
+
+`await ctx.fs.readBinary(path)` returns Python `bytes`.
+`await ctx.fs.writeBinary(path, data)` accepts `bytes`, `bytearray` or
+`memoryview`. The encoded write request must fit one 16 MiB NDJSON frame.
 
 ## Layout
 

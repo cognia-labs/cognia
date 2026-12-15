@@ -98,7 +98,10 @@ def test_callback_methods_are_named_but_refused():
     # function is not, in either direction. Refusing by name beats a confusing
     # host-side failure after a round trip.
     assert CALLBACK_HOST_METHODS["chat"] == {"use", "registerLinkMatcher"}
-    assert CALLBACK_HOST_METHODS["a2ui"] == {"registerComponent", "registerTemplate"}
+    # `a2ui.registerComponent` and `a2ui.registerTemplate` return void (host-owned)
+    # and take JS/React callbacks, so the catalog withholds them from python runtimes.
+    assert "registerComponent" not in PYTHON_HOST_NAMESPACES["a2ui"]
+    assert "registerTemplate" not in PYTHON_HOST_NAMESPACES["a2ui"]
     assert "register" in CALLBACK_HOST_METHODS["contextPanels"]
 
     for method in CALLBACK_HOST_METHODS["chat"]:
@@ -434,7 +437,7 @@ def test_external_agents_call_shapes_reach_the_host(fresh_runtime):
 
 def test_ipc_nested_calls_and_discovery_use_the_python_method_subset(fresh_runtime):
     assert PYTHON_HOST_NAMESPACES["events"] == {
-        "ipc.call", "ipc.getExposedMethods", "ipc.describeExposedMethods",
+        "ipc.call", "ipc.callStream", "ipc.getExposedMethods", "ipc.describeExposedMethods", "bus.emit",
     }
     seen = _record_calls(fresh_runtime, result={"value": 3})
     assert asyncio.run(cognia.ctx.events.ipc.call("math", "add", [1, 2])) == {"value": 3}
@@ -448,6 +451,98 @@ def test_ipc_nested_calls_and_discovery_use_the_python_method_subset(fresh_runti
     with pytest.raises(AttributeError):
         cognia.ctx.events.ipc.expose
     with pytest.raises(AttributeError):
-        cognia.ctx.events.bus
+        cognia.ctx.events.ipc.exposeStream
+    assert PYTHON_HOST_NAMESPACES["libraries"] == {"call", "tryCall", "callStream"}
+    asyncio.run(cognia.ctx.events.bus.emit("updated", {"version": 1}))
+    asyncio.run(cognia.ctx.libraries.tryCall("math", "add", [1, 2]))
+    assert seen[-2:] == [
+        ("events.bus.emit", {"args": ["updated", {"version": 1}]}),
+        ("libraries.tryCall", {"args": ["math", "add", [1, 2]]}),
+    ]
     with pytest.raises(AttributeError):
-        cognia.ctx.libraries
+        cognia.ctx.events.bus.on
+    with pytest.raises(AttributeError):
+        cognia.ctx.libraries.register
+
+
+def test_service_discovery_is_a_regular_host_call(fresh_runtime):
+    methods = [{"name": "watch", "streaming": True}]
+    seen = _record_calls(fresh_runtime, result=methods)
+    assert asyncio.run(cognia.ctx.services.describeExposedMethods("weather")) == methods
+    assert seen == [("services.describeExposedMethods", {"args": ["weather"]})]
+
+
+def test_chat_stream_pulls_and_closes(fresh_runtime):
+    actions = []
+    stream_ids = set()
+
+    def handler(method, params):
+        assert method == "ai.chat"
+        stream_ids.add(params["$stream"]["id"])
+        action = params["$stream"]["action"]
+        actions.append(action)
+        if action == "open":
+            assert params["args"] == [["hello"], {"model": "chosen"}]
+        if action == "next":
+            return {"value": "first", "done": False}
+
+    fresh_runtime.set_host_call_handler(handler)
+
+    async def run():
+        stream = cognia.ctx.chat_stream(["hello"], {"model": "chosen"})
+        assert actions == []
+        assert await stream.__anext__() == "first"
+        assert actions == ["open", "next"]
+        await stream.aclose()
+
+    asyncio.run(run())
+    assert actions == ["open", "next", "close"]
+    assert len(stream_ids) == 1
+
+
+@pytest.mark.parametrize("path", ["events.ipc", "services", "libraries"])
+def test_rpc_stream_is_lazy_preserves_chunks_and_releases(fresh_runtime, path):
+    namespace = cognia.ctx
+    for segment in path.split("."):
+        namespace = getattr(namespace, segment)
+    actions = []
+    chunks = iter([{"done": False, "value": {"content": 42}}, {"done": True}])
+
+    def handler(method, params):
+        assert method == f"{path}.callStream"
+        action = params["$stream"]["action"]
+        actions.append(action)
+        if action == "open":
+            assert params["args"] == ["numbers", "watch", [1], {"timeoutMs": 1000}]
+        if action == "next":
+            return next(chunks)
+
+    fresh_runtime.set_host_call_handler(handler)
+
+    async def run():
+        stream = namespace.callStream("numbers", "watch", [1], {"timeoutMs": 1000})
+        assert actions == []
+        assert [chunk async for chunk in stream] == [{"content": 42}]
+
+    asyncio.run(run())
+    assert actions == ["open", "next", "next"]
+
+
+@pytest.mark.parametrize("failure", ["open", "next"])
+def test_pull_stream_preserves_initial_error(fresh_runtime, failure):
+    actions = []
+
+    def host(method, params):
+        action = params["$stream"]["action"]
+        actions.append(action)
+        if action in {failure, "close"}:
+            raise RuntimeError(action)
+
+    fresh_runtime.set_host_call_handler(host)
+
+    async def consume():
+        await cognia.ctx.chat_stream(["hello"]).__anext__()
+
+    with pytest.raises(RuntimeError, match=failure):
+        asyncio.run(consume())
+    assert actions == (["open"] if failure == "open" else ["open", "next", "close"])

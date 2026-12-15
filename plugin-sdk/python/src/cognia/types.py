@@ -848,3 +848,25 @@ class SubscriptionProviderDefinition(_SubscriptionProviderRequired, total=False)
 def define_subscription_provider(definition: SubscriptionProviderDefinition) -> SubscriptionProviderDefinition:
     """Return JSON metadata for manifest.subscriptionProviders; validated by host."""
     return definition
+
+
+class LibraryRpcMethod(typing.TypedDict):
+    """A Python library RPC names its public module-level handler."""
+
+    description: str
+    inputSchema: typing.Union[bool, Dict[str, Any]]
+    outputSchema: typing.Union[bool, Dict[str, Any]]
+    risk: typing.Literal["read", "write", "destructive"]
+    requiredPermissions: List[str]
+    handler: str
+
+
+class LibraryContract(typing.TypedDict):
+    """Python providers implement RPC. Direct library modules require JS."""
+
+    rpc: Dict[str, LibraryRpcMethod]
+
+
+def define_library_contract(definition: LibraryContract) -> LibraryContract:
+    """Return the Python provider's manifest.library declaration."""
+    return definition

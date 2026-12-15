@@ -202,6 +202,8 @@ class BotRun:
             takes_attempt = len(inspect.signature(fn).parameters) > 0
             result = fn(attempt) if takes_attempt else fn()
             value = await result if inspect.isawaitable(result) else result
+        except BotRunParked:
+            raise
         except Exception as exc:
             await self._ctx.bots.stepFail(self.run_id, name, str(exc))
             raise
@@ -640,11 +642,7 @@ def define_bot(
             raise ValueError("bot 'lifecycle.entry' must be a string")
         lifecycle_dict = dict(lifecycle)
 
-    # Recorded so the dispatcher can wrap a `run` snapshot in BotRun when the
-    # matching @cognia.contribution is invoked.
-    _DEFINED_BOT_IDS.add(id)
-
-    return Bot(
+    bot = Bot(
         id=id,
         name=name,
         version=version,
@@ -667,6 +665,9 @@ def define_bot(
         config_schema=dict(config_schema or {}),
         lifecycle=lifecycle_dict,
     )
+    # Only fully validated bots participate in contribution dispatch.
+    _DEFINED_BOT_IDS.add(id)
+    return bot
 
 
 __all__ = [
