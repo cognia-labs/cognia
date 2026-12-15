@@ -3,6 +3,9 @@
  */
 
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
+
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), info: jest.fn() } }))
 
 // ---------------------------------------------------------------------------
 // Mocks. All factory functions, no variables referenced before declaration.
@@ -40,6 +43,7 @@ const mockUpsert = mockMutate
 
 describe("ModeSwitcher", () => {
   beforeEach(() => {
+    jest.clearAllMocks()
     mockUpsert.mockReset().mockResolvedValue({ route: "local", conversationKey: "ck1" })
     mockInvoke.mockReset().mockResolvedValue(undefined)
     mockIsTauri.mockReturnValue(false)
@@ -52,10 +56,13 @@ describe("ModeSwitcher", () => {
         sessionId="s1"
         selection="assistant"
         targetKind="direct"
+        sourceHint="Inherited from the character"
       />
     )
     // "Assistant" appears in both the trigger badge and the dropdown options.
     expect(screen.getAllByText("Assistant").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/managed separately from chat presets/i)).toBeInTheDocument()
+    expect(screen.getByText("Inherited from the character")).toBeInTheDocument()
     expect(screen.getByTestId("mode-switcher-trigger")).toHaveAttribute(
       "data-selection",
       "assistant"
@@ -105,6 +112,14 @@ describe("ModeSwitcher", () => {
   // frozen background value, or the conversation keeps running in the
   // background under a preset that says it answers inline. `undefined` here is
   // an explicit clear, and the relay encodes it (see `encodeOverrideMutationClears`).
+  it("marks a remote change as queued for the Host", async () => {
+    mockUpsert.mockResolvedValueOnce({ route: "remote", conversationKey: "ck1" })
+    render(
+      <ModeSwitcher conversationKey="ck1" sessionId="s1" selection="draft" targetKind="team" />
+    )
+    fireEvent.click(screen.getByTestId("mode-option-delegate"))
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/queued/i)))
+  })
   it("clears a frozen engagement when leaving delegate", async () => {
     render(
       <ModeSwitcher conversationKey="ck1" sessionId="s1" selection="delegate" targetKind="direct" />
@@ -228,27 +243,54 @@ describe("ModeSwitcher", () => {
     expect(mockUpsert).not.toHaveBeenCalled()
   })
 
-  it("invokes agent_interrupt in Tauri environment on a mode change", async () => {
-    mockIsTauri.mockReturnValue(true)
+  it.each(["draft", "silent", "delegate"] as const)(
+    "leaves %s interruption to the conversation owner on desktop",
+    async (preset) => {
+      mockIsTauri.mockReturnValue(true)
 
-    render(
-      <ModeSwitcher
-        conversationKey="ck2"
-        sessionId="s2"
-        selection="assistant"
-        targetKind="direct"
-      />
-    )
+      render(
+        <ModeSwitcher
+          conversationKey="ck2"
+          sessionId="s2"
+          selection="assistant"
+          targetKind="team"
+        />
+      )
 
-    fireEvent.click(screen.getByTestId("mode-option-draft"))
+      fireEvent.click(screen.getByTestId(`mode-option-${preset}`))
 
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith("agent_interrupt", { sessionId: "s2" })
-    })
-  })
+      await waitFor(() => {
+        expect(mockUpsert).toHaveBeenCalledTimes(1)
+      })
+      expect(mockInvoke).not.toHaveBeenCalled()
+    }
+  )
 
-  // The override write is routed (ADR-0131) but the interrupt is a Tauri
-  // command, so only the second one is desktop-gated.
+  it.each([true, false])(
+    "reports a rejected override write and allows retry (desktop %s)",
+    async (desktop) => {
+      mockIsTauri.mockReturnValue(desktop)
+      mockMutate.mockRejectedValueOnce(new Error("offline"))
+      const onSelectionChange = jest.fn()
+      render(
+        <ModeSwitcher
+          conversationKey="ck"
+          sessionId="s"
+          selection="assistant"
+          targetKind="direct"
+          onSelectionChange={onSelectionChange}
+        />
+      )
+      fireEvent.click(screen.getByTestId("mode-option-silent"))
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      expect(onSelectionChange).not.toHaveBeenCalled()
+      expect(mockInvoke).not.toHaveBeenCalled()
+      expect(screen.getByTestId("mode-switcher-trigger")).toBeEnabled()
+      fireEvent.click(screen.getByTestId("mode-option-silent"))
+      await waitFor(() => expect(onSelectionChange).toHaveBeenCalledWith("silent"))
+    }
+  )
+
   it("still writes the override off the desktop, without the interrupt", async () => {
     mockIsTauri.mockReturnValue(false)
 

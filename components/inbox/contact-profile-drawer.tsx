@@ -15,6 +15,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import {
   Sheet,
   SheetContent,
@@ -165,7 +166,7 @@ function HostOwnerBindingSection({ primary }: { primary: PlatformIdentityRow }) 
 
   if (route !== "local") {
     return (
-      <div
+      <Surface
         className="space-y-1 rounded-md border bg-muted/20 p-2.5 text-xs"
         data-testid="contact-host-owner-readonly"
       >
@@ -178,7 +179,7 @@ function HostOwnerBindingSection({ primary }: { primary: PlatformIdentityRow }) 
           ) : null}
         </div>
         <p className="text-muted-foreground">{t("profileReadOnly")}</p>
-      </div>
+      </Surface>
     )
   }
 
@@ -223,7 +224,7 @@ function HostOwnerBindingSection({ primary }: { primary: PlatformIdentityRow }) 
   }
 
   return (
-    <div
+    <Surface
       className="space-y-2 rounded-md border bg-muted/20 p-2.5 text-xs"
       data-testid="contact-host-owner-section"
     >
@@ -291,7 +292,7 @@ function HostOwnerBindingSection({ primary }: { primary: PlatformIdentityRow }) 
           <p className="text-[11px] text-muted-foreground">{t("hostOwner.codeHint")}</p>
         </div>
       ) : null}
-    </div>
+    </Surface>
   )
 }
 

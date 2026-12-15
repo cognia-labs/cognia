@@ -2,15 +2,12 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { ConversationOverrideDialog } from "./conversation-override-dialog"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("ConversationOverrideDialog", () => {
   it("renders the form when open", () => {

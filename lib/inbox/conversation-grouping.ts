@@ -28,6 +28,9 @@ import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { platformScopeOf } from "@/lib/chat/room/kind"
 import type { InboxGrouping } from "./inbox-url-state"
 
+/** Keep the first preview read and the mounted section size in step. */
+export const CONVERSATION_PAGE_SIZE = 50
+
 /** One conversation as the list renders it. */
 export interface ConversationRowItem {
   session: ChatSession

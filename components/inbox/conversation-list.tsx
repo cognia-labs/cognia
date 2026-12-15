@@ -82,6 +82,7 @@ import { useRangeSelection } from "@/hooks/ui/use-range-selection"
 import { STAGGER_CONTAINER, STAGGER_CHILD } from "@/lib/ui/motion"
 import { toggleTriageAction, triageTargetOf, type TriageAction } from "@/lib/inbox/bulk-triage"
 import {
+  CONVERSATION_PAGE_SIZE as SECTION_PAGE_SIZE,
   groupConversationRows,
   visibleConversationRows,
   type ConversationSection,
@@ -192,6 +193,7 @@ export function ConversationList({
   onTouchSelectingChange,
 }: ConversationListProps) {
   const t = useTranslations("inbox.conversationList")
+  const tCommon = useTranslations("common")
   const tSections = useTranslations("inbox.sections")
   const tPlatform = useTranslations("inbox.platformBadge")
   const tSession = useTranslations("desktop.sessionRow")
@@ -227,7 +229,41 @@ export function ConversationList({
     })
   }, [rows, searchQuery, filters, grouping, adapters, collapsedSections])
 
-  const visibleRows = useMemo(() => (sections ? visibleConversationRows(sections) : []), [sections])
+  // Keep keyboard navigation and bulk selection scoped to mounted rows. A new
+  // deep link selects its own page, even if the user paged this section before.
+  const [pageChoice, setPageChoice] = useState<{
+    selectedId: typeof selectedSessionId
+    pages: Record<string, number>
+  }>({ selectedId: selectedSessionId, pages: {} })
+  if (pageChoice.selectedId !== selectedSessionId) {
+    setPageChoice({ selectedId: selectedSessionId, pages: {} })
+  }
+  const pagedSections = useMemo(
+    () =>
+      sections?.map((section) => {
+        const total = section.rows.length
+        const pageCount = Math.ceil(total / SECTION_PAGE_SIZE)
+        const selectedIndex = selectedSessionId
+          ? section.rows.findIndex((row) => row.session.id === selectedSessionId)
+          : -1
+        const requested =
+          pageChoice.pages[section.id] ?? Math.floor(Math.max(0, selectedIndex) / SECTION_PAGE_SIZE)
+        const page = Math.max(0, Math.min(requested, pageCount - 1))
+        const start = page * SECTION_PAGE_SIZE
+        return {
+          ...section,
+          total,
+          page,
+          pageCount,
+          rows: section.rows.slice(start, start + SECTION_PAGE_SIZE),
+        }
+      }),
+    [sections, selectedSessionId, pageChoice]
+  )
+  const visibleRows = useMemo(
+    () => (pagedSections ? visibleConversationRows(pagedSections) : []),
+    [pagedSections]
+  )
   const visibleIds = useMemo(() => visibleRows.map((row) => row.session.id), [visibleRows])
   const selection = useRangeSelection(visibleIds)
   const checkedRows = useMemo(
@@ -704,7 +740,14 @@ export function ConversationList({
             </div>
           )}
 
-          {sections.map((section) => {
+          {pagedSections?.map((section) => {
+            const changePage = (page: number) => {
+              setPageChoice((current) => ({
+                ...current,
+                pages: { ...current.pages, [section.id]: page },
+              }))
+              document.getElementById(sectionListId(section.id))?.scrollIntoView({ block: "start" })
+            }
             const listId = sectionListId(section.id)
             const label = sectionLabel(section)
             return (
@@ -722,7 +765,7 @@ export function ConversationList({
                       <PlatformBadge platform={section.platform as PlatformKind} iconOnly />
                     ) : undefined
                   }
-                  count={section.rows.length}
+                  count={section.total}
                   // Every row of the Unread section is unread, so the pill would
                   // only repeat the section's own count.
                   unreadCount={section.kind === "unread" ? 0 : section.unreadCount}
@@ -743,6 +786,29 @@ export function ConversationList({
                 >
                   {section.collapsed ? null : section.rows.map(renderRow)}
                 </motion.ul>
+                {!section.collapsed && section.pageCount > 1 && (
+                  <div className="flex items-center justify-center gap-3 py-2 text-xs">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={!section.page}
+                      onClick={() => changePage(section.page - 1)}
+                    >
+                      {tCommon("back")}
+                    </Button>
+                    <span aria-live="polite">
+                      {section.page + 1} / {section.pageCount}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={section.page + 1 === section.pageCount}
+                      onClick={() => changePage(section.page + 1)}
+                    >
+                      {tCommon("next")}
+                    </Button>
+                  </div>
+                )}
               </section>
             )
           })}

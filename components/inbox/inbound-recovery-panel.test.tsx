@@ -3,6 +3,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+let mockRoute = "local"
+const mockResolve = jest.fn(async () => true)
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteRoute: () => mockRoute,
+}))
+jest.mock("@/hooks/connectors/use-inbound-recovery-jobs", () => ({
+  resolveRemoteRecovery: (...args: unknown[]) => mockResolve(...(args as [])),
+}))
 const mockContinue = jest.fn(async (_id: string) => ({ resumed: true as const }))
 const mockRetry = jest.fn(async (_id: string, _options: { confirmed: boolean }) => true)
 const mockDismiss = jest.fn(async (_id: string) => true)
@@ -17,7 +25,7 @@ jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
   resumeCrashedAgentRun: (id: string) => mockContinue(id),
 }))
 jest.mock("@/lib/connectors/bus", () => ({
-  getBus: () => ({ resumeDurableInboundJobs: mockResume }),
+  getBus: () => ({ resumeInboundJob: mockResume }),
 }))
 
 import { InboundRecoveryNotice, type InboundRecoveryNoticeProps } from "./inbound-recovery-panel"
@@ -38,6 +46,7 @@ function job(overrides: Partial<Job> = {}): Job {
 // own suite; this component is handed the jobs to present.
 describe("InboundRecoveryNotice", () => {
   beforeEach(() => {
+    mockRoute = "local"
     jest.clearAllMocks()
   })
 
@@ -46,11 +55,21 @@ describe("InboundRecoveryNotice", () => {
     expect(container.firstChild).toBeNull()
   })
 
+  it("sends a paired decision to the Host without changing the local mirror", async () => {
+    mockRoute = "remote"
+    const pending = job()
+    render(<InboundRecoveryNotice jobs={[pending]} />)
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    await waitFor(() => expect(mockResolve).toHaveBeenCalledWith(pending, "dismiss"))
+    expect(mockDismiss).not.toHaveBeenCalled()
+    expect(mockResume).not.toHaveBeenCalled()
+  })
+
   it("offers safe continuation and resumes durable work", async () => {
     render(<InboundRecoveryNotice jobs={[job()]} />)
     fireEvent.click(screen.getByRole("button", { name: "Continue safely" }))
     await waitFor(() => expect(mockContinue).toHaveBeenCalledWith("run-1"))
-    expect(mockResume).toHaveBeenCalledWith()
+    expect(mockResume).toHaveBeenCalledWith("job-1")
   })
 
   it("warns before a full retry and replays once confirmed", async () => {
@@ -64,7 +83,7 @@ describe("InboundRecoveryNotice", () => {
     expect(mockRetry).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "Retry from start" }))
     await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", { confirmed: true }))
-    await waitFor(() => expect(mockResume).toHaveBeenCalledWith())
+    await waitFor(() => expect(mockResume).toHaveBeenCalledWith("job-1"))
   })
 
   it("dismisses without replaying the inbound job", async () => {

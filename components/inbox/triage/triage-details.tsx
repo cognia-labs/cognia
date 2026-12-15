@@ -51,7 +51,7 @@ export function TriageDetails({
   const [open, setOpen] = useState(false)
   const { session, conversationKey, adapterId, override, policy } = conversation
   const health = useAdapterHealth(adapterId || null)
-  const latestOutbound = useLatestOutboundJob(conversationKey)
+  const latestOutbound = useLatestOutboundJob(conversationKey, session.id)
   const attention = hasHealthAttention(decideBadge(health) !== null, latestOutbound?.status ?? null)
 
   return (
@@ -92,7 +92,7 @@ export function TriageDetails({
           />
           <ConversationHealthControls
             layout="list"
-            conversationKey={conversationKey}
+            latestOutbound={latestOutbound}
             adapterId={adapterId}
           />
           <ConversationComputerUseControl

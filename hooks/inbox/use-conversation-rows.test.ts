@@ -11,6 +11,7 @@ import {
   CONVERSATION_PREVIEW_MAX,
   buildConversationRows,
   filterConversationSessions,
+  loadConversationPage,
   loadConversationRows,
   needsPreviewFallback,
   useConversationRows,
@@ -162,9 +163,44 @@ describe("against Dexie", () => {
     await db.sessionState.put({ sessionId: "legacy", unreadCount: 2, lastReadAt: 0 })
   }
 
+  it("does not resurrect failed, discarded or uncertain replies through preview fallback", async () => {
+    await seed()
+    await getDb().messages.bulkPut(
+      ["failed", "discarded", "uncertain"].map((relayState, i) => ({
+        id: relayState,
+        sessionId: "legacy",
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: relayState }],
+        createdAt: 30 + i,
+        metadata: { relayState, relayIdempotencyKey: relayState },
+      }))
+    )
+    const rows = await loadConversationRows({})
+    expect(rows.find((row) => row.session.id === "legacy")?.lastMessagePreview).toBe(
+      "newest legacy"
+    )
+  })
+
+  it("does not delay a fully stamped first page for legacy previews outside it", async () => {
+    const db = getDb()
+    const stamped = Array.from({ length: 50 }, (_, i) =>
+      session("current-" + i, { lastMessageAt: 100 + i, lastMessagePreview: "current" })
+    )
+    await db.sessions.bulkPut([...stamped, session("legacy-at-end")])
+    const preview = jest.spyOn(db.messages, "where")
+    try {
+      const first = await loadConversationPage({})
+      expect(first.rows).toHaveLength(51)
+      expect(first.remaining).toEqual(["legacy-at-end"])
+      expect(preview).not.toHaveBeenCalled()
+    } finally {
+      preview.mockRestore()
+    }
+  })
+
   it("keeps legacy previews across multiple batches of indexed reads", async () => {
     const db = getDb()
-    const legacy = Array.from({ length: 65 }, (_, i) => session("old-" + i))
+    const legacy = Array.from({ length: 65 }, (_, i) => session("old-" + i, { pinned: i === 64 }))
     await db.sessions.bulkPut(legacy as never)
     await db.messages.bulkPut(
       legacy.map(({ id }) => ({
@@ -175,11 +211,16 @@ describe("against Dexie", () => {
         createdAt: 1,
       }))
     )
-    const early = jest.fn()
-    const rows = await loadConversationRows({}, early)
-    expect(early).toHaveBeenCalledTimes(1)
-    expect(early.mock.calls[0][0]).toHaveLength(65)
-    expect(early.mock.calls[0][0].filter((row: {lastMessagePreview?: string}) => row.lastMessagePreview)).toHaveLength(50)
+    const first = await loadConversationPage({})
+    expect(first.rows).toHaveLength(65)
+    expect(first.remaining).toHaveLength(15)
+    expect(first.rows.find((row) => row.session.id === "old-64")?.lastMessagePreview).toBe("old-64")
+    expect(first.rows.filter((row) => row.lastMessagePreview)).toHaveLength(50)
+    const { result } = renderHook(() => useConversationRows())
+    await waitFor(() =>
+      expect(result.current.rows?.filter((row) => row.lastMessagePreview)).toHaveLength(65)
+    )
+    const rows = await loadConversationRows({})
     expect(rows).toHaveLength(65)
     for (const row of rows) expect(row.lastMessagePreview).toBe(row.session.id)
   })
@@ -227,6 +268,73 @@ describe("against Dexie", () => {
     await waitFor(() => expect(result.current.rows).toBeDefined())
     expect(result.current.rows!.map((row) => row.session.id)).toEqual(["legacy-empty"])
     expect(result.current.error).toBeNull()
+  })
+
+  it("isolates unread, title and legacy message updates to their own reads", async () => {
+    await seed()
+    const db = getDb()
+    const { result } = renderHook(() => useConversationRows())
+    const legacy = () => result.current.rows?.find((row) => row.session.id === "legacy")
+    await waitFor(() => expect(legacy()?.lastMessagePreview).toBe("newest legacy"))
+    const list = jest.spyOn(db.sessions, "count")
+    const state = jest.spyOn(db.sessionState, "bulkGet")
+    const overrides = jest.spyOn(db.conversationOverrides, "where")
+    const previews = jest.spyOn(db.messages, "where")
+    const table = jest.spyOn(db, "table")
+    try {
+      await db.sessionState.update("legacy", { unreadCount: 7 })
+      await waitFor(() => expect(legacy()?.unreadCount).toBe(7))
+      expect(table.mock.calls.filter(([name]) => name === "sessionList")).toHaveLength(0)
+      expect(list).not.toHaveBeenCalled()
+      expect(overrides).not.toHaveBeenCalled()
+      expect(previews).not.toHaveBeenCalled()
+      state.mockClear()
+      await db.conversationOverrides.put({
+        id: "override",
+        conversationKey: "telegram:a2:legacy",
+        sessionId: "legacy",
+        status: "pending",
+        createdAt: 1,
+        updatedAt: 2,
+      })
+      await waitFor(() => expect(legacy()?.override?.status).toBe("pending"))
+      expect(state).not.toHaveBeenCalled()
+      expect(previews).not.toHaveBeenCalled()
+      expect(table.mock.calls.filter(([name]) => name === "sessionList")).toHaveLength(0)
+      overrides.mockClear()
+      await db.sessions.update("legacy", { title: "edited" })
+      await waitFor(() => expect(legacy()?.session.title).toBe("edited"))
+      expect(state).not.toHaveBeenCalled()
+      expect(overrides).not.toHaveBeenCalled()
+      expect(previews).not.toHaveBeenCalled()
+      table.mockClear()
+      await db.messages.update("m-new", { parts: [{ type: "text", text: "latest edit" }] })
+      await waitFor(() => expect(legacy()?.lastMessagePreview).toBe("latest edit"))
+      expect(state).not.toHaveBeenCalled()
+      expect(overrides).not.toHaveBeenCalled()
+      expect(table.mock.calls.filter(([name]) => name === "sessionList")).toHaveLength(0)
+    } finally {
+      table.mockRestore()
+      list.mockRestore()
+      state.mockRestore()
+      overrides.mockRestore()
+      previews.mockRestore()
+    }
+  })
+
+  it("never reuses a previous route's rows during a scope change", async () => {
+    await seed()
+    const { result, rerender } = renderHook(
+      (adapterId: string) => useConversationRows({ adapterId }),
+      {
+        initialProps: "a2",
+      }
+    )
+    await waitFor(() => expect(result.current.rows?.[0]?.session.id).toBe("legacy"))
+    rerender("a1")
+    expect(result.current.rows).toBeUndefined()
+    await waitFor(() => expect(result.current.rows).toHaveLength(2))
+    expect(result.current.rows?.some((row) => row.session.id === "legacy")).toBe(false)
   })
 
   it("captures a failed read instead of throwing past the pane boundaries, and retries", async () => {

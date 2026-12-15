@@ -26,7 +26,7 @@ function ConversationInner() {
   const messageId = params.get("messageId") ?? undefined
   const t = useTranslations("inbox.conversation")
   const router = useRouter()
-  const { select } = useSessions()
+  const { select } = useSessions({ enabled: false })
   const lookupKey = `${conversationKey}|${sessionId ?? ""}|${messageId ?? ""}`
   const isPairedWeb = !isTauri() && (hasStoredWebPairing() || hasWebCompanionTarget())
   const isUnpairedWeb = !isTauri() && !isPairedWeb

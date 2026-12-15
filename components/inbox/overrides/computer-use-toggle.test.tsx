@@ -2,12 +2,12 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 const mockRequireBiometric = jest.fn()
 jest.mock("@/lib/biometric/prompt", () => ({
@@ -45,13 +45,13 @@ const WAIT = { timeout: 10000 } as const
 let restoreRoute: () => void = () => undefined
 afterEach(() => restoreRoute())
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   restoreRoute = __setInboxWriteRouteDepsForTests({
     isRemoteHostActive: () => false,
     hasConnectorRuntime: () => true,
   })
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   mockRequireBiometric.mockReset()
 })
 

@@ -30,8 +30,12 @@ jest.mock("../conversation-control-groups", () => ({
       data-provider={props.providerOverride ?? ""}
     />
   ),
-  ConversationHealthControls: (props: { layout: string }) => (
-    <div data-testid="health-group" data-layout={props.layout} />
+  ConversationHealthControls: (props: { layout: string; latestOutbound?: { status: string } }) => (
+    <div
+      data-testid="health-group"
+      data-layout={props.layout}
+      data-status={props.latestOutbound?.status}
+    />
   ),
   ConversationComputerUseControl: (props: { layout: string }) => (
     <div data-testid="cu-control" data-layout={props.layout} />
@@ -69,6 +73,7 @@ function renderDetails(props: Partial<React.ComponentProps<typeof TriageDetails>
 
 describe("TriageDetails", () => {
   it("starts collapsed and expands to the shared routing, health and tool groups", async () => {
+    mockOutbound = { status: "failed" }
     renderDetails()
     const toggle = screen.getByRole("button", { name: /Routing & health/ })
     expect(toggle).toHaveAttribute("aria-expanded", "false")
@@ -78,6 +83,7 @@ describe("TriageDetails", () => {
     // The live override row is what feeds the model switcher.
     expect(screen.getByTestId("routing-group")).toHaveAttribute("data-provider", "anthropic")
     expect(screen.getByTestId("health-group")).toHaveAttribute("data-layout", "list")
+    expect(screen.getByTestId("health-group")).toHaveAttribute("data-status", "failed")
     expect(screen.getByTestId("cu-control")).toHaveAttribute("data-layout", "list")
   })
 

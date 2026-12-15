@@ -1,6 +1,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
+  CONVERSATION_PAGE_SIZE,
   conversationActivityAt,
   conversationSectionId,
   groupConversationRows,
@@ -9,6 +10,12 @@ import {
   visibleConversationRows,
   type ConversationRowItem,
 } from "./conversation-grouping"
+
+it("keeps unread groups before a full page of read items when prioritizing previews", () => {
+  const read = Array.from({ length: CONVERSATION_PAGE_SIZE }, (_, i) => row(String(i)))
+  const sections = groupConversationRows([...read, row("unread", { unread: 1 })], "status")
+  expect(sections.map((section) => section.rows.length)).toEqual([1, 50])
+})
 
 interface RowOpts {
   adapterId?: string

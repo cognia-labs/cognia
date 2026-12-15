@@ -156,7 +156,7 @@ export function InboxShell({
       inboxReadinessRef.current = null
       handle.settle(rows.length > 0 ? "ready" : "empty")
     }
-  }, [rows, rowsState.error])
+  }, [rows, rowsState.error, view, adapterId, platformKind])
   const adaptersState = useInboxAdapters()
   const adapters = adaptersState.adapters
   const summary = useMemo(() => (rows ? summarizeConversationRows(rows) : undefined), [rows])

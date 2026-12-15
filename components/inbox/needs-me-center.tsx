@@ -25,6 +25,7 @@ import {
   SparklesIcon,
 } from "lucide-react"
 
+import { InboundRecoveryNotice } from "./inbound-recovery-panel"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -237,6 +238,24 @@ function ResponsibilityCard({
   onNavigate: (href: string) => void
 }) {
   const t = useTranslations("inbox.needsMe")
+
+  if (
+    route === "remote" &&
+    item.kind === "blocked_commitment" &&
+    item.commitmentKind === "inbound_recovery" &&
+    item.inboundJob
+  ) {
+    return (
+      <Surface
+        radius="panel"
+        className="space-y-2 border p-3"
+        data-testid={`needs-me-item-${item.id}`}
+      >
+        <span className="block truncate text-xs font-medium">{item.title}</span>
+        <InboundRecoveryNotice jobs={[item.inboundJob]} />
+      </Surface>
+    )
+  }
 
   if (item.kind === "outbound_draft") {
     const platform = safePlatform(item.conversationKey)

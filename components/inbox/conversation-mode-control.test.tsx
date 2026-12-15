@@ -7,9 +7,15 @@ import userEvent from "@testing-library/user-event"
 
 jest.mock("@/components/ui/tooltip")
 
+const mockAvailability = jest.fn((_command: string) => ({ state: "available" }))
 const mockWriteRoute = jest.fn<string, []>(() => "local")
 jest.mock("@/lib/connectors/inbox-writes", () => ({
   useInboxWriteRoute: () => mockWriteRoute(),
+  useInboxWriteReadiness: (command: string) => ({
+    route: mockWriteRoute(),
+    availability: mockAvailability(command),
+  }),
+  canEnqueueInboxWrite: ({ state }: { state: string }) => state === "available",
 }))
 
 const mockEffectiveConfig = jest.fn<unknown, [unknown]>()
@@ -18,12 +24,18 @@ jest.mock("@/hooks/connectors/use-im-effective-config", () => ({
 }))
 
 jest.mock("./mode-switcher", () => ({
-  ModeSwitcher: (props: { selection: string; targetKind: string; onOpenAdvanced?: () => void }) => (
+  ModeSwitcher: (props: {
+    selection: string
+    targetKind: string
+    onOpenAdvanced?: () => void
+    sourceHint?: string
+  }) => (
     <button
       type="button"
       data-testid="mode-switcher-stub"
       data-selection={props.selection}
       data-target={props.targetKind}
+      title={props.sourceHint}
       onClick={props.onOpenAdvanced}
     >
       switcher
@@ -55,6 +67,23 @@ beforeEach(() => {
 })
 
 describe("ConversationModeControl", () => {
+  it("names character defaults on both the editable and read-only badge", () => {
+    mockEffectiveConfig.mockReturnValue({
+      ...config("observe", "human"),
+      autonomy: { effective: "observe", source: "character-default" },
+    })
+    const { rerender } = render(<ConversationModeControl {...props} />)
+    expect(screen.getByTestId("mode-switcher-stub")).toHaveAttribute(
+      "title",
+      "Inherited from the character"
+    )
+    mockWriteRoute.mockReturnValue("unavailable")
+    rerender(<ConversationModeControl {...props} />)
+    expect(screen.getByTestId("mode-switcher-disabled")).toHaveAttribute(
+      "title",
+      "Inherited from the character"
+    )
+  })
   it("resolves the preset from the live override row through the shared resolver", () => {
     render(<ConversationModeControl {...props} />)
     expect(mockEffectiveConfig).toHaveBeenCalledWith({
@@ -82,6 +111,14 @@ describe("ConversationModeControl", () => {
     expect(onOpenAdvanced).toHaveBeenCalled()
   })
 
+  it("explains a paired Host that lacks the override operation", () => {
+    mockWriteRoute.mockReturnValue("remote")
+    mockAvailability.mockReturnValueOnce({ state: "unsupported" })
+    render(<ConversationModeControl {...props} />)
+    expect(mockAvailability).toHaveBeenCalledWith("conversation_overrides_update")
+    expect(screen.getByTestId("mode-switcher-disabled")).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByText(/does not support mode changes/i)).toBeInTheDocument()
+  })
   it("is a disabled badge where no write can be routed", () => {
     mockWriteRoute.mockReturnValue("unavailable")
     render(<ConversationModeControl {...props} />)

@@ -134,7 +134,7 @@ export function ConversationHeaderOverflow({
   const t = useTranslations("inbox.conversationHeader")
   const tBindings = useTranslations("inbox.bindingsInspector")
   const router = useRouter()
-  const { select } = useSessions()
+  const { select } = useSessions({ enabled: false })
   // The reverse of the chat header's "open in Inbox": follow the session into
   // its workspace + guild (the shared ⌘K primitive), focus it, and leave for
   // the main chat. The row is read at click time — the header only holds the
@@ -149,7 +149,7 @@ export function ConversationHeaderOverflow({
   const health = useAdapterHealth(adapterId || null)
   // Newest outbound job — resolved here (not inside the pill) for the same
   // reason as health: the dot must light while the popover is closed.
-  const latestOutbound = useLatestOutboundJob(conversationKey)
+  const latestOutbound = useLatestOutboundJob(conversationKey, sessionId)
   const attention = hasOverflowAttention(
     overrideRow,
     decideBadge(health) !== null,
@@ -219,7 +219,7 @@ export function ConversationHeaderOverflow({
           <OverflowGroup label={t("groupHealth")}>
             <ConversationHealthControls
               layout="inline"
-              conversationKey={conversationKey}
+              latestOutbound={latestOutbound}
               adapterId={adapterId}
             />
           </OverflowGroup>

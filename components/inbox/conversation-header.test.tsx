@@ -82,6 +82,8 @@ jest.mock("@/hooks/connectors/use-adapter-health", () => ({
 const mockWriteRoute = jest.fn<string, []>(() => "local")
 jest.mock("@/lib/connectors/inbox-writes", () => ({
   useInboxWriteRoute: () => mockWriteRoute(),
+  useInboxWriteReadiness: () => ({ route: mockWriteRoute(), availability: { state: "available" } }),
+  canEnqueueInboxWrite: () => true,
   mutateConversationOverride: jest.fn().mockResolvedValue({ route: "local" }),
 }))
 

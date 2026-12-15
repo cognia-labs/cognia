@@ -13,7 +13,12 @@ jest.mock("next/navigation", () => ({
   notFound: () => mockNotFound(),
 }))
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockSession }))
-jest.mock("@/hooks/chat/use-sessions", () => ({ useSessions: () => ({ select: mockSelect }) }))
+jest.mock("@/hooks/chat/use-sessions", () => ({
+  useSessions: (options: unknown) => {
+    expect(options).toEqual({ enabled: false })
+    return { select: mockSelect }
+  },
+}))
 jest.mock("@/lib/chat/focus-session", () => ({
   focusSession: (...args: unknown[]) => mockFocus(...args),
 }))

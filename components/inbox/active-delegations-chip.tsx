@@ -24,6 +24,7 @@ import {
   SquareIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -166,7 +167,7 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
         )}
       </div>
       {expanded && controllableRuns.length > 0 && (
-        <div
+        <Surface
           data-testid="active-delegations-panel"
           className="space-y-2 rounded-md border bg-muted/30 p-2 text-xs"
         >
@@ -257,7 +258,7 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
               </div>
             )
           })}
-        </div>
+        </Surface>
       )}
     </div>
   )

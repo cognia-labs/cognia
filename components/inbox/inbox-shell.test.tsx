@@ -282,6 +282,7 @@ const ROW = {
   unreadCount: 0,
 }
 
+import { viewReadiness } from "@/lib/perf/view-readiness"
 import { InboxShell } from "./inbox-shell"
 import { __resetTopicsForTesting, publishTopic } from "@/lib/runtime/topics"
 
@@ -300,6 +301,16 @@ beforeEach(() => {
 })
 
 describe("InboxShell", () => {
+  it("settles a second view even when it reuses the same loaded rows", () => {
+    mockRows = [ROW]
+    const settle = jest.fn()
+    const begin = jest.spyOn(viewReadiness, "begin").mockReturnValue({ settle })
+    const { rerender } = render(<InboxShell view="all" />)
+    rerender(<InboxShell view="drafts" />)
+    expect(settle.mock.calls.filter(([outcome]) => outcome === "ready")).toHaveLength(2)
+    begin.mockRestore()
+  })
+
   describe("requires-host state", () => {
     it.each(["desktop", "tablet", "mobile"])(
       "replaces the whole shell on %s when nothing can execute a write",

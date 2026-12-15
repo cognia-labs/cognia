@@ -52,14 +52,15 @@ jest.mock("@/hooks/connectors/use-last-inbound", () => ({
 
 const mockUseLatestOutboundJob = jest.fn<
   { id: string; status: string } | null,
-  [string | null | undefined]
+  [string | null | undefined, string]
 >(() => null)
 jest.mock("@/hooks/connectors/use-latest-outbound-job", () => ({
-  useLatestOutboundJob: (key: string | null | undefined) => mockUseLatestOutboundJob(key),
+  useLatestOutboundJob: (key: string, sessionId: string) =>
+    mockUseLatestOutboundJob(key, sessionId),
 }))
 jest.mock("./outbound-status-pill", () => ({
-  OutboundStatusPill: ({ conversationKey }: { conversationKey?: string }) => (
-    <div data-testid="outbound-status-pill" data-conversation-key={conversationKey} />
+  OutboundStatusPill: ({ latest }: { latest?: { id: string } }) => (
+    <div data-testid="outbound-status-pill" data-job-id={latest?.id} />
   ),
 }))
 
@@ -92,7 +93,12 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, replace: jest.fn(), prefetch: jest.fn() }),
 }))
 const mockSelect = jest.fn()
-jest.mock("@/hooks/chat/use-sessions", () => ({ useSessions: () => ({ select: mockSelect }) }))
+jest.mock("@/hooks/chat/use-sessions", () => ({
+  useSessions: (options: unknown) => {
+    expect(options).toEqual({ enabled: false })
+    return { select: mockSelect }
+  },
+}))
 const mockFocusSession = jest.fn()
 jest.mock("@/lib/chat/focus-session", () => ({
   focusSession: (...args: unknown[]) => mockFocusSession(...args),
@@ -315,10 +321,11 @@ describe("ConversationHeaderOverflow", () => {
   })
 
   it("mounts the delivery-status pill for this conversation inside the health group", () => {
+    mockUseLatestOutboundJob.mockReturnValue({ id: "relay", status: "failed" })
     renderOverflow()
     const pill = screen.getByTestId("outbound-status-pill")
-    expect(pill).toHaveAttribute("data-conversation-key", CK)
-    expect(mockUseLatestOutboundJob).toHaveBeenCalledWith(CK)
+    expect(pill).toHaveAttribute("data-job-id", "relay")
+    expect(mockUseLatestOutboundJob).toHaveBeenCalledWith(CK, "s1")
   })
 
   it("omits the pill together with the health group when the adapter id is unparseable", () => {

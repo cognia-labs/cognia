@@ -2,10 +2,10 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor, fireEvent } from "@testing-library/react"
 import { toast } from "sonner"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   upsertIdentity,
   mergeIdentities,
@@ -27,6 +27,7 @@ jest.mock("@/lib/db/platform-identities", () => {
   }
 })
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.restoreAllMocks()
   mockRoute.mockReturnValue("local")
@@ -34,9 +35,7 @@ beforeEach(async () => {
   mockUnmergeIdentity
     .mockReset()
     .mockImplementation(jest.requireActual("@/lib/db/platform-identities").unmergeIdentity)
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
+  await restoreDb()
 })
 
 const SETTLE = { timeout: 5000 }

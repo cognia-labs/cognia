@@ -29,23 +29,22 @@
  *     Every other explicit-edit path (`/mode`, the override form) already
  *     cleared it. This one did not, so an operator's own pick kept rendering
  *     as escalation-forced and a later unassign could undo it.
- *  3. A best-effort `agent_interrupt`, so a running auto-mode stream does not
- *     keep writing after the operator switches to draft or silent. Desktop
- *     only, because it is a Tauri command, unlike the override write above.
+ * The owning Host interrupts its conversation controllers when the mutation
+ * tightens the policy. Other picks take effect on the next turn.
  */
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { invoke } from "@tauri-apps/api/core"
+import { toast } from "sonner"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
-import { isTauri } from "@/lib/tauri"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { ASSIGNMENT_ROUTING_MARKER_CLEAR } from "@/lib/db/conversation-overrides"
 import {
@@ -72,6 +71,7 @@ interface ModeSwitcherProps {
   /** Open the per-conversation settings dialog (the `custom` destination). */
   onOpenAdvanced?: () => void
   onSelectionChange?: (selection: ImModePresetId) => void
+  sourceHint?: string
 }
 
 function presetHelpKey(
@@ -92,6 +92,7 @@ export function ModeSwitcher({
   targetKind,
   onOpenAdvanced,
   onSelectionChange,
+  sourceHint,
 }: ModeSwitcherProps) {
   const t = useTranslations("inbox.modeSwitcher")
   const [pending, setPending] = useState(false)
@@ -101,7 +102,7 @@ export function ModeSwitcher({
     if (imModePresetUnavailableReason(preset, targetKind) !== null) return
     setPending(true)
     try {
-      await mutateConversationOverride({
+      const { route } = await mutateConversationOverride({
         kind: "upsert",
         input: {
           conversationKey,
@@ -110,20 +111,14 @@ export function ModeSwitcher({
           ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
         },
       })
-
-      if (isTauri()) {
-        try {
-          await invoke("agent_interrupt", { sessionId })
-        } catch {
-          // Swallow. The interrupt is best-effort, and the override write has
-          // already succeeded.
-        }
-      }
-
-      onSelectionChange?.(preset)
+      if (route === "remote") toast.info(t("queued"))
+    } catch {
+      toast.error(t("saveFailed"))
+      return
     } finally {
       setPending(false)
     }
+    onSelectionChange?.(preset)
   }
 
   return (
@@ -137,12 +132,17 @@ export function ModeSwitcher({
           data-testid="mode-switcher-trigger"
           data-selection={selection}
           aria-label={t("aria")}
+          title={sourceHint}
           className="h-6 px-2 text-xs"
         >
           {t(`presets.${selection}`)}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
+        <DropdownMenuLabel className="max-w-64 whitespace-normal text-xs font-normal text-muted-foreground">
+          {t("scope")}
+        </DropdownMenuLabel>
+        {sourceHint && <DropdownMenuLabel>{sourceHint}</DropdownMenuLabel>}
         <DropdownMenuGroup>
           {IM_MODE_PRESET_IDS.map((preset) => {
             const reason = imModePresetUnavailableReason(preset, targetKind)

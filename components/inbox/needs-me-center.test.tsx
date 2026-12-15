@@ -518,3 +518,39 @@ describe("NeedsMeCenter (F10)", () => {
     expect(refreshRemoteApprovals).not.toHaveBeenCalled()
   })
 })
+
+it("offers confirmed Host recovery even without a local conversation", async () => {
+  mockHook.mockReturnValue({
+    route: "remote",
+    items: [
+      {
+        id: "recovery:j",
+        kind: "blocked_commitment",
+        priority: "high",
+        title: "Host room",
+        createdAt: 2,
+        commitmentKind: "inbound_recovery",
+        inboundJob: { id: "j", conversationKey: "room", sourceMessageId: "source", updatedAt: 2 },
+      },
+    ],
+    countsByKind: { blocked_commitment: 1 },
+  })
+  mockTransportCall.mockResolvedValueOnce({ changed: true })
+  const { __setInboxWriteRouteDepsForTests } = await import("@/lib/connectors/inbox-writes/route")
+  const restore = __setInboxWriteRouteDepsForTests({ isRemoteHostActive: () => true })
+  try {
+    render(<NeedsMeCenter />)
+    fireEvent.click(screen.getByRole("button", { name: "Retry from start" }))
+    expect(mockTransportCall).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole("button", { name: "Retry from start" }))
+    await waitFor(() =>
+      expect(mockTransportCall).toHaveBeenCalledWith(
+        "connector_inbound_recovery_resolve",
+        expect.objectContaining({ id: "j", action: "retry", confirmed: true }),
+        expect.anything()
+      )
+    )
+  } finally {
+    restore()
+  }
+})

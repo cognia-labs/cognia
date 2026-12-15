@@ -2,11 +2,11 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
 
 jest.mock("sonner", () => ({
@@ -26,9 +26,9 @@ jest.mock("@/lib/connectors/bus", () => ({
 
 import { CallbackBindingsInspector } from "./callback-bindings-inspector"
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   dispatchSpy.mockClear()
 })
 

@@ -24,7 +24,7 @@ import {
   IM_MODE_CUSTOM,
   type ImModePresetId,
 } from "@/lib/connectors/composition/im-mode-presets"
-import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes"
+import { useInboxWriteReadiness, canEnqueueInboxWrite } from "@/lib/connectors/inbox-writes"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { ModeSwitcher } from "./mode-switcher"
 
@@ -59,9 +59,15 @@ export function ConversationModeControl({
       })
     : IM_MODE_CUSTOM
   const targetKind = effectiveConfig?.target.effective.kind ?? "direct"
-  const writeRoute = useInboxWriteRoute()
+  const sourceHint =
+    effectiveConfig?.autonomy.source === "character-default" ||
+    effectiveConfig?.engagement.source === "character-default"
+      ? t("characterDefault")
+      : undefined
+  const { route, availability } = useInboxWriteReadiness("conversation_overrides_update")
+  const unsupported = route === "remote" && !canEnqueueInboxWrite(availability)
 
-  if (writeRoute === "unavailable") {
+  if (route === "unavailable" || unsupported) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
@@ -70,11 +76,14 @@ export function ConversationModeControl({
             className="opacity-60"
             data-testid="mode-switcher-disabled"
             aria-disabled="true"
+            title={sourceHint}
           >
             {tPresets(selection)}
           </Badge>
         </TooltipTrigger>
-        <TooltipContent>{t("modeSwitchRequiresHost")}</TooltipContent>
+        <TooltipContent>
+          {t(unsupported ? "modeSwitchUnsupported" : "modeSwitchRequiresHost")}
+        </TooltipContent>
       </Tooltip>
     )
   }
@@ -85,6 +94,7 @@ export function ConversationModeControl({
       sessionId={sessionId}
       selection={selection}
       targetKind={targetKind}
+      sourceHint={sourceHint}
       onOpenAdvanced={onOpenAdvanced}
       onSelectionChange={onModeChange}
     />

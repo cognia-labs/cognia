@@ -6,7 +6,7 @@
  * Two addressing modes (ADR-0009 §3A.2):
  *   - `{ jobId }` — a specific outboundQueue row (message-level provenance,
  *     e.g. `metadata.outboundJobId` on an assistant message).
- *   - `{ conversationKey }` — the NEWEST job of a conversation, resolved by
+ *   - `{ latest }` — the newest Host job or local relay, resolved by
  *     `useLatestOutboundJob`. This is what the Inbox conversation header's
  *     `⋯` overflow mounts under "Health", so an operator sees at a glance
  *     whether the last reply actually left the building.
@@ -31,12 +31,12 @@ import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { getDb } from "@/lib/db/schema"
+import { resolveOutboundJobFollowingReroutes, retryOutboundJob } from "@/lib/db/outbound-jobs"
 import type { OutboundJobRow, OutboundJobStatus } from "@/lib/db/connector-types"
-import { useLatestOutboundJob } from "@/hooks/connectors/use-latest-outbound-job"
+import type { LatestOutbound } from "@/hooks/connectors/use-latest-outbound-job"
 
 export type OutboundStatusPillProps = { className?: string } & (
-  { jobId: string; conversationKey?: never } | { conversationKey: string; jobId?: never }
+  { jobId: string; latest?: never } | { latest: LatestOutbound | null; jobId?: never }
 )
 
 const STATUS_CONFIG: Record<
@@ -56,15 +56,16 @@ const STATUS_CONFIG: Record<
 
 export function OutboundStatusPill(props: OutboundStatusPillProps) {
   const t = useTranslations("inbox.outboundStatus")
-  const jobId = props.jobId ?? null
+  const latest = props.latest
+  const jobId =
+    props.jobId ?? (latest && !("relayState" in latest) ? latest.reroutedToJobId : undefined)
   const byId = useLiveQuery<OutboundJobRow | undefined>(
     () =>
       typeof window === "undefined" || !jobId
         ? Promise.resolve(undefined)
-        : getDb().outboundQueue.get(jobId),
+        : resolveOutboundJobFollowingReroutes(jobId),
     [jobId]
   )
-  const latest = useLatestOutboundJob(props.conversationKey ?? null)
   const job = jobId ? byId : (latest ?? undefined)
   const className = props.className
 
@@ -72,19 +73,20 @@ export function OutboundStatusPill(props: OutboundStatusPillProps) {
 
   const config = STATUS_CONFIG[job.status]
   const Icon = config.icon
+  if ("relayState" in job) {
+    return (
+      <Badge variant={config.variant} className={cn("h-5 gap-1 px-1.5 text-[10px]", className)}>
+        <Icon className="size-3" />
+        {t(`relay.${job.relayState}`)}
+      </Badge>
+    )
+  }
   const awaitingProvider =
     job.status === "delivery_unknown" &&
     job.pendingReceipt &&
     job.pendingReceipt.resolvedAt === undefined
   const statusLabel = awaitingProvider ? t("awaitingProvider") : t(`status.${job.status}`)
 
-  const handleRetry = async () => {
-    await getDb().outboundQueue.update(job.id, {
-      status: "pending",
-      nextAttemptAt: Date.now(),
-      updatedAt: Date.now(),
-    })
-  }
   // A row mirrored from a paired host (ADR-0131 projection) is delivered by
   // the host; retrying it here would only flip a local status that the next
   // sync overwrites, so the retry affordance is hidden for those rows.
@@ -107,7 +109,7 @@ export function OutboundStatusPill(props: OutboundStatusPillProps) {
                 size="sm"
                 variant="ghost"
                 className="h-5 px-1 text-xs"
-                onClick={() => void handleRetry()}
+                onClick={() => void retryOutboundJob(job.id, "failed")}
                 data-testid={`outbound-retry-btn-${job.id}`}
               >
                 <RefreshCwIcon className="h-3 w-3" />

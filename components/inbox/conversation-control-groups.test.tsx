@@ -39,7 +39,9 @@ jest.mock("./at-strategy-chip", () => ({ AtStrategyChip: () => <span>at</span> }
 jest.mock("./topic-runtime-chip", () => ({ TopicRuntimeChip: () => <span>topic</span> }))
 jest.mock("./policy-info", () => ({ PolicyInfo: () => <span>policy</span> }))
 jest.mock("./adapter-health-badge", () => ({ AdapterHealthBadge: () => null }))
-jest.mock("./outbound-status-pill", () => ({ OutboundStatusPill: () => <span>delivery</span> }))
+jest.mock("./outbound-status-pill", () => ({
+  OutboundStatusPill: ({ latest }: { latest: { id: string } }) => <span>delivery:{latest.id}</span>,
+}))
 jest.mock("./overrides/computer-use-toggle", () => ({
   ComputerUseToggle: ({ currentValue }: { currentValue: boolean }) => (
     <span>cu-toggle:{String(currentValue)}</span>
@@ -154,14 +156,20 @@ describe("ConversationRoutingControls", () => {
 describe("ConversationHealthControls", () => {
   it("renders nothing without an adapter", () => {
     const { container } = render(
-      <ConversationHealthControls layout="inline" conversationKey="ck" adapterId="" />
+      <ConversationHealthControls layout="inline" latestOutbound={null} adapterId="" />
     )
     expect(container).toBeEmptyDOMElement()
   })
 
   it("renders health and delivery", () => {
-    render(<ConversationHealthControls layout="inline" conversationKey="ck" adapterId="a1" />)
-    expect(screen.getByText("delivery")).toBeInTheDocument()
+    render(
+      <ConversationHealthControls
+        layout="inline"
+        latestOutbound={{ id: "relay", status: "failed", relayState: "failed" }}
+        adapterId="a1"
+      />
+    )
+    expect(screen.getByText("delivery:relay")).toBeInTheDocument()
   })
 })
 

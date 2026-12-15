@@ -20,6 +20,7 @@ import type { Character, Team } from "@cognia/agent-config-types"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { InfoIcon, ScanTextIcon, ShieldAlertIcon, XIcon } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -941,7 +942,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       </div>
                     </div>
                     {autoSpeakEnabled && (
-                      <div className="space-y-3 rounded-md border bg-muted/20 p-3">
+                      <Surface className="space-y-3 rounded-md border bg-muted/20 p-3">
                         <div className="flex items-center justify-between gap-3">
                           <Label
                             htmlFor="conv-override-auto-speak-ignore-bots"
@@ -1032,7 +1033,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                             />
                           </div>
                         </div>
-                      </div>
+                      </Surface>
                     )}
                   </div>
                 )}
@@ -1941,7 +1942,7 @@ function DelegationReadinessStrip({
   }
 
   return (
-    <div
+    <Surface
       data-testid="delegation-readiness-strip"
       className="mt-3 rounded-md border bg-muted/30 px-3 py-2.5 text-xs"
     >
@@ -1980,6 +1981,6 @@ function DelegationReadinessStrip({
           </li>
         ))}
       </ul>
-    </div>
+    </Surface>
   )
 }

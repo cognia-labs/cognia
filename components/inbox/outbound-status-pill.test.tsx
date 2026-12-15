@@ -10,16 +10,9 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 jest.mock("@/components/ui/tooltip")
 
-const mockDbUpdate = jest.fn().mockResolvedValue(1)
-const mockDbGet = jest.fn()
-
-jest.mock("@/lib/db/schema", () => ({
-  getDb: jest.fn(() => ({
-    outboundQueue: {
-      get: mockDbGet,
-      update: mockDbUpdate,
-    },
-  })),
+const mockRetry = jest.fn()
+jest.mock("@/lib/db/outbound-jobs", () => ({
+  retryOutboundJob: (...args: unknown[]) => mockRetry(...args),
 }))
 
 import type { OutboundJobRow } from "@/lib/db/connector-types"
@@ -41,17 +34,9 @@ function makeJob(id: string, status: OutboundJobRow["status"]): OutboundJobRow {
 }
 
 let mockJob: OutboundJobRow | undefined = undefined
-let mockLatestJob: OutboundJobRow | null = null
 
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: jest.fn().mockImplementation(() => mockJob),
-}))
-
-// The conversationKey mode resolves the newest job through this hook; mock
-// it so both addressing modes are independently controllable.
-const mockUseLatestOutboundJob = jest.fn((_key: string | null | undefined) => mockLatestJob)
-jest.mock("@/hooks/connectors/use-latest-outbound-job", () => ({
-  useLatestOutboundJob: (key: string | null | undefined) => mockUseLatestOutboundJob(key),
 }))
 
 // ---------------------------------------------------------------------------
@@ -76,41 +61,45 @@ describe("OutboundStatusPill", () => {
   })
   beforeEach(() => {
     mockJob = undefined
-    mockLatestJob = null
-    mockUseLatestOutboundJob.mockClear()
-    mockDbUpdate.mockReset().mockResolvedValue(1)
+    mockRetry.mockReset().mockResolvedValue(1)
   })
 
-  describe("conversationKey mode (newest job of a conversation)", () => {
+  describe("latest delivery in a conversation", () => {
+    it.each([
+      ["pending", "pending", "Waiting for host"],
+      ["accepted", "pending", "Accepted by host"],
+      ["failed", "failed", "Failed to reach host"],
+      ["discarded", "deadlettered", "Discarded on this device"],
+      ["uncertain", "delivery_unknown", "Host receipt unknown"],
+    ] as const)("renders a %s relay without a platform retry", (relayState, status, label) => {
+      mockJob = makeJob("prior", "sent")
+      render(<OutboundStatusPill latest={{ id: "local", relayState, status }} />)
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(screen.queryByText("Sent")).not.toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument()
+    })
+
     it("renders nothing when the conversation has no outbound job", () => {
-      mockLatestJob = null
-      const { container } = render(<OutboundStatusPill conversationKey="ck1" />)
+      const { container } = render(<OutboundStatusPill latest={null} />)
       expect(container.firstChild).toBeNull()
-      expect(mockUseLatestOutboundJob).toHaveBeenCalledWith("ck1")
     })
 
     it("renders the newest job's status and retries by that job's id", async () => {
-      mockLatestJob = makeJob("latest-1", "failed")
-      render(<OutboundStatusPill conversationKey="ck1" />)
+      render(<OutboundStatusPill latest={makeJob("latest-1", "failed")} />)
       const pill = screen.getByTestId("outbound-status-pill-latest-1")
       expect(pill).toHaveAttribute("data-status", "failed")
       fireEvent.click(screen.getByTestId("outbound-retry-btn-latest-1"))
       await waitFor(() => {
-        expect(mockDbUpdate).toHaveBeenCalledWith(
-          "latest-1",
-          expect.objectContaining({ status: "pending" })
-        )
+        expect(mockRetry).toHaveBeenCalledWith("latest-1", "failed")
       })
     })
 
-    it("does not consult the by-id query and jobId mode ignores the latest job", () => {
-      // jobId mode: the conversation hook is passed null and the by-id row wins.
-      mockLatestJob = makeJob("latest-2", "deadlettered")
+    it("follows the latest job's reroute to the replacement job", () => {
       mockJob = makeJob("byid", "sent")
-      render(<OutboundStatusPill jobId="byid" />)
+      const original = { ...makeJob("latest-2", "deadlettered"), reroutedToJobId: "byid" }
+      render(<OutboundStatusPill latest={original} />)
       expect(screen.getByTestId("outbound-status-pill-byid")).toHaveAttribute("data-status", "sent")
       expect(screen.queryByTestId("outbound-status-pill-latest-2")).not.toBeInTheDocument()
-      expect(mockUseLatestOutboundJob).toHaveBeenCalledWith(null)
     })
   })
 
@@ -182,10 +171,7 @@ describe("OutboundStatusPill", () => {
     render(<OutboundStatusPill jobId="j6" />)
     fireEvent.click(screen.getByTestId("outbound-retry-btn-j6"))
     await waitFor(() => {
-      expect(mockDbUpdate).toHaveBeenCalledWith(
-        "j6",
-        expect.objectContaining({ status: "pending" })
-      )
+      expect(mockRetry).toHaveBeenCalledWith("j6", "failed")
     })
   })
 

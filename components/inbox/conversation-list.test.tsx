@@ -652,3 +652,18 @@ describe("ConversationList", () => {
     })
   })
 })
+
+it("pages large sections and reveals the linked session without mounting every row", () => {
+  const rows = Array.from({ length: 130 }, (_, index) =>
+    row(makeSession(String(index), "ck-" + index, 130 - index))
+  )
+  const { container } = renderList({ rows, selectedSessionId: "120" })
+  expect(container.querySelectorAll("[data-session-id]").length).toBeLessThanOrEqual(50)
+  expect(container.querySelector('[data-session-id="120"]')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Back" }))
+  expect(container.querySelector('[data-session-id="75"]')).toBeInTheDocument()
+  expect(container.querySelectorAll("[data-session-id]")).toHaveLength(50)
+  expect(container.querySelector('[data-session-id="120"]')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Next" }))
+  expect(container.querySelector('[data-session-id="120"]')).toBeInTheDocument()
+})

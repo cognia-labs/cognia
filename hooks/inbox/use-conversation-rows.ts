@@ -13,20 +13,25 @@
  * rows that have never been stamped fall back to a message read, and those
  * reads run in parallel.
  *
- * The shell owns one subscription and hands the rows to both the list and the
+ * The shell owns the subscriptions and hands the rows to both the list and the
  * triage pane's empty state, so the two can never disagree about a count.
  */
 
-import { useCallback, useState } from "react"
-import Dexie from "dexie"
+import { useCallback, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import type { ChatSession } from "@cognia/agent-config-types"
+import { latestPreviewMessage } from "@/lib/db/mobile-outbound-queue"
 import { getDb } from "@/lib/db/schema"
-import { readVerifiedSessionListRows } from "@/lib/db/session-list"
+import { readVerifiedSessionListRows, type SessionListReadCache } from "@/lib/db/session-list"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { SessionStateRow } from "@/lib/db/session-state"
 import { extractPlainText } from "@/lib/inbox/extract-plain-text"
-import type { ConversationRowItem } from "@/lib/inbox/conversation-grouping"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import {
+  groupConversationRows,
+  CONVERSATION_PAGE_SIZE,
+  type ConversationRowItem,
+} from "@/lib/inbox/conversation-grouping"
 import { useProjectStore } from "@/stores/project/project-store"
 
 /** Same cap the list used before; the row truncates visually anyway. */
@@ -93,11 +98,11 @@ export function buildConversationRows(
   })
 }
 
-async function latestMessagePreview(sessionId: string): Promise<LatestMessagePreview | undefined> {
-  const latest = await getDb()
-    .messages.where("[sessionId+createdAt]")
-    .between([sessionId, Dexie.minKey], [sessionId, Dexie.maxKey])
-    .last()
+async function latestMessagePreview(
+  db: ReturnType<typeof getDb>,
+  sessionId: string
+): Promise<LatestMessagePreview | undefined> {
+  const latest = await latestPreviewMessage(db, sessionId)
   if (!latest) return undefined
   return {
     preview: extractPlainText(latest.parts).slice(0, CONVERSATION_PREVIEW_MAX),
@@ -105,44 +110,101 @@ async function latestMessagePreview(sessionId: string): Promise<LatestMessagePre
   }
 }
 
-/** The live-query body, exported so it can be exercised against a real Dexie. */
-export async function loadConversationRows(
-  scope: ConversationRowsScope & { activeProjectId?: string | null }
-): Promise<ConversationRowItem[]> {
-  const db = getDb()
-  const [listRows, overrides] = await Promise.all([
-    readVerifiedSessionListRows(db, scope.activeProjectId ?? undefined),
-    db.conversationOverrides.toArray(),
-  ])
-  let sessions: ChatSession[]
-  if (listRows !== undefined) {
-    const matchedIds = filterConversationSessions(listRows as unknown as ChatSession[], scope).map(
-      (session) => session.id
+type Scope = ConversationRowsScope & { activeProjectId?: string | null }
+
+async function readPreviews(db: ReturnType<typeof getDb>, ids: string[]) {
+  const previews = new Map<string, LatestMessagePreview | undefined>()
+  for (let start = 0; start < ids.length; start += 32) {
+    await Promise.all(
+      ids.slice(start, start + 32).map(async (id) => {
+        previews.set(id, await latestMessagePreview(db, id))
+      })
     )
-    if (matchedIds.length === 0) return []
-    const hydrated = await db.sessions.bulkGet(matchedIds)
-    sessions = filterConversationSessions(
-      hydrated.filter((session): session is ChatSession => session !== undefined),
-      scope
-    )
-  } else {
-    const allSessions = await db.sessions
-      .filter((session) => session.platformBinding != null)
-      .toArray()
-    sessions = filterConversationSessions(allSessions, scope)
   }
-  const sessionIds = sessions.map((session) => session.id)
-  const states =
-    sessionIds.length > 0
-      ? (await db.sessionState.bulkGet(sessionIds)).filter(
-          (state): state is SessionStateRow => state !== undefined
-        )
-      : []
-  const legacy = sessions.filter(needsPreviewFallback)
-  const fallbackEntries = await Promise.all(
-    legacy.map(async (session) => [session.id, await latestMessagePreview(session.id)] as const)
+  return previews
+}
+
+function withPreviews(
+  rows: ConversationRowItem[],
+  previews: ReadonlyMap<string, LatestMessagePreview | undefined>
+) {
+  return rows.map((row) => {
+    const latest = previews.get(row.session.id)
+    return latest ? { ...row, lastMessageAt: latest.at, lastMessagePreview: latest.preview } : row
+  })
+}
+
+async function loadConversationScope(scope: Scope, cache?: SessionListReadCache) {
+  const db = getDb()
+  const listRows = await readVerifiedSessionListRows(db, scope.activeProjectId ?? undefined, cache)
+  const sessions = filterConversationSessions(
+    listRows ?? (await db.sessions.filter((session) => session.platformBinding != null).toArray()),
+    scope
   )
-  return buildConversationRows(sessions, overrides, states, new Map(fallbackEntries))
+  const ids = sessions.map((session) => session.id).sort()
+  const keys = [
+    ...new Set(sessions.map((session) => session.platformBinding!.conversationKey)),
+  ].sort()
+  const legacy = sessions
+    .filter(needsPreviewFallback)
+    .map((session) => session.id)
+    .sort()
+  // A new title, preview, or sort order does not change the keys we watch.
+  return {
+    db,
+    sessions,
+    ids,
+    keys,
+    stateKey: JSON.stringify(ids),
+    overrideKey: JSON.stringify(keys),
+    previewKey: legacy.length ? JSON.stringify(legacy) : undefined,
+  }
+}
+
+type ConversationScope = Awaited<ReturnType<typeof loadConversationScope>>
+
+async function loadOverrides({ db, keys }: ConversationScope) {
+  return keys.length ? db.conversationOverrides.where("conversationKey").anyOf(keys).toArray() : []
+}
+
+async function loadStates({ db, ids }: ConversationScope) {
+  if (!ids.length) return []
+  const states = await db.sessionState.bulkGet(ids)
+  return states.filter((state): state is SessionStateRow => state !== undefined)
+}
+
+async function firstPreviews(db: ReturnType<typeof getDb>, rows: ConversationRowItem[]) {
+  // A stamped row occupies a visible slot too. Filtering legacy rows before
+  // paging would make a fully stamped first page wait for 50 offscreen reads.
+  const priority = groupConversationRows(rows, "status").flatMap((section) => section.rows)
+  const first: string[] = []
+  const remaining: string[] = []
+  priority.forEach(({ session }, index) => {
+    if (!needsPreviewFallback(session)) return
+    const target = index < CONVERSATION_PAGE_SIZE ? first : remaining
+    target.push(session.id)
+  })
+  const previews = await readPreviews(db, first)
+  return { previews, remaining, tailKey: remaining.length ? JSON.stringify(remaining) : undefined }
+}
+
+/** Read every count, but prioritize preview reads for the first triage page. */
+export async function loadConversationPage(scope: Scope) {
+  const source = await loadConversationScope(scope)
+  const [overrides, states] = await Promise.all([loadOverrides(source), loadStates(source)])
+  const rows = buildConversationRows(source.sessions, overrides, states)
+  if (!source.previewKey) return { db: source.db, rows, remaining: [] }
+  const { previews, remaining } = await firstPreviews(source.db, rows)
+  return { db: source.db, rows: withPreviews(rows, previews), remaining }
+}
+
+async function completePage(page: Awaited<ReturnType<typeof loadConversationPage>>) {
+  if (!page.remaining.length) return page.rows
+  return withPreviews(page.rows, await readPreviews(page.db, page.remaining))
+}
+
+export async function loadConversationRows(scope: Scope): Promise<ConversationRowItem[]> {
+  return completePage(await loadConversationPage(scope))
 }
 
 export interface ConversationRowsState {
@@ -156,6 +218,20 @@ export interface ConversationRowsState {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
+}
+
+// Dexie's hook keeps the previous value while its next query runs. Match
+// both scope and membership before joining data across independent tables.
+function useScopedRead<T>(scope: Scope, key: string | undefined, load: () => Promise<T>) {
+  const result = useLiveQuery(async () => {
+    if (key === undefined) return
+    try {
+      return { scope, key, value: await load() }
+    } catch (error) {
+      return { scope, key, error: asError(error) }
+    }
+  }, [scope, key])
+  return result?.scope === scope && result.key === key ? result : undefined
 }
 
 /**
@@ -172,14 +248,41 @@ export function useConversationRows(scope: ConversationRowsScope = {}): Conversa
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   const { adapterId, platformKind } = scope
   const [attempt, setAttempt] = useState(0)
-  const result = useLiveQuery<{ rows?: ConversationRowItem[]; error?: Error }>(async () => {
-    if (typeof window === "undefined") return { rows: [] }
-    try {
-      return { rows: await loadConversationRows({ adapterId, platformKind, activeProjectId }) }
-    } catch (error) {
-      return { error: asError(error) }
-    }
-  }, [adapterId, platformKind, activeProjectId, attempt])
+  const epoch = useActiveDatabaseEpoch()
+  const request = useMemo(() => {
+    const cache: SessionListReadCache = new WeakMap()
+    return { adapterId, platformKind, activeProjectId, attempt, epoch, cache }
+  }, [adapterId, platformKind, activeProjectId, attempt, epoch])
+  const list = useScopedRead(request, "sessions", () =>
+    loadConversationScope(request, request.cache)
+  )
+  const source = list?.value
+  const overrides = useScopedRead(request, source?.overrideKey, () => loadOverrides(source!))
+  const states = useScopedRead(request, source?.stateKey, () => loadStates(source!))
+  const joined = useMemo(
+    () =>
+      source && overrides?.value && states?.value
+        ? buildConversationRows(source.sessions, overrides.value, states.value)
+        : undefined,
+    [source, overrides, states]
+  )
+  const first = useScopedRead(request, joined ? source?.previewKey : undefined, () =>
+    firstPreviews(source!.db, joined!)
+  )
+  const page = first?.value
+  const tail = useScopedRead(request, page?.tailKey, () =>
+    readPreviews(source!.db, page!.remaining)
+  )
+  const rows = useMemo(() => {
+    if (!joined || !source?.previewKey) return joined
+    if (!page) return undefined
+    const previews = tail?.value ? new Map([...page.previews, ...tail.value]) : page.previews
+    return withPreviews(joined, previews)
+  }, [joined, source, page, tail])
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
-  return { rows: result?.rows, error: result?.error ?? null, retry }
+  return {
+    rows,
+    error: list?.error ?? overrides?.error ?? states?.error ?? first?.error ?? tail?.error ?? null,
+    retry,
+  }
 }

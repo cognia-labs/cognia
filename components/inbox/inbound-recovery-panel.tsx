@@ -18,31 +18,41 @@ import {
 } from "@/lib/db/connector-inbound-jobs"
 import { resumeCrashedAgentRun } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { getBus } from "@/lib/connectors/bus"
-import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
+import { toast } from "sonner"
+import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
+import {
+  resolveRemoteRecovery,
+  type InboundRecoveryJob,
+} from "@/hooks/connectors/use-inbound-recovery-jobs"
 import { NoticeItem } from "./notices/notice-item"
 
 export interface InboundRecoveryNoticeProps {
-  jobs: ConnectorInboundJobRow[]
+  jobs: InboundRecoveryJob[]
 }
 
 export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
   const t = useTranslations("inbox.inboundRecovery")
+  const route = useInboxWriteRoute()
+  const resultText = useTranslations("inbox.needsMe")
   const [workingId, setWorkingId] = useState<string>()
   const { confirm, dialog: confirmDialog } = useConfirmDialog()
 
   if (jobs.length === 0) return null
 
-  const resolve = async (id: string, action: "continue" | "retry" | "dismiss"): Promise<void> => {
+  const resolve = async (
+    job: InboundRecoveryJob,
+    action: "continue" | "retry" | "dismiss"
+  ): Promise<void> => {
+    const { id } = job
     if (action === "retry") {
-      const job = jobs.find((candidate) => candidate.id === id)
       const confirmed = await confirm({
         title: t("retryConfirmTitle"),
         description: t("retryWarning"),
-        details: job ? (
+        details: (
           <p className="truncate text-muted-foreground">
             {t("message", { id: job.sourceMessageId, reason: job.recoveryReason ?? t("unknown") })}
           </p>
-        ) : undefined,
+        ),
         confirmLabel: t("retryConfirmAction"),
         destructive: true,
         testid: "inbound-recovery-retry-confirm",
@@ -51,14 +61,19 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
     }
     setWorkingId(id)
     try {
+      if (route === "remote") {
+        if (!(await resolveRemoteRecovery(job, action))) toast.info(resultText("toasts.refused"))
+        return
+      }
       const changed =
         action === "continue"
-          ? (await resumeCrashedAgentRun(jobs.find((job) => job.id === id)?.executionRunId ?? ""))
-              .resumed
+          ? (await resumeCrashedAgentRun(job.executionRunId ?? "")).resumed
           : action === "retry"
             ? await retryConnectorInboundJobFromStart(id, { confirmed: true })
             : await dismissConnectorInboundJobRecovery(id)
-      if (changed && action !== "dismiss") await getBus().resumeDurableInboundJobs()
+      if (changed && action !== "dismiss") await getBus().resumeInboundJob(id)
+    } catch {
+      toast.error(resultText("actionFailed"))
     } finally {
       setWorkingId(undefined)
     }
@@ -80,8 +95,8 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
               size="sm"
               variant="outline"
               className="h-6 px-2 text-[11px]"
-              disabled={workingId === job.id}
-              onClick={() => void resolve(job.id, "continue")}
+              disabled={route === "unavailable" || workingId === job.id}
+              onClick={() => void resolve(job, "continue")}
             >
               {t("continueSafely")}
             </Button>
@@ -89,8 +104,8 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
               size="sm"
               variant="destructive"
               className="h-6 px-2 text-[11px]"
-              disabled={workingId === job.id}
-              onClick={() => void resolve(job.id, "retry")}
+              disabled={route === "unavailable" || workingId === job.id}
+              onClick={() => void resolve(job, "retry")}
             >
               {t("retryFromStart")}
             </Button>
@@ -98,8 +113,8 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
               size="sm"
               variant="ghost"
               className="h-6 px-2 text-[11px]"
-              disabled={workingId === job.id}
-              onClick={() => void resolve(job.id, "dismiss")}
+              disabled={route === "unavailable" || workingId === job.id}
+              onClick={() => void resolve(job, "dismiss")}
             >
               {t("dismiss")}
             </Button>

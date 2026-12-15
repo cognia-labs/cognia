@@ -1,9 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { resetAttentionForTests } from "@/lib/attention/attention-store"
 import {
   buildPersonalResponsibilities,
@@ -22,13 +22,15 @@ import { setTransport, transport } from "@/lib/tauri/transport-instance"
 import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 
+const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   resetAttentionForTests()
   resetRemoteApprovalsForTests()
   __resetRunApprovalOutboundForTesting()
   useRemoteHostStore.setState({ activeHostId: null })
-  await getDb().delete()
-  __resetDbForTesting()
+  await dbFixture.restore()
 })
 
 describe("buildPersonalResponsibilities & usePersonalResponsibilities (F10)", () => {
@@ -626,4 +628,46 @@ describe("usePersonalResponsibilities account-switch isolation & remote approval
       restoreRoute()
     }
   })
+})
+
+it("lists Host recoveries for paired clients without a local conversation mirror", async () => {
+  const restore = __setInboxWriteRouteDepsForTests({
+    isRemoteHostActive: () => true,
+    activeHostFeatureManifest: () =>
+      ({
+        schemaVersion: 1,
+        features: {
+          "connectors.inbox-relay": {
+            version: 1,
+            operations: ["connector_inbound_recovery_resolve"],
+          },
+        },
+      }) as never,
+  })
+  const originalTransport = transport
+  const call = jest.fn(async (command: string) =>
+    command === "connector_inbound_recovery_get"
+      ? { jobs: [{ id: "j", conversationKey: "room", sourceMessageId: "source", updatedAt: 2 }] }
+      : { items: [] }
+  )
+  try {
+    setTransport({
+      kind: "companion",
+      call,
+      subscribe: () => () => {},
+      subscribeConnectionState: () => () => {},
+      connectionState: () => "online",
+    } as never)
+    const { result, unmount } = renderHook(() => usePersonalResponsibilities())
+    await waitFor(() =>
+      expect(result.current.items).toEqual([
+        expect.objectContaining({ id: "recovery:j", title: "room" }),
+      ])
+    )
+    expect(call).toHaveBeenCalledWith("connector_inbound_recovery_get", { all: true })
+    unmount()
+  } finally {
+    restore()
+    setTransport(originalTransport)
+  }
 })

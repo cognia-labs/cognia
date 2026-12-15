@@ -34,11 +34,7 @@ import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
 import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { isOverdue } from "@/lib/connectors/sla"
-import type {
-  ConnectorDraftRow,
-  ConnectorInboundJobRow,
-  ConversationOverrideRow,
-} from "@/lib/db/connector-types"
+import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
 import { readVerifiedSessionListRows } from "@/lib/db/session-list"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
@@ -46,6 +42,10 @@ import {
   listPendingRadarSuggestions,
   type PendingRadarSuggestionItem,
 } from "@/lib/radar/suggestions"
+import {
+  useInboundRecoveryJobs,
+  type InboundRecoveryJob,
+} from "@/hooks/connectors/use-inbound-recovery-jobs"
 import { usePendingDraftsQuery } from "@/hooks/connectors/use-pending-drafts"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import type { Goal } from "@/types/goal"
@@ -109,7 +109,7 @@ export type PersonalResponsibilityItem =
       conversationKey?: string
       sessionId?: string
       taskId?: string
-      inboundJob?: ConnectorInboundJobRow
+      inboundJob?: InboundRecoveryJob
     }
   | {
       id: string
@@ -148,7 +148,7 @@ export function sortPersonalResponsibilities(
 export interface ResponsibilityDbSnapshot {
   sessionTitles: Map<string, string>
   overdueOverrides: ConversationOverrideRow[]
-  recoveryJobs: ConnectorInboundJobRow[]
+  recoveryJobs: InboundRecoveryJob[]
   blockedGoals: Goal[]
   failedTasks: Array<DBScheduledTask | ScheduledTask>
   radarSuggestions: PendingRadarSuggestionItem[]
@@ -505,7 +505,7 @@ export function buildPersonalResponsibilities(input: {
       commitmentKind: "inbound_recovery",
       title: sessionTitles.get(job.conversationKey) ?? job.conversationKey,
       subtitle: job.recoveryReason,
-      createdAt: job.updatedAt ?? job.createdAt,
+      createdAt: job.updatedAt,
       conversationKey: job.conversationKey,
       inboundJob: job,
     })
@@ -554,7 +554,7 @@ export function buildPersonalResponsibilities(input: {
   return sortPersonalResponsibilities(items)
 }
 
-async function queryResponsibilityDbSnapshot(): Promise<ResponsibilityDbSnapshot> {
+async function queryResponsibilityDbSnapshot(remote: boolean): Promise<ResponsibilityDbSnapshot> {
   const now = Date.now()
   if (typeof window === "undefined" || typeof indexedDB === "undefined") {
     return {
@@ -580,7 +580,7 @@ async function queryResponsibilityDbSnapshot(): Promise<ResponsibilityDbSnapshot
     ] = await Promise.all([
       readVerifiedSessionListRows(db),
       db.conversationOverrides.where("nextResponseDueAt").below(now).toArray(),
-      db.connectorInboundJobs.where("status").equals("recovery_required").toArray(),
+      remote ? [] : db.connectorInboundJobs.where("status").equals("recovery_required").toArray(),
       db.chatGoals
         .where("status")
         .anyOf([...BLOCKED_GOAL_STATUSES])
@@ -650,8 +650,11 @@ export function usePersonalResponsibilities(): {
     getAttentionServerSnapshot
   )
   const dbSnapshotResult = useLiveQuery<{ epoch: number; snapshot: ResponsibilityDbSnapshot }>(
-    async () => ({ epoch: dbEpoch, snapshot: await queryResponsibilityDbSnapshot() }),
-    ["personal-responsibilities-db", dbEpoch]
+    async () => ({
+      epoch: dbEpoch,
+      snapshot: await queryResponsibilityDbSnapshot(route === "remote"),
+    }),
+    ["personal-responsibilities-db", dbEpoch, route]
   )
   const remoteSnapshot = useSyncExternalStore(
     subscribeRemoteApprovals,
@@ -663,6 +666,10 @@ export function usePersonalResponsibilities(): {
     route === "remote"
       ? `${route}:${dbEpoch}:${activeHostId ?? ""}:${companionTargetId ?? ""}`
       : null
+
+  const hostRecoveries = useInboundRecoveryJobs(
+    targetScopeKey ? { all: true, targetScopeKey } : undefined
+  )
 
   useEffect(() => {
     syncRemoteApprovalsScope(targetScopeKey)
@@ -685,15 +692,20 @@ export function usePersonalResponsibilities(): {
       drafts: draftsQuery ?? [],
       attention,
       remoteApprovals: scopedRemoteApprovals,
-      dbSnapshot: validSnapshot ?? {
-        sessionTitles: new Map(),
-        overdueOverrides: [],
-        recoveryJobs: [],
-        blockedGoals: [],
-        failedTasks: [],
-        radarSuggestions: [],
-        now: 0,
-      },
+      dbSnapshot: validSnapshot
+        ? {
+            ...validSnapshot,
+            recoveryJobs: targetScopeKey ? hostRecoveries : validSnapshot.recoveryJobs,
+          }
+        : {
+            sessionTitles: new Map(),
+            overdueOverrides: [],
+            recoveryJobs: hostRecoveries,
+            blockedGoals: [],
+            failedTasks: [],
+            radarSuggestions: [],
+            now: 0,
+          },
     })
     const countsByKind: Record<ResponsibilityKind, number> = {
       outbound_draft: 0,
@@ -706,7 +718,16 @@ export function usePersonalResponsibilities(): {
       countsByKind[item.kind] += 1
     }
     return { loading, items, countsByKind, route, refreshRemoteApprovals }
-  }, [attention, dbEpoch, dbSnapshotResult, draftsQuery, remoteSnapshot, route, targetScopeKey])
+  }, [
+    attention,
+    dbEpoch,
+    dbSnapshotResult,
+    draftsQuery,
+    remoteSnapshot,
+    route,
+    targetScopeKey,
+    hostRecoveries,
+  ])
 }
 
 export function usePersonalResponsibilityCount(): number {

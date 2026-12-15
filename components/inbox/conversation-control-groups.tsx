@@ -48,6 +48,7 @@ import { AtStrategyChip } from "./at-strategy-chip"
 import { TopicRuntimeChip } from "./topic-runtime-chip"
 import { PolicyInfo } from "./policy-info"
 import { AdapterHealthBadge } from "./adapter-health-badge"
+import type { LatestOutbound } from "@/hooks/connectors/use-latest-outbound-job"
 import { OutboundStatusPill } from "./outbound-status-pill"
 import { ComputerUseToggle } from "./overrides/computer-use-toggle"
 import { ComputerUseChip } from "./computer-use-chip"
@@ -412,10 +413,10 @@ export function ConversationRoutingControls({
 
 /** Adapter health and the newest reply's delivery state. */
 export function ConversationHealthControls({
-  conversationKey,
+  latestOutbound,
   adapterId,
   layout,
-}: Omit<ConversationScope, "sessionId">) {
+}: Pick<ConversationScope, "adapterId" | "layout"> & { latestOutbound: LatestOutbound | null }) {
   const t = useTranslations("inbox.controls")
   if (!adapterId) return null
   return (
@@ -429,7 +430,7 @@ export function ConversationHealthControls({
           once per surface — never per conversation row — so it costs one
           liveQuery, and its retry button is not nested in another control. */}
       <ControlItem label={t("delivery")} layout={layout} testId="control-delivery">
-        <OutboundStatusPill conversationKey={conversationKey} />
+        <OutboundStatusPill latest={latestOutbound} />
       </ControlItem>
       <ControlItem label={t("runtime")} layout={layout} testId="control-runtime">
         <AdapterRuntimePlacementBadge adapterId={adapterId} />
