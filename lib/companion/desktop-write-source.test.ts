@@ -518,6 +518,7 @@ describe("P5d partition HostState adapter", () => {
     "host_state_snapshot",
     "host_state_submit",
     "host_feature_manifest",
+    "workspace_history_read",
     "session_attach",
     "session_detach",
   ])("refuses a profile/authority mismatch for %s in both directions", async (command) => {
@@ -530,6 +531,15 @@ describe("P5d partition HostState adapter", () => {
     await expect(dispatchCommand(command, authority, undefined, true)).rejects.toThrow(
       "host_state_partition_mismatch"
     )
+  })
+
+  it("routes a history request only to the bound local account", async () => {
+    await expect(
+      dispatchCommand("workspace_history_read", {
+        ...authority,
+        callerAccountId: "other-account",
+      })
+    ).rejects.toThrow("SESSION_NOT_FOUND")
   })
 
   it("uses the trusted partition strategy and strips its marker before submitting", async () => {
@@ -915,7 +925,7 @@ describe("dispatchCommand: Twin profile PII gate", () => {
 })
 
 describe("dispatchCommand: connector_approve_draft", () => {
-  it("transitions a pending draft without a preview to approved", async () => {
+  it("keeps a draft pending when neither a preview nor a binding identifies a destination", async () => {
     const db = getDb()
     await db.connectorDrafts.add({
       id: "d1",
@@ -926,12 +936,10 @@ describe("dispatchCommand: connector_approve_draft", () => {
       createdAt: Date.now(),
     } as never)
 
-    // ADR-0131: the arm reports what it did, so the phone learns the job id
-    // (and whether the approval was a replay) instead of a bare `null`.
-    const result = await dispatchCommand("connector_approve_draft", { draftId: "d1" })
-    expect(result).toEqual({ draftId: "d1", jobId: undefined, alreadyApproved: false })
-    const row = await db.connectorDrafts.get("d1")
-    expect(row?.status).toBe("approved")
+    await expect(
+      dispatchCommand("connector_approve_draft", { draftId: "d1" })
+    ).rejects.toMatchObject({ code: "draft_delivery_target_missing" })
+    expect((await db.connectorDrafts.get("d1"))?.status).toBe("pending")
     expect(await db.outboundQueue.count()).toBe(0)
   })
 
@@ -945,10 +953,30 @@ describe("dispatchCommand: connector_approve_draft", () => {
       segments: [{ type: "text" as const, text: "send this" }],
       metadata: { idempotencyKey: "idem-draft-1" },
     }
+    const conversationKey = "telegram:adapter-1:5"
+    await db.messages.add({
+      id: "stored-inbound",
+      sessionId: "s1",
+      role: "user",
+      parts: [{ type: "text", text: "inbound" }],
+      createdAt: 1,
+      platformMessageId: "native-1",
+      platformConversationKey: conversationKey,
+    })
+    await db.conversationOverrides.add({
+      id: "sla",
+      conversationKey,
+      sessionId: "s1",
+      slaInboundMessageId: "native-1",
+      nextResponseDueAt: 321,
+      createdAt: 1,
+      updatedAt: 1,
+    })
     await db.connectorDrafts.add({
       id: "d-preview",
+      sourceMessageId: "stored-inbound",
       personalExecutionRunId: producer.id,
-      conversationKey: "telegram:adapter-1:5",
+      conversationKey,
       sessionId: "s1",
       segments: outboundPreview.segments,
       outboundPreview,
@@ -956,7 +984,7 @@ describe("dispatchCommand: connector_approve_draft", () => {
       createdAt: Date.now(),
     } as never)
 
-    await dispatchCommand("connector_approve_draft", { draftId: "d-preview" })
+    const result = await dispatchCommand("connector_approve_draft", { draftId: "d-preview" })
 
     const draft = await db.connectorDrafts.get("d-preview")
     expect(draft?.status).toBe("approved")
@@ -969,7 +997,17 @@ describe("dispatchCommand: connector_approve_draft", () => {
       idempotencyKey: "idem-draft-1",
       source: "draft-approved",
       status: "pending",
+      slaReply: { conversationKey, messageId: "native-1" },
     })
+    expect(result).toMatchObject({
+      draftId: "d-preview",
+      jobId: jobs[0].id,
+      alreadyApproved: false,
+    })
+    expect((await db.conversationOverrides.get("sla"))?.nextResponseDueAt).toBe(321)
+    const { markSent } = await import("@/lib/db/outbound-jobs")
+    await markSent(jobs[0].id, "outbound-1")
+    expect((await db.conversationOverrides.get("sla"))?.nextResponseDueAt).toBeUndefined()
   })
 
   it("keeps the draft pending when the outbound enqueue fails", async () => {
@@ -1272,6 +1310,30 @@ describe("dispatchCommand: workflow Human Input", () => {
     expect(result.requests[0]).not.toHaveProperty("assignees")
     expect(result.requests[0]).not.toHaveProperty("initiatorId")
     expect(result.requests[0]).not.toHaveProperty("waitpointId")
+  })
+
+  it("reports only the caller's participation on a pending multi-device request", async () => {
+    await registerDeviceRequest("hir_many", "device:first", {
+      assignees: [{ kind: "initiator" }, { kind: "member", id: "device:other" }],
+      completionPolicy: { mode: "all" },
+    })
+    await expect(
+      dispatchCommand("workflow_human_input_submit", {
+        requestId: "hir_many",
+        actionId: "submit",
+        values: { note: "private" },
+        callerDeviceId: "first",
+      })
+    ).resolves.toEqual({ ok: true, completed: false })
+    for (const callerDeviceId of ["first", "other"]) {
+      const result = (await dispatchCommand("workflow_human_input_list", { callerDeviceId })) as {
+        requests: unknown[]
+      }
+      expect(result.requests).toEqual([
+        expect.objectContaining({ id: "hir_many", responded: callerDeviceId === "first" }),
+      ])
+      expect(JSON.stringify(result)).not.toContain("private")
+    }
   })
 
   it("submits as the verified device and ignores spoofed actor data", async () => {
@@ -1687,6 +1749,29 @@ describe("dispatchCommand: session_attach / session_detach", () => {
     __resetRemoteAttachForTests()
   })
 
+  it("does not offer builtin sends for a thread run by the desktop agent", async () => {
+    await getDb().sessions.put({
+      id: "host-agent",
+      title: "Agent",
+      createdAt: 1,
+      updatedAt: 1,
+      runtimeRef: { kind: "external", agentId: "original" },
+    })
+    const result = (await dispatchCommand("session_attach", {
+      sessionId: "host-agent",
+      callerDeviceId: "dev-control",
+      callerEventStreams: READY_STREAM,
+      callerDeviceGrants: CONTROL_GRANTS,
+    })) as { supportedActions: string[] }
+    expect(result).toMatchObject({ mode: "control", sourceHostAgent: true })
+    expect(result.supportedActions).not.toContain("message.enqueue")
+    expect(result.supportedActions).toContain("approval.respond")
+    await dispatchCommand("session_detach", {
+      sessionId: "host-agent",
+      callerDeviceId: "dev-control",
+    })
+  })
+
   /**
    * The per-session capability answer. It comes from the same table
    * `host_state_submit` authorizes against, so a composer can never offer an
@@ -1711,6 +1796,7 @@ describe("dispatchCommand: session_attach / session_detach", () => {
       "session.order",
       "session.workspace",
       "session.model",
+      "session.runtime",
       "folder.create",
       "folder.rename",
       "folder.reorder",
@@ -1745,13 +1831,7 @@ describe("dispatchCommand: session_attach / session_detach", () => {
     __resetRemoteAttachForTests()
   })
 
-  /**
-   * Attention decides only whether a native push is suppressed, so it is
-   * client-reported. An absent or bogus value must read as `unknown` and
-   * suppress nothing — the failure mode of the alternative is a decision
-   * prompt that no device is ever shown.
-   */
-  it("treats an unreported or bogus attention as unknown, which suppresses no push", async () => {
+  it("keeps decision pushes until the specific request is shown, regardless of attention", async () => {
     const { __resetRemoteAttachForTests, approvalPushTargets } =
       await import("./remote-attach-registry")
     __resetRemoteAttachForTests()
@@ -1772,7 +1852,7 @@ describe("dispatchCommand: session_attach / session_detach", () => {
       callerDeviceGrants: CONTROL_GRANTS,
       attention: "foreground",
     })
-    expect(approvalPushTargets("s-att2")).toEqual([])
+    expect(approvalPushTargets("s-att2")).toEqual(["dev-1"])
     __resetRemoteAttachForTests()
   })
 
@@ -3307,7 +3387,14 @@ describe("dispatchCommand: unknown command", () => {
         features: Record<string, { operations: string[] }>
       }
       expect(manifest.features["browser.remote"].operations).toEqual(
-        expect.arrayContaining(["browser_recording_control", "browser_recording_ref"])
+        expect.arrayContaining([
+          "browser_recording_control",
+          "browser_recording_ref",
+          "browser_act_at",
+          "browser_download_delete",
+          "browser_download_save",
+          "browser_selection_for_ref",
+        ])
       )
     } finally {
       if (original === undefined) delete globals.__COGNIA_HEADLESS__

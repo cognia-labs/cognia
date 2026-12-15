@@ -32,8 +32,6 @@ import {
 
 export const HOST_BOOK_KEY = "cognia.companion.hosts.v2"
 export const ACTIVE_HOST_KEY = "cognia.companion.hosts.active.v2"
-const LEGACY_HOST_BOOK_KEY = "cognia.companion.hosts.v1"
-const LEGACY_ACTIVE_HOST_KEY = "cognia.companion.hosts.active.v1"
 
 /** Envelope format for the persisted record book. */
 export interface HostBookEnvelope {
@@ -100,8 +98,6 @@ export function parseHostBook(raw: string | null): HostBookEnvelope {
 export class LocalStorageHostRecordStore implements HostRecordStore {
   async read(): Promise<HostBookEnvelope> {
     if (typeof window === "undefined") return emptyHostBook()
-    window.localStorage.removeItem(LEGACY_HOST_BOOK_KEY)
-    window.localStorage.removeItem(LEGACY_ACTIVE_HOST_KEY)
     return parseHostBook(window.localStorage.getItem(HOST_BOOK_KEY))
   }
 
@@ -297,10 +293,6 @@ export class SecureStorageHostRecordStore implements HostRecordStore {
   async read(): Promise<HostBookEnvelope> {
     try {
       const plugin = await this.loader()
-      await Promise.all([
-        plugin.remove({ key: LEGACY_HOST_BOOK_KEY }).catch(ignoreMissingSecureStorageItem),
-        plugin.remove({ key: LEGACY_ACTIVE_HOST_KEY }).catch(ignoreMissingSecureStorageItem),
-      ])
       const { value } = await plugin.get({ key: HOST_BOOK_KEY })
       return parseHostBook(value || null)
     } catch (error) {

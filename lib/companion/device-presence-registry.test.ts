@@ -341,11 +341,11 @@ describe("notifiableControllers", () => {
     expect(notifiableControllers("s1", T0)).toEqual([])
   })
 
-  it("suppresses a foreground device that is already receiving the frame in-band", () => {
+  it("keeps a foreground controller eligible until the specific decision is displayed", () => {
     const lease = connectReady("d1")
     control("d1", "s1", lease)
     setDeviceAttention("d1", "foreground", T0)
-    expect(notifiableControllers("s1", T0)).toEqual([])
+    expect(notifiableControllers("s1", T0)).toEqual(["d1"])
   })
 
   it("notifies a backgrounded controller even though its stream is healthy", () => {

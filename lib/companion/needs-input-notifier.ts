@@ -20,9 +20,8 @@
  * stream once it opens.
  *
  * **It is addressed.** `targetDeviceIds` names the devices holding a control
- * attachment on this session (`approvalPushTargets`), minus any that is already
- * foreground on a live stream. Without it the trigger fanned out to *every*
- * registered device, which both woke phones for prompts they had no authority
+ * attachment on this session (`approvalPushTargets`). Without it the trigger
+ * fanned out to every registered device, which woke phones for prompts they had no authority
  * to answer and told them a session they were not watching had gone active.
  * The field is consumed by the trigger for routing and stripped before the
  * payload transits the provider.
@@ -38,7 +37,6 @@
  */
 
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
-import { isDeviceForegroundOnReadyStream } from "@/lib/companion/device-presence-registry"
 import { approvalPushTargets } from "@/lib/companion/remote-attach-registry"
 
 export const NEEDS_INPUT_CHANNEL = "companion://needs-input"
@@ -78,8 +76,6 @@ export function buildNeedsInputEmit(
 
 export async function notifyRemoteNeedsInput(payload: NeedsInputPayload): Promise<void> {
   const targetDeviceIds = approvalPushTargets(payload.sessionId)
-  // Every attached controller is already foreground on a live stream, so the
-  // frame is on screen and a native alert would duplicate it.
   if (targetDeviceIds.length === 0) return
   await publishHostEvent(NEEDS_INPUT_CHANNEL, buildNeedsInputEmit(payload, targetDeviceIds))
 }
@@ -117,20 +113,18 @@ export function buildExternalNeedsInputEmit(
 
 /**
  * Notify the single device authorized to answer a pending external-agent
- * decision (permission, elicitation, or non-blocking question) when that device
- * is not already foreground on a ready event stream (F3).
+ * decision. The Host has no per-request display receipt. Foreground attention
+ * on any session cannot establish that this request reached the owner.
  *
  * Says where, never what: only opaque ids and the session deep link ride to the
  * push provider; the device re-queries the Host for the live decision payload
  * once opened.
  */
 export async function notifyExternalDecisionNeedsInput(
-  payload: ExternalDecisionNeedsInputPayload,
-  now = Date.now()
+  payload: ExternalDecisionNeedsInputPayload
 ): Promise<void> {
   const deviceId = payload.deviceId?.trim()
   if (!deviceId) return
-  if (isDeviceForegroundOnReadyStream(deviceId, now)) return
   await publishHostEvent(
     NEEDS_INPUT_CHANNEL,
     buildExternalNeedsInputEmit(

@@ -110,12 +110,15 @@ describe("notifyRemoteNeedsInput", () => {
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
-  it("does not emit for a controller already foreground on a live stream", async () => {
+  it("notifies the controller even if its last lease renewal reported foreground", async () => {
     attachController("s-1", "dev-a")
     setDeviceAttention("dev-a", "foreground", Date.now())
 
     await notifyRemoteNeedsInput({ sessionId: "s-1", requestId: "req-1" })
-    expect(mockEmit).not.toHaveBeenCalled()
+    expect(mockEmit).toHaveBeenCalledWith(
+      NEEDS_INPUT_CHANNEL,
+      expect.objectContaining({ targetDeviceIds: ["dev-a"], dedupeKey: "req-1" })
+    )
   })
 
   /**
@@ -162,10 +165,12 @@ describe("notifyExternalDecisionNeedsInput (F3)", () => {
     })
     setDeviceAttention("phone-a", "background", now)
 
-    await notifyExternalDecisionNeedsInput(
-      { sessionId: "chat-1", decisionId: "run-1:req-1", deviceId: "phone-a", runId: "run-1" },
-      now
-    )
+    await notifyExternalDecisionNeedsInput({
+      sessionId: "chat-1",
+      decisionId: "run-1:req-1",
+      deviceId: "phone-a",
+      runId: "run-1",
+    })
     expect(mockEmit).toHaveBeenCalledTimes(1)
     expect(mockEmit).toHaveBeenCalledWith(
       NEEDS_INPUT_CHANNEL,
@@ -178,20 +183,32 @@ describe("notifyExternalDecisionNeedsInput (F3)", () => {
     )
   })
 
-  it("suppresses push when the owning device is already foreground on a ready stream", async () => {
+  it("notifies a device looking at another chat on a ready stream", async () => {
     const now = Date.now()
     syncEventStreams({
       deviceId: "phone-a",
       streams: [{ leaseId: "esl-a", transport: "ws", state: "ready", openedAt: now }],
       at: now,
     })
+    attachSessionLease({
+      deviceId: "phone-a",
+      sessionId: "other",
+      eventStreamLeaseId: "esl-a",
+      mode: "control",
+      at: now,
+    })
     setDeviceAttention("phone-a", "foreground", now)
 
-    await notifyExternalDecisionNeedsInput(
-      { sessionId: "chat-1", decisionId: "run-1:req-1", deviceId: "phone-a", runId: "run-1" },
-      now
+    await notifyExternalDecisionNeedsInput({
+      sessionId: "chat-1",
+      decisionId: "run-1:req-1",
+      deviceId: "phone-a",
+      runId: "run-1",
+    })
+    expect(mockEmit).toHaveBeenCalledWith(
+      NEEDS_INPUT_CHANNEL,
+      expect.objectContaining({ targetDeviceIds: ["phone-a"], dedupeKey: "run-1:req-1" })
     )
-    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it("does not fan out when no authorized deviceId is present", async () => {

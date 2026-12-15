@@ -316,6 +316,7 @@ export async function dispatchCommand(
   if (
     command.startsWith("host_state_") ||
     command === "host_feature_manifest" ||
+    command === "workspace_history_read" ||
     command === "session_attach" ||
     command === "session_detach"
   ) {
@@ -333,6 +334,12 @@ export async function dispatchCommand(
   const authorization: HostStateAuthorizationStrategy = partition
     ? "person-partition"
     : "device-grants"
+  // Private bridge arm only. Rust resolved the registered root and the
+  // current directory grant before binding this request to a local account.
+  if (command === "workspace_history_read") {
+    const { readWorkspaceHistory } = await import("./workspace-history")
+    return readWorkspaceHistory(payload)
+  }
   // Native-only gateway round-trips. The Rust gateway's brain bridge is the
   // caller; these commands are not added to the public companion RPC surface.
   if (
@@ -1232,17 +1239,18 @@ function callerDeviceIdFor(command: string, payload: Record<string, unknown>): s
  * (so it cannot claim Remote Control it was never given). Only `mode` and
  * `attention` come from the caller, and both can only ever narrow what happens.
  */
-function sessionAttach(
+async function sessionAttach(
   payload: Record<string, unknown>,
   partition = false
-): {
+): Promise<{
   mode: string
   downgradeReason: string | null
   eventPlane: string
   leaseTtlMs: number
   renewIntervalMs: number
   supportedActions: string[]
-} {
+  sourceHostAgent?: boolean
+}> {
   const sessionId = payload.sessionId as string | undefined
   if (!sessionId) throw new Error("session_attach.sessionId is required")
   const grants = readCallerGrants(payload.callerDeviceGrants)
@@ -1253,6 +1261,16 @@ function sessionAttach(
     grants,
     attention: readAttention(payload.attention),
   })
+  // Use the same runtime selection as the HostState dispatcher, including
+  // deferred choices and legacy threads without an explicit runtimeRef.
+  let sourceHostAgent: boolean | undefined
+  if (result.mode === "control") {
+    const session = await getDb().sessions.get(sessionId)
+    if (session) {
+      const { sessionRuntimeRef } = await import("@/lib/agent/session-runtime-choice")
+      sourceHostAgent = sessionRuntimeRef(session).kind !== "builtin"
+    }
+  }
   // The client needs the mode it actually got: asking for control and being
   // given observe is the difference between a composer and a read-only view.
   // The TTL travels with it so the renewal cadence is the Host's to change.
@@ -1264,20 +1282,26 @@ function sessionAttach(
   // discover it one rejected submit at a time. An observer gets none, whatever
   // it holds: the grants say what it MAY do, the attachment says whether it is
   // currently the one doing it.
+  const supportedActions =
+    result.mode !== "control"
+      ? []
+      : partition
+        ? HOST_STATE_INTENT_KINDS.filter(
+            (kind) => personPartitionIntentDecision(kind, personChatCapability()).allowed
+          )
+        : permittedHostStateIntentKinds(grants)
   return {
     mode: result.mode,
     downgradeReason: result.downgradeReason,
     eventPlane: result.eventPlane,
     leaseTtlMs: ATTACH_LEASE_TTL_MS,
     renewIntervalMs: ATTACH_LEASE_RENEW_INTERVAL_MS,
-    supportedActions:
-      result.mode === "control"
-        ? partition
-          ? HOST_STATE_INTENT_KINDS.filter(
-              (kind) => personPartitionIntentDecision(kind, personChatCapability()).allowed
-            )
-          : permittedHostStateIntentKinds(grants)
-        : [],
+    ...(sourceHostAgent !== undefined ? { sourceHostAgent } : {}),
+    supportedActions: sourceHostAgent
+      ? supportedActions.filter(
+          (kind) => kind !== "message.enqueue" && kind !== "turn.steer" && kind !== "turn.followup"
+        )
+      : supportedActions,
   }
 }
 
@@ -2440,7 +2464,11 @@ async function hostFeatureManifest(
       "browser_profile_delete",
       "browser_navigate",
       "browser_snapshot",
+      "browser_selection_for_ref",
       "browser_act",
+      "browser_act_at",
+      "browser_download_delete",
+      "browser_download_save",
       "browser_press_key",
       "browser_scroll",
       "browser_evaluate",
@@ -3013,26 +3041,35 @@ async function workflowHumanInputList(
   const callerDeviceId = callerDeviceIdFor("workflow_human_input_list", payload)
   const { isHumanInputAssigned, listPendingHumanInputRequests } =
     await import("@/lib/db/workflow-human-input")
-  const pending = await listPendingHumanInputRequests()
+  const db = getDb()
+  const assigned = (await listPendingHumanInputRequests()).filter((request) =>
+    isHumanInputAssigned(request, companionHumanInputActor(callerDeviceId, request.initiatorId))
+  )
+  // Read only the verified caller's index keys. No submission values or identities
+  // of other responders travel with the form.
+  const actorId = companionHumanInputActor(callerDeviceId).id
+  // Dexie types keys() as scalar keys even for a compound index.
+  const keys = (await db.workflowHumanInputSubmissions
+    .where("[requestId+responderId]")
+    .anyOf(assigned.map((request) => [request.id, actorId]))
+    .keys()) as unknown as [string, string][]
+  const answered = new Set(keys.map(([requestId]) => requestId))
   return {
-    requests: pending
-      .filter((request) =>
-        isHumanInputAssigned(request, companionHumanInputActor(callerDeviceId, request.initiatorId))
-      )
-      .map((request) => ({
-        id: request.id,
-        status: request.status,
-        runId: request.runId,
-        workflowId: request.workflowId,
-        stepId: request.stepId,
-        title: request.title,
-        ...(request.message ? { message: request.message } : {}),
-        fields: request.fields,
-        actions: request.actions,
-        completionPolicy: request.completionPolicy,
-        createdAt: request.createdAt,
-        expiresAt: request.expiresAt,
-      })),
+    requests: assigned.map((request) => ({
+      id: request.id,
+      responded: answered.has(request.id),
+      status: request.status,
+      runId: request.runId,
+      workflowId: request.workflowId,
+      stepId: request.stepId,
+      title: request.title,
+      ...(request.message ? { message: request.message } : {}),
+      fields: request.fields,
+      actions: request.actions,
+      completionPolicy: request.completionPolicy,
+      createdAt: request.createdAt,
+      expiresAt: request.expiresAt,
+    })),
   }
 }
 

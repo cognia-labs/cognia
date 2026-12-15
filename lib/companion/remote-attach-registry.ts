@@ -107,11 +107,8 @@ export interface AttachSessionOptions {
    */
   grants: readonly string[]
   /**
-   * Whether the user is actually looking at the device, as the device reports
-   * it. Self-asserted on purpose and deliberately NOT server-bound: it decides
-   * only whether a *notification* is suppressed, never what the device may do,
-   * and no other party can observe it. Lying costs the liar a duplicate alert
-   * or a missing one. Absent means `unknown`, which suppresses nothing.
+   * The device's visibility hint. It cannot prove delivery of a particular
+   * decision request and has no bearing on permissions.
    */
   attention?: DeviceAttention
   now?: number
@@ -226,8 +223,7 @@ export function attachedDeviceIds(sessionId: string, now: number = Date.now()): 
 
 /**
  * The devices that should be woken by an out-of-band push for a decision on
- * `sessionId` — control attachments only, minus any device already looking at
- * a live stream. See `notifiableControllers` for why each exclusion is there.
+ * `sessionId`: only live control leases are eligible, regardless of socket state.
  */
 export function approvalPushTargets(sessionId: string, now: number = Date.now()): string[] {
   return presenceNotifiableControllers(sessionId, now)

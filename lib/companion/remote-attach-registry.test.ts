@@ -225,10 +225,10 @@ describe("approvalPushTargets", () => {
     expect(approvalPushTargets("s1", T0)).toEqual(["dev-a"])
   })
 
-  it("stays empty for a foreground controller that already has the frame", () => {
+  it("does not infer decision delivery from foreground attention", () => {
     attachLive("s1", "dev-a")
     setDeviceAttention("dev-a", "foreground", T0)
-    expect(approvalPushTargets("s1", T0)).toEqual([])
+    expect(approvalPushTargets("s1", T0)).toEqual(["dev-a"])
   })
 
   it("stays empty once the attachment lapses", () => {

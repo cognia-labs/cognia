@@ -99,8 +99,6 @@ export async function removeCompanionHost(
       })
     } else if (removingActive && input.platform === "web") {
       await deps.switchWebStandalone(input.accountId)
-    } else if (removingActive) {
-      await deps.quiesceSoleMobile(input.accountId, input.hostId)
     }
 
     if (credential) {
@@ -112,6 +110,9 @@ export async function removeCompanionHost(
     // revoke with — reaches this point. Target DB deletion removes mirrors,
     // cursors, pending/sending/retry/dead-letter queue rows together.
     if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
+      // Releasing the runner and subscriptions is irreversible for this mount.
+      // Keep the still-paired Host live if the remote removal was refused.
+      await deps.quiesceSoleMobile(input.accountId, input.hostId)
       await deps.book.clearActive?.(input.accountId, input.hostId)
       await deps.deleteActiveRuntimeTarget(input.accountId, input.hostId)
     } else {

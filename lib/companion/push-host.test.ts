@@ -4,6 +4,7 @@ import {
   PUSH_DEVICE_META_KEY,
   matchPushHost,
   openOnPushHost,
+  openNotificationRecord,
   pushDeviceIdOf,
   pushDeviceMeta,
   recordedPushDeviceId,
@@ -79,6 +80,15 @@ describe("routePushTapToItsHost", () => {
     }
     return { controller, deps: { ...base, ...overrides } }
   }
+
+  it("drops a late lookup after switching accounts", async () => {
+    let account = "acct"
+    const { deps: d } = deps({ localAccountId: () => account })
+    const pending = routePushTapToItsHost("dev-b", d)
+    account = "other"
+    expect(await pending).toEqual({ kind: "dropped" })
+    expect(d.switchHost).not.toHaveBeenCalled()
+  })
 
   it("opens on the selected Host without switching", async () => {
     const { deps: d } = deps()
@@ -202,6 +212,30 @@ describe("routePushTapToItsHost", () => {
 })
 
 describe("recorded pushes", () => {
+  it("never marks a same-id record read in the target Host after a switch", async () => {
+    const { setActiveRuntimeTargetContext, clearActiveRuntimeTargetContext } =
+      await import("@/lib/runtime/runtime-target-context")
+    setActiveRuntimeTargetContext("local_acct_a", "host-b")
+    const markRead = jest.fn()
+    const navigate = jest.fn()
+    const dispose = registerPushTapRouter((_device, open) => {
+      setActiveRuntimeTargetContext("local_acct_a", "host-a")
+      open()
+    })
+    try {
+      openNotificationRecord(
+        { id: "n1", href: "/session", meta: { pushDeviceId: "device-a" } },
+        markRead,
+        navigate
+      )
+      expect(markRead).not.toHaveBeenCalled()
+      expect(navigate).toHaveBeenCalledWith("/session")
+    } finally {
+      dispose()
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
   it("keeps the device id in the record's meta and reads it back", () => {
     expect(PUSH_DEVICE_META_KEY).toBe("pushDeviceId")
     expect(pushDeviceMeta({ deviceId: "dev-b", href: "/x" })).toEqual({ pushDeviceId: "dev-b" })

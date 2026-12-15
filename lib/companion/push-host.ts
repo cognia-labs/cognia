@@ -1,5 +1,7 @@
 "use client"
 
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import type { NotificationRecord } from "@/types/notifications"
 import type { CompanionCredentialBook, CompanionHostRecord } from "./credential-book/types"
 
 /**
@@ -130,7 +132,7 @@ export async function routePushTapToItsHost(
   } catch (error) {
     return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", error }
   }
-  if (deps.signal.aborted) return { kind: "dropped" }
+  if (deps.signal.aborted || deps.localAccountId() !== accountId) return { kind: "dropped" }
   if (match.kind === "current") return { kind: "open" }
   if (match.kind !== "other") return match
 
@@ -140,7 +142,8 @@ export async function routePushTapToItsHost(
   } catch (error) {
     return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", label: host.label, error }
   }
-  return deps.signal.aborted ? { kind: "dropped" } : { kind: "switched", label: host.label }
+  if (deps.signal.aborted || deps.localAccountId() !== accountId) return { kind: "dropped" }
+  return { kind: "switched", label: host.label }
 }
 
 /**
@@ -192,4 +195,19 @@ export function openOnPushHost(deviceId: string | null, open: () => void): void 
     return
   }
   pushTapRouter(deviceId, open)
+}
+
+/** Route before acknowledging the row. A switch replaces the center's backing
+ * database, so the old id must never be marked in the new Host's feed. */
+export function openNotificationRecord(
+  record: Pick<NotificationRecord, "id" | "href" | "meta">,
+  markRead: (id: string) => Promise<void>,
+  navigate: (href: string) => void
+): void {
+  const { id, href, meta } = record
+  const owner = getRuntimeTargetScopeKey()
+  openOnPushHost(href ? recordedPushDeviceId(meta) : null, () => {
+    if (getRuntimeTargetScopeKey() === owner) void markRead(id)
+    if (href) navigate(href)
+  })
 }

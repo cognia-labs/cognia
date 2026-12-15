@@ -88,6 +88,14 @@ describe("LocalStorageHostRecordStore", () => {
     expect(await store.read()).toEqual(book())
   })
 
+  it("reading an empty current book does not mutate older installs", async () => {
+    localStorage.setItem("cognia.companion.hosts.v1", "public")
+    localStorage.setItem("cognia.companion.hosts.active.v1", "old")
+    expect(await new LocalStorageHostRecordStore().read()).toEqual(emptyHostBook())
+    expect(localStorage.getItem("cognia.companion.hosts.v1")).toBe("public")
+    expect(localStorage.getItem("cognia.companion.hosts.active.v1")).toBe("old")
+  })
+
   it("returns an empty book when nothing was written", async () => {
     expect(await new LocalStorageHostRecordStore().read()).toEqual(emptyHostBook())
   })
@@ -210,7 +218,10 @@ describe("SecureStorage stores", () => {
     jest.spyOn(native, "remove").mockRejectedValue(failure)
     await expect(credentials.remove(KEY)).rejects.toBe(failure)
     await expect(records.write(emptyHostBook())).rejects.toBe(failure)
-    await expect(records.read()).rejects.toBe(failure)
+    // A read never needs removal privileges, even on an old installation.
+    await expect(records.read()).resolves.toEqual(emptyHostBook())
+    expect(native.remove).not.toHaveBeenCalledWith({ key: "cognia.companion.hosts.v1" })
+    expect(native.remove).not.toHaveBeenCalledWith({ key: "cognia.companion.hosts.active.v1" })
   })
 
   function plugin() {

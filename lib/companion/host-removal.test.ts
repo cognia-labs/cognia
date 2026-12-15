@@ -170,6 +170,16 @@ it("keeps every local record when remote revocation fails after fallback switchi
   expect(dependencies.deleteDatabase).not.toHaveBeenCalled()
 })
 
+it("keeps the sole mobile runner and subscriptions live when the Host is offline", async () => {
+  const { dependencies, active } = harness({ hosts: ["host-a"], revokeFails: true })
+  await expect(
+    removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)
+  ).rejects.toThrow("offline")
+  expect(active()).toBe("host-a")
+  expect(dependencies.quiesceSoleMobile).not.toHaveBeenCalled()
+  expect(dependencies.deleteActiveRuntimeTarget).not.toHaveBeenCalled()
+})
+
 it("revokes the sole Mobile Host while active, then enters unpaired flow", async () => {
   const { dependencies } = harness({ hosts: ["host-a"] })
   await removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)

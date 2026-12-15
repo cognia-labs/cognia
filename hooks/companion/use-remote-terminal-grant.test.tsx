@@ -5,12 +5,12 @@
  * host-first read of grants with the mirror as fallback.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import companionMessages from "@/i18n/messages/en/mobile/companion.json"
 import { transport } from "@/lib/tauri"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { addPairedDevice, listPairedDevices } from "@/lib/db/paired-devices"
 import {
   provisionTerminalHostDescriptor,
@@ -73,11 +73,9 @@ const DESCRIPTOR = {
 
 let callSpy: jest.SpiedFunction<typeof transport.call>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   setTauri(true)
   guardOutcome.blocked = null
   mirrorFailure.message = null

@@ -59,7 +59,7 @@ export type EventPlaneState = "disconnected" | "connecting" | "replaying" | "rea
  */
 export type EventStreamState = "connecting" | "replaying" | "ready"
 
-/** Whether the user is actually looking at the device. Drives push suppression. */
+/** Last attention reported by the device, independent of decision delivery. */
 export type DeviceAttention = "foreground" | "background" | "unknown"
 
 /** What an attachment entitles the device to do. */
@@ -455,32 +455,14 @@ export function effectiveController(sessionId: string, at: number): string | nul
 /**
  * Devices that should receive an out-of-band "this run needs you" push.
  *
- * Narrower than "every paired device" in three ways, each deliberate:
- * - Only **control** leases. Telling an observer that input is needed is noise
- *   it cannot act on.
- * - Only **live** leases, including ones whose event stream is down — that
- *   reconnecting device is exactly the one that cannot be reached in-band and
- *   therefore the one a push is for.
- * - Not a device that is **foreground with a ready stream**: it already has the
- *   frame on screen, and a native alert on top of it is a duplicate.
+ * Limit notifications to live control leases, including reconnecting devices.
+ * Foreground attention can predate the decision by a whole renewal period,
+ * and a ready socket acknowledges no particular request.
  */
-/**
- * True when `deviceId` is currently foreground with a ready live event stream
- * — meaning in-band frames are already on screen and a native push would
- * duplicate them. Used by both builtin and external-agent needs-input notifiers.
- */
-export function isDeviceForegroundOnReadyStream(deviceId: string, at: number): boolean {
-  const entry = devices.get(deviceId)
-  return (
-    entry !== undefined && derivePlane(entry, at) === "ready" && entry.attention === "foreground"
-  )
-}
-
 export function notifiableControllers(sessionId: string, at: number): string[] {
   const targets: string[] = []
   for (const lease of sessionLeases(sessionId, at)) {
     if (lease.mode !== "control") continue
-    if (isDeviceForegroundOnReadyStream(lease.deviceId, at)) continue
     targets.push(lease.deviceId)
   }
   return targets
