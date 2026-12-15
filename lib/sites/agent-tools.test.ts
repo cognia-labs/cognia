@@ -5,6 +5,7 @@ import {
   SITES_TOOL_NAMES,
   buildSitesManifestEntries,
   runSitesBuiltinTool,
+  resolveSitesToolDeps,
   toolFamily,
   type SitesToolRunDeps,
 } from "./agent-tools"
@@ -106,4 +107,75 @@ it.each([BUILD_SITE_TOOL_NAME, DEPLOY_SITE_TOOL_NAME])(
 
 it("refuses a tool it does not own", async () => {
   await expect(runSitesBuiltinTool("purge_site", {}, deps())).rejects.toThrow(/unknown Sites tool/)
+})
+
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: { getState: () => ({ unlockedAccountId: "owner" }) },
+}))
+jest.mock("@/lib/db/sites", () => ({
+  listSiteDeployments: jest.fn(),
+  listSiteVersions: jest.fn(async () => [{ id: "ver_1", siteId: "site_1", status: "ready" }]),
+  listSiteOperations: jest.fn(async () => [
+    {
+      id: "op_1",
+      siteId: "site_1",
+      type: "deploy",
+      status: "succeeded",
+      inputPayload: { private: "hidden" },
+    },
+  ]),
+}))
+jest.mock("@/lib/sites/publish-version", () => ({ publishSiteVersion: jest.fn() }))
+
+it("keeps long operations observable past the plugin timeout without publishing twice", async () => {
+  jest.useFakeTimers()
+  try {
+    const { listSiteDeployments } = await import("@/lib/db/sites")
+    const { publishSiteVersion } = await import("@/lib/sites/publish-version")
+    const siteId = "site_1",
+      versionId = "ver_1"
+    const active = {
+      siteId,
+      versionId,
+      id: "dep_1",
+      status: "active",
+      productionUrl: "https://published",
+    }
+    const entries = buildSitesManifestEntries()
+    expect(entries[1].timeoutMs).toBeGreaterThan(600_000)
+    expect(entries[2].timeoutMs).toBeGreaterThan(300_000)
+    jest.mocked(listSiteDeployments).mockResolvedValue([])
+    jest.mocked(publishSiteVersion).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180_000))
+      jest.mocked(listSiteDeployments).mockResolvedValue([active] as never)
+      return active as never
+    })
+    const d = await resolveSitesToolDeps()
+    const publish = () => runSitesBuiltinTool(DEPLOY_SITE_TOOL_NAME, { siteId }, d)
+    const first = publish()
+    await jest.advanceTimersByTimeAsync(120_001)
+    const retry = publish()
+    await jest.advanceTimersByTimeAsync(60_000)
+    await expect(first).resolves.toMatchObject({
+      deploymentId: "dep_1",
+      versionId,
+      status: "active",
+    })
+    await expect(retry).resolves.toMatchObject({ versionId })
+    const history = await runSitesBuiltinTool(LIST_SITES_TOOL_NAME, { siteId }, d)
+    expect(history).toMatchObject({
+      deployments: [active],
+      versions: [{ id: versionId }],
+      operations: [{ id: "op_1", status: "succeeded" }],
+    })
+    expect(JSON.stringify(history)).not.toContain("private")
+    await expect(publish()).resolves.toMatchObject({
+      deploymentId: "dep_1",
+      versionId,
+      status: "active",
+    })
+    expect(publishSiteVersion).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.useRealTimers()
+  }
 })

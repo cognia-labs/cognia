@@ -14,6 +14,7 @@
  * persistence module exists — they import everything from one place.
  */
 
+import { sha256Hex } from "@/lib/perf/digest"
 import { append } from "@/lib/db/inbox-telemetry"
 import type { InboxTelemetryEventRow, InboxTelemetryKind } from "@/lib/db/inbox-telemetry-types"
 
@@ -24,6 +25,8 @@ export interface TrackInboxEventInput {
   adapterId?: string
   /** Conversation key when scoped to one conversation. */
   conversationKey?: string
+  /** Local trace join only. Never store raw platform message ids as metric labels. */
+  occurrence?: { conversationKey: string; messageId: string }
   /** Per-kind structured payload. */
   fields?: Record<string, unknown>
   /** Override the timestamp (tests; otherwise defaults to `Date.now()`). */
@@ -41,15 +44,55 @@ export async function trackInboxEvent(
   input: TrackInboxEventInput = {}
 ): Promise<InboxTelemetryEventRow | null> {
   try {
+    const at = input.at ?? Date.now()
+    const source = input.occurrence
+    const fields = source
+      ? {
+          ...input.fields,
+          trace: (
+            await sha256Hex(JSON.stringify([source.conversationKey, source.messageId]))
+          ).slice(0, 24),
+        }
+      : input.fields
     return await append({
       kind,
-      at: input.at ?? Date.now(),
+      at,
       adapterId: input.adapterId,
       conversationKey: input.conversationKey,
-      fields: input.fields,
+      fields,
     })
   } catch {
     // Best-effort — never block the caller on a telemetry write.
     return null
   }
+}
+
+// Keep the dimensionality fixed. Older rows and absent stages are not zeroes.
+const STAGES = [
+  "acceptMs",
+  "claimMs",
+  "firstTextMs",
+  "captureMs",
+  "outboundQueueMs",
+  "wireMs",
+  "receiptMs",
+] as const
+
+export function summarizeInboxLatency(rows: InboxTelemetryEventRow[]) {
+  return STAGES.flatMap((stage) => {
+    const values = rows
+      .map((row) => row.fields?.[stage])
+      .filter((ms): ms is number => typeof ms === "number" && Number.isFinite(ms) && ms >= 0)
+      .sort((a, b) => a - b)
+    const count = values.length
+    if (!count) return []
+    return [
+      {
+        stage,
+        count,
+        p95: values[Math.ceil(count * 0.95) - 1],
+        p99: values[Math.ceil(count * 0.99) - 1],
+      },
+    ]
+  })
 }

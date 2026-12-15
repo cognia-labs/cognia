@@ -24,6 +24,7 @@ import { ensureWranglerApproved, type WranglerDetection } from "@/lib/sites/wran
 import type { SiteDeploymentRow, SiteVersionRow } from "@/types/sites"
 
 export interface PublishSiteVersionInput {
+  signal?: AbortSignal
   siteId: string
   versionId: string
   actorAccountId: string
@@ -95,6 +96,7 @@ export async function uploadSiteVersion(
   dependencies?: Partial<PublishSiteVersionDeps>
 ): Promise<string> {
   const deps = { ...defaults(), ...dependencies }
+  input.signal?.throwIfAborted()
   const version = await resolveReadyVersion(input, deps.getVersion)
 
   const wrangler = await deps.ensureWrangler()
@@ -112,11 +114,13 @@ export async function uploadSiteVersion(
   await deps.mkdir(stagingRoot, { recursive: true })
   const materialized = await deps.materialize(artifact.bytes, stagingRoot)
 
+  const configPath = await deps.join(stagingRoot, "wrangler.json")
+  input.signal?.throwIfAborted()
   return deps.createService(input.actorAccountId).uploadVersion(input.siteId, input.versionId, {
     wranglerBinaryPath: wrangler.path,
     wranglerVersion: wrangler.version,
     stagingRoot,
-    configPath: await deps.join(stagingRoot, "wrangler.json"),
+    configPath,
     entryPath: materialized.entryPath,
     ...(materialized.assetsPath ? { assetsPath: materialized.assetsPath } : {}),
   })
@@ -144,8 +148,10 @@ export async function deploySiteVersion(
     canAuthorSite(site.authoringPolicy, input.actorAccountId, "manage") &&
     (await service.visitorAccessGap(input.siteId))
   ) {
+    input.signal?.throwIfAborted()
     await service.reconcileVisitorAccess(input.siteId, site.visitorPolicy)
   }
+  input.signal?.throwIfAborted()
   return service.deployVersion(input.siteId, input.versionId)
 }
 
@@ -164,6 +170,7 @@ export async function publishSiteVersion(
   if (!(await siteVersionIsUploaded(input.siteId, input.versionId, deps))) {
     await uploadSiteVersion(input, deps)
   }
+  input.signal?.throwIfAborted()
   return deploySiteVersion(input, deps)
 }
 

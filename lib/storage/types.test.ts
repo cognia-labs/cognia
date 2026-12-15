@@ -53,7 +53,9 @@ describe("lib/storage/types", () => {
       itemCount: 42,
       totalSize: 12345,
       sources: ["sessions", "messages"],
+      incomplete: true,
     }
+    expect(info.incomplete).toBe(true)
     expect(info.itemCount).toBe(42)
     expect(info.sources).toContain("sessions")
   })

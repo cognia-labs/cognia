@@ -1,4 +1,3 @@
-import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
 import type { AgentTeamChildRun } from "@/types/agent/agent-team-runtime"
 import type { ExecutionRun } from "@/types/execution/run"

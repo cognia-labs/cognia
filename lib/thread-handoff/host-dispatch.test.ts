@@ -90,6 +90,15 @@ describe("host handoff preflight and dispatch", () => {
     )
     const env = await buildThreadHandoffPreflightEnvironment(offer.ticket)
     expect(env.capabilities).toContain("thread-handoff-structured-v1")
+    expect(env.capabilities).not.toContain("ai-sdk-minimal-v1")
+    const desktop = window as typeof window & { __TAURI_INTERNALS__?: unknown }
+    desktop.__TAURI_INTERNALS__ = {}
+    try {
+      const host = await buildThreadHandoffPreflightEnvironment(offer.ticket)
+      expect(host.capabilities).toContain("ai-sdk-minimal-v1")
+    } finally {
+      delete desktop.__TAURI_INTERNALS__
+    }
     expect(env.nativeRuntimeAvailable).toBe(false)
     expect(env.attachmentRefs).toEqual([])
   })

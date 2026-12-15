@@ -17,6 +17,7 @@
 import { useTranslations } from "next-intl"
 import { PiggyBankIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import {
   Table,
   TableBody,
@@ -73,7 +74,7 @@ export function UsageEfficiencyPanel({
 
   return (
     <div className="space-y-4" data-testid={testid}>
-      <div
+      <Surface
         className="flex items-start gap-3 rounded-lg border border-transparent bg-muted/50 p-3"
         data-testid={`${testid}-cache`}
       >
@@ -109,7 +110,7 @@ export function UsageEfficiencyPanel({
             </p>
           ) : null}
         </div>
-      </div>
+      </Surface>
 
       <div className="space-y-1.5">
         <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">

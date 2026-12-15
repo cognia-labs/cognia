@@ -187,6 +187,19 @@ describe("siteVersionIsUploaded", () => {
 })
 
 describe("publishSiteVersion", () => {
+  it("does not start deployment when cancelled during upload", async () => {
+    const controller = new AbortController()
+    const { deps: d, uploadVersion, deployVersion } = deps()
+    uploadVersion.mockImplementationOnce(async () => {
+      controller.abort()
+      return "cf-1"
+    })
+    await expect(
+      publishSiteVersion({ ...INPUT, signal: controller.signal }, d)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(deployVersion).not.toHaveBeenCalled()
+  })
+
   it("uploads then deploys when no worker version exists yet", async () => {
     const { deps: d, uploadVersion, deployVersion } = deps()
     await expect(publishSiteVersion(INPUT, d)).resolves.toEqual({ id: "d1" })

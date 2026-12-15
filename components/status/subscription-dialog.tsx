@@ -20,6 +20,7 @@ import { useId, useState, type FormEvent } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { BellRingIcon, MailCheckIcon, MailIcon, ShieldCheckIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -187,7 +188,7 @@ export function SubscriptionDialog({
         )}
 
         {mirror ? (
-          <div className="space-y-4 rounded-xl border border-transparent bg-muted/60 p-4 text-sm">
+          <Surface className="space-y-4 rounded-xl border border-transparent bg-muted/60 p-4 text-sm">
             <p>{t("subscribe.mirrorDescription")}</p>
             <StatusExternalLink
               href={runtime.primaryPageUrl}
@@ -196,7 +197,7 @@ export function SubscriptionDialog({
             >
               {t("subscribe.openPrimary")}
             </StatusExternalLink>
-          </div>
+          </Surface>
         ) : !emailAvailable ? (
           <p
             className="rounded-xl border border-transparent bg-muted/60 p-4 text-sm leading-6"

@@ -11,6 +11,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckCircle2Icon, LockIcon, SendIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -73,8 +74,8 @@ export function TeamRestrictedFolderBanner({
   }
 
   return (
-    <div
-      className="mx-4 mt-4 flex flex-col gap-3 rounded-xl border bg-card p-5"
+    <Surface
+      className="mx-4 mt-4 flex flex-col gap-3 rounded-xl border p-5"
       data-testid="team-restricted-folder-banner"
     >
       <div className="flex items-start gap-3">
@@ -129,6 +130,6 @@ export function TeamRestrictedFolderBanner({
           </Button>
         </div>
       )}
-    </div>
+    </Surface>
   )
 }

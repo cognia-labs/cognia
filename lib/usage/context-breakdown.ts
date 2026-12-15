@@ -389,7 +389,7 @@ export interface AutoCompactionPolicy {
  */
 export function resolveAutoCompaction(
   sdkUsage: SdkContextUsage | null | undefined,
-  opts: { occupancyReported: boolean; agentOwned: boolean }
+  opts: { occupancyReported: boolean; agentOwned: boolean; builtinThreshold?: number }
 ): AutoCompactionPolicy {
   if (sdkUsage) {
     const enabled = sdkUsage.isAutoCompactEnabled ?? true
@@ -409,5 +409,9 @@ export function resolveAutoCompaction(
   }
   if (opts.agentOwned) return { threshold: null, enabled: false, source: "agent-owned" }
   if (!opts.occupancyReported) return { threshold: null, enabled: false, source: "unknown" }
-  return { threshold: AUTO_COMPACT_FRACTION, enabled: true, source: "builtin" }
+  return {
+    threshold: opts.builtinThreshold ?? AUTO_COMPACT_FRACTION,
+    enabled: true,
+    source: "builtin",
+  }
 }

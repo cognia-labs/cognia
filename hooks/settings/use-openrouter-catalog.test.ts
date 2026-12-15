@@ -1,4 +1,4 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, act, waitFor } from "@testing-library/react"
 
 const syncMock = jest.fn()
@@ -10,7 +10,6 @@ jest.mock("@/lib/ai/providers/openrouter-catalog-sync", () => ({
 
 import { useOpenRouterCatalog } from "./use-openrouter-catalog"
 import { saveOpenRouterCatalog } from "@/lib/db/openrouter-catalog"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import type { ProviderModelDiscoveryEntry } from "@cognia/provider-types/provider"
 
 const models: ProviderModelDiscoveryEntry[] = [
@@ -18,13 +17,11 @@ const models: ProviderModelDiscoveryEntry[] = [
   { id: "openai/gpt-5", name: "GPT-5" },
 ]
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   syncMock.mockReset()
   primeMock.mockReset()
-  getDb()
-  await whenSeeded()
 })
 
 describe("useOpenRouterCatalog", () => {

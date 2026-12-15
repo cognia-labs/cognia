@@ -389,6 +389,27 @@ describe("splitLinkSegments", () => {
 })
 
 describe("splitLinkSegments — folded links", () => {
+  it("visits folded ranges linearly across alternating mentions and links", () => {
+    const value = "@alice sheet ".repeat(200)
+    const links = Array.from(value.matchAll(/sheet/g), ({ index }) => ({
+      raw: "sheet",
+      start: index,
+      end: index + 5,
+    }))
+    let reads = 0
+    const spans = new Proxy(links, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const result = splitLinkSegments(parseSegments(value, isKnown, { mentions: true }), spans)
+    expect(result.filter((seg) => seg.kind === "link").map(({ start }) => start)).toEqual(
+      links.map(({ start }) => start)
+    )
+    expect(reads).toBeLessThanOrEqual(links.length * 3)
+  })
+
   it("splits a caller-supplied span that has no scheme to recognise", () => {
     const value = "see a/b now"
     const out = richShape(

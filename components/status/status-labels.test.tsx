@@ -74,7 +74,9 @@ describe("status labels", () => {
         <PanelEmpty icon={() => null} tone="success" title="Nothing here" description="Why" />
       </StatusPanel>
     )
-    expect(screen.getByTestId("panel").className).toMatch(/rounded-2xl/)
+    const panel = screen.getByTestId("panel")
+    expect(panel).toHaveClass("rounded-stage")
+    expect(panel).toHaveAttribute("data-surface-layer", "raised")
     expect(screen.getByText("Nothing here")).toBeInTheDocument()
     expect(screen.getByText("Why")).toBeInTheDocument()
     const tile = document.querySelector('[data-tone="success"]')

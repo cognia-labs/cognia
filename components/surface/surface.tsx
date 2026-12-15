@@ -40,7 +40,7 @@ const RADIUS_CLASS: Record<SurfaceRadius, string> = {
   inherit: "",
 }
 
-export interface SurfaceProps extends React.ComponentProps<"div"> {
+export type SurfaceProps = {
   layer?: SurfaceLayer
   radius?: SurfaceRadius
   /**
@@ -49,9 +49,10 @@ export interface SurfaceProps extends React.ComponentProps<"div"> {
    * primitives adopt Surface without their default look shifting.
    */
   elevation?: SurfaceElevation
-  /** Render into the child element instead of a `div` (Radix `Slot`). */
-  asChild?: boolean
-}
+} & (
+  | (React.ComponentProps<"div"> & { as?: never; asChild?: boolean })
+  | (React.ComponentProps<"section"> & { as: "section" | "article" | "aside"; asChild?: never })
+)
 
 /**
  * The shared carrier for every panel-like container.
@@ -82,13 +83,16 @@ export function Surface({
   className,
   ...props
 }: SurfaceProps) {
+  const surface = {
+    "data-surface-layer": layer,
+    "data-elevation": elevation === undefined ? undefined : String(elevation),
+    className: cn("bg-[var(--surface-bg)]", RADIUS_CLASS[radius], className),
+  }
+  // Keep the native landmark and its ref without inserting a wrapper.
+  if (props.as) {
+    const { as: Tag, ...rest } = props
+    return <Tag {...surface} {...rest} />
+  }
   const Comp = asChild ? Slot.Root : "div"
-  return (
-    <Comp
-      data-surface-layer={layer}
-      data-elevation={elevation === undefined ? undefined : String(elevation)}
-      className={cn("bg-[var(--surface-bg)]", RADIUS_CLASS[radius], className)}
-      {...props}
-    />
-  )
+  return <Comp {...surface} {...props} />
 }

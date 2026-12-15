@@ -486,7 +486,8 @@ export function useProviderSettings(): UseProviderSettingsResult {
                   getActiveCredential(effectiveCfg),
                   definition.protocol ?? "openai",
                   effectiveCfg.defaultModel ?? definition.models?.[0],
-                  effectiveCfg.customHeaders
+                  effectiveCfg.customHeaders,
+                  id
                 )
               : await testProviderConnection(
                   id,
@@ -607,7 +608,8 @@ export function useProviderSettings(): UseProviderSettingsResult {
               getActiveCredential(effectiveCfg),
               effectiveCfg.apiProtocol ?? "openai",
               effectiveCfg.defaultModel,
-              effectiveCfg.customHeaders
+              effectiveCfg.customHeaders,
+              id
             )
         const outcome = result.success ? "success" : "error"
         const verified = isVerifyingResult(result)

@@ -47,6 +47,10 @@ describe("the team-files manifest", () => {
       team_files_move: { consent: "ask", effect: "outbound", cancellable: false },
       team_files_trash: { consent: "ask", effect: "outbound", cancellable: false },
     })
+    expect(teamFilesModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["session"],
+    })
     const loaded = (await teamFilesModule.tools!.load()) as { toolFamily: unknown }
     expect(loaded.toolFamily).toEqual(
       expect.objectContaining({ surface: expect.any(Function), run: expect.any(Function) })

@@ -72,3 +72,9 @@ describe("Sites immutable artifact package", () => {
     ])
   })
 })
+
+it.each(["././C:/asset", "C:asset"])("rejects drive-prefixed paths %s", async (path) => {
+  await expect(
+    packageSiteArtifact({ entry: path, files: [{ path, bytes: new Uint8Array([1]) }] })
+  ).rejects.toThrow(/relative/)
+})

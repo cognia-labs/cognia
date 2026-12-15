@@ -153,15 +153,7 @@ describe("builtin-tools metadata", () => {
       "glob",
       "read",
       "ls",
-      "TodoWrite",
-      "bash_output",
-      "TaskCreate",
-      "TaskGet",
-      "TaskList",
-      "TaskUpdate",
       "list_shells",
-      "monitor_cancel",
-      "monitor_list",
       "git_status",
       "list_env",
       "get_env",
@@ -177,9 +169,25 @@ describe("builtin-tools metadata", () => {
     }
   })
 
-  it("keeps Monitor approval-gated even while its schema is always loaded", () => {
+  it("defers orchestration tools without changing their approval policy", () => {
+    for (const name of [
+      "TodoWrite",
+      "bash_output",
+      "TaskCreate",
+      "TaskGet",
+      "TaskList",
+      "TaskUpdate",
+      "monitor_cancel",
+      "monitor_list",
+    ]) {
+      expect(listBuiltinTools().find((tool) => tool.name === name)).toMatchObject({
+        alwaysLoad: false,
+        riskLevel: "low",
+        requiresApproval: false,
+      })
+    }
     expect(listBuiltinTools().find((tool) => tool.name === "Monitor")).toMatchObject({
-      alwaysLoad: true,
+      alwaysLoad: false,
       riskLevel: "high",
       requiresApproval: true,
     })

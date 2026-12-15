@@ -220,6 +220,8 @@ export async function resolveSiteBuildSource(
 }
 
 export interface BuildAndSaveSiteVersionInput {
+  /** A running sandbox command settles before cancellation stops the next phase. */
+  signal?: AbortSignal
   siteId: string
   environmentRevisionId: string
   runtime: string
@@ -234,6 +236,7 @@ export async function buildAndSaveSiteVersion(
   dependencies?: Partial<BuildVersionDeps>
 ): Promise<SiteVersionRow> {
   const deps = { ...defaults(), ...dependencies }
+  input.signal?.throwIfAborted()
   const site = await deps.getSite(input.siteId)
   if (!site || site.lifecycle !== "active") throw new Error("active site project not found")
   assertSiteAuthoringCapability(site.authoringPolicy, input.actorAccountId ?? "local-user", "edit")
@@ -250,6 +253,7 @@ export async function buildAndSaveSiteVersion(
   const source = await resolveSiteBuildSource(site, manifest, deps)
   // Asked before anything is drafted: a version records the toolchain it was
   // built with, so one the sandbox cannot provide never becomes a version.
+  input.signal?.throwIfAborted()
   const toolchain = await deps.measureToolchain(
     {
       runtime: input.runtime,
@@ -260,6 +264,7 @@ export async function buildAndSaveSiteVersion(
     deps.runBuild
   )
 
+  input.signal?.throwIfAborted()
   const versionId = deps.newId("siteversion")
   let version: SiteVersionRow
   try {
@@ -335,6 +340,7 @@ export async function buildAndSaveSiteVersion(
       message: buildPhaseMessage(phase, argv),
       now: deps.now(),
     })
+    input.signal?.throwIfAborted()
     const result = await deps.runBuild({
       argv,
       cwd: sourceDir,
@@ -363,6 +369,7 @@ export async function buildAndSaveSiteVersion(
       now: deps.now(),
     })
     if (error) throw error
+    input.signal?.throwIfAborted()
   }
 
   try {

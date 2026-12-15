@@ -204,9 +204,17 @@ export async function readCleanupRowOwnership(
     } while (grew)
     for (const sessionId of component) {
       if (protectedSessions.has(sessionId)) continue
-      const rows = await db.messages.where("sessionId").equals(sessionId).toArray()
-      if (rows.some((row) => Boolean(row.metadata?.hostState))) {
-        protectedSessions.add(sessionId)
+      // Include legacy messages without createdAt. Only materialize one
+      // page of encrypted bodies at a time, stopping at the first Host marker.
+      const keys = await db.messages.where("sessionId").equals(sessionId).primaryKeys()
+      for (let offset = 0; offset < keys.length; offset += MESSAGE_OWNERSHIP_PAGE_SIZE) {
+        const rows = await db.messages.bulkGet(
+          keys.slice(offset, offset + MESSAGE_OWNERSHIP_PAGE_SIZE)
+        )
+        if (rows.some((row) => row?.metadata?.hostState)) {
+          protectedSessions.add(sessionId)
+          break
+        }
       }
     }
   } else {

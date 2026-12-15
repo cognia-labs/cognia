@@ -103,7 +103,7 @@ export function UsageActivityMatrix({
                     aria-label={label}
                     title={label}
                     className={cn(
-                      "h-4 rounded-[3px]",
+                      "h-4 rounded-xs",
                       LEVEL_CLASS[activityLevel(turns, matrix.maxTurns)]
                     )}
                     data-testid={`${testid}-cell-${weekday}-${hour}`}
@@ -140,7 +140,7 @@ export function UsageActivityMatrix({
         <span className="flex items-center gap-1" aria-hidden>
           {t("less")}
           {LEVEL_CLASS.map((cls) => (
-            <span key={cls} className={cn("size-2.5 rounded-[2px]", cls)} />
+            <span key={cls} className={cn("size-2.5 rounded-xs", cls)} />
           ))}
           {t("more")}
         </span>

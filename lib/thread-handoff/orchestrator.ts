@@ -1,4 +1,9 @@
 import Dexie from "dexie"
+import { supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
+import {
+  HOST_STATE_AI_SDK_MINIMAL_OPERATION,
+  supportsHostFeatureOperation,
+} from "@/lib/platform/host-feature-manifest"
 import { externalLink, sidecarNativeId } from "@/lib/chat/engine-session"
 import { isContextClearedMessage } from "@/lib/chat/handoff-context"
 import { presetFamilyOf } from "@/lib/ai/agent/external/config/agent-binding"
@@ -30,6 +35,7 @@ import type {
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { listMessages } from "@/lib/db/messages"
+import { getPairedDevice } from "@/lib/db/paired-devices"
 import { listDeploymentProfiles } from "@/lib/db/provider-profiles"
 import { listGoalsBySession } from "@/lib/db/goals"
 import { listPlansBySession } from "@/lib/db/plans"
@@ -528,6 +534,9 @@ export async function buildThreadHandoffOffer(
         `${turn.role === "assistant" ? "Assistant" : turn.role === "user" ? "User" : "System"}: ${turn.text}`
     )
     .join("\n\n")
+  // A prior lane's stored mode is not a requirement of this handoff.
+  const lane = sourceEngine.runtimeFamily === "ai-sdk" ? "ai-sdk" : "claude-agent-sdk"
+  const engineMode = supportedEngineModes(lane).find((mode) => mode === session.engineMode)
   const ticket: ThreadHandoffTicket = {
     ticketVersion: 1,
     ticketId,
@@ -552,7 +561,11 @@ export async function buildThreadHandoffOffer(
       ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
     },
     requirements: {
-      capabilities: ["thread-handoff-v1", "thread-handoff-structured-v1"],
+      capabilities: [
+        "thread-handoff-v1",
+        "thread-handoff-structured-v1",
+        ...(engineMode === "minimal" ? ["ai-sdk-minimal-v1"] : []),
+      ],
       hostOperations: [],
       providerRefs,
       models: session.model ? [session.model] : [],
@@ -563,7 +576,7 @@ export async function buildThreadHandoffOffer(
       sourceRuntime: envelope.header.sourceRuntime,
       ...(sourceEngine.runtimeKind ? { runtimeKind: sourceEngine.runtimeKind } : {}),
       ...(sourceEngine.runtimeFamily ? { runtimeFamily: sourceEngine.runtimeFamily } : {}),
-      ...(session.engineMode ? { engineMode: session.engineMode } : {}),
+      ...(engineMode ? { engineMode } : {}),
       // A native id is provenance, not proof that the target owns its runtime state.
       fidelity: "contextual",
       sequenceDigest: digest,
@@ -592,6 +605,14 @@ export async function startThreadHandoff(
   if (target.kind !== "mobile") return startRemoteThreadHandoff(session, target, now)
   for (let attempt = 0; ; attempt += 1) {
     const frame = await buildThreadHandoffOffer(session, target, now)
+    // A mobile handoff transfers execution to the device itself, unlike a
+    // Companion turn executed on its Host. Check before freezing the source.
+    if (frame.ticket.continuation.engineMode === "minimal") {
+      const device = await getPairedDevice(target.hostRef)
+      if (!device?.capabilities?.includes("ai-sdk-minimal-v1")) {
+        throw new Error("thread_handoff_ai_sdk_minimal_unsupported")
+      }
+    }
     try {
       const frozen = await offerThreadHandoff(frame.ticket, now, frame.snapshotGuard)
       await enqueueThreadHandoffOffer(frozen, frame.envelope, now)
@@ -712,6 +733,18 @@ export async function startRemoteThreadHandoff(
             ? { sourceWorkingDir: dependencies.sourceWorkingDir }
             : {}),
         })
+        // A legacy Host rejects the ticket itself before it can return a
+        // preflight result. Keep the source writable in that case.
+        if (
+          frame.ticket.continuation.engineMode === "minimal" &&
+          !supportsHostFeatureOperation(
+            remote.host.featureManifest,
+            "session.state-sync",
+            HOST_STATE_AI_SDK_MINIMAL_OPERATION
+          )
+        ) {
+          throw new Error("thread_handoff_ai_sdk_minimal_unsupported")
+        }
         if (source && source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
           throw new Error("thread_handoff_source_digest_changed")
         }

@@ -278,6 +278,38 @@ describe("useTeamFilesBackend", () => {
     expect(result.current.source.entries).toBeUndefined()
   })
 
+  it("reconciles a deletion from an earlier page before accepting the new snapshot", async () => {
+    const { server, deps } = setup()
+    const gone = server.seed(WS, "a.txt", bytes("1"))
+    server.seed(WS, "b.txt", bytes("2"))
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(place(), "suggested", { ...deps, pageLimit: 1 })
+    )
+    await waitFor(() => expect(result.current.source.hasMoreEntries).toBe(true))
+    server.entries.get(gone.id)!.entry.trashedAt = 1
+    server.seed(WS, "c.txt", bytes("3"))
+    await act(() => result.current.source.loadMoreEntries!())
+    expect(result.current.source.entries!.map((entry) => entry.title)).toEqual(["b.txt", "c.txt"])
+  })
+
+  it("keeps discarded folders when appending a page of trashed files", async () => {
+    const { server, deps } = setup()
+    server.seedFolder(WS, "Discarded").trashedAt = 4
+    for (const name of ["first", "second"]) {
+      const entry = server.seed(WS, name, bytes("1"))
+      server.entries.get(entry.id)!.entry.trashedAt = 5
+    }
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(place("", true), "suggested", { ...deps, pageLimit: 1 })
+    )
+    await waitFor(() => expect(result.current.source.hasMoreEntries).toBe(true))
+    await act(() => result.current.source.loadMoreEntries!())
+    expect(result.current.source.entries).toHaveLength(2)
+    expect(result.current.source.trashedFolders?.map((folder) => folder.name)).toEqual([
+      "Discarded",
+    ])
+  })
+
   it("paints page 1 immediately, loads more on demand with reconciliation, and coalesces idle refreshes (F04/A13/A14)", async () => {
     const { server, deps } = setup()
     server.seed(WS, "a.txt", bytes("1"))

@@ -145,4 +145,36 @@ describe("settingsFromPi", () => {
     const drafts = settingsFromPi({ defaultModel: "anthropic/claude-sonnet-5" }, PI_SETTINGS)
     expect(byKey(drafts, "defaultModel")!.current).toBe("anthropic/claude-sonnet-5")
   })
+
+  it("reports Pi 1.6–1.9 runtime-owned settings as unsupported instead of silently dropping them", () => {
+    const drafts = settingsFromPi(
+      {},
+      {
+        notices: { cacheMisses: true },
+        cacheWarming: "idle",
+        defaultTools: ["+codemode"],
+        sessionDir: "/custom/sessions",
+        shellPath: "/bin/zsh",
+        selfUpdateCommand: ["nix", "profile", "upgrade", "pi"],
+        codemode: { inlineBudget: 0 },
+        mcp: { autoEnableCodemode: true },
+        subagents: { defaultModel: "anthropic/claude-haiku-5-5" },
+      }
+    )
+    expect(drafts.map((d) => d.key)).toEqual([
+      "notices",
+      "cacheWarming",
+      "defaultTools",
+      "sessionDir",
+      "shellPath",
+      "selfUpdateCommand",
+      "codemode",
+      "mcp",
+      "subagents",
+    ])
+    for (const draft of drafts) {
+      expect(draft.supported).toBe(false)
+      expect(draft.warnings.length).toBeGreaterThan(0)
+    }
+  })
 })

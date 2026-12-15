@@ -44,6 +44,11 @@ export default defineHostModule({
   // runner (the same prompt `ctx.templates` answers to), so the tier allows
   // it rather than asking twice. None of the runners takes a cancel signal.
   tools: {
+    when: {
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["nonIm"],
+      selfInvoke: "templates",
+    },
     declare: {
       template_list: { consent: "allow", effect: "read", cancellable: false },
       template_get: { consent: "allow", effect: "read", cancellable: false },

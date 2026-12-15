@@ -1,16 +1,11 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useStorageBreakdown } from "./use-storage-breakdown"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { StorageManager, type StorageStats } from "@/lib/storage"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("useStorageBreakdown", () => {
   it("walks once and derives health from that exact snapshot on mount and refresh", async () => {
@@ -190,7 +185,7 @@ it("skips periodic table scans while the page is hidden", async () => {
   const read = jest.spyOn(StorageManager, "getStats").mockResolvedValue(stats)
   const healthSpy = jest.spyOn(StorageManager, "getHealth").mockResolvedValue(health)
   const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
-  jest.useFakeTimers()
+  jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
   const { result, unmount } = renderHook(() => useStorageBreakdown({ refreshInterval: 1000 }))
   try {
     await act(async () => {})

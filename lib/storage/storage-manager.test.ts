@@ -1,15 +1,14 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 import { StorageManager, __TESTING__ } from "./storage-manager"
 import { appendBackupHistory } from "@/lib/db/backup-history"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
+  StorageManager.invalidateCache()
   // Drain localStorage so per-test state doesn't bleed between cases.
   if (typeof localStorage !== "undefined") localStorage.clear()
 })
@@ -367,7 +366,7 @@ describe("buildBreakdown table-read errors", () => {
 
     const stats = await StorageManager.getStats({ force: true })
     const bucket = stats.byCategory.find((c) => c.category === "backupHistory")
-    // We mocked the read failure, so the bucket falls back to itemCount=0.
+    expect(bucket?.incomplete).toBe(true)
     expect(bucket?.itemCount).toBe(0)
     spy.mockRestore()
   })
@@ -393,6 +392,31 @@ describe("buildBreakdown table-read errors", () => {
 })
 
 describe("sampling and TTL cache", () => {
+  it("sums indexed media sizes including a large original in the middle", async () => {
+    const db = getDb()
+    await db.messageMedia.bulkPut(
+      Array.from({ length: 64 }, (_, i) => ({
+        hash: String(100 + i),
+        createdAt: i,
+        byteSize: i < 32 ? 1024 : 1048576,
+        originalByteSize: i === 29 ? 123456 : undefined,
+      })) as never
+    )
+    const stats = await StorageManager.getStats({ force: true })
+    expect(stats.byCategory.find((c) => c.category === "chat")?.totalSize).toBe(
+      32 * (1024 + 1048576) + 123456
+    )
+  })
+
+  it("retains item counts for media missing declared sizes", async () => {
+    await getDb().messageMedia.put({ hash: "legacy", createdAt: 1 } as never)
+    const stats = await StorageManager.getStats({ force: true })
+    expect(stats.byCategory.find((c) => c.category === "chat")).toMatchObject({
+      incomplete: true,
+      itemCount: 1,
+    })
+  })
+
   it("samples at most STATS_SAMPLE_LIMIT rows and scales bytes to total count", async () => {
     const db = getDb()
     const rows = Array.from({ length: 60 }, (_, i) => ({
@@ -411,7 +435,7 @@ describe("sampling and TTL cache", () => {
     const chatBucket = stats.byCategory.find((c) => c.category === "chat")
     expect(chatBucket?.itemCount).toBeGreaterThanOrEqual(60)
     expect(chatBucket?.totalSize).toBeGreaterThanOrEqual(60 * 200)
-    expect(limitSpy).toHaveBeenCalledWith(__TESTING__.STATS_SAMPLE_LIMIT)
+    expect(limitSpy).toHaveBeenCalledWith(__TESTING__.STATS_SAMPLE_LIMIT / 2)
     expect(toArraySpy).not.toHaveBeenCalled()
     limitSpy.mockRestore()
     toArraySpy.mockRestore()

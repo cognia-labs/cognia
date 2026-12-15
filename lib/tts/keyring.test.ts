@@ -5,7 +5,7 @@
  *   - Web fallback (Browser Vault/session store plus legacy Dexie migration)
  */
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
@@ -25,7 +25,7 @@ import {
   providerKeyMapToSettingsMap,
   setProviderKey,
 } from "./keyring"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   SecretStoreUnavailableError,
   __resetSecretStoreReadinessForTesting,
@@ -35,11 +35,12 @@ import {
 const mockIsTauri = isTauri as jest.Mock
 const mockInvoke = core.invoke as unknown as jest.Mock
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   mockIsTauri.mockReset()
   mockInvoke.mockReset()
 })

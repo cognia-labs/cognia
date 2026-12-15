@@ -23,6 +23,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import {
   formatPercent,
@@ -253,7 +254,7 @@ export function IconTile({
       data-tone={tone}
       className={cn(
         "grid shrink-0 place-items-center border",
-        size === "lg" ? "size-12 rounded-2xl" : "size-9 rounded-xl",
+        size === "lg" ? "size-12 rounded-stage" : "size-9 rounded-xl",
         ICON_TONES[tone],
         className
       )}
@@ -266,15 +267,16 @@ export function IconTile({
 /** The card every page section sits in. */
 export function StatusPanel({ className, children, ...props }: ComponentProps<"div">) {
   return (
-    <div
+    <Surface
+      radius="stage"
       className={cn(
-        "overflow-hidden rounded-2xl border border-transparent bg-card shadow-(--card-shadow) text-card-foreground shadow-xs",
+        "overflow-hidden border border-transparent shadow-(--card-shadow) text-card-foreground",
         className
       )}
       {...props}
     >
       {children}
-    </div>
+    </Surface>
   )
 }
 

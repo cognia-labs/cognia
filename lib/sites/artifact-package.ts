@@ -25,8 +25,11 @@ export interface PackagedSiteArtifact {
 }
 
 function safeRelativePath(value: string): string {
-  const normalized = value.trim().replaceAll("\\", "/").replace(/^\.\//, "")
-  if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized)) {
+  const normalized = value
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/)+/, "")
+  if (!normalized || normalized.startsWith("/") || /^[a-zA-Z]:/.test(normalized)) {
     throw new Error("Site artifact paths must be relative")
   }
   const output: string[] = []
@@ -83,9 +86,12 @@ export async function inspectSiteArtifact(bytes: Uint8Array): Promise<SiteArtifa
   if (!raw) throw new Error("Site artifact manifest is missing")
   const parsed = JSON.parse(raw) as Partial<SiteArtifactManifest>
   if (
+    !parsed ||
     parsed.schemaVersion !== 1 ||
+    (parsed.assets !== undefined && typeof parsed.assets !== "string") ||
     typeof parsed.entry !== "string" ||
-    !Array.isArray(parsed.files)
+    !Array.isArray(parsed.files) ||
+    parsed.files.some((file) => typeof file !== "string")
   ) {
     throw new Error("Site artifact manifest is invalid")
   }

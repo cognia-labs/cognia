@@ -59,6 +59,7 @@ import { makeTemplateDraftId } from "@/lib/templates/draft-id"
 import { downloadTemplatePackage, templatePackageFilename } from "@/lib/templates/download-package"
 import { createPublisherSigner, publisherFingerprint } from "@/lib/templates/publisher-identity"
 import { trustPublisher } from "@/lib/db/trusted-publishers"
+import { Surface } from "@/components/surface/surface"
 import { TemplateDefinitionShareButton } from "@/components/share/template-definition-share-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -1037,7 +1038,7 @@ export function TemplateStudio() {
                   const isSelected = selected?.contentHash === definition.contentHash
                   const scopeTier = tierOf(definition)
                   return (
-                    <div
+                    <Surface
                       key={`${definition.id}@${definition.version ?? definition.revision}`}
                       role="button"
                       tabIndex={0}
@@ -1047,7 +1048,7 @@ export function TemplateStudio() {
                       aria-pressed={isSelected}
                       data-slot="template-card"
                       className={cn(
-                        "group flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl border bg-card p-4 text-left transition-colors hover:border-foreground/20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                        "group flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl border p-4 text-left transition-colors hover:border-foreground/20 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                         isSelected &&
                           "border-primary/60 bg-primary/[0.04] ring-1 ring-primary/40 hover:border-primary/60 hover:bg-primary/[0.06]"
                       )}
@@ -1120,7 +1121,7 @@ export function TemplateStudio() {
                           </span>
                         ) : null}
                       </div>
-                    </div>
+                    </Surface>
                   )
                 })}
                 {rows.length === 0 ? (

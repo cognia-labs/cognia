@@ -24,6 +24,7 @@ import type * as React from "react"
 import { useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import {
   ContributionGraph,
   ContributionGraphBlock,
@@ -241,9 +242,9 @@ export function UsageHeatmap({
             {activities.map((activity) => (
               <UiTooltip key={activity.date}>
                 <TooltipTrigger asChild>
-                  <div
+                  <Surface
                     className={cn(
-                      "h-6 rounded-[4px] bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1",
+                      "h-6 rounded-sm bg-muted outline-none ring-inset ring-border/70 focus-visible:ring-2 focus-visible:ring-ring data-[level='0']:ring-1",
                       interactive && "cursor-pointer",
                       isDateSelected(activity.date) && "ring-2 ring-primary"
                     )}
@@ -291,7 +292,7 @@ export function UsageHeatmap({
                   key={level}
                   aria-hidden
                   className={cn(
-                    "size-3 rounded-[3px]",
+                    "size-3 rounded-xs",
                     level === 0 && "bg-muted ring-1 ring-inset ring-border/70"
                   )}
                   style={stripLevelStyle(level, accent)}

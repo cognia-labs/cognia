@@ -88,15 +88,12 @@ async function resolveNodeMaterializeHost(runtimeRoot?: string): Promise<{
     return null
   }
   try {
-    // Dynamic string specifiers prevent Next.js static browser bundling from
-    // trying to bundle Node built-ins while working cleanly under Node & Jest.
-    const fsMod = (await import(
-      /* webpackIgnore: true */ "node:fs/promises"
-    )) as typeof import("node:fs/promises") // static-export-exempt: guarded by process.versions.node + webpackIgnore for Node/CLI runtime
-    const osMod = (await import(/* webpackIgnore: true */ "node:os")) as typeof import("node:os") // static-export-exempt: guarded by process.versions.node + webpackIgnore for Node/CLI runtime
-    const pathMod = (await import(
-      /* webpackIgnore: true */ "node:path"
-    )) as typeof import("node:path") // static-export-exempt: guarded by process.versions.node + webpackIgnore for Node/CLI runtime
+    // static-export-exempt: Node-only host guarded above, webpack ignores the runtime import.
+    const fsMod = await import(/* webpackIgnore: true */ "node:fs/promises")
+    // static-export-exempt: Node-only temporary directory for local skills.
+    const osMod = await import(/* webpackIgnore: true */ "node:os")
+    // static-export-exempt: Node-only filesystem paths for local skills.
+    const pathMod = await import(/* webpackIgnore: true */ "node:path")
     const root = runtimeRoot?.trim() || pathMod.join(osMod.tmpdir(), "cognia-skill-runtime")
     return {
       root,

@@ -23,6 +23,11 @@ describe("the templates manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(templatesModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "mobile", "brain"],
+      requires: ["nonIm"],
+      selfInvoke: "templates",
+    })
     const { toolFamily } = await templatesModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

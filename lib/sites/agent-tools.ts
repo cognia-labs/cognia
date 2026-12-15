@@ -40,7 +40,12 @@ export type SitesToolName = (typeof SITES_TOOL_NAMES)[number]
 
 const LIST_SITES_SCHEMA = {
   type: "object",
-  properties: {},
+  properties: {
+    siteId: {
+      type: "string",
+      description: "For a single Site, return versions, deployments and the operation journal.",
+    },
+  },
   additionalProperties: false,
 } as const
 
@@ -78,29 +83,36 @@ export function buildSitesManifestEntries(): ModuleToolEntry[] {
     {
       name: LIST_SITES_TOOL_NAME,
       description:
-        "List the user's Cognia Sites: id, name, worker name, lifecycle, and the live production URL when there is one. Read-only.",
+        "List the user's Cognia Sites: id, name, worker name, lifecycle, and the live production URL when there is one. Pass siteId to check build and deployment status after an interrupted call. Read-only.",
       jsonSchema: LIST_SITES_SCHEMA as unknown as Record<string, unknown>,
     },
     {
       name: BUILD_SITE_TOOL_NAME,
+      // Match the Sites workflow deadlines, including installation and upload.
+      timeoutMs: 70 * 60_000,
       description:
         "Build a Cognia Site into a new immutable version. Runs the project's build in an OS sandbox with no network unless hosts are named. Publishes nothing — use deploy_site for that. Returns the new version, or the build's failure message.",
       jsonSchema: BUILD_SITE_SCHEMA as unknown as Record<string, unknown>,
     },
     {
       name: DEPLOY_SITE_TOOL_NAME,
+      timeoutMs: 30 * 60_000,
       description:
-        "Publish a built Site version to Cloudflare so it serves public traffic. Irreversible: taking the Site down removes it, it does not restore the previous version. Returns the production URL.",
+        "Publish a built Site version to Cloudflare so it serves public traffic. Irreversible: taking the Site down removes it, it does not restore the previous version. Returns deployment status and the production URL when live. Check list_sites with siteId before retrying.",
       jsonSchema: DEPLOY_SITE_SCHEMA as unknown as Record<string, unknown>,
     },
   ]
 }
 
 export interface SitesToolRunDeps {
-  listSites: () => Promise<unknown>
+  listSites: (siteId?: string) => Promise<unknown>
   build: (input: { siteId: string; buildNetworkHosts: string[] }) => Promise<unknown>
   deploy: (input: { siteId: string; versionId?: string }) => Promise<unknown>
 }
+
+// A retried call may arrive before the provider has even created a deployment.
+// The journal takes over as soon as a deployment row exists.
+const publishing = new Set<string>()
 
 /**
  * Resolve the tools against the renderer.
@@ -111,7 +123,7 @@ export interface SitesToolRunDeps {
  * never a tool argument — an agent that could name an account would make
  * `assertSiteAuthoringCapability` pass for whatever it named.
  */
-export async function resolveSitesToolDeps(): Promise<SitesToolRunDeps> {
+export async function resolveSitesToolDeps(signal?: AbortSignal): Promise<SitesToolRunDeps> {
   const { useAccountStore } = await import("@/stores/account/account-store")
   const actor = () => {
     const actorAccountId = useAccountStore.getState().unlockedAccountId
@@ -119,7 +131,16 @@ export async function resolveSitesToolDeps(): Promise<SitesToolRunDeps> {
     return actorAccountId
   }
   return {
-    listSites: async () => (await import("@/lib/plugin/api/sites")).listSites(),
+    listSites: async (siteId) => {
+      const sites = await import("@/lib/plugin/api/sites")
+      if (!siteId) return sites.listSites()
+      const [versions, deployments, operations] = await Promise.all([
+        sites.listSiteVersionsForPlugin(siteId),
+        sites.listSiteDeploymentsForPlugin(siteId),
+        sites.listSiteOperationsForPlugin(siteId),
+      ])
+      return { siteId, versions, deployments, operations }
+    },
     build: async ({ siteId, buildNetworkHosts }) => {
       const [{ buildAndSaveSiteVersion }, { listSiteEnvironmentRevisions }, consoleModel, inputs] =
         await Promise.all([
@@ -133,6 +154,7 @@ export async function resolveSitesToolDeps(): Promise<SitesToolRunDeps> {
       )
       if (!environment) throw new Error("save an environment revision for this Site first")
       const version = await buildAndSaveSiteVersion({
+        signal,
         siteId,
         environmentRevisionId: environment.id,
         runtime: inputs.SITE_BUILD_INPUT_DEFAULTS.runtime,
@@ -150,25 +172,41 @@ export async function resolveSitesToolDeps(): Promise<SitesToolRunDeps> {
       }
     },
     deploy: async ({ siteId, versionId }) => {
-      const [{ publishSiteVersion }, { listSiteVersions }] = await Promise.all([
-        import("@/lib/sites/publish-version"),
-        import("@/lib/db/sites"),
-      ])
+      const [{ publishSiteVersion }, { listSiteVersions, listSiteDeployments }] = await Promise.all(
+        [import("@/lib/sites/publish-version"), import("@/lib/db/sites")]
+      )
       const versions = await listSiteVersions(siteId)
       const target = versionId
         ? versions.find((version) => version.id === versionId)
         : versions.find((version) => version.status === "ready")
       if (!target) throw new Error("no ready version to publish")
-      const deployment = await publishSiteVersion({
-        siteId,
-        versionId: target.id,
-        actorAccountId: actor(),
-      })
-      return {
-        versionId: target.id,
-        deploymentId: deployment.id,
-        status: deployment.status,
-        productionUrl: deployment.productionUrl ?? null,
+      signal?.throwIfAborted()
+      const actorAccountId = actor()
+      const key = JSON.stringify([actorAccountId, siteId, target.id])
+      if (publishing.has(key)) return { siteId, versionId: target.id, status: "in_progress" }
+      publishing.add(key)
+      try {
+        const existing = (await listSiteDeployments(siteId)).find(
+          (row) =>
+            row.versionId === target.id && ["pending", "deploying", "active"].includes(row.status)
+        )
+        signal?.throwIfAborted()
+        const deployment =
+          existing ??
+          (await publishSiteVersion({
+            siteId,
+            versionId: target.id,
+            actorAccountId,
+            signal,
+          }))
+        return {
+          versionId: target.id,
+          deploymentId: deployment.id,
+          status: deployment.status,
+          productionUrl: deployment.productionUrl ?? null,
+        }
+      } finally {
+        publishing.delete(key)
       }
     },
   }
@@ -185,7 +223,8 @@ export async function runSitesBuiltinTool(
   args: Record<string, unknown>,
   deps: SitesToolRunDeps
 ): Promise<unknown> {
-  if (name === LIST_SITES_TOOL_NAME) return deps.listSites()
+  if (name === LIST_SITES_TOOL_NAME)
+    return deps.listSites(args.siteId === undefined ? undefined : requireString(args, "siteId"))
   if (name === BUILD_SITE_TOOL_NAME) {
     const hosts = Array.isArray(args.buildNetworkHosts)
       ? args.buildNetworkHosts.filter((host): host is string => typeof host === "string")
@@ -219,6 +258,7 @@ export const toolFamily: ModuleToolFamily = {
         undefined,
         { tool: name }
       )
-    return runSitesBuiltinTool(name, args, await resolveSitesToolDeps())
+    call.signal?.throwIfAborted()
+    return runSitesBuiltinTool(name, args, await resolveSitesToolDeps(call.signal))
   },
 }

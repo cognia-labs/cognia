@@ -13,7 +13,7 @@ jest.mock("./settings-store", () => {
 })
 
 import { useSettingsStore } from "./settings-store"
-import { defineSettingsView } from "./view"
+import { defineSettingsView, getSettingsLanguage, useSettingsLanguage } from "./view"
 
 const settings = (extra: Partial<AppSettings> = {}) =>
   ({ id: "singleton", ttsRate: 1, ttsEnabled: false, theme: "dark", ...extra }) as AppSettings
@@ -22,6 +22,15 @@ const view = defineSettingsView(["ttsRate", "ttsEnabled"])
 
 beforeEach(() => {
   useSettingsStore.setState({ settings: settings(), loaded: true, save: jest.fn(async () => {}) })
+})
+
+it("shares the active language between imperative and reactive readers before settings load", () => {
+  useSettingsStore.setState({ settings: null, loaded: false, language: "en" })
+  const { result } = renderHook(useSettingsLanguage)
+  expect(getSettingsLanguage()).toBe("en")
+  act(() => useSettingsStore.setState({ language: "zh-CN" }))
+  expect(result.current).toBe("zh-CN")
+  expect(getSettingsLanguage()).toBe(result.current)
 })
 
 describe("defineSettingsView", () => {

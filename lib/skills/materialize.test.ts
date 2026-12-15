@@ -110,3 +110,12 @@ describe("materializeSkillResources", () => {
     expect(result).toBeUndefined()
   })
 })
+
+it("resolves an existing host directory through the real Node adapter without writing", async () => {
+  const skill = makeSkill({ nativeDirectory: __dirname })
+  expect(await materializeSkillResources(skill, [])).toEqual({
+    baseDir: __dirname,
+    reusedNativeDirectory: true,
+    materializedPaths: [],
+  })
+})

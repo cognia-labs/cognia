@@ -198,6 +198,15 @@ async function authenticateClient(
 }
 
 describe("SignalingClient", () => {
+  it("uses the JSON data lane when the relay confirms subscription without binary support", async () => {
+    const value = await fixture()
+    const { socket } = await authenticateClient(value)
+    expect(value.client.isBinaryDataLaneReady()).toBe(false)
+    await value.client.send("data", { text: "hello" })
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ kind: "relay", lane: "data" })
+    expect(socket.sentBinary).toHaveLength(0)
+  })
+
   it("waits for a challenge and sends a role-authenticated subscription", async () => {
     const value = await fixture()
     value.client.connect()
@@ -741,6 +750,7 @@ describe("SignalingClient", () => {
     })
     socket.push({
       kind: "subscribed",
+      capabilities: { relayBinaryData: true },
       rendezvousId: value.descriptor.roomId,
       peers: [{ proof: desktopProof, joinedAtMs: Date.now() }],
     })
@@ -834,6 +844,7 @@ describe("SignalingClient", () => {
     })
     socket.push({
       kind: "subscribed",
+      capabilities: { relayBinaryData: true },
       rendezvousId: value.descriptor.roomId,
       peers: [{ proof: desktopProof, joinedAtMs: Date.now() }],
     })

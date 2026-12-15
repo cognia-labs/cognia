@@ -442,3 +442,21 @@ describe("reported accounting in the context window", () => {
     expect(tokensInWindow(info!)).toBe(60_400)
   })
 })
+
+it("uses the latest accepted projection for occupancy without changing billed usage", () => {
+  const history = [asUiMessage("assistant", { usage: { inputTokens: 9000, outputTokens: 300 } })]
+  const marker = {
+    id: "pruned",
+    role: "system",
+    parts: [{ type: "session-notice", variant: "context-pruned", estTokensAfter: 2500 }],
+    metadata: { projectionUsage: { contextTokens: 2500 } },
+  } as unknown as UIMessage
+  const messages = [...history, marker]
+  expect(tokensInWindow(getLatestUsage(messages)!)).toBe(2500)
+  expect(sumSessionUsage(messages)).toEqual(sumSessionUsage(history))
+  expect(
+    tokensInWindow(
+      getLatestUsage([...messages, asUiMessage("assistant", { usage: { inputTokens: 3100 } })])!
+    )
+  ).toBe(3100)
+})

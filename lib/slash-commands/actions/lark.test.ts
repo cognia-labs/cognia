@@ -3,10 +3,10 @@
  * Tests for lib/slash-commands/actions/lark.ts.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import "@/lib/skills/built-in"
 import { dispatchLarkSubcommand, parseLarkArgs } from "./lark"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { connectorsLarkUserAuth } from "@/lib/connectors/tauri/commands"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 jest.mock("@/lib/connectors/tauri/commands", () => ({
@@ -18,12 +18,10 @@ jest.mock("@/lib/skills/built-in/lark/capabilities", () => ({
   assertLarkCliCommandAvailable: jest.fn(),
 }))
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   jest.clearAllMocks()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
 })
 
 describe("parseLarkArgs", () => {

@@ -366,9 +366,11 @@ export async function runBuiltInSkill(
       const { requestDesktopSkillApproval } = await import("./desktop-hitl")
       const outcome = await requestDesktopSkillApproval({
         sessionId: approvalSessionId,
+        signal: ctx.signal,
         skill,
         args: validArgs,
       })
+      if (ctx.signal?.aborted) return { status: "error", message: "Skill invocation was cancelled" }
       if (!outcome.approved) {
         const reason = outcome.reason === "expired" ? "expired" : "user_cancelled"
         await safeAppendAudit({

@@ -1,4 +1,8 @@
-import { applyThemePack, type ThemePackApplyDeps } from "./theme-pack-applier"
+import {
+  applyThemePack,
+  findOppositePluginTheme,
+  type ThemePackApplyDeps,
+} from "./theme-pack-applier"
 import type { RegisteredThemePack } from "./theme-pack-registry"
 import type { PluginTheme } from "./theme-registry"
 import type { ThemeColors } from "@/types/plugin/plugin"
@@ -155,5 +159,64 @@ describe("applyThemePack", () => {
   it("reports monacoTheme as canvas-owned rather than applying it", () => {
     const res = applyThemePack(makePack({ monacoTheme: "vs-dark" }), makeDeps())
     expect(res.skipped).toContainEqual({ field: "monacoTheme", reason: "canvas-subsystem-owned" })
+  })
+
+  it("pairs a plugin theme with its sibling authored opposite-variant theme instead of algorithmic inversion", () => {
+    const darkColors = { background: "#101316", foreground: "#f3f1ea" } as unknown as ThemeColors
+    const lightColors = { background: "#f2f0e9", foreground: "#171a1d" } as unknown as ThemeColors
+    const pluginThemes: PluginTheme[] = [
+      {
+        id: "demo.rhodes-dark",
+        name: "Rhodes Dark",
+        colors: darkColors,
+        isDark: true,
+        pluginId: "demo",
+        variables: {},
+      },
+      {
+        id: "demo.rhodes-light",
+        name: "Rhodes Light",
+        colors: lightColors,
+        isDark: false,
+        pluginId: "demo",
+        variables: {},
+      },
+    ]
+    const deps = makeDeps({ pluginThemes })
+    applyThemePack(makePack({ themeId: "rhodes-dark" }), deps)
+    const seed = (deps.createCustomTheme as jest.Mock).mock.calls[0][0]
+    expect(seed.tokens.dark).toEqual(darkColors)
+    expect(seed.tokens.light).toEqual(lightColors)
+    expect(seed.derivedVariant).toBeUndefined()
+  })
+
+  it("matches multi-world sibling themes by id stem when a plugin ships multiple light/dark pairs", () => {
+    const cosmosDark = {
+      id: "worlds.finality-cosmos",
+      name: "Finality Dark",
+      colors: { background: "#111020", foreground: "#f4f7fc" } as unknown as ThemeColors,
+      isDark: true,
+      pluginId: "worlds",
+      variables: {},
+    }
+    const cosmosLight = {
+      id: "worlds.finality-cosmos-light",
+      name: "Finality Light",
+      colors: { background: "#f5f4fb", foreground: "#1c1830" } as unknown as ThemeColors,
+      isDark: false,
+      pluginId: "worlds",
+      variables: {},
+    }
+    const tideLight = {
+      id: "worlds.resonance-tide-light",
+      name: "Resonance Light",
+      colors: { background: "#f0f7fa", foreground: "#10232d" } as unknown as ThemeColors,
+      isDark: false,
+      pluginId: "worlds",
+      variables: {},
+    }
+    expect(findOppositePluginTheme(cosmosDark, [cosmosDark, cosmosLight, tideLight])).toBe(
+      cosmosLight
+    )
   })
 })

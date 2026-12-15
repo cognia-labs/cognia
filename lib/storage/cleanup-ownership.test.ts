@@ -139,6 +139,27 @@ it("skips row-ownership locking for non-session tables and scopes message scans 
   }
 })
 
+it("checks the last page of a long session before allowing its removal", async () => {
+  const db = getDb()
+  await db.sessions.put({ id: "large" } as never)
+  await db.messages.bulkPut(
+    Array.from({ length: 501 }, (_, i) => ({
+      sessionId: "large",
+      id: String(1000 + i),
+      parts: [],
+      metadata: i === 500 ? { hostState: { optimistic: true } } : undefined,
+    })) as never
+  )
+  const read = jest.spyOn(db.messages, "bulkGet")
+  try {
+    const scoped = await readCleanupRowOwnership(db, { scopeSessionIds: new Set(["large"]) })
+    expect(scoped.allows("sessions", { id: "large" })).toBe(false)
+    expect(read.mock.calls.map(([keys]) => keys.length)).toEqual([500, 1])
+  } finally {
+    read.mockRestore()
+  }
+})
+
 it("finds a protected session's side chat by the data layer's persisted binding key", async () => {
   const db = getDb()
   // An id the key encodes: a second derivation that skipped the encoding would

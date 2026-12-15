@@ -27,7 +27,7 @@ import {
 } from "@/lib/db/messages"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { deleteSession } from "@/lib/db/sessions"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   createLiveVoiceTurnPersister,
@@ -40,7 +40,7 @@ jest.mock("@/lib/memory/lifecycle/claim-deletion-closure", () => ({
   revokeClaimsForDeletedSession: jest.fn(),
 }))
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {

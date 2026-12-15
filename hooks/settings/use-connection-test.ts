@@ -35,7 +35,7 @@ export interface UseConnectionTestResult {
   reset: () => void
 }
 
-export function useConnectionTest(): UseConnectionTestResult {
+export function useConnectionTest(providerId?: string): UseConnectionTestResult {
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<ApiTestResult | null>(null)
 
@@ -54,13 +54,14 @@ export function useConnectionTest(): UseConnectionTestResult {
         apiKey,
         protocol,
         model,
-        customHeaders && Object.keys(customHeaders).length > 0 ? customHeaders : undefined
+        customHeaders && Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+        ...(providerId ? [providerId] : [])
       )
       setResult(r)
       setTesting(false)
       return r
     },
-    []
+    [providerId]
   )
 
   const reset = useCallback(() => setResult(null), [])

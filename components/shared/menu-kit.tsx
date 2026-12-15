@@ -100,7 +100,7 @@ export interface MenuKit {
  * parent's `overflow-hidden` clips the second-level submenu out of view.
  */
 export const MENU_CONTENT_PERF =
-  "data-[state=open]:!animate-none data-[state=closed]:!animate-none shadow-sm"
+  "data-[state=open]:!animate-none data-[state=closed]:!animate-none shadow-(--elevation-1)"
 
 /**
  * The stateful items a full application menu needs on top of {@link MenuKit}:

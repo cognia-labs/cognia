@@ -3,6 +3,7 @@
 import { useCallback, useMemo } from "react"
 import { AudioWaveformIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -174,7 +175,7 @@ export function LiveVoiceCard() {
             const deployment = deploymentFor(provider)
             const descriptor = LIVE_VOICE_PROVIDER_DESCRIPTORS[provider]
             return (
-              <div
+              <Surface
                 className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
                 key={provider}
               >
@@ -285,7 +286,7 @@ export function LiveVoiceCard() {
                     </div>
                   </div>
                 )}
-              </div>
+              </Surface>
             )
           })
         )}

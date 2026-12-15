@@ -266,6 +266,13 @@ describe("buildSdkContextBreakdown — row keys", () => {
 describe("resolveAutoCompaction", () => {
   const ctx = { occupancyReported: true, agentOwned: false }
 
+  it("honours the built-in guard only on the built-in lane", () => {
+    const opts = { ...ctx, builtinThreshold: 0.97 }
+    expect(resolveAutoCompaction(null, opts).threshold).toBe(0.97)
+    expect(resolveAutoCompaction(null, { ...opts, agentOwned: true }).threshold).toBeNull()
+    expect(resolveAutoCompaction({ ...base, autoCompactThreshold: 0.8 }, opts).threshold).toBe(0.8)
+  })
+
   it("uses the CLI's own threshold when the SDK reports one", () => {
     const p = resolveAutoCompaction({ ...base, autoCompactThreshold: 0.92 }, ctx)
     expect(p).toEqual({ threshold: 0.92, enabled: true, source: "sdk" })

@@ -11,6 +11,7 @@
 // `previewCleanup` runs the same accounting without writing, so the dialog
 // can show "this will free ~X MB" before the user commits.
 
+import { refreshDeletedMessageProjections } from "@/lib/db/messages"
 import { getDb } from "@/lib/db/schema"
 import { bulkDeleteSessions, type SessionPersistenceScope } from "@/lib/db/sessions"
 import { isMessageOwnedMediaRef, type MessageMediaRefRow } from "@/lib/db/message-media-refs"
@@ -255,6 +256,26 @@ async function sessionCascadeStats(
   return stats
 }
 
+// Advance by primary key so committing a page cannot shift the next one.
+async function* cleanupPages(table: ReturnType<typeof getDb>["tables"][number]) {
+  const size = policyForTable(table.name)?.queryBudget.pageSize ?? 500
+  const keyPath = table.schema.primKey.keyPath
+  const keyOf = (row: Record<string, unknown>) =>
+    Array.isArray(keyPath)
+      ? keyPath.map((key) => row[key])
+      : typeof keyPath === "string"
+        ? row[keyPath]
+        : undefined
+  if (!keyPath) return
+  let page = await table.limit(size).toArray()
+  while (page.length) {
+    const cursor = keyOf(page[page.length - 1])
+    yield { page, keyOf }
+    if (page.length < size) return
+    page = await table.where(":id").above(cursor).limit(size).toArray()
+  }
+}
+
 async function processCategory(
   scope: SessionPersistenceScope,
   category: StorageCategory,
@@ -272,82 +293,113 @@ async function processCategory(
     allowedPolicies,
     ownershipKind
   )
+  const eligible = (name: string, row: unknown) =>
+    ownedRow(name, row) &&
+    (scope.allowsCleanupRow?.(name, row) ?? true) &&
+    isEligibleForCleanup(row, olderThan)
+  async function unreferenced<T extends { hash: string }>(media: T[]) {
+    const refs = await scope.db.messageMediaRefs
+      .where("hash")
+      .anyOf(media.map((row) => row.hash))
+      .toArray()
+    const kept = new Set(
+      refs
+        .filter(
+          (ref) =>
+            !preview || !tables.includes("messageMediaRefs") || !eligible("messageMediaRefs", ref)
+        )
+        .map((ref) => ref.hash)
+    )
+    return media.filter((row) => !kept.has(row.hash))
+  }
+  // Release selected owners first. Any owner left at commit protects its bytes.
+  const mediaOrder = (name: string) =>
+    name === "messageMedia" ? 2 : name === "messageMediaRefs" ? 1 : 0
+  tables.sort((a, b) => mediaOrder(a) - mediaOrder(b))
   for (const tableName of tables) {
     const table = scope.db.tables.find((entry) => entry.name === tableName)
     if (!table) continue
     try {
       scope.assertActive()
-      const rows = (await table.toArray()).filter(
-        (row) =>
-          ownedRow(tableName, row) &&
-          (scope.allowsCleanupRow?.(tableName, row) ?? true) &&
-          isEligibleForCleanup(row, olderThan)
-      )
-      scope.assertActive()
-      const keyPath = table.schema.primKey.keyPath
-      const keyOf = (row: Record<string, unknown>) =>
-        Array.isArray(keyPath)
-          ? keyPath.map((key) => row[key])
-          : typeof keyPath === "string"
-            ? row[keyPath]
-            : undefined
-      const candidates = rows.filter((row) => keyOf(row) != null)
-      let accountedRows = candidates
-      let cascadeStats: { deletedItems: number; freedSpace: number } | undefined
-      if (candidates.length === 0) continue
-      if (tableName === "sessions")
-        cascadeStats = await sessionCascadeStats(scope, candidates, seen)
-      else if (preview)
-        accountedRows = candidates.filter((row) => markAccounted(scope, tableName, row, seen))
-      if (!preview) {
-        if (tableName === "sessions") {
-          scope.assertActive()
-          await bulkDeleteSessions(
-            candidates.map((row) => row.id as string),
-            scope
-          )
-        } else {
-          const needsOwnership =
-            Boolean(refreshRowOwnership) && tableNeedsRowOwnership(tableName, candidates)
-          const transactionTables = [
-            ...new Set([
-              table,
-              scope.db.syncTombstones,
-              ...(needsOwnership
-                ? CLEANUP_OWNERSHIP_TABLES.map((name) => scope.db.table(name))
-                : []),
-            ]),
-          ]
-          await scope.db.transaction("rw", transactionTables, async () => {
-            scope.assertActive()
-            if (needsOwnership) {
-              await refreshRowOwnership?.(extractCandidateSessionScope(tableName, candidates))
-            }
-            const current = await table.bulkGet(candidates.map(keyOf))
-            accountedRows = current.filter(
-              (row) =>
-                row !== undefined &&
-                ownedRow(tableName, row) &&
-                (scope.allowsCleanupRow?.(tableName, row) ?? true) &&
-                isEligibleForCleanup(row, olderThan)
-            )
-            scope.assertActive()
-            await table.bulkDelete(accountedRows.map(keyOf))
-            scope.assertActive()
-            for (const protocolTable of companionSyncTablesForSources([tableName])) {
-              await recordTombstones(
-                protocolTable,
-                accountedRows.map((row) => String(keyOf(row)))
-              )
-            }
-            scope.assertActive()
-          })
+      for await (const { page, keyOf } of cleanupPages(table)) {
+        scope.assertActive()
+        const candidates = page.filter((row) => eligible(tableName, row) && keyOf(row) != null)
+        let afterCommit: (() => Promise<void>) | undefined
+        let accountedRows = candidates
+        let cascadeStats: { deletedItems: number; freedSpace: number } | undefined
+        if (candidates.length === 0) continue
+        if (tableName === "sessions")
+          cascadeStats = await sessionCascadeStats(scope, candidates, seen)
+        else if (preview) {
+          if (tableName === "messageMedia") accountedRows = await unreferenced(candidates)
+          accountedRows = accountedRows.filter((row) => markAccounted(scope, tableName, row, seen))
         }
+        if (!preview) {
+          if (tableName === "sessions") {
+            scope.assertActive()
+            await bulkDeleteSessions(
+              candidates.map((row) => row.id as string),
+              scope
+            )
+          } else {
+            const needsOwnership =
+              Boolean(refreshRowOwnership) && tableNeedsRowOwnership(tableName, candidates)
+            const transactionTables = [
+              ...new Set([
+                table,
+                scope.db.syncTombstones,
+                ...(tableName === "messageMedia" ? [scope.db.messageMediaRefs] : []),
+                ...(tableName === "messageMediaRefs" ? [scope.db.messages] : []),
+                ...(tableName === "messages"
+                  ? [scope.db.sessions, scope.db.chatSearchText, scope.db.sharedRunJournals]
+                  : []),
+                ...(needsOwnership
+                  ? CLEANUP_OWNERSHIP_TABLES.map((name) => scope.db.table(name))
+                  : []),
+              ]),
+            ]
+            await scope.db.transaction("rw", transactionTables, async () => {
+              scope.assertActive()
+              if (needsOwnership) {
+                await refreshRowOwnership?.(extractCandidateSessionScope(tableName, candidates))
+              }
+              const current = await table.bulkGet(candidates.map(keyOf))
+              accountedRows = current.filter((row) => row !== undefined && eligible(tableName, row))
+              if (tableName === "messageMediaRefs") {
+                // The message may have survived a failed page or been restored
+                // since the scan. Read only keys while holding both stores.
+                const owners = new Set(
+                  await scope.db.messages
+                    .where("id")
+                    .anyOf(accountedRows.map((row) => row.messageId))
+                    .primaryKeys()
+                )
+                accountedRows = accountedRows.filter((row) => !owners.has(row.messageId))
+              }
+              if (tableName === "messageMedia") accountedRows = await unreferenced(accountedRows)
+              scope.assertActive()
+              if (!accountedRows.length) return
+              await table.bulkDelete(accountedRows.map(keyOf))
+              if (tableName === "messages")
+                afterCommit = await refreshDeletedMessageProjections(scope.db, accountedRows)
+              scope.assertActive()
+              for (const protocolTable of companionSyncTablesForSources([tableName])) {
+                await recordTombstones(
+                  protocolTable,
+                  accountedRows.map((row) => String(keyOf(row)))
+                )
+              }
+              scope.assertActive()
+            })
+          }
+        }
+        // Publish accounting only after the page transaction resolves.
+        result.deletedItems += cascadeStats?.deletedItems ?? accountedRows.length
+        result.freedSpace +=
+          cascadeStats?.freedSpace ?? accountedRows.reduce((sum, row) => sum + rowSize(row), 0)
+        scope.assertActive()
+        if (afterCommit) await afterCommit()
       }
-      // Publish accounting only after the whole table transaction resolves.
-      result.deletedItems += cascadeStats?.deletedItems ?? accountedRows.length
-      result.freedSpace +=
-        cascadeStats?.freedSpace ?? accountedRows.reduce((sum, row) => sum + rowSize(row), 0)
     } catch (error) {
       result.errors.push(
         `${category}/${tableName}: ${error instanceof Error ? error.message : String(error)}`
@@ -411,6 +463,8 @@ async function runCleanup(
   allowedPolicies?: ReadonlySet<DataCleanupPolicy>
 ): Promise<CleanupResult> {
   const categories = [...new Set(opts.categories ?? selectableCategories())]
+  // Process the owning cascade before chat deletes recompute the parent preview.
+  categories.sort((a, b) => Number(b === "session") - Number(a === "session"))
   const result = emptyResult()
   const seen = preview ? new Set<string>() : undefined
   try {

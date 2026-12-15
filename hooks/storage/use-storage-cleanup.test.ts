@@ -1,16 +1,10 @@
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { createElement } from "react"
 import { renderToString } from "react-dom/server"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useStorageCleanup } from "./use-storage-cleanup"
 import { appendBackupHistory } from "@/lib/db/backup-history"
-import {
-  activateAccountDatabase,
-  clearAccountDatabaseSelection,
-  getDb,
-  whenSeeded,
-  __resetDbForTesting,
-} from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { RuntimeTargetRegistry } from "@/lib/runtime/target-registry"
 import { isCapacitor } from "@/lib/platform/detect"
 import { saveSettings } from "@/lib/db/settings"
@@ -33,8 +27,9 @@ jest.mock("@/lib/storage", () => {
   }
 })
 jest.mock("@/lib/db/schema", () => {
+  // The settings middleware imports schema while its exports are initializing.
   const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
+  return Object.create(actual, { getDb: { value: jest.fn(() => actual.getDb()) } })
 })
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -45,12 +40,12 @@ function TargetProbe() {
   return createElement("span", null, useStorageCleanup().targetKey)
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   jest.mocked(isCapacitor).mockReturnValue(false)
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
 })
 
 describe("useStorageCleanup", () => {

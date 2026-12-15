@@ -105,6 +105,14 @@ export function ThreadHandoffSourceDialog({
   const offersCode = Boolean(selectedRemote?.alwaysOn) && codeRefusal !== "not-desktop"
   const bringsCode = offersCode && codeRefusal === null && withCode
 
+  const reportFailure = (error: unknown, fallback = t("failed")) => {
+    toast.error(
+      error instanceof Error && error.message === "thread_handoff_ai_sdk_minimal_unsupported"
+        ? t("minimalUnsupported")
+        : fallback
+    )
+  }
+
   const fullSession = async () => {
     const row = await getSession(session.id)
     if (!row) throw new Error("Session no longer exists")
@@ -129,7 +137,10 @@ export function ThreadHandoffSourceDialog({
       )
       onOpenChange(false)
     } catch (error) {
-      toast.error(t(`codeFailure.${continueOnHostFailure(error)}`, { host: selectedRemote.label }))
+      reportFailure(
+        error,
+        t(`codeFailure.${continueOnHostFailure(error)}`, { host: selectedRemote.label })
+      )
     } finally {
       setBusy(false)
       setCodeProgress(null)
@@ -156,8 +167,8 @@ export function ThreadHandoffSourceDialog({
         })
       toast.success(t(selectedRemote ? "remoteCompleted" : "started"))
       onOpenChange(false)
-    } catch {
-      toast.error(t("failed"))
+    } catch (error) {
+      reportFailure(error)
     } finally {
       setBusy(false)
     }
@@ -182,8 +193,8 @@ export function ThreadHandoffSourceDialog({
         await recoverThreadHandoffOffer(await fullSession(), snapshot.ticket)
       }
       toast.success(t("retryQueued"))
-    } catch {
-      toast.error(t("failed"))
+    } catch (error) {
+      reportFailure(error)
     } finally {
       setBusy(false)
     }

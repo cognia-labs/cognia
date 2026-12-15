@@ -109,6 +109,11 @@ describe("buildBuiltInSkillManifest — platform filter", () => {
     expect(m.map((e) => e.skillId)).toEqual(["lark.a"])
   })
 
+  it("lets the desktop consent registry own the deadline for writes", () => {
+    registerBuiltInSkill(mkSkill({ mutation: "write", hitlSurface }))
+    expect(buildBuiltInSkillManifest({})[0].timeoutMs).toBe(0)
+  })
+
   it("exposes every skill when there is no imBinding (desktop in-app)", () => {
     registerBuiltInSkill(mkSkill({ id: "lark.a", platforms: ["lark"] }))
     registerBuiltInSkill(

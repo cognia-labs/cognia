@@ -27,6 +27,24 @@ beforeEach(() => {
 })
 
 describe("CloneRepositoryDialog", () => {
+  it("shows registration failure even if clone succeeded", async () => {
+    const user = userEvent.setup()
+    gitClone.mockResolvedValue("/work/cloned")
+    const close = jest.fn()
+    render(
+      <CloneRepositoryDialog
+        open
+        onOpenChange={close}
+        onCloned={jest.fn().mockRejectedValue(new Error("disk full"))}
+      />
+    )
+    await user.type(screen.getByTestId("clone-url"), "https://example.com/team/repo.git")
+    await user.type(screen.getByTestId("clone-destination"), "/work/cloned")
+    await user.click(screen.getByTestId("clone-submit"))
+    expect(await screen.findByText(/disk full/)).toBeInTheDocument()
+    expect(close).not.toHaveBeenCalled()
+  })
+
   it("clones the repository and reports the canonical cloned path", async () => {
     const user = userEvent.setup()
     const onOpenChange = jest.fn()

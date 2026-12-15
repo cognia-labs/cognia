@@ -9,9 +9,14 @@ import {
   getCleanupTargetKey,
   __TESTING__,
 } from "./cleanup"
+import {
+  invalidateResidentCorpus,
+  peekResidentCorpus,
+  searchChatHistory,
+} from "@/lib/chat/search/engine"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { RuntimeTargetRegistry } from "@/lib/runtime/target-registry"
 import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
@@ -67,7 +72,7 @@ jest.mock("@/lib/task-workspace/user-action", () => ({
   runWorkspaceUserAction: jest.fn((_command, operation) => operation()),
 }))
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(async () => {
   await dbFixture.initialize()
@@ -113,8 +118,10 @@ describe("base-account row ownership", () => {
         parts: [],
       } as never)
       const table = db.tables.find((entry) => entry.name === tableName)!
-      const original = table.toArray.bind(table)
-      const read = jest.spyOn(table, "toArray")
+      const firstPage = table.limit(500)
+      jest.spyOn(table, "limit").mockReturnValueOnce(firstPage)
+      const original = firstPage.toArray.bind(firstPage)
+      const read = jest.spyOn(firstPage, "toArray")
       // Change ownership after the candidate scan, before deletion revalidates it.
       read.mockImplementationOnce(() =>
         original().then((rows) =>
@@ -474,8 +481,10 @@ describe("paired mirror cleanup policy", () => {
     jest.mocked(loadCompanionConfig).mockReturnValue(config as never)
     await seedHistory(1)
     const table = getDb().backupHistory
-    const original = table.toArray.bind(table)
-    const read = jest.spyOn(table, "toArray").mockImplementationOnce(() =>
+    const firstPage = table.limit(500)
+    jest.spyOn(table, "limit").mockReturnValueOnce(firstPage)
+    const original = firstPage.toArray.bind(firstPage)
+    const read = jest.spyOn(firstPage, "toArray").mockImplementationOnce(() =>
       original().then((rows) => {
         jest
           .mocked(loadCompanionConfig)
@@ -774,14 +783,43 @@ describe("previewCleanup with olderThan filter", () => {
 })
 
 describe("category iteration robustness", () => {
-  it("surfaces table.toArray() errors as result.errors entries", async () => {
+  it("rechecks and commits only one page at a time, then resumes after interruption", async () => {
+    const db = getDb()
+    await db.backupHistory.bulkPut(
+      Array.from({ length: 501 }, (_, i) => ({ id: String(i), completedAt: i })) as never
+    )
+    const table = db.tables.find((t) => t.name === "backupHistory")!
+    const read = jest.spyOn(table, "toArray")
+    const del = table.bulkDelete.bind(table)
+    const write = jest
+      .spyOn(table, "bulkDelete")
+      .mockImplementationOnce(del)
+      .mockRejectedValueOnce(new Error("interrupted"))
+    try {
+      expect((await previewCleanup({ categories: ["backupHistory"] })).deletedItems).toBe(501)
+      const result = await cleanupCategories({ categories: ["backupHistory"] })
+      expect(result.errors[0]).toMatch(/interrupted/)
+      expect(result.deletedItems).toBe(500)
+      expect(await db.backupHistory.count()).toBe(1)
+      expect((await cleanupCategories({ categories: ["backupHistory"] })).deletedItems).toBe(1)
+      expect(write.mock.calls.map(([keys]) => keys.length)).toEqual([500, 1, 1])
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+      write.mockRestore()
+    }
+  })
+
+  it("surfaces page read errors as result.errors entries", async () => {
     await seedHistory(2)
     const db = getDb()
     const table = db.tables.find((t) => t.name === "backupHistory")
     if (!table) throw new Error("backupHistory table missing")
-    const original = table.toArray.bind(table)
+    const firstPage = table.limit(500)
+    jest.spyOn(table, "limit").mockReturnValueOnce(firstPage)
+    const original = firstPage.toArray.bind(firstPage)
     const spy = jest
-      .spyOn(table, "toArray")
+      .spyOn(firstPage, "toArray")
       .mockRejectedValueOnce(new Error("simulated read failure"))
 
     const result = await cleanupCategories({ categories: ["backupHistory"] })
@@ -809,10 +847,10 @@ describe("category iteration robustness", () => {
   it("surfaces non-Error throws as String(err) entries", async () => {
     await seedHistory(1)
     const db = getDb()
-    const table = db.tables.find((t) => t.name === "backupHistory") as unknown as {
-      toArray: () => Promise<unknown[]>
-    }
-    const spy = jest.spyOn(table, "toArray").mockRejectedValueOnce("plain string failure")
+    const table = db.tables.find((t) => t.name === "backupHistory")!
+    const firstPage = table.limit(500)
+    jest.spyOn(table, "limit").mockReturnValueOnce(firstPage)
+    const spy = jest.spyOn(firstPage, "toArray").mockRejectedValueOnce("plain string failure")
     const result = await cleanupCategories({ categories: ["backupHistory"] })
     expect(result.errors.some((e) => e.includes("plain string failure"))).toBe(true)
     spy.mockRestore()
@@ -910,43 +948,59 @@ describe("cleanup ownership and target fences", () => {
     }
   )
 
-  it("accounts plan and loop events by owner and peer rows once across both session indexes", async () => {
-    const db = getDb()
-    await db.sessions.put({ id: "candidate", createdAt: 1 } as never)
-    await db.agentPlans.bulkPut([
-      { id: "owned-plan", sessionId: "candidate" },
-      { id: "other-plan", sessionId: "elsewhere" },
-    ] as never)
-    await db.agentPlanEvents.bulkPut([
-      { id: "owned-plan-event", planId: "owned-plan" },
-      { id: "other-plan-event", planId: "other-plan" },
-    ] as never)
-    await db.loops.bulkPut([
-      { id: "owned-loop", sessionId: "candidate" },
-      { id: "other-loop", sessionId: "elsewhere" },
-    ] as never)
-    await db.loopEvents.bulkPut([
-      { id: "owned-loop-event", loopId: "owned-loop" },
-      { id: "other-loop-event", loopId: "other-loop" },
-    ] as never)
-    await db.sessionPeerMessages.bulkPut([
-      { id: "outgoing", senderSessionId: "candidate", receiverSessionId: "elsewhere" },
-      { id: "incoming", senderSessionId: "elsewhere", receiverSessionId: "candidate" },
-      { id: "both", senderSessionId: "candidate", receiverSessionId: "candidate" },
-      {
-        id: "unrelated",
-        senderSessionId: "elsewhere",
-        receiverSessionId: "elsewhere",
-        createdAt: 1000,
-      },
-    ] as never)
-    const result = await cleanupCategories({ categories: ["session"], olderThan: 10 })
-    expect(result.errors).toEqual([])
-    expect(result.deletedItems).toBe(8)
-    expect(await db.agentPlanEvents.get("other-plan-event")).toBeDefined()
-    expect(await db.loopEvents.get("other-loop-event")).toBeDefined()
-    expect((await db.sessionPeerMessages.toArray()).map((row) => row.id)).toEqual(["unrelated"])
-  })
+  it.each([false, true])(
+    "accounts plan and loop events by owner and peer rows once across both session indexes (sync %s)",
+    async (armed) => {
+      const db = getDb()
+      if (armed)
+        await db.accountSyncState.put({
+          id: "capture",
+          spaceId: "s".repeat(43),
+          deviceId: "dev_" + "A".repeat(26),
+          hlc: null,
+          classes: { content: true, settings: true },
+        })
+      await db.sessions.put({ id: "candidate", createdAt: 1 } as never)
+      await db.agentPlans.bulkPut([
+        { id: "owned-plan", sessionId: "candidate" },
+        { id: "other-plan", sessionId: "elsewhere" },
+      ] as never)
+      await db.agentPlanEvents.bulkPut([
+        { id: "owned-plan-event", planId: "owned-plan" },
+        { id: "other-plan-event", planId: "other-plan" },
+      ] as never)
+      await db.loops.bulkPut([
+        { id: "owned-loop", sessionId: "candidate" },
+        { id: "other-loop", sessionId: "elsewhere" },
+      ] as never)
+      await db.loopEvents.bulkPut([
+        { id: "owned-loop-event", loopId: "owned-loop" },
+        { id: "other-loop-event", loopId: "other-loop" },
+      ] as never)
+      await db.sessionPeerMessages.bulkPut([
+        { id: "outgoing", senderSessionId: "candidate", receiverSessionId: "elsewhere" },
+        { id: "incoming", senderSessionId: "elsewhere", receiverSessionId: "candidate" },
+        { id: "both", senderSessionId: "candidate", receiverSessionId: "candidate" },
+        {
+          id: "unrelated",
+          senderSessionId: "elsewhere",
+          receiverSessionId: "elsewhere",
+          createdAt: 1000,
+        },
+      ] as never)
+      const result = await cleanupCategories({ categories: ["session"], olderThan: 10 })
+      expect(result.errors).toEqual([])
+      expect(result.deletedItems).toBe(8)
+      expect(await db.syncTombstones.get(["sessionState", "candidate"])).toBeDefined()
+      if (armed)
+        expect(await db.accountSyncOutbox.get(["sessions", "candidate"])).toMatchObject({
+          deleted: true,
+        })
+      expect(await db.agentPlanEvents.get("other-plan-event")).toBeDefined()
+      expect(await db.loopEvents.get("other-loop-event")).toBeDefined()
+      expect((await db.sessionPeerMessages.toArray()).map((row) => row.id)).toEqual(["unrelated"])
+    }
+  )
 
   it("never reads another session's cascade rows into cleanup accounting", async () => {
     const db = getDb()
@@ -1016,12 +1070,94 @@ describe("cleanup ownership and target fences", () => {
     expect(await db.syncTombstones.get(["sessionUsage", "owned-message"])).toBeUndefined()
   })
 
+  it("drops resident chat search results on cleanup commit, never on rollback", async () => {
+    const db = getDb()
+    const id = "clear-search"
+    const sessionId = "cached"
+    await db.sessions.put({ id: sessionId, title: "Cached", updatedAt: 1, createdAt: 1 } as never)
+    await db.messages.put({ id, sessionId, parts: [], createdAt: 1 } as never)
+    await db.chatSearchText.put({
+      messageId: id,
+      sessionId,
+      projectId: "",
+      role: "user",
+      text: "retained until commit",
+      createdAt: 1,
+    })
+    invalidateResidentCorpus()
+    const search = () => searchChatHistory({ query: "retained until commit" })
+    expect((await search()).results.map((row) => row.messageId)).toContain(id)
+    const before = peekResidentCorpus()
+    expect(before).not.toBeNull()
+    const fail = jest
+      .spyOn(db.syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("sync write failed"))
+    try {
+      const rollback = await cleanupCategories({ categories: ["chat"] })
+      expect(rollback.errors.join(" ")).toContain("sync write failed")
+      expect(peekResidentCorpus()).toBe(before)
+      expect((await search()).results.map((row) => row.messageId)).toContain(id)
+      fail.mockRestore()
+      const commit = await cleanupCategories({ categories: ["chat"] })
+      expect(commit.errors).toEqual([])
+      expect(peekResidentCorpus()).toBeNull()
+      expect((await search()).results).toEqual([])
+    } finally {
+      fail.mockRestore()
+      invalidateResidentCorpus()
+    }
+  })
+
+  it("keeps attachments of a message whose tombstone rolls back", async () => {
+    const db = getDb()
+    await db.messages.put({ id: "retained", sessionId: "s", parts: [], createdAt: 1 } as never)
+    await db.messageMedia.put({ hash: "image", byteSize: 10, createdAt: 1 } as never)
+    await db.messageMediaRefs.put({ hash: "image", messageId: "retained", sessionId: "s" })
+    const fail = jest
+      .spyOn(db.syncTombstones, "bulkPut")
+      .mockRejectedValueOnce(new Error("sync write failed"))
+    try {
+      const result = await cleanupCategories({ categories: ["chat"] })
+      expect(result.errors.join(" ")).toContain("sync write failed")
+      expect(await db.messages.get("retained")).toBeDefined()
+      expect(await db.messageMediaRefs.get(["retained", "image"])).toBeDefined()
+      expect(await db.messageMedia.get("image")).toBeDefined()
+      expect(result.deletedItems).toBe(0)
+    } finally {
+      fail.mockRestore()
+    }
+  })
+
   it("keeps Files owners and session-less jobs while tombstoning removed messages", async () => {
     const db = getDb()
+    await db.sessions.put({
+      id: "conversation",
+      updatedAt: 1,
+      lastMessagePreview: "old",
+      lastMessageAt: 1,
+    } as never)
+    await db.chatSearchText.put({
+      messageId: "message",
+      sessionId: "conversation",
+      text: "old",
+      createdAt: 1,
+    } as never)
+    await db.messageMedia.bulkPut(
+      ["pin", "chat", "shared", "twin", "asset"].map((hash) => ({ hash, createdAt: 1 })) as never
+    )
     await db.messages.put({ id: "message", sessionId: "conversation", parts: [] } as never)
     await db.messageMediaRefs.bulkPut([
       { messageId: "library:pin", sessionId: "library:files", hash: "pin" },
       { messageId: "message", sessionId: "conversation", hash: "chat" },
+      { messageId: "message", sessionId: "conversation", hash: "shared" },
+      { messageId: "library:pin", sessionId: "library:files", hash: "shared" },
+      { messageId: "twin-source:source", sessionId: "twin:sources", hash: "twin" },
+      {
+        messageId: "session-asset:file",
+        sessionId: "conversation",
+        hash: "asset",
+        sessionAsset: {} as never,
+      },
     ])
     await db.mediaGenerationJobs.bulkPut([
       { id: "independent" },
@@ -1032,6 +1168,15 @@ describe("cleanup ownership and target fences", () => {
     expect(result.errors).toEqual([])
     expect(result.deletedItems).toBe(preview.deletedItems)
     expect(await db.messageMediaRefs.get(["library:pin", "pin"])).toBeDefined()
+    expect(await db.messageMedia.toCollection().primaryKeys()).toEqual([
+      "asset",
+      "pin",
+      "shared",
+      "twin",
+    ])
+    expect(await db.chatSearchText.get("message")).toBeUndefined()
+    expect((await db.sessions.get("conversation"))?.lastMessagePreview).toBeUndefined()
+    expect((await db.sessions.get("conversation"))?.lastMessageAt).toBeUndefined()
     expect(await db.messageMediaRefs.get(["message", "chat"])).toBeUndefined()
     expect(await db.mediaGenerationJobs.get("independent")).toBeDefined()
     expect(await db.mediaGenerationJobs.get("session-job")).toBeUndefined()

@@ -18,6 +18,7 @@ import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { FileJsonIcon, RefreshCwIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { LightCodeEditor } from "@/components/editor/light-code-editor"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -167,7 +168,7 @@ export function SiteManifestEditor({ manifest, gate, isBusy, onSave }: SiteManif
 
   return (
     <div className="space-y-2" data-testid="site-manifest-editor">
-      <div className="overflow-hidden rounded-lg border border-transparent bg-muted/50">
+      <Surface className="overflow-hidden rounded-lg border border-transparent bg-muted/50">
         <div className="flex flex-wrap items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5">
           <FileJsonIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={state.path}>
@@ -234,7 +235,7 @@ export function SiteManifestEditor({ manifest, gate, isBusy, onSave }: SiteManif
             {t("manifest.invalid", { error: validation.error })}
           </p>
         ) : null}
-      </div>
+      </Surface>
 
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {detected ? (

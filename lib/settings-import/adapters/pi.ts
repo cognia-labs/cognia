@@ -58,7 +58,16 @@ const UNSUPPORTED: Array<[key: string, group: "model" | "sandbox" | "env" | "ui"
   ["enableAnalytics", "ui", "Telemetry is configured separately in Cognia."],
   ["enableInstallTelemetry", "ui", "Telemetry is configured separately in Cognia."],
   ["showCacheMissNotices", "ui", "Pi prompt-cache notices are a Pi TUI affordance."],
+  ["notices", "ui", "Pi transcript notice settings are a Pi TUI affordance."],
   ["collapseChangelog", "ui", "Pi changelog display is a Pi TUI affordance."],
+  ["cacheWarming", "model", "Pi prompt-cache warming is managed by the Pi runtime."],
+  ["defaultTools", "env", "Pi's default built-in tool selection is owned by the Pi runtime."],
+  ["sessionDir", "env", "Pi's custom session storage directory is owned by the Pi runtime."],
+  ["shellPath", "env", "Pi's shell executable override is owned by the Pi runtime."],
+  ["selfUpdateCommand", "env", "Pi's self-update wrapper command is Pi-only."],
+  ["codemode", "env", "Pi's built-in codemode sandbox settings are Pi-only."],
+  ["mcp", "env", "Pi's native MCP runtime preferences are owned by the Pi runtime."],
+  ["subagents", "model", "Pi's subagent package overrides are owned by Pi's subagent runtime."],
   ["enabledModels", "model", "Pi's model shortlist is scoped to Pi's own provider catalog."],
 ]
 

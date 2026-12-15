@@ -61,8 +61,9 @@ const NORD_DARK: ThemeColors = {
   sidebarAccentForeground: "#eceff4",
   sidebarBorder: "#3b4252",
   sidebarRing: "#88c0d0",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#88c0d0",
+  mark: "#ebcb8b",
 }
 
 const NORD_LIGHT: ThemeColors = {
@@ -93,8 +94,9 @@ const NORD_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#2e3440",
   sidebarBorder: "#d8dee9",
   sidebarRing: "#5e81ac",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#4c6a92",
+  mark: "#ebcb8b",
 }
 
 // ── Rosé Pine ─────────────────────────────────────────────────────────────────
@@ -126,8 +128,9 @@ const ROSE_PINE: ThemeColors = {
   sidebarAccentForeground: "#e0def4",
   sidebarBorder: "#26233a",
   sidebarRing: "#9ccfd8",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#9ccfd8",
+  mark: "#f6c177",
 }
 
 const ROSE_PINE_DAWN: ThemeColors = {
@@ -158,8 +161,9 @@ const ROSE_PINE_DAWN: ThemeColors = {
   sidebarAccentForeground: "#575279",
   sidebarBorder: "#dfdad9",
   sidebarRing: "#286983",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#286983",
+  mark: "#ea9d34",
 }
 
 // ── Catppuccin ────────────────────────────────────────────────────────────────
@@ -191,8 +195,9 @@ const CATPPUCCIN_MOCHA: ThemeColors = {
   sidebarAccentForeground: "#cdd6f4",
   sidebarBorder: "#313244",
   sidebarRing: "#89b4fa",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#89b4fa",
+  mark: "#f9e2af",
 }
 
 const CATPPUCCIN_LATTE: ThemeColors = {
@@ -223,8 +228,9 @@ const CATPPUCCIN_LATTE: ThemeColors = {
   sidebarAccentForeground: "#4c4f69",
   sidebarBorder: "#bcc0cc",
   sidebarRing: "#1e66f5",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#1a5ce0",
+  mark: "#f2c94c",
 }
 
 // ── Gruvbox ───────────────────────────────────────────────────────────────────
@@ -256,8 +262,9 @@ const GRUVBOX_DARK: ThemeColors = {
   sidebarAccentForeground: "#ebdbb2",
   sidebarBorder: "#3c3836",
   sidebarRing: "#fabd2f",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
-  link: "#83a598",
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
+  link: "#8fb3a5",
+  mark: "#fabd2f",
 }
 
 const GRUVBOX_LIGHT: ThemeColors = {
@@ -288,8 +295,9 @@ const GRUVBOX_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#3c3836",
   sidebarBorder: "#d5c4a1",
   sidebarRing: "#af3a03",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#076678",
+  mark: "#fabd2f",
 }
 
 // ── Solarized ─────────────────────────────────────────────────────────────────
@@ -321,8 +329,9 @@ const SOLARIZED_DARK: ThemeColors = {
   sidebarAccentForeground: "#93a1a1",
   sidebarBorder: "#073642",
   sidebarRing: "#268bd2",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#4aa3e0",
+  mark: "#b58900",
 }
 
 const SOLARIZED_LIGHT: ThemeColors = {
@@ -331,7 +340,7 @@ const SOLARIZED_LIGHT: ThemeColors = {
   primary: "#268bd2",
   primaryForeground: "#fdf6e3",
   secondary: "#eee8d5",
-  secondaryForeground: "#586e75",
+  secondaryForeground: "#465857",
   accent: "#2aa198",
   accentForeground: "#002b36",
   muted: "#eee8d5",
@@ -353,8 +362,9 @@ const SOLARIZED_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#002b36",
   sidebarBorder: "#93a1a1",
   sidebarRing: "#268bd2",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#1f6fa8",
+  mark: "#e8c547",
 }
 
 // ── 二次元 / anime themes ────────────────────────────────────────────────────
@@ -399,8 +409,9 @@ const SAKURA_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#40182b",
   sidebarBorder: "#f6bed1",
   sidebarRing: "#c2185b",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#c2185b",
+  mark: "#ffbf69",
 }
 
 const SAKURA_DARK: ThemeColors = {
@@ -431,8 +442,9 @@ const SAKURA_DARK: ThemeColors = {
   sidebarAccentForeground: "#ffe7f0",
   sidebarBorder: "#33203a",
   sidebarRing: "#ff8fb8",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#ff8fb8",
+  mark: "#ffd166",
 }
 
 // ── Mahou — magical girl (violet + cyan) ─────────────────────────────────────
@@ -464,8 +476,9 @@ const MAHOU_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#2a1a52",
   sidebarBorder: "#d5c8ff",
   sidebarRing: "#6d28d9",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#6d28d9",
+  mark: "#facc15",
 }
 
 const MAHOU_DARK: ThemeColors = {
@@ -496,8 +509,9 @@ const MAHOU_DARK: ThemeColors = {
   sidebarAccentForeground: "#ece6ff",
   sidebarBorder: "#2a2150",
   sidebarRing: "#a78bfa",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#a78bfa",
+  mark: "#fde047",
 }
 
 // ── Neon Idol — stage lighting (magenta + cyan on near-black) ────────────────
@@ -529,8 +543,9 @@ const NEON_IDOL_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#1d1533",
   sidebarBorder: "#ddd0fb",
   sidebarRing: "#0e7490",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#c2005f",
+  mark: "#fde047",
 }
 
 const NEON_IDOL_DARK: ThemeColors = {
@@ -561,8 +576,9 @@ const NEON_IDOL_DARK: ThemeColors = {
   sidebarAccentForeground: "#f4f2ff",
   sidebarBorder: "#211d3f",
   sidebarRing: "#22d3ee",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#ff3d9e",
+  mark: "#facc15",
 }
 
 // ── Yozora — night sky (indigo + starlight gold) ─────────────────────────────
@@ -594,8 +610,9 @@ const YOZORA_LIGHT: ThemeColors = {
   sidebarAccentForeground: "#16204a",
   sidebarBorder: "#c6d4ff",
   sidebarRing: "#2f5fd0",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#2f5fd0",
+  mark: "#f59e0b",
 }
 
 const YOZORA_DARK: ThemeColors = {
@@ -626,8 +643,9 @@ const YOZORA_DARK: ThemeColors = {
   sidebarAccentForeground: "#e6ecff",
   sidebarBorder: "#1f2b5e",
   sidebarRing: "#ffd166",
-  // ADR-0218 — chat link colour from the palette's own link/accent hue.
+  // ADR-0218 — chat prose tokens from the palette's own link & highlight hues.
   link: "#8ab4ff",
+  mark: "#ffd166",
 }
 
 /**

@@ -1,4 +1,4 @@
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, act, waitFor } from "@testing-library/react"
 
 const syncMock = jest.fn()
@@ -10,7 +10,6 @@ jest.mock("@/lib/ai/providers/models-dev-sync", () => ({
 
 import { useModelsDevCatalog } from "./use-models-dev-catalog"
 import { saveModelsDevCatalog } from "@/lib/db/models-dev-catalog"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import type { NormalizedModelsDevCatalog } from "@cognia/provider-core/providers/models-dev"
 
 const providers: NormalizedModelsDevCatalog = {
@@ -24,13 +23,11 @@ const providers: NormalizedModelsDevCatalog = {
   },
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   syncMock.mockReset()
   primeMock.mockReset()
-  getDb()
-  await whenSeeded()
 })
 
 describe("useModelsDevCatalog", () => {

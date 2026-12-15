@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import {
   acceptThreadHandoff,
@@ -72,20 +72,15 @@ const envelope: CanonicalSession = {
 }
 
 describe("thread handoff ownership protocol", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     await getDb().sessions.put({
       id: "session-source",
       title: "Thread",
       createdAt: 1,
       updatedAt: 1,
     })
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("rejects invalid roles, non-preparing offers, missing sources and shared or competing ownership", async () => {

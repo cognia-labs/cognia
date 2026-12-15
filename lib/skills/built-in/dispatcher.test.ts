@@ -9,7 +9,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  * so the dispatcher path is exercised in isolation.
  */
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { z } from "zod"
 import { buildConfirmSurface } from "./_shared/confirm-surface"
 const mockEnqueue = jest.fn(async () => ({ kind: "queued", job: { id: "card" } }))
@@ -34,7 +34,7 @@ import { runBuiltInSkill } from "./dispatcher"
 import { registerBuiltInSkill, __resetSharedBuiltInSkillRegistry } from "./registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "./types"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { resolveBuiltInSkillContext } from "./context"
 import { waitFor } from "@testing-library/react"
 import {
@@ -109,6 +109,10 @@ const imCtx: BuiltInSkillContext = {
   imBinding,
 }
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
   mockEnqueue.mockReset().mockResolvedValue({ kind: "queued", job: { id: "card" } })
   jest
@@ -121,10 +125,7 @@ beforeEach(async () => {
       conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "oc_x" },
     })
   __resetSharedBuiltInSkillRegistry()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().sessions.put({
     id: "s_x",
     title: "Root chat",
@@ -739,14 +740,16 @@ describe("runBuiltInSkill — write tier HITL routing", () => {
         mcpToolName: "lark_calendar_create_event",
       })
     )
+    const { signal } = new AbortController()
     const r = await runBuiltInSkill(
       "lark.calendar.create_event",
       { calendarId: "cal_1" },
-      desktopCtx
+      { ...desktopCtx, signal }
     )
     expect(r.status).toBe("ok")
     expect(mockDesktopApproval).toHaveBeenCalledWith(
       expect.objectContaining({
+        signal,
         sessionId: "s_x",
         skill: expect.objectContaining({ id: "lark.calendar.create_event" }),
       })

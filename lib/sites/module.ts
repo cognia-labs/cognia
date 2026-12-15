@@ -36,6 +36,7 @@ export default defineHostModule({
   // a URL anyone can load in front of the world with no undo, so it asks and
   // counts as outbound. None of the runners takes a cancel signal.
   tools: {
+    when: { hosts: ["desktop"] },
     declare: {
       list_sites: { consent: "allow", effect: "read", cancellable: false },
       build_site: { consent: "allow", effect: "write", cancellable: false },

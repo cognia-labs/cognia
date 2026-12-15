@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 import { waitFor } from "@testing-library/react"
 
-import { CogniaDB, __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { CogniaDB, getDb } from "@/lib/db/schema"
 import { DEFAULTS } from "@/lib/db/settings"
 
 import { followStoredSettings } from "./follow-stored-settings"
@@ -11,11 +11,11 @@ import { useSettingsStore } from "./settings-store"
 
 let stop: (() => void) | null = null
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().settings.put({ ...DEFAULTS, theme: "dark", accentColor: "#0077ff", updatedAt: 1 })
   useSettingsStore.setState({ settings: null, loaded: false, loadFailed: false })
   await useSettingsStore.getState().load()

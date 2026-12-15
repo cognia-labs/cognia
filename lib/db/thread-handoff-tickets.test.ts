@@ -1,9 +1,9 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   ThreadHandoffConflictError,
   getThreadHandoffTicket,
@@ -52,15 +52,8 @@ function ticket(overrides: Partial<ThreadHandoffTicket> = {}): ThreadHandoffTick
 }
 
 describe("thread handoff ticket persistence", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("stores source and target rows under one ticket id", async () => {
     await saveThreadHandoffTicket(ticket())

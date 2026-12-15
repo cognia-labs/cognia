@@ -67,15 +67,17 @@ describe("BUILT_IN_DESIGNED_THEMES", () => {
         | "cardForeground"
         | "popoverForeground"
         | "mutedForeground"
+        | "secondaryForeground"
         | "sidebarForeground"
       ),
-      "background" | "card" | "popover" | "muted" | "sidebar",
+      "background" | "card" | "popover" | "muted" | "secondary" | "sidebar",
     ]
   > = [
     ["foreground", "background"],
     ["cardForeground", "card"],
     ["popoverForeground", "popover"],
     ["mutedForeground", "muted"],
+    ["secondaryForeground", "secondary"],
     ["sidebarForeground", "sidebar"],
   ]
   const CHIP_PAIRS: ReadonlyArray<
@@ -113,14 +115,17 @@ describe("BUILT_IN_DESIGNED_THEMES", () => {
     }
   )
 
-  // ADR-0218 — a chat link is body text in a colour, so it owes body-text AA.
+  // ADR-0218 — a chat link is body text in a colour, so it owes body-text AA
+  // against both background and card surfaces; `mark` supplies highlight tint.
   it.each(BUILT_IN_DESIGNED_THEMES.map((t) => [t.name, t] as const))(
-    "%s authors a link colour at AA normal (4.5:1) against its background",
+    "%s authors prose link (AA on background & card) and mark tokens in both variants",
     (_name, theme) => {
       for (const variant of ["light", "dark"] as const) {
         const p = theme.tokens![variant]
         expect(p.link).toBeDefined()
+        expect(p.mark).toBeDefined()
         expect(wcagContrast(p.link!, p.background)).toBeGreaterThanOrEqual(4.5)
+        expect(wcagContrast(p.link!, p.card)).toBeGreaterThanOrEqual(4.5)
       }
     }
   )

@@ -12,7 +12,7 @@
  */
 
 import "fake-indexeddb/auto"
-import { trackInboxEvent } from "./inbox-events"
+import { trackInboxEvent, summarizeInboxLatency } from "./inbox-events"
 import { listRecent } from "@/lib/db/inbox-telemetry"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 
@@ -58,4 +58,27 @@ describe("trackInboxEvent", () => {
     // throw" outcomes; the contract is "never throw at the call site".
     expect(typeof row === "object").toBe(true)
   })
+})
+
+it("correlates stages without exporting the source message ID or grouping by it", async () => {
+  const occurrence = { conversationKey: "telegram:bot:123", messageId: "private-message-id" }
+  const receipt = await trackInboxEvent("inbound.received", {
+    occurrence,
+    fields: { acceptMs: 12 },
+  })
+  const capture = await trackInboxEvent("inbound.captured", {
+    occurrence,
+    fields: { captureMs: 300 },
+  })
+  expect(receipt?.fields?.trace).toBeTruthy()
+  expect(receipt?.fields?.trace).toEqual(capture?.fields?.trace)
+  expect(JSON.stringify(receipt)).not.toContain(occurrence.messageId)
+  const samples = Array.from({ length: 100 }, (_, i) => ({
+    ...receipt!,
+    fields: { acceptMs: i + 1, outboundQueueMs: -1, unknownMs: 1 },
+  }))
+  expect(summarizeInboxLatency([...samples, capture!])).toEqual([
+    { stage: "acceptMs", count: 100, p95: 95, p99: 99 },
+    { stage: "captureMs", count: 1, p95: 300, p99: 300 },
+  ])
 })

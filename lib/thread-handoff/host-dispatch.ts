@@ -71,6 +71,7 @@ export async function buildThreadHandoffPreflightEnvironment(
   // stops being pure, and a preflight that reports capabilities inconsistent
   // with its own `nativeRuntimeAvailable` is worse than a slow one.
   const capabilities = [...detectLocalCapabilities(), "thread-handoff-structured-v1"]
+  if (platform === "tauri" || platform === "headless") capabilities.push("ai-sdk-minimal-v1")
   const availableRuntimes: NonNullable<ThreadHandoffPreflightEnvironment["availableRuntimes"]> =
     platform === "mobile"
       ? [{ kind: "builtin", family: "ai-sdk" }]

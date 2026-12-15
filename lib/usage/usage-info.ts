@@ -80,6 +80,7 @@ export function usageInfoFromUsageBlock(
 
   const reasoning = num("reasoning_tokens")
   const contextInput = num("context_input_tokens")
+  const threshold = num("auto_compact_threshold")
 
   // Cache-TTL split and server-tool counters, emitted by the shared usage
   // normalizer (`lib/ai/chat/usage-normalize.ts` and its sidecar mirror). Both
@@ -102,11 +103,15 @@ export function usageInfoFromUsageBlock(
   }
 
   const info: UsageInfo = {
+    ...(raw?.incomplete === true ? { incomplete: true } : {}),
     inputTokens: num("input_tokens"),
     outputTokens: num("output_tokens"),
     // Measured window occupancy (ai-sdk channel: last call's prompt + output).
     // `tokensInWindow` prefers it to summing the billing fields.
     contextTokens: num("context_tokens"),
+    ...(threshold !== undefined && threshold > 0 && threshold <= 1
+      ? { autoCompactThreshold: threshold }
+      : {}),
     // Only attach when the channel reported a window-prompt size that differs
     // from the (cumulative) input — i.e. the ai-sdk agent-loop path.
     contextInputTokens:
@@ -121,7 +126,10 @@ export function usageInfoFromUsageBlock(
     // Only attach when the provider actually reported reasoning tokens (> 0) so
     // non-reasoning turns don't carry a noisy `reasoningTokens: 0`.
     reasoningTokens: typeof reasoning === "number" && reasoning > 0 ? reasoning : undefined,
-    totalCostUsd: typeof top.totalCostUsd === "number" ? top.totalCostUsd : undefined,
+    totalCostUsd:
+      typeof top.totalCostUsd === "number" && !(raw?.incomplete === true && top.totalCostUsd === 0)
+        ? top.totalCostUsd
+        : undefined,
     durationMs: typeof top.durationMs === "number" ? top.durationMs : undefined,
   }
   // Drop fully-empty objects rather than attaching a placeholder.

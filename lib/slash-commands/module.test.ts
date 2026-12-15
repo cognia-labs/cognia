@@ -11,6 +11,7 @@ describe("the slash-commands manifest", () => {
     expect(slashCommands.tools!.declare).toEqual({
       [SLASH_COMMAND_TOOL_NAME]: { consent: "default", effect: "write", cancellable: false },
     })
+    expect(slashCommands.tools?.when).toEqual({ selfInvoke: "slashCommand" })
     const { toolFamily } = await slashCommands.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
   })

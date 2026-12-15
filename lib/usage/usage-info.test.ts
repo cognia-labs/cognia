@@ -37,6 +37,18 @@ describe("external token accounting", () => {
 })
 
 describe("usageInfoFromUsageBlock", () => {
+  it("maps the runtime threshold and discards malformed fractions", () => {
+    for (const value of [0, -1, 97, NaN]) {
+      expect(
+        usageInfoFromUsageBlock({ input_tokens: 20, auto_compact_threshold: value })
+          ?.autoCompactThreshold
+      ).toBeUndefined()
+    }
+    expect(
+      usageInfoFromUsageBlock({ input_tokens: 20, auto_compact_threshold: 0.97 })
+        ?.autoCompactThreshold
+    ).toBe(0.97)
+  })
   it("reads the snake_case result block, cost and duration", () => {
     expect(
       usageInfoFromUsageBlock(
@@ -99,4 +111,13 @@ describe("usageInfoFromRecord", () => {
     })
     expect(usageInfoFromRecord({ estimatedThinkingTokens: 5 })).toBeNull()
   })
+})
+
+it("carries partial accounting through the SDK result without treating the placeholder as a reported price", () => {
+  expect(
+    usageInfoFromRecord({ input_tokens: 20, output_tokens: 0, incomplete: true })
+  ).toMatchObject({ inputTokens: 20, outputTokens: 0, incomplete: true })
+  expect(
+    usageInfoFromUsageBlock({ input_tokens: 20, incomplete: true }, { totalCostUsd: 0 })
+  ).not.toHaveProperty("totalCostUsd", 0)
 })

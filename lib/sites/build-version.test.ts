@@ -360,3 +360,34 @@ it("stores the failing phase's output before it throws", async () => {
   )
   expect(phases).toEqual(["install:started", "install:failed"])
 })
+
+it("records a cancelled build and skips the next phase", async () => {
+  const controller = new AbortController()
+  const deps = dependencies()
+  jest.mocked(deps.runBuild).mockImplementationOnce(async () => {
+    controller.abort()
+    return {
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      durationSeconds: 1,
+      timedOut: false,
+      outputTruncated: false,
+    }
+  })
+  await expect(
+    buildAndSaveSiteVersion(
+      {
+        siteId: "site_1",
+        environmentRevisionId: "env_1",
+        runtime: "node@24",
+        packageManager: "pnpm@10",
+        signal: controller.signal,
+      },
+      deps
+    )
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(deps.runBuild).toHaveBeenCalledTimes(1)
+  expect(deps.failVersion).toHaveBeenCalled()
+  expect(deps.failOperation).toHaveBeenCalled()
+})

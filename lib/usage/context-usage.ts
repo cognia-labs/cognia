@@ -64,7 +64,7 @@ const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; window: number }> = [
   // generic Claude fallback below, which would otherwise match `claude-sonnet-5`
   // and answer 200k — a 5x under-report — while `claude-fable-5` matched nothing
   // at all and fell to the 128k default. Haiku 4.5 stays 200k via the fallback.
-  { pattern: /claude-(opus|sonnet|fable)-5/i, window: 1_000_000 },
+  { pattern: /claude-(opus|sonnet|fable)-5|claude-haiku-5-5/i, window: 1_000_000 },
   // Every other Claude (Opus 4 / 4.1, Sonnet 4.5, Haiku 4.x, and all Claude
   // 3.x) — 200k. The optional `(-[\d.]+)*` segment matches BOTH the family-first
   // ids (`claude-sonnet-4-5`) and the version-first 3.x ids (`claude-3-5-sonnet`,
@@ -95,8 +95,17 @@ export function getModelContextWindow(modelId: string | undefined): number {
 export function getLatestUsage(messages: UIMessage[]): UsageInfo | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (msg.role !== "assistant") continue
     const meta = (msg as { metadata?: Record<string, unknown> }).metadata
+    if (msg.role === "system") {
+      const projected = meta?.projectionUsage as UsageInfo | undefined
+      if (
+        typeof projected?.contextTokens === "number" &&
+        Number.isSafeInteger(projected.contextTokens) &&
+        projected.contextTokens >= 0
+      )
+        return projected
+    }
+    if (msg.role !== "assistant") continue
     if (!meta) continue
     const usage = meta.usage as UsageInfo | undefined
     if (!usage) continue
@@ -213,8 +222,8 @@ export function sumSessionUsage(messages: UIMessage[]): SessionUsageTotals {
  * Map a fill fraction to a severity level. `crit` is reached at the
  * auto-compact threshold; `warn` covers the run-up to it.
  */
-export function contextLevel(fraction: number): ContextLevel {
-  if (fraction >= AUTO_COMPACT_FRACTION) return "crit"
+export function contextLevel(fraction: number, threshold = AUTO_COMPACT_FRACTION): ContextLevel {
+  if (fraction >= threshold) return "crit"
   if (fraction >= 0.6) return "warn"
   return "ok"
 }
@@ -271,13 +280,14 @@ export function computeContextWindowUsage(
   const max = agentWindow ?? maxOverride ?? getModelContextWindow(modelId)
   const used = usage ? tokensInWindow(usage) : 0
   const fraction = max > 0 ? Math.min(1, used / max) : 0
+  const threshold = usage?.autoCompactThreshold ?? AUTO_COMPACT_FRACTION
   return {
     used,
     max,
     fraction,
     remaining: Math.max(0, max - used),
-    level: contextLevel(fraction),
-    compactThresholdTokens: Math.round(max * AUTO_COMPACT_FRACTION),
+    level: contextLevel(fraction, threshold),
+    compactThresholdTokens: Math.round(max * threshold),
     reported: usage !== null,
     windowSource: agentWindow ? "agent" : maxOverride ? "override" : "catalog",
   }

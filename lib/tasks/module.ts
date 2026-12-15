@@ -26,6 +26,7 @@ export default defineHostModule({
   // (`"default"`). It writes a new sidechat row and its runner takes no
   // cancel signal.
   tools: {
+    when: { hosts: ["desktop", "web", "cli", "brain"], selfInvoke: "spawnTask" },
     declare: {
       spawn_task: { consent: "default", effect: "write", cancellable: false },
     },

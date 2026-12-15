@@ -12,6 +12,7 @@
 import { useLocale, useTranslations } from "next-intl"
 import { CalendarCheck2Icon, CalendarClockIcon, WrenchIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import {
   pickLocalized,
@@ -113,7 +114,7 @@ export function MaintenanceSection({ maintenance }: { maintenance: readonly Main
                       ) : null}
                     </div>
                   </div>
-                  <div className="mt-4 grid gap-1 rounded-xl border border-transparent bg-muted/60 px-3.5 py-3 text-xs text-muted-foreground tabular-nums">
+                  <Surface className="mt-4 grid gap-1 rounded-xl border border-transparent bg-muted/60 px-3.5 py-3 text-xs text-muted-foreground tabular-nums">
                     <span className="font-medium text-foreground" data-testid="maintenance-utc">
                       {t("maintenance.utcWindow", {
                         start: formatUtcDateTimeBare(entry.startsAt, locale),
@@ -129,7 +130,7 @@ export function MaintenanceSection({ maintenance }: { maintenance: readonly Main
                     {entry.excludeFromAvailability ? (
                       <span className="mt-1">{t("maintenance.excluded")}</span>
                     ) : null}
-                  </div>
+                  </Surface>
                 </article>
               </StatusPanel>
             )

@@ -26,6 +26,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import {
@@ -157,7 +158,7 @@ export function TokenActionDialog({
 
   /** A finished action: check mark and the outcome sentence. */
   const done = (text: string) => (
-    <div className="flex items-center gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3">
+    <Surface className="flex items-center gap-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3">
       <CheckCircle2Icon
         className="size-5 shrink-0 text-emerald-700 dark:text-emerald-300"
         aria-hidden
@@ -165,7 +166,7 @@ export function TokenActionDialog({
       <p role="status" className="text-sm font-medium" data-testid="token-done">
         {text}
       </p>
-    </div>
+    </Surface>
   )
 
   let body: ReactNode = null

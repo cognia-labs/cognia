@@ -173,6 +173,8 @@ export async function verifySignedCatalog(
     seenVersion: trust.seenVersions.root ?? trust.root.version,
   })
   const root = catalog.root.signed
+  // A replacement must also demonstrate control of the incoming root keys.
+  await verifyRoleDocument({ role: "root", doc: catalog.root, root, now })
 
   await verifyRoleDocument({
     role: "timestamp",

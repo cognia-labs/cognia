@@ -24,6 +24,15 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import { useSettingsStore } from "./settings-store"
 
+/** Kernel language preference shared by plugin translations and subscription labels. */
+export function getSettingsLanguage() {
+  return useSettingsStore.getState()?.language ?? "en"
+}
+
+export function useSettingsLanguage() {
+  return useSettingsStore((state) => state.language)
+}
+
 /** A flat `AppSettings` key a module can own; the row id is the store's. */
 export type SettingsKey = Exclude<keyof AppSettings, "id">
 

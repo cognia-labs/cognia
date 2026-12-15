@@ -379,6 +379,10 @@ export function splitLinkSegments(
   segments: readonly RichSegment[],
   extraSpans: readonly { raw: string; url?: string; start: number; end: number }[] = []
 ): RichSegment[] {
+  // The overlay supplies spans in text order. Sort once to preserve the same
+  // semantics for callers supplying unordered ranges.
+  const ordered = [...extraSpans].sort((a, b) => a.start - b.start)
+  let nextExtra = 0
   return segments.flatMap((seg) => {
     if (seg.kind !== "text") return [seg]
     const own = findUrlSpans(seg.value).map((span) => ({
@@ -387,13 +391,15 @@ export function splitLinkSegments(
       start: seg.start + span.start,
       end: seg.start + span.end,
     }))
-    const extra = extraSpans.filter(
-      (span) =>
-        span.start >= seg.start &&
-        span.end <= seg.end &&
-        !own.some((hit) => span.start < hit.end && hit.start < span.end)
-    )
-    const spans = [...own, ...extra].sort((a, b) => a.start - b.start)
+    const spans: typeof ordered = []
+    let nextOwn = 0
+    while (nextExtra < ordered.length && ordered[nextExtra].start < seg.end) {
+      const span = ordered[nextExtra++]
+      if (span.start < seg.start || span.end > seg.end) continue
+      while (nextOwn < own.length && own[nextOwn].end <= span.start) spans.push(own[nextOwn++])
+      if (nextOwn === own.length || span.end <= own[nextOwn].start) spans.push(span)
+    }
+    while (nextOwn < own.length) spans.push(own[nextOwn++])
     if (spans.length === 0) return [seg]
     const out: RichSegment[] = []
     let cursor = seg.start

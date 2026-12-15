@@ -109,7 +109,7 @@ export function TrayPanelDelegateBar({
     >
       <div
         className={cn(
-          "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-1.5 rounded-[10px] bg-muted py-1.5 pl-2.5 pr-1.5",
+          "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-1.5 rounded-lg bg-muted py-1.5 pl-2.5 pr-1.5",
           options.length > 0 && "@min-[400px]/composer:grid-cols-[minmax(0,1fr)_auto_auto]",
           inline && invalid.has(inline.id) && "ring-1 ring-destructive"
         )}

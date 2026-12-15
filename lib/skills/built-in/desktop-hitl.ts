@@ -36,6 +36,7 @@ export interface DesktopSkillApprovalInput {
   sessionId: string
   skill: Pick<BuiltInSkill, "id" | "family" | "mcpToolName" | "label" | "mutation">
   args: unknown
+  signal?: AbortSignal
 }
 
 export interface DesktopSkillApprovalOutcome {
@@ -58,6 +59,7 @@ export function isSessionGrantWithheld(skill: Pick<BuiltInSkill, "family" | "mut
 export async function requestDesktopSkillApproval(
   input: DesktopSkillApprovalInput
 ): Promise<DesktopSkillApprovalOutcome> {
+  if (input.signal?.aborted) return { approved: false, reason: "user" }
   if (
     !isSessionGrantWithheld(input.skill) &&
     hasSessionBypass(input.sessionId, input.skill.mcpToolName)
@@ -71,6 +73,7 @@ export async function requestDesktopSkillApproval(
   // logic paths / node-env tests never pay for the zustand store unless the
   // dialog is actually needed.
   const { useChatStore } = await import("@/stores/chat/chat-store")
+  if (input.signal?.aborted) return { approved: false, reason: "user" }
   useChatStore.getState().pushApproval({
     sessionId: input.sessionId,
     requestId,
@@ -87,6 +90,7 @@ export async function requestDesktopSkillApproval(
   })
 
   const decision = await awaitApproval(input.sessionId, requestId, {
+    signal: input.signal,
     ttlMs: DEFAULT_APPROVAL_TTL_MS,
   })
 

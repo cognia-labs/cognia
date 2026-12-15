@@ -7,6 +7,7 @@ import {
   createDefaultSearchUsageStats,
 } from "@cognia/web-search/types"
 import { getProviderHealth, resetProviderHealth } from "@cognia/web-search/provider-health"
+import { defaultThemeColors } from "@/lib/appearance/theme-token-catalog"
 import { DEFAULT_BACKGROUND_SETTINGS } from "@/types/appearance"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 
@@ -404,7 +405,7 @@ describe("load", () => {
         terminalRepl: false,
         lsp: false,
         astGrep: false,
-        codeGraph: true,
+        codeGraph: false,
         dependencyResearch: false,
         webclone: false,
       },
@@ -517,7 +518,13 @@ describe("load", () => {
     // other is a leftover from the historical saveSettings race.
     dbSettings.getSettings.mockResolvedValue(
       baseSettings({
-        customThemes: [{ id: "ct-keep", name: "Kept" }],
+        customThemes: [
+          {
+            id: "ct-keep",
+            name: "Kept",
+            tokens: { light: defaultThemeColors("light"), dark: defaultThemeColors("dark") },
+          },
+        ],
         importedVscodeThemes: [
           {
             customThemeId: "ct-orphan",
@@ -833,7 +840,7 @@ describe("setBuiltinToolEnabled", () => {
         terminalRepl: false,
         lsp: false,
         astGrep: false,
-        codeGraph: true,
+        codeGraph: false,
         dependencyResearch: false,
         webclone: false,
       },
@@ -874,7 +881,7 @@ describe("setBuiltinToolEnabled", () => {
         terminalRepl: false,
         lsp: false,
         astGrep: false,
-        codeGraph: true,
+        codeGraph: false,
         dependencyResearch: false,
         webclone: false,
       },

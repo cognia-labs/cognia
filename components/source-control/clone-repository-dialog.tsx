@@ -23,7 +23,7 @@ import { asGitError } from "@/types/git"
 interface CloneRepositoryDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCloned: (path: string) => void
+  onCloned: (path: string) => void | Promise<unknown>
   remoteWorkspaceId?: string
   available?: boolean
 }
@@ -35,6 +35,7 @@ export function CloneRepositoryDialog({
   remoteWorkspaceId,
   available = true,
 }: CloneRepositoryDialogProps) {
+  const tSwitcher = useTranslations("workspace.switcher")
   const t = useTranslations("sourceControl")
   const [remoteUrl, setRemoteUrl] = useState("")
   const [destination, setDestination] = useState("")
@@ -74,7 +75,12 @@ export function CloneRepositoryDialog({
       const clonedPath = await runGitUserAction("git_clone", () => gitClone(url, target))
       setRemoteUrl("")
       setDestination("")
-      onCloned(clonedPath)
+      try {
+        await onCloned(clonedPath)
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : tSwitcher("openFailed"))
+        return
+      }
       onOpenChange(false)
     } catch (err) {
       const payload = asGitError(err)

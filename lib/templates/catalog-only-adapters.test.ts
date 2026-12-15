@@ -1,22 +1,17 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { waitFor } from "@testing-library/react"
 
 import { createChatTemplate } from "@/lib/db/chat-templates"
 import { createDocumentTemplate, updateDocumentTemplate } from "@/lib/db/document-templates"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { TemplateCatalog } from "./catalog"
 import {
   refreshCatalogOnlyTemplateAdapters,
   stopCatalogOnlyTemplateWatches,
 } from "./catalog-only-adapters"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-}, 30_000)
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb, 30_000)
 
 describe("catalog-only template adapters", () => {
   it("projects legacy domains into read-only published catalog entries", async () => {

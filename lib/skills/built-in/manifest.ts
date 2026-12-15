@@ -61,6 +61,8 @@ export interface BuiltInSkillManifestEntry {
   pluginId: string
   /** Source skill id (used by the IPC dispatcher to route back to runBuiltInSkill). */
   skillId: string
+  /** Interactive desktop writes use the approval TTL and turn cancellation. */
+  timeoutMs?: number
 }
 
 export interface BuildBuiltInSkillManifestInput {
@@ -112,6 +114,7 @@ export function buildBuiltInSkillManifest(
       jsonSchema: z.toJSONSchema(skill.inputSchema) as object,
       pluginId: BUILTIN_SKILLS_PLUGIN_ID,
       skillId: skill.id,
+      ...(!isImSession && skill.mutation !== "read" ? { timeoutMs: 0 } : {}),
     })
   }
 

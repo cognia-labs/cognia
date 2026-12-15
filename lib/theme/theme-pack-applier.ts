@@ -29,6 +29,46 @@ import {
 import { COLOR_PRESETS } from "@/lib/themes"
 import { deriveOppositeVariant } from "@/lib/appearance/derive-variant"
 import { applyDensityPresetVars } from "@/lib/appearance/density-applier"
+import { pluginThemeColors } from "@/lib/appearance/resolve-app-palette"
+import { THEME_TOKEN_CSS_VARS } from "@/lib/appearance/theme-token-catalog"
+
+const KNOWN_TOKEN_CSS_VARS = new Set<string>(THEME_TOKEN_CSS_VARS)
+const VARIANT_SUFFIX_RE = /-(?:dark|light|night|day|daylight|daybreak|twilight)$/i
+
+function localThemeStem(pt: PluginTheme): string {
+  let local = pt.id
+  if (pt.pluginId) {
+    if (local.startsWith(`${pt.pluginId}.`)) local = local.slice(pt.pluginId.length + 1)
+    else if (local.startsWith(`${pt.pluginId}:`)) local = local.slice(pt.pluginId.length + 1)
+  }
+  return local.replace(VARIANT_SUFFIX_RE, "").toLowerCase()
+}
+
+/**
+ * Find the hand-authored opposite-variant sibling theme inside the same plugin,
+ * when one exists. Prefers a unique opposite-variant theme in the plugin
+ * (single light/dark pair plugins) or an unambiguous stem match (multi-world
+ * plugins like `finality-cosmos` ↔ `finality-cosmos-light`).
+ */
+export function findOppositePluginTheme(
+  theme: PluginTheme,
+  pluginThemes: readonly PluginTheme[]
+): PluginTheme | undefined {
+  if (!theme.pluginId) return undefined
+  const wantDark = !(theme.isDark === true)
+  const candidates = pluginThemes.filter(
+    (candidate) =>
+      candidate.id !== theme.id &&
+      candidate.pluginId === theme.pluginId &&
+      Boolean(candidate.colors) &&
+      (candidate.isDark === true) === wantDark
+  )
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1) return candidates[0]
+  const stem = localThemeStem(theme)
+  const matched = candidates.filter((candidate) => localThemeStem(candidate) === stem)
+  return matched.length === 1 ? matched[0] : undefined
+}
 
 /** Current appearance settings the applier needs to merge into (not mutate). */
 export interface ThemePackSettingsSnapshot {
@@ -96,16 +136,31 @@ function applyThemeId(
   }
   const baseVariant: "light" | "dark" = pt.isDark ? "dark" : "light"
   const opposite: "light" | "dark" = baseVariant === "dark" ? "light" : "dark"
+  const baseStructured = pt.cssVars ? pluginThemeColors({ cssVars: pt.cssVars }) : {}
+  const baseColors: ThemeColors = { ...pt.colors, ...baseStructured }
+  const counterpart = findOppositePluginTheme(pt, deps.pluginThemes)
+  const oppositeColors: ThemeColors = counterpart?.colors
+    ? {
+        ...counterpart.colors,
+        ...(counterpart.cssVars ? pluginThemeColors({ cssVars: counterpart.cssVars }) : {}),
+      }
+    : deriveOppositeVariant(baseColors, baseVariant)
+  const extraCssVars = pt.cssVars
+    ? Object.fromEntries(
+        Object.entries(pt.cssVars).filter(([name]) => !KNOWN_TOKEN_CSS_VARS.has(name))
+      )
+    : undefined
   const tokens = {
-    [baseVariant]: pt.colors,
-    [opposite]: deriveOppositeVariant(pt.colors, baseVariant),
+    [baseVariant]: baseColors,
+    [opposite]: oppositeColors,
   } as { light: ThemeColors; dark: ThemeColors }
   const id = deps.createCustomTheme({
     name: pt.name,
     baseVariant,
-    derivedVariant: opposite,
+    ...(counterpart ? {} : { derivedVariant: opposite }),
     tokens,
     sourcePluginId: pt.pluginId,
+    ...(extraCssVars && Object.keys(extraCssVars).length > 0 ? { cssVars: extraCssVars } : {}),
   })
   void deps.setActiveCustomTheme(id)
   return "theme:plugin"

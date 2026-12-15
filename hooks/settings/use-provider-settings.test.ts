@@ -60,7 +60,7 @@ jest.mock("@/stores/settings", () => ({
 const testProviderConnection = jest.fn<Promise<ApiTestResult>, [string, string, string?]>()
 const testCustomProviderConnectionByProtocol = jest.fn<
   Promise<ApiTestResult>,
-  [string, string, string, string?, Record<string, string>?]
+  [string, string, string, string?, Record<string, string>?, string?]
 >()
 
 jest.mock("@cognia/provider-core/providers/api-test", () => ({
@@ -68,7 +68,7 @@ jest.mock("@cognia/provider-core/providers/api-test", () => ({
     testProviderConnection(...(args as [string, string, string?])),
   testCustomProviderConnectionByProtocol: (...args: unknown[]) =>
     testCustomProviderConnectionByProtocol(
-      ...(args as [string, string, string, string?, Record<string, string>?])
+      ...(args as [string, string, string, string?, Record<string, string>?, string?])
     ),
 }))
 
@@ -503,7 +503,8 @@ describe("useProviderSettings — testCustomProvider", () => {
       "",
       "openai",
       undefined,
-      undefined
+      undefined,
+      "bare"
     )
   })
 
@@ -536,7 +537,8 @@ describe("useProviderSettings — testCustomProvider", () => {
       "k",
       "openai",
       "gpt-x",
-      { "x-tenant": "acme" }
+      { "x-tenant": "acme" },
+      "gw"
     )
   })
 })
@@ -752,7 +754,8 @@ it("projects custom subscription readiness without leaking the vault credential 
     "vault-custom-secret",
     "anthropic",
     "claude-test",
-    { "X-Tenant": "tenant" }
+    { "X-Tenant": "tenant" },
+    "custom-vault"
   )
   const saved = settingsState.upsertCustomProvider.mock.calls.at(-1)?.[0]
   expect(saved.verificationStatus).toBe("verified")
@@ -852,7 +855,8 @@ it("discovers plugin providers dynamically and tests their declared protocol", a
       "plugin-secret",
       "anthropic",
       "claude-test",
-      undefined
+      undefined,
+      "settings-test:vendor"
     )
   } finally {
     act(() => {
@@ -918,7 +922,8 @@ describe("subscription-only provider credential isolation", () => {
         "stale-metered-key",
         "anthropic",
         "coding-model",
-        { Authorization: "Bearer stale-auth-header" }
+        { Authorization: "Bearer stale-auth-header" },
+        id
       )
       expect(result.current.readinessProviderSettings?.[id].apiKey).toBe("stale-metered-key")
       expect(subscriptionCredential).not.toHaveBeenCalledWith(id, expect.anything())
@@ -969,7 +974,8 @@ describe("subscription-only provider credential isolation", () => {
         "selected-account-secret",
         "anthropic",
         "coding-model",
-        { Authorization: "Bearer selected-account-secret" }
+        { Authorization: "Bearer selected-account-secret" },
+        id
       )
       expect(JSON.stringify(settingsState.setProviderConfig.mock.calls)).not.toContain(
         "selected-account-secret"

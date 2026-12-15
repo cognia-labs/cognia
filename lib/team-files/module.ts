@@ -33,6 +33,7 @@ export default defineHostModule({
   // ask the collaboration server, so a personal-egress-fenced turn (ADR-0243)
   // has none of them: the workspace and path leave this desktop.
   tools: {
+    when: { hosts: ["desktop", "web", "mobile", "brain"], requires: ["session"] },
     declare: {
       team_files_list: { consent: "allow", effect: "read", network: true },
       team_files_read: { consent: "allow", effect: "read", network: true },

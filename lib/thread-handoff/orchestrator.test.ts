@@ -568,6 +568,56 @@ describe("remote Host recovery failures", () => {
     )
   })
 
+  it("checks a mobile handoff target's reported Minimal support before freezing", async () => {
+    const local = {
+      ...session,
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      engineMode: "minimal",
+    } as const
+    const target = { hostRef: "phone-minimal", kind: "mobile" } as const
+    await getDb().sessions.put(local)
+    const { addPairedDevice } = await import("@/lib/db/paired-devices")
+    await addPairedDevice({
+      deviceId: target.hostRef,
+      label: "Phone",
+      platform: "ios",
+      pubkey: "fixture",
+      appVersion: "1",
+    })
+    const capabilities = ["thread-handoff-v1", "thread-handoff-structured-v1"]
+    await getDb().pairedDevices.update(target.hostRef, { capabilities })
+    await expect(startThreadHandoff(local, target)).rejects.toThrow(
+      "thread_handoff_ai_sdk_minimal_unsupported"
+    )
+    expect((await getDb().sessions.get(local.id))?.handoffLock).toBeUndefined()
+    await getDb().pairedDevices.update(target.hostRef, {
+      capabilities: [...capabilities, "ai-sdk-minimal-v1"],
+    })
+    await expect(startThreadHandoff(local, target)).resolves.toMatchObject({
+      state: "frozen",
+      continuation: { engineMode: "minimal" },
+    })
+  })
+
+  it("does not freeze a minimal thread when the destination cannot read its mode", async () => {
+    const local = {
+      ...session,
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      engineMode: "minimal",
+    } as const
+    await getDb().sessions.put(local)
+    const call = jest.fn()
+    await expect(
+      startRemoteThreadHandoff(local, { hostRef: "old", kind: "cloud" }, 100, {
+        openTarget: jest
+          .fn()
+          .mockResolvedValue({ host: {}, transport: { call }, close: jest.fn() }),
+      })
+    ).rejects.toThrow("thread_handoff_ai_sdk_minimal_unsupported")
+    expect(call).not.toHaveBeenCalled()
+    expect((await getDb().sessions.get(local.id))?.handoffLock).toBeUndefined()
+  })
+
   it("rejects shared sessions before opening a remote connection", async () => {
     const openTarget = jest.fn()
     await expect(
@@ -815,6 +865,22 @@ it("excludes contextCleared turns from cross-host turns and seedTranscript (ADV0
   expect(frame.envelope.turns.map((turn) => turn.turnId)).toEqual(["new"])
   expect(frame.ticket.continuation.seedTranscript).toBe("User: Current fixture paragraph")
   expect(frame.ticket.source.messageCount).toBe(1)
+})
+
+it("requires support for minimal only when the source runs the AI SDK lane", async () => {
+  for (const engine of ["ai-sdk", "claude-agent-sdk"] as const) {
+    const frame = await buildThreadHandoffOffer(
+      { ...session, runtimeRef: { kind: "builtin", engine }, engineMode: "minimal" },
+      { hostRef: "target", kind: "cloud" },
+      1000,
+      { ticketId: "engine-minimal", messages: [], goals: [], plans: [], deployments: [] }
+    )
+    expect(frame.ticket.continuation.engineMode).toBe(engine === "ai-sdk" ? "minimal" : undefined)
+    expect(frame.ticket.requirements.capabilities.includes("ai-sdk-minimal-v1")).toBe(
+      engine === "ai-sdk"
+    )
+    expect(validateThreadHandoffRefs(frame.ticket)).toEqual([])
+  }
 })
 
 it("preserves portable Codex/external engine selection and engineMode without leaking local IDs (O4)", async () => {

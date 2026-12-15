@@ -22,6 +22,7 @@ import {
   ShieldAlertIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
@@ -74,7 +75,7 @@ export function UpdateRow({
   }
 
   return (
-    <div
+    <Surface
       data-testid={`update-row-${item.key}`}
       data-state={item.state}
       className={cn(
@@ -248,6 +249,6 @@ export function UpdateRow({
           </Button>
         )}
       </div>
-    </div>
+    </Surface>
   )
 }

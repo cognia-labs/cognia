@@ -9,6 +9,10 @@ describe("the tasks manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(tasksModule.tools?.when).toEqual({
+      hosts: ["desktop", "web", "cli", "brain"],
+      selfInvoke: "spawnTask",
+    })
     const { toolFamily } = await tasksModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

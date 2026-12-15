@@ -156,3 +156,19 @@ describe("useConnectionTest", () => {
     expect(result.current.result?.success).toBe(true)
   })
 })
+
+it("retains an existing provider's identity when editing a connection", async () => {
+  testMock.mockResolvedValue({ success: true, message: "ok" })
+  const { result } = renderHook(() => useConnectionTest("edited"))
+  await act(async () => {
+    await result.current.test("https://example.test", "k", "anthropic", "m")
+  })
+  expect(testMock).toHaveBeenCalledWith(
+    "https://example.test",
+    "k",
+    "anthropic",
+    "m",
+    undefined,
+    "edited"
+  )
+})

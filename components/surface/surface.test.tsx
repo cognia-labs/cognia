@@ -18,6 +18,23 @@ describe("Surface", () => {
     expect(screen.getByTestId("s")).toHaveAttribute("data-surface-layer", "raised")
   })
 
+  it.each(["section", "aside", "article"] as const)(
+    "keeps a semantic %s as the only panel element",
+    (tag) => {
+      const { container } = render(
+        <Surface as={tag} aria-label="Details" layer="overlay" radius="stage" elevation={2}>
+          Content
+        </Surface>
+      )
+      const panel = screen.getByLabelText("Details")
+      expect(panel).toBe(container.firstElementChild)
+      expect(panel.localName).toBe(tag)
+      expect(panel).toHaveAttribute("data-surface-layer", "overlay")
+      expect(panel).toHaveAttribute("data-elevation", "2")
+      expect(panel).toHaveClass("rounded-stage")
+    }
+  )
+
   it("maps every named radius step to a utility", () => {
     for (const [radius, cls] of [
       ["control", "rounded-control"],

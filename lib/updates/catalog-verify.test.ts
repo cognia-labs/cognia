@@ -187,6 +187,15 @@ describe("verifySignedCatalog", () => {
     })
   })
 
+  it("requires the replacement root to meet its own signing threshold", async () => {
+    const trust = trustFrom(await buildCatalog(signer))
+    const rotated = await buildCatalog(signer, { rootVersion: 2, threshold: 2 })
+    await expect(verifySignedCatalog(rotated, trust, NOW)).rejects.toMatchObject({
+      reason: "threshold",
+      role: "root",
+    })
+  })
+
   it("refuses a signature from a key the root does not know", async () => {
     const attacker = await makeSigner("key-1")
     const catalog = await buildCatalog(signer)

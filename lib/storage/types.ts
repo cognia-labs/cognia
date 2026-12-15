@@ -46,6 +46,8 @@ export interface StorageCategoryInfo {
   totalSize: number
   /** Names of the underlying Dexie tables (for tooltips / debug). */
   sources: string[]
+  /** At least one source could not be measured. */
+  incomplete?: boolean
 }
 
 export interface StorageQuotaSnapshot {

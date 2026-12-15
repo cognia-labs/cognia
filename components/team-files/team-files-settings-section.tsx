@@ -24,6 +24,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -628,7 +629,7 @@ export function TeamFilesSettingsSection({
           </div>
 
           {issuedSecret ? (
-            <div
+            <Surface
               className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"
               data-testid="team-files-token-secret"
             >
@@ -642,7 +643,7 @@ export function TeamFilesSettingsSection({
                   {t("settings.tokens.copy")}
                 </Button>
               </div>
-            </div>
+            </Surface>
           ) : null}
 
           {tokensLoading ? (

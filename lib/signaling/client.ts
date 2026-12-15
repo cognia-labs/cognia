@@ -122,6 +122,7 @@ interface QueuedEnvelope {
 
 interface OutboundSession {
   socket: WebSocket
+  relayBinaryData: boolean
   signal: QueuedEnvelope[]
   data: QueuedEnvelope[]
   active: QueuedEnvelope | null
@@ -380,7 +381,10 @@ export class SignalingClient {
   /** Whether the authenticated binary data lane is ready for outbound frames. */
   isBinaryDataLaneReady(): boolean {
     return (
-      this.ws?.readyState === WebSocket.OPEN && this.peerCrypto !== null && this.ownProof !== null
+      this.outboundSession?.relayBinaryData === true &&
+      this.ws?.readyState === WebSocket.OPEN &&
+      this.peerCrypto !== null &&
+      this.ownProof !== null
     )
   }
 
@@ -548,6 +552,7 @@ export class SignalingClient {
     this.ws = socket
     this.outboundSession = {
       socket,
+      relayBinaryData: false,
       signal: [],
       data: [],
       active: null,
@@ -642,6 +647,10 @@ export class SignalingClient {
         await this.handleChallenge(frame)
         break
       case "subscribed":
+        // A JSON data lane alone does not imply binary forwarding on this socket.
+        if (this.outboundSession?.socket === socket) {
+          this.outboundSession.relayBinaryData = frame.capabilities?.relayBinaryData === true
+        }
         await this.handleSubscribed(socket, frame.peers ?? [])
         break
       case "peerJoined": {

@@ -95,6 +95,14 @@ it("lists configured remote Hosts and transfers only on an explicit action", asy
   expect(mockChange).toHaveBeenCalledWith(false)
   expect(mockStart).not.toHaveBeenCalled()
 })
+it("explains how to continue when the target cannot run Minimal", async () => {
+  mockRemote.mockRejectedValue(new Error("thread_handoff_ai_sdk_minimal_unsupported"))
+  show()
+  fireEvent.click(screen.getByRole("button", { name: /My Cloud/ }))
+  fireEvent.click(screen.getByRole("button", { name: "continue" }))
+  await waitFor(() => expect(mockToast).toHaveBeenCalledWith("minimalUnsupported"))
+  expect(mockChange).not.toHaveBeenCalled()
+})
 it("keeps a failed preflight visible without closing or claiming success", async () => {
   mockRemote.mockRejectedValue(new Error("workspace unavailable"))
   show()

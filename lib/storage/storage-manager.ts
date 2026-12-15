@@ -4,7 +4,7 @@
 // data" button.
 //
 // `buildBreakdown()` counts every table first and skips empty stores without
-// opening a cursor or touching WebCrypto. Non-empty tables sample at most
+// opening a cursor or touching WebCrypto. Media uses size index keys only. Other non-empty tables sample at most
 // `STATS_SAMPLE_LIMIT` rows via bounded `table.limit(N).toArray()` (parallel
 // decryption instead of serial `.each()` cursor spin) and extrapolate to the
 // full row count. Breakdown results are cached in memory for 60s per active
@@ -138,10 +138,34 @@ export function estimateRowSize(row: unknown): number {
 
 async function estimateTableFootprint(
   table: ReturnType<typeof getDb>["tables"][number]
-): Promise<{ count: number; bytes: number }> {
+): Promise<{ count: number; bytes: number; incomplete?: boolean }> {
+  if (table.name === "messageMedia") {
+    // Original bytes are optional. Both indexes are maintained by IndexedDB,
+    // so measuring large attachments never deserializes their blobs.
+    return table.db.transaction("r", table, async () => {
+      const count = await table.count()
+      if (!count) return { count, bytes: 0 }
+      let bytes = 0
+      let measured = 0
+      await table.orderBy("byteSize").eachKey((key) => {
+        bytes += Number(key)
+        measured++
+      })
+      await table.orderBy("originalByteSize").eachKey((key) => {
+        bytes += Number(key)
+      })
+      return { count, bytes, incomplete: measured !== count }
+    })
+  }
   const count = await table.count()
   if (count <= 0) return { count: 0, bytes: 0 }
-  const sample = await table.limit(STATS_SAMPLE_LIMIT).toArray()
+  const half = STATS_SAMPLE_LIMIT / 2
+  const sample =
+    count <= STATS_SAMPLE_LIMIT
+      ? await table.limit(STATS_SAMPLE_LIMIT).toArray()
+      : (
+          await Promise.all([table.limit(half).toArray(), table.reverse().limit(half).toArray()])
+        ).flat()
   if (sample.length === 0) return { count, bytes: 0 }
   let sampleBytes = 0
   for (const row of sample) {
@@ -174,20 +198,14 @@ async function buildBreakdown(): Promise<StorageCategoryInfo[]> {
     const bucket = buckets.get(category)
     if (!bucket) continue
 
-    let count = 0
-    let bytes = 0
     try {
       const footprint = await estimateTableFootprint(table)
-      count = footprint.count
-      bytes = footprint.bytes
+      if (footprint.incomplete) bucket.incomplete = true
+      bucket.itemCount += footprint.count
+      bucket.totalSize += footprint.bytes
     } catch {
-      // Skip tables we can't read — they'll just show 0 rather than crashing the panel.
-      count = 0
-      bytes = 0
+      bucket.incomplete = true
     }
-
-    bucket.itemCount += count
-    bucket.totalSize += bytes
     if (!bucket.sources.includes(table.name)) {
       bucket.sources.push(table.name)
     }

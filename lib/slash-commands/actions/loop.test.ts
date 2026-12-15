@@ -1,7 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import type { SlashContext } from "../builtin"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
 
@@ -24,11 +23,9 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
 import { __resetLoopRuntimeForTesting, getLoopRuntime } from "@/lib/loop/runtime"
 import { dispatchLoopSubcommand } from "./loop"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __resetRedactionKey()
   __resetLoopRuntimeForTesting()
   __resetGoalRuntimeForTesting()

@@ -8,6 +8,7 @@
 import { useTranslations } from "next-intl"
 import { BellIcon, RssIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   statusApiUrl,
@@ -34,7 +35,7 @@ export function StatusFooter({
 
   return (
     <footer className="pb-10 md:pb-14">
-      <div className="relative overflow-hidden rounded-3xl bg-foreground py-10 text-background shadow-sm md:py-14">
+      <div className="relative overflow-hidden rounded-stage bg-foreground py-10 text-background shadow-(--elevation-1) md:py-14">
         <div
           aria-hidden
           className="absolute right-0 bottom-0 size-80 translate-x-1/3 translate-y-1/3 rounded-full bg-[radial-gradient(circle,color-mix(in_oklch,var(--chart-2)_38%,transparent),transparent_68%)] blur-2xl"
@@ -59,7 +60,10 @@ export function StatusFooter({
         </div>
       </div>
 
-      <div className="mt-6 grid gap-8 rounded-2xl border border-transparent bg-card shadow-(--card-shadow) p-5 shadow-xs sm:p-6 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <Surface
+        radius="stage"
+        className="mt-6 grid gap-8 border border-transparent shadow-(--card-shadow) p-5 sm:p-6 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
+      >
         <div className="max-w-3xl space-y-3 text-sm leading-6 text-muted-foreground">
           <h2 className="font-medium text-foreground">{t("footer.boundariesTitle")}</h2>
           <p data-testid="status-boundaries">{t("footer.boundaries")}</p>
@@ -105,7 +109,7 @@ export function StatusFooter({
             ) : null}
           </ul>
         </nav>
-      </div>
+      </Surface>
       <p className="mt-6 flex items-center gap-2 px-1 text-xs text-muted-foreground">
         <span
           aria-hidden

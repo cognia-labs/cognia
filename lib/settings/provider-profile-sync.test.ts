@@ -3,7 +3,7 @@
 
 import { getProfileMeta, listDeploymentProfiles } from "@/lib/db/provider-profiles"
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { saveSettings, getSettings } from "@/lib/db/settings"
 
 import {
@@ -12,7 +12,7 @@ import {
   touchesProviderConfiguration,
 } from "./provider-profile-sync"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {

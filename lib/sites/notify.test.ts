@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   DEFAULT_SITE_NOTIFY_TEXT,
   __resetSiteNotificationsForTesting,
@@ -123,9 +123,9 @@ describe("siteHref", () => {
 })
 
 describe("installSiteNotifications", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetSiteNotificationsForTesting()
   })
 

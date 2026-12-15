@@ -47,6 +47,7 @@ export default defineHostModule({
   // command can change anything a command can, so it counts as a write; the
   // runner takes no cancel signal.
   tools: {
+    when: { selfInvoke: "slashCommand" },
     declare: {
       SlashCommand: { consent: "default", effect: "write", cancellable: false },
     },

@@ -545,13 +545,34 @@ export function useTeamFilesBackend(
     const controller = abortRef.current ?? new AbortController()
     abortRef.current = controller
     setLoadingMoreState({ for: readKey, loading: true })
-    const promise = readPage(session.client, section, view, {
-      limit: pageLimit,
-      cursor,
-      signal: controller.signal,
-    })
+    const fetchMore = async () => {
+      const options = { limit: pageLimit, signal: controller.signal }
+      const result = await readPage(session.client, section, view, { ...options, cursor })
+      if (result.unchanged || result.page.snapshotSeq === currentListing.snapshotSeq) {
+        return { result }
+      }
+      // Deltas cannot express removals before the cursor. Rebuild the visible prefix
+      // from one snapshot and stop at the last consistent page if it changes again.
+      const target = currentListing.files.length + currentListing.folders.length + pageLimit
+      const first = await readPage(session.client, section, view, options)
+      if (first.unchanged) return { result: first }
+      let replacement = mergeListPage({ files: [], folders: [] }, first.page)
+      while (
+        replacement.nextCursor &&
+        replacement.files.length + replacement.folders.length < target
+      ) {
+        const next = await readPage(session.client, section, view, {
+          ...options,
+          cursor: replacement.nextCursor,
+        })
+        if (next.unchanged || next.page.snapshotSeq !== replacement.snapshotSeq) break
+        replacement = mergeListPage(replacement, next.page)
+      }
+      return { result, replacement }
+    }
+    const promise = fetchMore()
       .then(
-        (result) => {
+        ({ result, replacement }) => {
           if (run !== generation.current || controller.signal.aborted || result.unchanged) return
           setListing((prev) => {
             if (!prev || prev.for !== readKey) return prev
@@ -569,16 +590,21 @@ export function useTeamFilesBackend(
             if (section.trash === true) {
               const fileById = new Map(prev.files.map((file) => [file.id, file]))
               for (const file of result.files ?? []) fileById.set(file.id, file)
+              const folderById = new Map(
+                (prev.trashedFolders ?? []).map((folder) => [folder.id, folder])
+              )
+              for (const folder of result.trashedFolders ?? []) folderById.set(folder.id, folder)
               return {
                 for: readKey,
                 files: [...fileById.values()],
                 folders: prev.folders,
+                trashedFolders: [...folderById.values()],
                 ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
               }
             }
             return {
               for: readKey,
-              ...mergeListPage(prev, result.page),
+              ...(replacement ?? mergeListPage(prev, result.page)),
             }
           })
           setError(null)

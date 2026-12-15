@@ -1,7 +1,7 @@
 // The orchestrator's job is to be conservative with data it did not fully see.
 // Most of these tests are about the deletion gate and the freshness TTL.
 
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import {
   getUsageSourceState,
@@ -32,7 +32,7 @@ import {
   USAGE_SCAN_TTL_MS,
 } from "./external-usage-index"
 
-const dbFixture = createDbTestFixture()
+const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()

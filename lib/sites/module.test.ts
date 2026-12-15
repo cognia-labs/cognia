@@ -21,6 +21,7 @@ describe("the sites manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(sitesModule.tools?.when).toEqual({ hosts: ["desktop"] })
     const { toolFamily } = await sitesModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

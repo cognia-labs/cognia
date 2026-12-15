@@ -39,6 +39,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { GlanceProvider, type GlanceContextValue } from "@/components/glance/glance-context"
 import { GlancePresetMenu } from "@/components/glance/glance-preset-menu"
 import { GlanceDot } from "@/components/glance/glance-primitives"
@@ -477,12 +478,14 @@ export function TrayPanelView() {
 
   return (
     <div className="flex min-h-screen w-screen items-start justify-center bg-transparent p-2">
-      <div
+      <Surface
+        layer="overlay"
+        elevation={2}
         ref={cardRef}
         data-testid="tray-panel-card"
         data-width={config.width}
         style={{ width: GLANCE_WIDTH_PX[config.width], maxHeight }}
-        className="@container/panel flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border bg-popover/95 text-popover-foreground shadow-lg backdrop-blur-xl"
+        className="@container/panel flex min-w-0 max-w-full flex-col overflow-hidden rounded-xl border bg-popover/95 text-popover-foreground backdrop-blur-xl"
       >
         <GlanceProvider value={glance}>
           <TrayPanelRunnerProvider runner={runner}>
@@ -714,7 +717,7 @@ export function TrayPanelView() {
         >
           <span className="h-[3px] w-8 rounded-full bg-muted transition-colors group-hover:bg-muted-foreground/50 group-focus-visible:bg-ring" />
         </div>
-      </div>
+      </Surface>
     </div>
   )
 }

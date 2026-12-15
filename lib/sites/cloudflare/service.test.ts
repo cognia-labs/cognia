@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   claimSiteOperation,
@@ -25,7 +25,7 @@ import {
   setSiteLifecycle,
   updateSiteVisitorPolicy,
 } from "@/lib/db/sites"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import type { SiteEntryOutcome, SiteVersionRow, SiteVisitorPolicy } from "@/types/sites"
 import {
@@ -287,11 +287,12 @@ function serviceFor(actorAccountId = "owner") {
   })
 }
 
+const dbFixture = createDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   jest.clearAllMocks()
   cf = {
     versions: [],

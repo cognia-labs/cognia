@@ -65,6 +65,22 @@ describe("requestDesktopSkillApproval", () => {
     expect(mockClearApproval).toHaveBeenCalledWith(approval.requestId, "s1")
   })
 
+  it("withdraws the approval on cancellation and rejects a late reply", async () => {
+    const controller = new AbortController()
+    const pending = requestDesktopSkillApproval({
+      sessionId: "s1",
+      skill: SKILL,
+      args: {},
+      signal: controller.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const { requestId } = mockPushApproval.mock.calls[0][0] as { requestId: string }
+    controller.abort()
+    expect(resolveApproval("s1", requestId, { decision: "allow" })).toBe(false)
+    await expect(pending).resolves.toMatchObject({ approved: false })
+    expect(mockClearApproval).toHaveBeenCalledWith(requestId, "s1")
+  })
+
   it("resolves deny on user decline", async () => {
     const p = requestDesktopSkillApproval({ sessionId: "s1", skill: SKILL, args: {} })
     await new Promise((r) => setTimeout(r, 0))

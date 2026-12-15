@@ -225,6 +225,8 @@ describe("useKeyboardInsets", () => {
     expect(native.plugin.addListener).toHaveBeenCalledTimes(4)
 
     unmount()
+    // subscribeKeyboard schedules each native remove() in a microtask.
+    await Promise.resolve()
     expect(native.removed).toEqual(
       expect.arrayContaining([
         "keyboardWillShow",

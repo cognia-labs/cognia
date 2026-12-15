@@ -147,7 +147,7 @@ export function HistoryStrip({ buckets, range, name, compact = false, testId }: 
               onMouseEnter={() => setActive(index)}
               onClick={() => setActive(index)}
               className={cn(
-                "min-w-0 rounded-[3px] transition-[opacity,transform] outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+                "min-w-0 rounded-xs transition-[opacity,transform] outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
                 compact ? "h-5" : "h-8",
                 STATUS_STYLES[bucket.status].dot,
                 bucket.partial && "opacity-60 ring-1 ring-foreground/30 ring-inset",
@@ -215,13 +215,13 @@ export function HistoryLegend() {
     >
       {LEGEND_ORDER.map((status) => (
         <li key={status} className="inline-flex items-center gap-2">
-          <span className={cn("size-2.5 rounded-[2px]", STATUS_STYLES[status].dot)} aria-hidden />
+          <span className={cn("size-2.5 rounded-xs", STATUS_STYLES[status].dot)} aria-hidden />
           {t(`statuses.${status}`)}
         </li>
       ))}
       <li className="inline-flex items-center gap-2">
         <span
-          className="size-2.5 rounded-[2px] bg-emerald-500 opacity-60 ring-1 ring-foreground/30 ring-inset"
+          className="size-2.5 rounded-xs bg-emerald-500 opacity-60 ring-1 ring-foreground/30 ring-inset"
           aria-hidden
         />
         {t("history.partial")}
