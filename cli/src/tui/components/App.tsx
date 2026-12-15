@@ -33,6 +33,7 @@ import { CliI18nProvider, createCliTranslator } from "../i18n"
 import { loadGitDiff } from "../runtime/git-diff"
 import { measurePhase } from "../runtime/render-diagnostics"
 import { createStreamBatcher } from "../state/stream-batcher"
+import { animationClock } from "../render/animation-clock"
 import {
   applyEditBranch,
   openEditBranch,
@@ -647,8 +648,16 @@ function SessionPane({
   )
   // Streamed deltas reach the reducer at most once per stream frame, so Ink's
   // frame window stays open for keystrokes (`state/stream-batcher`). Every
-  // dispatch goes through it, so actions keep their order.
-  const streamBatcher = useMemo(() => createStreamBatcher(reducerDispatch), [])
+  // dispatch goes through it, so actions keep their order. Each delivery is a
+  // frame that animation ticks due around now join (`render/animation-clock`).
+  const streamBatcher = useMemo(
+    () =>
+      createStreamBatcher((action) => {
+        reducerDispatch(action)
+        animationClock.joinFrame()
+      }),
+    []
+  )
   useEffect(() => () => streamBatcher.dispose(), [streamBatcher])
   const batchedDispatch = streamBatcher.dispatch
   // `btw` messages typed while a turn runs, and the turn-boundary drain that

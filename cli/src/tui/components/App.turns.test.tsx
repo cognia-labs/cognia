@@ -32,6 +32,7 @@ import {
 } from "@cognia/agent-config-types/host-state"
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import type { RunShellOpts, ShellResult } from "../../agent/run-shell"
+import { animationClock } from "../render/animation-clock"
 
 jest.mock("../state/reducer", () => {
   const actual = jest.requireActual("../state/reducer")
@@ -514,5 +515,23 @@ describe("App turn ownership", () => {
     const text = (index: number) => (intents[index]!.action as { text: string }).text
     expect(text(0)).toContain("marker")
     expect(text(1)).toBe("second")
+  })
+})
+
+describe("App frames", () => {
+  it("lets animation ticks join the frame of every dispatch", async () => {
+    const join = jest.spyOn(animationClock, "joinFrame")
+    try {
+      const agent = scripted()
+      mount(agent.create)
+      type("hello")
+      join.mockClear()
+      submit()
+      await waitFor(() => expect(agent.prompts).toHaveLength(1))
+      // The submit's dispatches each offered their commit to due ticks.
+      expect(join).toHaveBeenCalled()
+    } finally {
+      join.mockRestore()
+    }
   })
 })

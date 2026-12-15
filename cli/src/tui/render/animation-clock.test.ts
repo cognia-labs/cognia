@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { AnimationClock } from "./animation-clock"
+import { AnimationClock, FRAME_SHARE_WINDOW_MS } from "./animation-clock"
 
 describe("AnimationClock", () => {
   beforeEach(() => jest.useFakeTimers())
@@ -75,10 +75,107 @@ describe("AnimationClock", () => {
   it("does not hold the process open", () => {
     const clock = new AnimationClock()
     const unref = jest.fn()
-    const spy = jest.spyOn(global, "setInterval").mockReturnValue({ unref } as never)
+    const spy = jest.spyOn(global, "setTimeout").mockReturnValue({ unref } as never)
     clock.subscribe(80, jest.fn())
     expect(unref).toHaveBeenCalled()
     spy.mockRestore()
+    clock.stopAll()
+  })
+})
+
+describe("AnimationClock — sharing frames", () => {
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+  const W = FRAME_SHARE_WINDOW_MS
+
+  it("runs a tick due within the window in the frame being drawn", () => {
+    const clock = new AnimationClock()
+    const listener = jest.fn()
+    clock.subscribe(80, listener)
+    jest.advanceTimersByTime(80 - W)
+    clock.joinFrame()
+    // Synchronously, so the update joins the commit the caller is making.
+    expect(listener).toHaveBeenCalledWith(1)
+    // The schedule holds: no second tick at 80, the next one at 160.
+    jest.advanceTimersByTime(W)
+    expect(listener).toHaveBeenCalledTimes(1)
+    jest.advanceTimersByTime(80)
+    expect(listener).toHaveBeenLastCalledWith(2)
+    clock.stopAll()
+  })
+
+  it("leaves a tick further off than the window to its own time", () => {
+    const clock = new AnimationClock()
+    const listener = jest.fn()
+    clock.subscribe(80, listener)
+    jest.advanceTimersByTime(80 - W - 1)
+    clock.joinFrame()
+    expect(listener).not.toHaveBeenCalled()
+    clock.stopAll()
+  })
+
+  it("waits for the next frame while frames are arriving", () => {
+    const clock = new AnimationClock()
+    const listener = jest.fn()
+    clock.subscribe(80, listener)
+    jest.advanceTimersByTime(55)
+    clock.joinFrame()
+    // Due at 80, with a frame 25 ms ago: the tick waits for the next frame.
+    jest.advanceTimersByTime(25)
+    expect(listener).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(8)
+    clock.joinFrame()
+    expect(listener).toHaveBeenCalledWith(1)
+    clock.stopAll()
+  })
+
+  it("ticks at the end of the window when no frame comes", () => {
+    const clock = new AnimationClock()
+    const listener = jest.fn()
+    clock.subscribe(80, listener)
+    jest.advanceTimersByTime(55)
+    clock.joinFrame()
+    jest.advanceTimersByTime(80 + W - 55 - 1)
+    expect(listener).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(1)
+    expect(listener).toHaveBeenCalledWith(1)
+    clock.stopAll()
+  })
+
+  it("keeps the cadence on average while frames carry the ticks", () => {
+    const clock = new AnimationClock()
+    const listener = jest.fn()
+    const elapsed = jest.fn()
+    clock.subscribe(80, listener)
+    clock.subscribe(1000, elapsed)
+    // A reply streams a frame every 33 ms for two seconds.
+    for (let t = 0; t < 2000; t += 33) {
+      jest.advanceTimersByTime(33)
+      clock.joinFrame()
+    }
+    jest.advanceTimersByTime(2000 - Math.floor(2000 / 33) * 33)
+    expect(listener.mock.calls.length).toBeGreaterThanOrEqual(24)
+    expect(listener.mock.calls.length).toBeLessThanOrEqual(25)
+    // Two seconds are two elapsed ticks, however frames moved them.
+    expect(elapsed).toHaveBeenCalledTimes(2)
+    clock.stopAll()
+  })
+
+  it("resumes from now after a stall instead of replaying missed ticks", () => {
+    let now = 0
+    const clock = new AnimationClock({ now: () => now })
+    const listener = jest.fn()
+    clock.subscribe(80, listener)
+    // The event loop was blocked for half a second; the timer fires late once.
+    now = 500
+    jest.advanceTimersByTime(80)
+    expect(listener).toHaveBeenCalledTimes(1)
+    now = 579
+    jest.advanceTimersByTime(79)
+    expect(listener).toHaveBeenCalledTimes(1)
+    now = 580
+    jest.advanceTimersByTime(1)
+    expect(listener).toHaveBeenLastCalledWith(2)
     clock.stopAll()
   })
 })

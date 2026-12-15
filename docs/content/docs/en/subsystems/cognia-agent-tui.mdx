@@ -507,7 +507,10 @@ word-snapped "typing" cadence (`render/use-paced-reveal.ts`), which smooths burs
 disable it with the `streamReveal` render pref (it is inert in CI / non-interactive output). The
 commit that delivers a delta also reveals its first step, and the reveal's own timer only ticks when
 no delta arrives for longer than a stream frame, so a streaming reply costs one frame per delta
-rather than one frame that shows nothing new plus one from the tick.
+rather than one frame that shows nothing new plus one from the tick. Spinner and elapsed-time ticks
+share those frames as well: every dispatch offers its frame to the shared animation clock
+(`render/animation-clock.ts`), which runs any tick due within 20 ms in that commit and keeps each
+cadence on a fixed schedule, so an animation never costs a frame of its own while a reply streams.
 
 CJK / fullwidth glyphs measure two columns throughout (`markdown/width.ts`) so tables and code frames
 stay aligned.
