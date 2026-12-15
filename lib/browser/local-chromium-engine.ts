@@ -259,11 +259,11 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
       ...(options.credentialFillApproved === true ? { credentialFillApproved: true } : {}),
     })
   }
-  readConsole(): Promise<ConsoleEntry[]> {
-    return this.op("browser.console")
+  readConsole(readerId?: string): Promise<ConsoleEntry[]> {
+    return this.op("browser.console", readerId ? { readerId } : {})
   }
-  readNetwork(): Promise<NetworkEntry[]> {
-    return this.op("browser.network")
+  readNetwork(readerId?: string): Promise<NetworkEntry[]> {
+    return this.op("browser.network", readerId ? { readerId } : {})
   }
   back(): Promise<void | BrowserMutationResult> {
     emitAgentActivity("back")
@@ -516,7 +516,8 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
    */
   async openExtension(
     extensionId: string,
-    page: "popup" | "options"
+    page: "popup" | "options",
+    options: { activate?: boolean } = {}
   ): Promise<BrowserPageSummary | BrowserActionResult> {
     if (this.backend === "user-chrome") throw userChromeOnly("Opening Cognia extensions")
     const extension = (await listExtensions()).find((item) => item.id === extensionId)
@@ -531,7 +532,7 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
       )
     }
     emitAgentActivity(`extension ${page}`)
-    return this.op("browser.extension.open", { extensionId, page, path })
+    return this.op("browser.extension.open", { extensionId, page, path, ...options })
   }
   finalizeTabs(): Promise<{ closed: number }> {
     emitAgentActivity("finalize tabs")

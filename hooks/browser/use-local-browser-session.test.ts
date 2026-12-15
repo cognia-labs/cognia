@@ -15,6 +15,7 @@ jest.mock("@/lib/browser/local-client", () => ({
 jest.mock("@/lib/browser/agent-engine", () => ({
   BROWSER_AGENT_LOCAL_SESSION_EVENT: "cognia:browser:agent-local-session",
   configureLocalBrowserEngine: jest.fn(),
+  agentUserChromeSession: jest.fn(),
 }))
 jest.mock("@/lib/browser/local-chromium-engine", () => ({
   LocalChromiumEngine: jest.fn().mockImplementation((sessionId: string, backend: string) => ({
@@ -29,7 +30,7 @@ jest.mock("@/lib/browser/local-chromium-engine", () => ({
   })),
 }))
 
-import { configureLocalBrowserEngine } from "@/lib/browser/agent-engine"
+import { configureLocalBrowserEngine, agentUserChromeSession } from "@/lib/browser/agent-engine"
 import { localBrowser, type LocalBrowserEvent } from "@/lib/browser/local-client"
 import { LocalChromiumEngine } from "@/lib/browser/local-chromium-engine"
 
@@ -268,4 +269,50 @@ it("recovers after editing an address whose initial navigation failed", async ()
   })
   expect(result.current.state).toBe("ready")
   expect(result.current.error).toBeNull()
+})
+
+it("reuses its chat's existing Chrome session and ignores another chat", async () => {
+  ;(agentUserChromeSession as jest.Mock).mockReturnValueOnce({
+    sessionId: "agent-A",
+    backend: "user-chrome",
+    chatSessionId: "A",
+  })
+  const { result, unmount } = renderSession({ backend: "user-chrome", chatSessionId: "A" })
+  await waitFor(() => expect(result.current.state).toBe("ready"))
+  expect(result.current.sessionId).toBe("agent-A")
+  expect(client.createSession).not.toHaveBeenCalled()
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("cognia:browser:agent-local-session", {
+        detail: { sessionId: "agent-B", backend: "user-chrome", chatSessionId: "B" },
+      })
+    )
+  })
+  expect(result.current.sessionId).toBe("agent-A")
+  unmount()
+  expect(client.closeSession).not.toHaveBeenCalled()
+})
+
+it("keeps Edge when Chrome is already attached or announced for this chat", async () => {
+  const chrome = {
+    sessionId: "agent-chrome",
+    backend: "user-chrome",
+    browser: "chrome",
+    chatSessionId: "A",
+  }
+  jest.mocked(agentUserChromeSession).mockReturnValueOnce({ ...chrome, backend: "user-chrome" })
+  const { result } = renderSession({
+    backend: "user-chrome",
+    chatSessionId: "A",
+    userChromeBrowser: "edge",
+  })
+  await waitFor(() => expect(result.current.state).toBe("ready"))
+  expect(client.createSession).toHaveBeenCalledWith(expect.objectContaining({ browser: "edge" }))
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent("cognia:browser:agent-local-session", { detail: chrome }))
+  })
+  expect(result.current.sessionId).toBe("pane-1")
+  expect(configure).toHaveBeenLastCalledWith(
+    expect.objectContaining({ sessionId: "pane-1", browser: "edge" })
+  )
 })

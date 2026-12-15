@@ -172,6 +172,23 @@ describe("openOwnedPage", () => {
 })
 
 describe("page list", () => {
+  it("keeps the creator and focus when an older inventory finishes after an open", async () => {
+    const front = await openOwnedPage("chat:a")
+    const stale = summary().map((page) => ({ ...page, inventoryRevision: 1 }))
+    const created = { ...addPage(), inventoryRevision: 2 }
+    client.rpc.mockResolvedValueOnce(created)
+    await openOwnedPage("chat:b", { tag: "background" })
+    emit({ type: "pages.changed", sessionId: "shared-1", pages: stale })
+    expect(sharedLocalBrowserStore.getState().focus["chat:b"]).toBe(created.id)
+    emit({
+      type: "pages.changed",
+      sessionId: "shared-1",
+      pages: summary().map((page) => ({ ...page, inventoryRevision: 2 })),
+    })
+    expect(taggedPage("chat:b", "background")?.id).toBe(created.id)
+    expect(ownerPages("chat:a").map((p) => p.id)).toEqual([front.id])
+  })
+
   it("gives a popup to its opener's owner, and a stray to the owner in front", async () => {
     const front = await openOwnedPage("chat:a", { activate: true })
     const behind = await openOwnedPage("chat:b")
@@ -439,5 +456,92 @@ describe("frames and idle close", () => {
     pagesChanged()
     jest.advanceTimersByTime(SHARED_BROWSER_IDLE_CLOSE_MS * 2)
     expect(client.closeSession).not.toHaveBeenCalled()
+  })
+})
+
+jest.mock("@/lib/browser/extensions-client", () => ({
+  listExtensions: async () => [{ id: "ext", enabled: true, popupPath: "popup.html" }],
+}))
+
+describe("owner lifecycle", () => {
+  it("coalesces untagged first calls even while the runtime is starting", async () => {
+    const engine = ownedPageEngine("workflow:w")
+    await Promise.all([engine.getPage(), engine.getPage()])
+    expect(ownerPages("workflow:w")).toHaveLength(1)
+  })
+  it("does not recreate a released workflow's page after startup", async () => {
+    const opening = ownedPageEngine("workflow:w").getPage()
+    await releaseOwner("workflow:w")
+    await expect(opening).rejects.toBeInstanceOf(OwnerReleasedError)
+    expect(ownerPages("workflow:w")).toHaveLength(0)
+  })
+  it("never hands a blank tab from another pending create to a new owner", async () => {
+    await openOwnedPage("chat:a")
+    const { promise: pending, resolve } = Promise.withResolvers<BrowserPageSummary>()
+    const opening = addPage()
+    client.rpc.mockImplementationOnce(() => {
+      pagesChanged()
+      return pending
+    })
+    const first = openOwnedPage("chat:b")
+    await Promise.resolve()
+    const second = await openOwnedPage("chat:c")
+    resolve(opening)
+    expect((await first).id).toBe(opening.id)
+    expect(second.id).not.toBe(opening.id)
+    expect(ownerPages("chat:c")).toContainEqual(second)
+  })
+  it("reserves capacity before concurrent opens and closes excess popups", async () => {
+    const results = await Promise.allSettled(
+      Array.from({ length: 9 }, () => openOwnedPage("chat:a"))
+    )
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(8)
+    const popup = addPage("https://popup.test/", false, ownerPages("chat:a")[0].id)
+    pagesChanged()
+    expect(ownerPages("chat:a")).toHaveLength(8)
+    expect(client.rpc).toHaveBeenCalledWith("browser.page.close", {
+      sessionId: "shared-1",
+      pageId: popup.id,
+    })
+    await ownedPageEngine("chat:a").closePage(ownerPages("chat:a")[0].id)
+    await openOwnedPage("chat:a")
+    expect(ownerPages("chat:a")).toHaveLength(8)
+  })
+  it("reclaims the session after failed discovery before retrying", async () => {
+    client.rpc.mockRejectedValueOnce(new Error("no pages"))
+    await expect(ensureSharedLocalBrowser()).rejects.toThrow()
+    expect(client.closeSession).toHaveBeenCalledWith("shared-1")
+    await ensureSharedLocalBrowser()
+    expect(client.createSession).toHaveBeenCalledTimes(2)
+  })
+  it("retargets immediately after close even if a delayed stale listing arrives", async () => {
+    const engine = ownedPageEngine("chat:a")
+    const first = await openOwnedPage("chat:a")
+    const second = await openOwnedPage("chat:a")
+    const stale = summary()
+    await engine.closePage(second.id)
+    expect(await ensureOwnerFocusPage("chat:a")).toBe(first.id)
+    emit({ type: "pages.changed", sessionId: "shared-1", pages: stale })
+    expect(ownerPages("chat:a")).toEqual([first])
+  })
+  it("does not invent unsupported extension capabilities", () => {
+    const engine = ownedPageEngine("chat:a")
+    expect(engine.recordings).toBeUndefined()
+    expect(engine.networkRules).toBeUndefined()
+  })
+  it("claims an extension tab for the caller without taking the foreground", async () => {
+    const front = await openOwnedPage("chat:a", { activate: true })
+    const agent = ownedPageEngine("chat:b")
+    const rpc = client.rpc.getMockImplementation()!
+    client.rpc.mockImplementation(async (op: string, payload: Record<string, unknown>) => {
+      if (op !== "browser.extension.open") return rpc(op, payload)
+      const page = addPage("chrome-extension://ext/popup.html", payload.activate !== false)
+      pagesChanged()
+      return page
+    })
+    const popup = (await agent.openExtension("ext", "popup")) as BrowserPageSummary
+    expect((await agent.listPages()).map((p) => p.id)).toContain(popup.id)
+    expect(sharedLocalBrowserStore.getState().activePageId).toBe(front.id)
+    expect(await ensureOwnerFocusPage("chat:b")).toBe(popup.id)
   })
 })

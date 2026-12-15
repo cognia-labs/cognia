@@ -36,6 +36,21 @@ jest.mock(
 )
 
 const mockTransportCall = jest.fn()
+jest.mock("@/lib/db/settings", () => ({
+  getSettings: async () => ({ remoteBrowserEnabled: true }),
+}))
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: async () => ({ projectId: "saved-workspace" }),
+}))
+jest.mock("@/lib/db/browser-profiles", () => ({
+  listBrowserProfiles: async () => [{ id: "selected", selected: true }],
+  listBrowserDomainGrants: async () => [{ domain: "example.com" }],
+}))
+jest.mock("@/lib/tauri/interactive-approval", () => ({
+  createInteractiveApprovalScope: () => ({
+    call: (...args: unknown[]) => mockTransportCall(...args),
+  }),
+}))
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => false,
   transport: {
@@ -81,6 +96,7 @@ import {
   agentPageOwner,
   configureAgentPageOwnership,
   configureLocalBrowserEngine,
+  beginRemoteBrowserPreview,
   configureRemoteBrowserEngine,
   ensureAgentLocalEngine,
   primeLocalBrowserRouting,
@@ -117,6 +133,112 @@ beforeEach(() => {
 })
 
 describe("routeEngine", () => {
+  it("resolves the chat project before borrowing even a single bound preview", async () => {
+    const { RemoteChromiumEngine } = await import("./remote-chromium-engine")
+    const other = jest.fn().mockResolvedValue({ title: "Wrong" })
+    const release = configureRemoteBrowserEngine(
+      new RemoteChromiumEngine("other-session", { call: other }),
+      { enabled: true, healthy: true },
+      { chatSessionId: "chat", workspaceId: "active-workspace" }
+    )
+    mockTransportCall
+      .mockReset()
+      .mockResolvedValueOnce({ healthy: true })
+      .mockResolvedValueOnce({ capabilities: ["browser"] })
+      .mockResolvedValueOnce({ id: "saved-session" })
+      .mockResolvedValueOnce({ title: "Saved" })
+    try {
+      const route = routeEngine("", { chatSessionId: "chat", backendPreference: "remote-chromium" })
+      await expect(route.engine.getPage()).resolves.toMatchObject({ title: "Saved" })
+      expect(other).not.toHaveBeenCalled()
+      expect(mockTransportCall).toHaveBeenCalledWith(
+        "browser_session_ensure",
+        expect.objectContaining({ workspaceId: "saved-workspace" })
+      )
+    } finally {
+      release()
+    }
+  })
+
+  it("keeps remote engines bound to their host, workspace and parent chat", () => {
+    const routing = {
+      hostProfile: "cloud-companion" as const,
+      workspaceId: "work",
+      chatSessionId: "a",
+    }
+    const a = new EmbeddedEngine()
+    const b = new EmbeddedEngine()
+    const ready = { enabled: true, healthy: true }
+    const release = configureRemoteBrowserEngine(a, ready, routing)
+    const releaseB = configureRemoteBrowserEngine(b, ready, { ...routing, chatSessionId: "b" })
+    expect(routeEngine("", routing).engine).toBe(a)
+    releaseB()
+    expect(routeEngine("", routing).engine).toBe(a)
+    expect(routeEngine("", { ...routing, workspaceId: "other" }).engine).not.toBe(a)
+    const releaseNew = configureRemoteBrowserEngine(b, ready, routing)
+    release()
+    expect(routeEngine("", routing).engine).toBe(b)
+    releaseNew()
+  })
+  it.each(["cloud-companion", "mobile-companion", "headless"] as const)(
+    "can cold-start a remote chat on %s",
+    async (hostProfile) => {
+      mockTransportCall
+        .mockReset()
+        .mockResolvedValueOnce({ healthy: true })
+        .mockResolvedValueOnce({ capabilities: ["browser"] })
+        .mockResolvedValueOnce({ id: "cold-session" })
+        .mockResolvedValueOnce({ title: "Page", url: "https://example.com" })
+      const route = routeEngine("", { hostProfile, chatSessionId: "cold" })
+      expect(route.backend).toBe("remote-chromium")
+      await expect(route.engine.getPage()).resolves.toMatchObject({ title: "Page" })
+      expect(mockTransportCall).toHaveBeenCalledWith(
+        "browser_session_ensure",
+        expect.objectContaining({
+          workspaceId: "saved-workspace",
+          chatSessionId: "cold",
+          profileId: "selected",
+          domainGrants: ["example.com"],
+        })
+      )
+      expect(mockTransportCall).toHaveBeenLastCalledWith("browser_get_page", {
+        browserSessionId: "cold-session",
+      })
+      mockTransportCall.mockReset()
+    }
+  )
+
+  it("lets the first paired-device call continue only on the approved preview", async () => {
+    const { RemoteChromiumEngine } = await import("./remote-chromium-engine")
+    const ctx = {
+      chatSessionId: "cold",
+      workspaceId: "saved-workspace",
+      hostProfile: "mobile-companion" as const,
+    }
+    const finish = beginRemoteBrowserPreview(ctx)
+    const finishOther = beginRemoteBrowserPreview({ ...ctx, chatSessionId: "other" })
+    let refused!: () => void
+    const pending = new Promise<void>((resolve) => {
+      refused = resolve
+    })
+    mockTransportCall
+      .mockReset()
+      .mockResolvedValueOnce({ healthy: true })
+      .mockResolvedValueOnce({ capabilities: ["browser"] })
+      .mockImplementationOnce(async () => {
+        refused()
+        throw Object.assign(new Error("approval"), { code: "interactive_approval_required" })
+      })
+    const page = routeEngine("", ctx).engine.getPage()
+    await pending
+    await Promise.resolve()
+    const call = jest.fn().mockResolvedValue({ title: "Approved" })
+    finishOther(null)
+    finish(new RemoteChromiumEngine("authorized", { call }))
+    await expect(page).resolves.toMatchObject({ title: "Approved" })
+    expect(call).toHaveBeenCalledWith("browser_get_page", { browserSessionId: "authorized" })
+  })
+
   it("routes localhost to the embedded engine until local Chromium is installed", () => {
     const r = routeEngine("http://localhost:3000/")
     expect(r.engine).toBeInstanceOf(EmbeddedEngine)
@@ -384,15 +506,15 @@ describe("EmbeddedEngine snapshot cache (ADR-0127)", () => {
     const second = await engine.snapshot()
     expect(second).toBe(first)
     expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(1)
-    // A scroll does not change the DOM → still cached.
+    // Scrolling changes layout rectangles even on a static page.
     await engine.scroll({ direction: "down" })
     await engine.snapshot()
-    expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(1)
-    // A click can → the next snapshot walks again.
+    expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(2)
+    // A click can change the DOM too.
     await engine.act("ref-1", "click", {})
     await engine.snapshot()
-    expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(2)
-    expect(embeddedSnapshotCacheStats()).toMatchObject({ hits: 2, misses: 2 })
+    expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(3)
+    expect(embeddedSnapshotCacheStats()).toMatchObject({ hits: 1, misses: 3 })
   })
 
   it("keys the cache on includeText, and `fresh` always re-walks without forwarding the flag", async () => {
@@ -771,6 +893,26 @@ describe("EmbeddedEngine.waitForLoad", () => {
     expect(res.ok).toBe(true)
   })
 
+  it("distinguishes explicit SPA fragments when arriving and when leaving", async () => {
+    const engine = new EmbeddedEngine()
+    const fromUrl = "https://example.test/app#inbox"
+    const targetUrl = "https://example.test/app#settings"
+    mockClient.embedEvaluate.mockResolvedValue(loaded(fromUrl))
+    await expect(engine.waitForLoad({ fromUrl, targetUrl, timeoutMs: 0 })).resolves.toEqual({
+      ok: false,
+      timedOut: true,
+    })
+    mockClient.embedEvaluate.mockResolvedValue(loaded(targetUrl))
+    await expect(engine.waitForLoad({ fromUrl, timeoutMs: 0 })).resolves.toEqual({
+      ok: true,
+      timedOut: false,
+    })
+    await expect(engine.waitForLoad({ fromUrl, targetUrl, timeoutMs: 0 })).resolves.toEqual({
+      ok: true,
+      timedOut: false,
+    })
+  })
+
   it("times out while still on fromUrl", async () => {
     mockClient.embedEvaluate.mockResolvedValue(loaded("http://localhost/"))
     const res = await new EmbeddedEngine().waitForLoad({
@@ -891,4 +1033,59 @@ describe("redactNetworkHeaders", () => {
     })
     expect(redactNetworkHeaders(undefined)).toEqual({})
   })
+})
+
+it("routes Chrome and Edge independently and ignores an unrelated pane", async () => {
+  mockLocal.createSession.mockImplementation(async ({ id }) => ({ id }))
+  const [a, b] = await Promise.all([
+    ensureAgentLocalEngine("user-chrome", { browser: "chrome", chatSessionId: "A" }),
+    ensureAgentLocalEngine("user-chrome", { browser: "edge", chatSessionId: "B" }),
+  ])
+  expect(mockLocal.createSession.mock.calls.map(([opts]) => opts.browser)).toEqual([
+    "chrome",
+    "edge",
+  ])
+  expect(a).not.toBe(b)
+  expect(routeEngine("http://localhost", { chatSessionId: "A" }).engine).toBe(a)
+  expect(routeEngine("http://localhost", { chatSessionId: "B" }).engine).toBe(b)
+  expect(routeEngine("http://localhost", { chatSessionId: "C" }).backend).not.toBe("user-chrome")
+  await b.finalizeTabs()
+  expect(mockLocal.rpc).toHaveBeenLastCalledWith("browser.tabs.finalize", {
+    sessionId: (b as LocalChromiumEngine).sessionId,
+  })
+})
+it("keeps an agent route available after pane adoption and detach", async () => {
+  mockLocal.createSession.mockResolvedValue({ id: "agent-A" })
+  const engine = await ensureAgentLocalEngine("user-chrome", { chatSessionId: "A" })
+  configureLocalBrowserEngine({ sessionId: "agent-A", backend: "user-chrome", chatSessionId: "A" })
+  configureLocalBrowserEngine(null, "A", "agent-A")
+  expect(
+    routeEngine("http://localhost", { backendPreference: "user-chrome", chatSessionId: "A" }).engine
+  ).toBe(engine)
+  expect(await ensureAgentLocalEngine("user-chrome", { chatSessionId: "A" })).toBe(engine)
+  expect(mockLocal.createSession).toHaveBeenCalledTimes(1)
+})
+it("invalidates viewport walks that resolve after a scroll", async () => {
+  const engine = new EmbeddedEngine()
+  const stale = engine.snapshot({ viewportOnly: true })
+  await engine.scroll({ direction: "down" })
+  await stale
+  await engine.snapshot({ viewportOnly: true })
+  expect(mockClient.embedSnapshot).toHaveBeenCalledTimes(2)
+})
+it("only recommends backends that implement the missing feature", () => {
+  for (const feature of [
+    "pdf",
+    "emulate",
+    "listCookies",
+    "networkRequest",
+    "detectLoginForms",
+    "extensions",
+    "downloadControl",
+  ] as const) {
+    expect(embeddedUnsupportedMessage(feature)).not.toContain("cloud")
+    expect(embeddedUnsupportedMessage(feature)).toContain("local Chromium")
+  }
+  expect(embeddedUnsupportedMessage("finalizeTabs")).toContain("user-chrome")
+  expect(embeddedUnsupportedMessage("finalizeTabs")).not.toContain("local Chromium")
 })

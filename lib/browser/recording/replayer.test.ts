@@ -334,3 +334,37 @@ describe("abort", () => {
     expect(res.ok).toBe(true)
   })
 })
+
+it.each(["click", "double_click", "press_key"] as const)(
+  "halts replay after a delivered %s that did not settle",
+  async (act) => {
+    const engine = engineMock({
+      waitForLoad: jest.fn().mockResolvedValue({ ok: false, timedOut: true }),
+    })
+    const action: RecordedStep =
+      act === "press_key" ? { act, at: 1, key: "Enter" } : { act, at: 1, target: target() }
+    const result = await replayFlow(
+      flow([action, { act: "navigate", at: 2, url: "/next" }]),
+      engine
+    )
+    expect(result.ok).toBe(false)
+    expect(result.steps).toHaveLength(1)
+    expect(engine.navigate).not.toHaveBeenCalled()
+    expect(engine.act.mock.calls.length + engine.pressKey.mock.calls.length).toBe(1)
+  }
+)
+it("confirms an already reached destination without navigating there twice", async () => {
+  const engine = engineMock({
+    getPage: jest.fn().mockResolvedValue({ url: "http://localhost:3000/next" }),
+  })
+  const result = await replayFlow(
+    flow([
+      { act: "click", at: 1, target: target() },
+      { act: "navigate", at: 2, url: "/next" },
+    ]),
+    engine
+  )
+  expect(result.ok).toBe(true)
+  expect(engine.navigate).not.toHaveBeenCalled()
+  expect(engine.waitForLoad).toHaveBeenLastCalledWith({ targetUrl: "http://localhost:3000/next" })
+})

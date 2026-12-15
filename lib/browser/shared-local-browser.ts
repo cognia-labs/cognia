@@ -31,6 +31,7 @@
 
 import { createStore } from "zustand/vanilla"
 
+import type { BrowserActionResult } from "@/lib/browser/protocol"
 import { localBrowser, type LocalBrowserEvent } from "@/lib/browser/local-client"
 import { resolveLocalRenderScale } from "@/lib/browser/local-render-scale"
 import {
@@ -106,8 +107,15 @@ export function chatSessionOfOwner(owner: string): string | null {
 let starting: Promise<string> | null = null
 let unlistenEvents: (() => void) | null = null
 let listening: Promise<void> | null = null
+/** Only the blank page returned at startup can be borrowed without an explicit create. */
+let startupPageId: string | null = null
+// Local inventory reads and opens can arrive on different IPC channels.
+// A snapshot started before an open must never erase its owner assignment.
+type LocalPage = BrowserPageSummary & { inventoryRevision?: number }
+let inventoryRevision = 0
 /** `browser.page.create` calls in flight: their page must not be adopted as a stray. */
-let pendingCreates = 0
+const pendingCreates = new Map<string, number>()
+const pendingFocus = new Map<string, Promise<string>>()
 /**
  * How many times each owner has been released. A page opening is stamped with
  * the count when it starts: if `releaseOwner` ran while the session was
@@ -118,10 +126,8 @@ let pendingCreates = 0
  */
 const ownerReleases = new Map<string, number>()
 /**
- * Pages closed because their owner was released while they were opening. A
- * page list sent before the close landed can still name one after it, so they
- * are kept for the life of the session (they are rare, and ids are never
- * reused within a session) and never handed to anyone as a stray.
+ * A page list sent before a close can still arrive afterwards. Session-unique
+ * closed ids keep these pages from being assigned again as strays.
  */
 const discardedPages = new Set<string>()
 let idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -165,7 +171,15 @@ function pagesFrom(event: Record<string, unknown>): {
   activePageId: string | null
 } | null {
   if (!Array.isArray(event.pages)) return null
-  const pages = event.pages as BrowserPageSummary[]
+  const pages = event.pages as LocalPage[]
+  const revision =
+    typeof event.inventoryRevision === "number"
+      ? event.inventoryRevision
+      : pages[0]?.inventoryRevision
+  if (revision !== undefined) {
+    if (revision < inventoryRevision) return null
+    inventoryRevision = revision
+  }
   const activePageId =
     typeof event.activePageId === "string"
       ? event.activePageId
@@ -179,12 +193,16 @@ function pagesFrom(event: Record<string, unknown>): {
  */
 function applyPages(pages: BrowserPageSummary[], activePageId: string | null): void {
   const previous = sharedLocalBrowserStore.getState()
+  pages = pages.filter((page) => !discardedPages.has(page.id))
+  if (activePageId && discardedPages.has(activePageId)) activePageId = null
   const alive = new Set(pages.map((page) => page.id))
   const owned: Record<string, OwnedPage> = {}
   for (const [pageId, entry] of Object.entries(previous.owned)) {
     if (alive.has(pageId)) owned[pageId] = entry
   }
-  if (pendingCreates === 0) {
+  if (!pendingCreates.size) {
+    const counts = new Map<string, number>()
+    for (const { owner } of Object.values(owned)) counts.set(owner, (counts.get(owner) ?? 0) + 1)
     for (const page of pages) {
       if (owned[page.id] || discardedPages.has(page.id)) continue
       const owner =
@@ -192,7 +210,15 @@ function applyPages(pages: BrowserPageSummary[], activePageId: string | null): v
         (previous.activePageId && previous.activePageId !== page.id
           ? owned[previous.activePageId]?.owner
           : undefined)
-      if (owner) owned[page.id] = { owner, tag: null }
+      if (!owner) continue
+      const count = counts.get(owner) ?? 0
+      if (count >= MAX_PAGES_PER_OWNER) {
+        discardedPages.add(page.id)
+        void closeSharedPage(page.id).catch(() => discardedPages.delete(page.id))
+        continue
+      }
+      counts.set(owner, count + 1)
+      owned[page.id] = { owner, tag: null }
     }
   }
   const focus: Record<string, string> = {}
@@ -214,6 +240,8 @@ function applyPages(pages: BrowserPageSummary[], activePageId: string | null): v
 }
 
 function reset(): void {
+  startupPageId = null
+  inventoryRevision = 0
   discardedPages.clear()
   if (idleTimer) {
     clearTimeout(idleTimer)
@@ -269,7 +297,13 @@ function ensureListening(): Promise<void> {
 export async function refreshSharedPages(): Promise<BrowserPageSummary[]> {
   const { sessionId } = sharedLocalBrowserStore.getState()
   if (!sessionId) return []
-  const pages = await localBrowser.rpc<BrowserPageSummary[]>("browser.pages", { sessionId })
+  const before = inventoryRevision
+  const pages = await localBrowser.rpc<LocalPage[]>("browser.pages", { sessionId })
+  const state = sharedLocalBrowserStore.getState()
+  if (state.sessionId !== sessionId) return []
+  const revision = pages[0]?.inventoryRevision ?? before
+  if (revision < inventoryRevision) return state.pages
+  inventoryRevision = revision
   applyPages(pages, pages.find((page) => page.active)?.id ?? null)
   return pages
 }
@@ -284,6 +318,7 @@ export function ensureSharedLocalBrowser(): Promise<string> {
   if (starting) return starting
   starting = (async () => {
     sharedLocalBrowserStore.setState({ status: "starting", error: null })
+    let createdId: string | null = null
     try {
       await ensureListening()
       const requested = createSessionId()
@@ -296,10 +331,15 @@ export function ensureSharedLocalBrowser(): Promise<string> {
         deviceScaleFactor: await resolveRenderScale(),
       })
       const sessionId = created?.id ?? requested
+      createdId = sessionId
+      const pages = await localBrowser.rpc<LocalPage[]>("browser.pages", { sessionId })
+      inventoryRevision = pages[0]?.inventoryRevision ?? 0
+      startupPageId = pages.find((page) => page.url === "about:blank")?.id ?? null
       sharedLocalBrowserStore.setState({ sessionId, status: "ready" })
-      await refreshSharedPages()
+      applyPages(pages, pages.find((page) => page.active)?.id ?? null)
       return sessionId
     } catch (error) {
+      if (createdId) await localBrowser.closeSession(createdId).catch(() => undefined)
       sharedLocalBrowserStore.setState({ ...INITIAL, status: "failed", error: errorCode(error) })
       throw toLocalBrowserError(error)
     } finally {
@@ -374,39 +414,71 @@ export async function openOwnedPage(
  * {@link OwnerReleasedError} and leaves no page behind: none is handed over,
  * and one already created for it is closed.
  */
+type OpenPageOptions = { activate?: boolean; tag?: string | null }
+type ExtensionPage = { id: string; page: "popup" | "options" }
+function openPageFor(
+  owner: string,
+  options: OpenPageOptions,
+  since: number
+): Promise<BrowserPageSummary>
+function openPageFor(
+  owner: string,
+  options: OpenPageOptions,
+  since: number,
+  extension: ExtensionPage
+): Promise<BrowserPageSummary | BrowserActionResult>
 async function openPageFor(
   owner: string,
-  options: { activate?: boolean; tag?: string | null },
-  since: number
-): Promise<BrowserPageSummary> {
-  if (ownerPages(owner).length >= MAX_PAGES_PER_OWNER) {
+  options: OpenPageOptions,
+  since: number,
+  extension?: ExtensionPage
+): Promise<BrowserPageSummary | BrowserActionResult> {
+  const reserved = pendingCreates.get(owner) ?? 0
+  if (ownerPages(owner).length + reserved >= MAX_PAGES_PER_OWNER) {
     throw new BrowserSessionError(
       "browser_page_quota_exceeded",
       `This task already has ${MAX_PAGES_PER_OWNER} pages open. Close one first.`
     )
   }
-  const sessionId = await ensureSharedLocalBrowser()
-  if (releaseCount(owner) !== since) throw new OwnerReleasedError(owner)
-  const tag = options.tag ?? null
-  pendingCreates += 1
+  pendingCreates.set(owner, reserved + 1)
   try {
+    const sessionId = await ensureSharedLocalBrowser()
+    if (releaseCount(owner) !== since) throw new OwnerReleasedError(owner)
+    const tag = options.tag ?? null
     const { pages, owned } = sharedLocalBrowserStore.getState()
     // The blank page a session starts with, before anyone has used it.
-    const spare = pages.find(
-      (page) => !owned[page.id] && !discardedPages.has(page.id) && page.url === "about:blank"
-    )
+    const spare =
+      !extension &&
+      pages.find(
+        (page) =>
+          page.id === startupPageId &&
+          !owned[page.id] &&
+          !discardedPages.has(page.id) &&
+          page.url === "about:blank"
+      )
     let page: BrowserPageSummary
     if (spare) {
       // Handed over in the same tick as the check above: a release from here
       // on finds the page among the owner's and closes it with the rest.
+      startupPageId = null
       assignSharedPage(spare.id, owner, tag)
       if (options.activate) await activateSharedPage(spare.id)
       page = { ...spare, active: options.activate === true || spare.active }
     } else {
-      const created = await rpc<BrowserPageSummary>("browser.page.create", {
-        sessionId,
-        ...(options.activate ? {} : { activate: false }),
-      })
+      const created: LocalPage | BrowserActionResult = extension
+        ? await new LocalChromiumEngine(sessionId, "local-chromium").openExtension(
+            extension.id,
+            extension.page,
+            { activate: false }
+          )
+        : await rpc<BrowserPageSummary>("browser.page.create", {
+            sessionId,
+            ...(options.activate ? {} : { activate: false }),
+          })
+      if (!("id" in created)) return created
+      if (sharedLocalBrowserStore.getState().sessionId !== sessionId)
+        throw new OwnerReleasedError(owner)
+      inventoryRevision = Math.max(inventoryRevision, created.inventoryRevision ?? 0)
       if (releaseCount(owner) !== since) {
         // Released while the runtime was creating it. Still unowned (and kept
         // that way by `pendingCreates` and `discardedPages`), so close it
@@ -435,8 +507,10 @@ async function openPageFor(
     }
     return page
   } finally {
-    pendingCreates -= 1
-    if (pendingCreates === 0) {
+    const remaining = (pendingCreates.get(owner) ?? 1) - 1
+    if (remaining) pendingCreates.set(owner, remaining)
+    else pendingCreates.delete(owner)
+    if (!pendingCreates.size) {
       const { pages, activePageId } = sharedLocalBrowserStore.getState()
       applyPages(pages, activePageId)
     }
@@ -498,6 +572,10 @@ export async function closeSharedPage(pageId: string): Promise<void> {
   const { sessionId } = sharedLocalBrowserStore.getState()
   if (!sessionId) return
   await rpc("browser.page.close", { sessionId, pageId })
+  const state = sharedLocalBrowserStore.getState()
+  if (state.sessionId !== sessionId) return
+  discardedPages.add(pageId)
+  applyPages(state.pages, state.activePageId)
 }
 
 /**
@@ -509,6 +587,7 @@ export async function closeSharedPage(pageId: string): Promise<void> {
  */
 export async function releaseOwner(owner: string): Promise<void> {
   ownerReleases.set(owner, releaseCount(owner) + 1)
+  pendingFocus.delete(owner)
   ownerEngines.delete(owner)
   const pageIds = ownerPages(owner).map((page) => page.id)
   sharedLocalBrowserStore.setState((state) => {
@@ -546,7 +625,21 @@ export function sharedPageEngine(pageId: string): LocalChromiumEngine | null {
  * else a new one opened behind the page in front.
  */
 export async function ensureOwnerFocusPage(owner: string): Promise<string> {
+  const since = releaseCount(owner)
+  const pending = pendingFocus.get(owner)
+  if (pending) return pending
+  const opening = resolveOwnerFocus(owner, since)
+  pendingFocus.set(owner, opening)
+  try {
+    return await opening
+  } finally {
+    if (pendingFocus.get(owner) === opening) pendingFocus.delete(owner)
+  }
+}
+
+async function resolveOwnerFocus(owner: string, since: number): Promise<string> {
   await ensureSharedLocalBrowser()
+  if (releaseCount(owner) !== since) throw new OwnerReleasedError(owner)
   const { focus, owned } = sharedLocalBrowserStore.getState()
   const current = focus[owner]
   if (current && owned[current]?.owner === owner) return current
@@ -597,6 +690,8 @@ export function ownedPageEngine(owner: string): BrowserEngine {
       ownPage(pageId)
       await closeSharedPage(pageId)
     },
+    openExtension: (id: string, page: "popup" | "options") =>
+      openPageFor(owner, { activate: false }, releaseCount(owner), { id, page }),
     createPage: async (url?: string) => {
       const page = await openOwnedPage(owner, { activate: false })
       if (url && url !== "about:blank") await sharedPageEngine(page.id)?.navigate(url)
@@ -613,6 +708,11 @@ export function ownedPageEngine(owner: string): BrowserEngine {
         return sessionId ? isLocalSessionCredentialFilled(sessionId) : false
       }
       if (typeof property === "string" && property in special) return special[property]
+      if (
+        typeof Object.getOwnPropertyDescriptor(LocalChromiumEngine.prototype, property)?.value !==
+        "function"
+      )
+        return undefined
       return async (...args: unknown[]) => {
         const pageId = await ensureOwnerFocusPage(owner)
         const engine = sharedPageEngine(pageId)
@@ -689,6 +789,7 @@ function scheduleIdleClose(): void {
       state.sessionId !== sessionId ||
       Object.keys(state.owned).length > 0 ||
       frameListeners.size > 0 ||
+      pendingCreates.size > 0 ||
       starting
     ) {
       return
@@ -706,7 +807,8 @@ export function resetSharedLocalBrowserForTests(
   unlistenEvents = null
   listening = null
   starting = null
-  pendingCreates = 0
+  pendingCreates.clear()
+  pendingFocus.clear()
   ownerReleases.clear()
   discardedPages.clear()
   frameListeners.clear()

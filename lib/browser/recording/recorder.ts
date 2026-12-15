@@ -2,8 +2,8 @@
  * Renderer-side recording orchestrator. See ADR-0072.
  *
  * The page buffers element interactions; this owns everything the page cannot:
- *  - Navigation steps. The renderer already tracks `browser://navigated`, so
- *    detecting navigation here keeps one detector instead of two.
+ *  - Merge the pane's navigation reports, including routes without actions,
+ *    with route boundaries captured alongside the actions in the page.
  *  - Surviving a navigation. A real navigation destroys the page's JS context,
  *    so this polls the page's buffer on an interval and re-arms on
  *    `browser://loaded` (the page's sessionStorage mirror covers the
@@ -11,7 +11,13 @@
  *  - Accumulating across documents into one flow.
  */
 import { browserClient } from "@/lib/browser/client"
-import { appendStep, type RecordedFlow, type RecordedStep } from "@/lib/browser/recording/protocol"
+import {
+  appendStep,
+  appendSteps,
+  MAX_RECORD_STEPS,
+  type RecordedFlow,
+  type RecordedStep,
+} from "@/lib/browser/recording/protocol"
 
 export interface RecordingDriver {
   start(): Promise<unknown>
@@ -53,7 +59,16 @@ const DEFAULT_POLL_MS = 400
  */
 export class FlowRecorder {
   private steps: RecordedStep[] = []
-  private timer: ReturnType<typeof setInterval> | null = null
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private draining: Promise<void> | null = null
+  private rearming: Promise<void> | null = null
+  private stopping: Promise<RecordedFlow | null> | null = null
+  private disarming: Promise<void> | null = null
+  private starting: Promise<unknown> | null = null
+  // A URL notification may arrive before the last click has left the old document.
+  private navigationIndex: number | null = null
+  /** Journal routes for which the pane has not delivered its URL event yet. */
+  private journalRoutes: string[] = []
   private flow: RecordedFlow | null = null
   private failure: Error | null = null
   /** Orders renderer-minted steps; the page's own `at` counter is per-document. */
@@ -71,7 +86,11 @@ export class FlowRecorder {
 
   /** Begin recording at `baseUrl`, which becomes the flow's opening step. */
   async start(baseUrl: string): Promise<void> {
-    if (this.recording) await this.cancel()
+    if (this.stopping) await this.stopping
+    else if (this.recording) await this.cancel()
+    this.navigationIndex = null
+    this.journalRoutes = []
+    this.disarming = null
     this.failure = null
     const at = this.opts.now()
     this.seq = 0
@@ -86,19 +105,38 @@ export class FlowRecorder {
     this.steps = [{ act: "navigate", at: this.seq++, url: baseUrl }]
     this.emit()
     try {
-      await this.driver.start()
+      this.starting = this.driver.start()
+      await this.starting
     } catch (error) {
       this.flow = null
       this.steps = []
       this.emit()
       throw error
     }
-    this.timer = setInterval(() => void this.poll(), this.opts.pollMs ?? DEFAULT_POLL_MS)
+    this.schedule()
   }
 
-  /** Drain whatever the page has buffered since the last poll. */
-  async poll(): Promise<void> {
-    if (!this.flow || this.failure) return
+  private schedule() {
+    if (!this.flow || this.failure || this.stopping || this.disarming || this.timer) return
+    this.timer = setTimeout(() => {
+      this.timer = null
+      void this.poll().then(() => this.schedule())
+    }, this.opts.pollMs ?? DEFAULT_POLL_MS)
+  }
+
+  /** Timer, load and stop share the same in-flight pull. */
+  poll(): Promise<void> {
+    if (!this.flow || this.failure || this.disarming) return Promise.resolve()
+    if (!this.draining)
+      this.draining = this.drain().finally(() => {
+        this.draining = null
+      })
+    return this.draining
+  }
+
+  private async drain(): Promise<void> {
+    const take = this.flow
+    const startedAt = this.seq
     let drained: RecordedStep[]
     try {
       drained = await this.driver.drain()
@@ -108,19 +146,54 @@ export class FlowRecorder {
       this.rememberPermanentFailure(error)
       return
     }
-    if (!drained.length) return
-    for (const step of drained) this.steps = appendStep(this.steps, step)
-    this.emit()
+    if (!take || take !== this.flow || this.disarming) return
+    const boundary = this.navigationIndex ?? this.steps.length
+    if (!drained.length && this.navigationIndex === null) return
+    // A pane notification can precede or follow the corresponding action.
+    // Insert each pending navigation at its journal marker, carrying along
+    // intervening routes that had no interactions of their own.
+    const pending = this.steps.slice(boundary)
+    const batch: RecordedStep[] = []
+    const prior = this.steps.slice(0, boundary)
+    let currentUrl = prior.findLast((s) => s.act === "navigate")?.url
+    for (const step of drained) {
+      if (step.act === "navigate") {
+        const match = pending.findIndex((s) => s.act === "navigate" && s.url === step.url)
+        if (match >= 0) {
+          batch.push(...pending.splice(0, match + 1))
+          this.journalRoutes = []
+        } else if (step.url !== currentUrl) {
+          batch.push(step)
+          if (this.journalRoutes.length < MAX_RECORD_STEPS) this.journalRoutes.push(step.url)
+        }
+        currentUrl = step.url
+      } else batch.push(step)
+    }
+    // Reports received during this pull still need a post-navigation drain.
+    const next = pending.find((s) => s.act === "navigate" && s.at >= startedAt)
+    if (drained.length) {
+      this.steps = appendSteps(prior, [...batch, ...pending])
+      this.emit()
+    }
+    const index = next ? this.steps.indexOf(next) : -1
+    this.navigationIndex = index >= 0 ? index : null
   }
 
   /**
-   * Record a navigation reported by `browser://navigated`. Duplicates (a click
-   * that navigates reports through both the history hook and the load event)
-   * are collapsed by `appendStep`.
+   * A late URL report may refer to a route already recorded in the journal,
+   * even when an interaction on that route has since been drained.
    */
   noteNavigation(url: string): void {
-    if (!this.flow) return
+    if (!this.flow || this.stopping || this.disarming) return
+    const reported = this.journalRoutes.indexOf(url)
+    if (reported >= 0) {
+      this.journalRoutes.splice(0, reported + 1)
+      return
+    }
+    this.journalRoutes = []
+    const before = this.steps.length
     this.steps = appendStep(this.steps, { act: "navigate", at: this.seq++, url })
+    if (this.steps.length > before) this.navigationIndex ??= before
     this.emit()
   }
 
@@ -131,46 +204,69 @@ export class FlowRecorder {
    * touches the page's state.
    */
   async noteLoaded(): Promise<void> {
-    if (!this.flow) return
+    if (!this.flow || this.stopping || this.disarming) return
+    if (this.rearming) return this.rearming
+    this.rearming = this.resumeAfterDrain().finally(() => {
+      this.rearming = null
+    })
+    return this.rearming
+  }
+
+  private async resumeAfterDrain(): Promise<void> {
     await this.poll()
+    if (this.navigationIndex !== null) await this.poll()
+    if (this.disarming || this.failure || this.stopping) return
     try {
       await this.driver.resume()
     } catch (error) {
-      // A page that cannot be re-armed yields no further steps; the flow keeps
-      // what it already has. A permanent failure prevents exporting a
-      // successful-looking partial take at stop.
       this.rememberPermanentFailure(error)
     }
   }
 
   /** Add a human-authored assertion. */
   addAssertion(text: string): void {
-    if (!this.flow) return
+    if (!this.flow || this.stopping || this.disarming) return
     this.steps = appendStep(this.steps, { act: "wait_for", at: this.seq++, text })
     this.emit()
   }
 
   /** Drop a step the user does not want in the flow. */
   removeStep(index: number): void {
-    if (!this.flow || index < 0 || index >= this.steps.length) return
+    if (!this.flow || this.stopping || this.disarming || index < 0 || index >= this.steps.length)
+      return
+    if (this.navigationIndex !== null && index < this.navigationIndex) this.navigationIndex--
     this.steps = this.steps.filter((_, i) => i !== index)
     this.emit()
   }
 
   /** Stop, take a final drain, and return the finished flow. */
-  async stop(): Promise<RecordedFlow | null> {
-    if (!this.flow) return null
-    if (this.timer) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
+  stop(): Promise<RecordedFlow | null> {
+    if (this.stopping) return this.stopping
+    if (!this.flow) return Promise.resolve(null)
+    this.stopping = this.finish(this.flow).finally(() => {
+      this.stopping = null
+    })
+    return this.stopping
+  }
+
+  private disarm(): Promise<void> {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    return (this.disarming ??= this.driver.stop().then(
+      () => undefined,
+      (error) => this.rememberPermanentFailure(error)
+    ))
+  }
+
+  private async finish(take: RecordedFlow): Promise<RecordedFlow | null> {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    await this.starting
+    await this.rearming
+    await this.draining
     await this.poll()
-    try {
-      await this.driver.stop()
-    } catch (error) {
-      this.rememberPermanentFailure(error)
-    }
-    const flow: RecordedFlow = { ...this.flow, steps: this.steps, updatedAt: this.opts.now() }
+    await this.disarm()
+    const flow: RecordedFlow = { ...take, steps: this.steps, updatedAt: this.opts.now() }
     this.flow = null
     if (this.failure) throw this.failure
     return flow
@@ -195,6 +291,7 @@ export class FlowRecorder {
   }
 
   private emit(): void {
+    if (this.steps.length >= MAX_RECORD_STEPS) void this.disarm()
     this.opts.onChange?.(this.steps)
   }
 
@@ -208,7 +305,7 @@ export class FlowRecorder {
           code === "browser_feature_unsupported"))
     ) {
       this.failure = error instanceof Error ? error : new Error(String(error))
-      if (this.timer) clearInterval(this.timer)
+      if (this.timer) clearTimeout(this.timer)
       this.timer = null
     }
   }

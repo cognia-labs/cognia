@@ -35,6 +35,9 @@ import {
   type BrowserPageSummary,
   type BrowserDownloadSummary,
 } from "@/lib/browser/session-types"
+import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { RemoteChromiumEngine, REMOTE_BROWSER_APPROVAL_OPERATIONS } from "./remote-chromium-engine"
 import { detectHostProfile, type HostProfile } from "@/lib/platform/capabilities"
 import {
   BROWSER_EVENTS,
@@ -115,13 +118,14 @@ export type {
 /** Re-exported: credential-header redaction lives with the wire types. */
 export { redactNetworkHeaders } from "@/lib/browser/protocol"
 
-/** Loose URL equality for load-waiting: ignore hash + trailing slash. */
-function sameUrl(a: string, b: string): boolean {
+/** A target without a fragment accepts anchors. Explicit SPA routes must match. */
+function sameUrl(a: string, b: string, compareHash = true): boolean {
   const norm = (u: string) => {
     try {
       const p = new URL(u)
+      const hash = compareHash ? p.hash : ""
       p.hash = ""
-      return p.toString().replace(/\/$/, "")
+      return p.toString().replace(/\/$/, "") + hash
     } catch {
       return u
     }
@@ -160,12 +164,18 @@ async function pollUntil(
  */
 const embeddedSnapshotCache = new SnapshotCache()
 let snapshotInvalidationInstalled = false
+// A walk begun before a mutation or a newer walk cannot make the cache clean.
+let snapshotRevision = 0
+function invalidateEmbeddedSnapshot() {
+  snapshotRevision++
+  embeddedSnapshotCache.markDirty()
+}
 
 function installSnapshotInvalidation(): void {
   if (snapshotInvalidationInstalled || !isTauri()) return
   snapshotInvalidationInstalled = true
   void onTauriEvent<BrowserSnapshotDirty>(BROWSER_EVENTS.snapshot, () => {
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
   }).catch(() => {
     // No event plane (headless / web): the cache stays conservative — every
     // engine mutation still invalidates it, and `fresh` bypasses it.
@@ -175,6 +185,7 @@ function installSnapshotInvalidation(): void {
 
 /** Test seam: forget the cached snapshot and its listener registration. */
 export function resetEmbeddedSnapshotCache(): void {
+  snapshotRevision++
   embeddedSnapshotCache.clear()
   snapshotInvalidationInstalled = false
 }
@@ -220,7 +231,20 @@ export type EmbeddedUnsupportedFeature = keyof typeof EMBEDDED_UNSUPPORTED_FEATU
 
 /** The refusal text for one of them, including the way out. */
 export function embeddedUnsupportedMessage(feature: EmbeddedUnsupportedFeature): string {
-  return `${EMBEDDED_UNSUPPORTED_FEATURES[feature]} is not supported by the embedded browser. It is available on the local Chromium backend — install it in Settings → Browser and call browser_open with backend "local-chromium" — or on the cloud browser (Settings → Companion, then grant this domain).`
+  const refusal = `${EMBEDDED_UNSUPPORTED_FEATURES[feature]} is not supported by the embedded browser.`
+  if (feature === "finalizeTabs")
+    return `${refusal} Only the user-chrome and extension backends can finalize their own tabs.`
+  const local =
+    'Install local Chromium in Settings → Browser and call browser_open with backend "local-chromium".'
+  const cloud = [
+    "createPage",
+    "closePage",
+    "drag",
+    "handleDialog",
+    "setFiles",
+    "scopedScreenshot",
+  ].includes(feature)
+  return `${refusal} ${local}${cloud ? " A configured cloud browser can also do this." : ""}`
 }
 
 function embeddedUnsupported(feature: EmbeddedUnsupportedFeature): BrowserSessionError {
@@ -277,7 +301,7 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   navigate(url: string) {
     emitAgentActivity(`navigate ${url}`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedNavigate(url)
   }
   recordingControl(action: "start" | "resume" | "stop" | "drain"): Promise<unknown> {
@@ -302,13 +326,14 @@ export class EmbeddedEngine implements BrowserEngine {
     const cached = embeddedSnapshotCache.get(opts)
     if (cached) return cached
     const { fresh: _fresh, format: _format, diff: _diff, ...walkOpts } = opts ?? {}
+    const revision = ++snapshotRevision
     const snapshot = await browserClient.embedSnapshot(walkOpts)
-    embeddedSnapshotCache.set(snapshot, opts)
+    if (revision === snapshotRevision) embeddedSnapshotCache.set(snapshot, opts)
     return snapshot
   }
   act(reference: string, action: string, args: Record<string, unknown>) {
     emitAgentActivity(`${action} ${reference}`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedAct(reference, action, args)
   }
   async actAt(
@@ -318,7 +343,7 @@ export class EmbeddedEngine implements BrowserEngine {
     args?: BrowserActAtArgs
   ): Promise<BrowserActionResult> {
     emitAgentActivity(`${action} @(${Math.round(x)},${Math.round(y)})`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     const evaluated = await browserClient.embedEvaluate(
       `window.__cogniaActAt(${JSON.stringify(x)},${JSON.stringify(y)},${JSON.stringify(action)},${JSON.stringify(JSON.stringify(args ?? {}))})`
     )
@@ -344,15 +369,15 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   pressKey(key: string, reference = "") {
     emitAgentActivity(`key ${key}`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedAct(reference, "key", { key })
   }
   scroll(args: ScrollArgs) {
     emitAgentActivity(
       args.reference ? `scroll ${args.reference}` : `scroll ${args.direction ?? "down"}`
     )
-    // Scrolling changes no DOM (virtualized lists aside — their mutations
-    // reach us through the observer marker), so the cache survives it.
+    // Rectangles and viewport membership change without a DOM mutation.
+    invalidateEmbeddedSnapshot()
     const { reference = "", ...rest } = args
     return browserClient.embedAct(reference, "scroll", rest as Record<string, unknown>)
   }
@@ -369,7 +394,7 @@ export class EmbeddedEngine implements BrowserEngine {
       return credentialFilledEvaluateRefusal()
     }
     emitAgentActivity("evaluate")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedEvaluate(expr)
   }
   readConsole() {
@@ -380,17 +405,17 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   back() {
     emitAgentActivity("back")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedBack()
   }
   forward() {
     emitAgentActivity("forward")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedForward()
   }
   reload() {
     emitAgentActivity("reload")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     return browserClient.embedReload()
   }
   stop() {
@@ -490,7 +515,8 @@ export class EmbeddedEngine implements BrowserEngine {
           const { url, ready } = res.value as { url?: string; ready?: string }
           const cur = String(url ?? "")
           const arrived = opts.targetUrl
-            ? sameUrl(cur, opts.targetUrl) || (opts.fromUrl != null && !sameUrl(cur, opts.fromUrl))
+            ? sameUrl(cur, opts.targetUrl, opts.targetUrl.includes("#")) ||
+              (opts.fromUrl != null && !sameUrl(cur, opts.fromUrl, false))
             : opts.fromUrl != null
               ? !sameUrl(cur, opts.fromUrl)
               : true
@@ -558,7 +584,7 @@ export class EmbeddedEngine implements BrowserEngine {
    */
   async clearCookies(domain?: string): Promise<{ removed: number }> {
     emitAgentActivity(domain ? `clear cookies ${domain}` : "clear cookies")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     if (domain) {
       const result = await transport.call<{ removed: number }>("browser_cookie_clear", { domain })
       return { removed: result.removed }
@@ -589,7 +615,7 @@ export class EmbeddedEngine implements BrowserEngine {
     value: string
   ): Promise<BrowserMutationResult> {
     emitAgentActivity(`storage set ${key}`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     await evaluateOrThrow(
       `(${storageObject(area)}.setItem(${JSON.stringify(key)},${JSON.stringify(value)}),true)`
     )
@@ -597,7 +623,7 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   async clearStorage(area: BrowserStorageArea): Promise<BrowserMutationResult> {
     emitAgentActivity(`storage clear ${area}`)
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     await evaluateOrThrow(`(${storageObject(area)}.clear(),true)`)
     return { ok: true }
   }
@@ -609,7 +635,7 @@ export class EmbeddedEngine implements BrowserEngine {
   }
   async fillCredential(args: BrowserCredentialFillArgs): Promise<BrowserCredentialFillResult> {
     emitAgentActivity("fill credential")
-    embeddedSnapshotCache.markDirty()
+    invalidateEmbeddedSnapshot()
     const url = args.url ?? (await browserClient.embedGetUrl())
     const result = await fillCredential({
       target: "embedded",
@@ -670,60 +696,243 @@ export interface EngineRoutingContext {
    * call is the focused conversation's.
    */
   chatSessionId?: string
+  workspaceId?: string
+  parentChatSessionId?: string
 }
 
-let remoteEngine: BrowserEngine | null = null
-let remoteReadiness = { enabled: false, healthy: false }
+type RemoteBinding = { engine: BrowserEngine; enabled: boolean; healthy: boolean }
+const remoteBindings = new Map<string, Map<string, Set<RemoteBinding>>>()
 
-/** Install the per-chat remote adapter after BrowserSession ensure succeeds. */
+function remoteIdentity(context: EngineRoutingContext) {
+  const chat = context.chatSessionId ?? activeChatSessionId() ?? ""
+  const parent = context.parentChatSessionId ?? decodeSubSession(chat)?.teamSessionId ?? chat
+  const scope = getRuntimeTargetScopeKey()
+  return { scope, chat, parent, key: JSON.stringify([scope, parent]) }
+}
+
+/** Each pane releases only its own binding, even if another mounted for the same chat. */
 export function configureRemoteBrowserEngine(
   engine: BrowserEngine | null,
-  readiness: { enabled: boolean; healthy: boolean } = { enabled: false, healthy: false }
-): void {
-  remoteEngine = engine
-  remoteReadiness = readiness
+  readiness = { enabled: false, healthy: false },
+  context: EngineRoutingContext = {}
+): () => void {
+  if (!engine) {
+    remoteBindings.clear()
+    return () => {}
+  }
+  const { key } = remoteIdentity(context)
+  const workspace = context.workspaceId ?? "default"
+  const workspaces = remoteBindings.get(key) ?? new Map<string, Set<RemoteBinding>>()
+  const bindings = workspaces.get(workspace) ?? new Set<RemoteBinding>()
+  const binding = { engine, ...readiness }
+  bindings.add(binding)
+  workspaces.set(workspace, bindings)
+  remoteBindings.set(key, workspaces)
+  return () => {
+    bindings.delete(binding)
+    if (!bindings.size) workspaces.delete(workspace)
+    if (!workspaces.size && remoteBindings.get(key) === workspaces) remoteBindings.delete(key)
+  }
+}
+
+// A paired device must wait for the person who opened the preview to
+// authorize it. Only a pane already mounting for this chat can answer.
+const pendingPreviews = new Map<string, Promise<RemoteChromiumEngine | null>>()
+export function beginRemoteBrowserPreview(context: EngineRoutingContext) {
+  const key = JSON.stringify([remoteIdentity(context).key, context.workspaceId])
+  let finish!: (engine: RemoteChromiumEngine | null) => void
+  const pending = new Promise<RemoteChromiumEngine | null>((resolve) => {
+    finish = resolve
+  })
+  pendingPreviews.set(key, pending)
+  return (engine: RemoteChromiumEngine | null) => {
+    if (pendingPreviews.get(key) === pending) pendingPreviews.delete(key)
+    finish(engine)
+  }
+}
+
+function lazyRemoteEngine(identity: ReturnType<typeof remoteIdentity>, workspace?: string) {
+  // Resolve the caller's workspace before touching any page. Never mint an
+  // interactive device lease on behalf of an unattended agent.
+  const ensure = async () => {
+    const [
+      { getSettings },
+      { getSession },
+      { listBrowserProfiles, listBrowserDomainGrants },
+      { createInteractiveApprovalScope },
+    ] = await Promise.all([
+      import("@/lib/db/settings"),
+      import("@/lib/db/sessions"),
+      import("@/lib/db/browser-profiles"),
+      import("@/lib/tauri/interactive-approval"),
+    ])
+    const workspaceId = workspace ?? (await getSession(identity.parent))?.projectId ?? "default"
+    const bound = remoteBindings.get(identity.key)?.get(workspaceId)
+    const existing = bound && [...bound].at(-1)
+    if (existing?.enabled && existing.healthy && existing.engine instanceof RemoteChromiumEngine)
+      return existing.engine
+    const caller = createInteractiveApprovalScope(REMOTE_BROWSER_APPROVAL_OPERATIONS, {
+      scopeKey: identity.scope,
+    })
+    if (!(await getSettings()).remoteBrowserEnabled)
+      throw new BrowserSessionError(
+        "browser_feature_unsupported",
+        "Enable the remote browser in Settings before using it."
+      )
+    const status = await caller.call<{ healthy: boolean; reason?: string }>(
+      "browser_runtime_status",
+      { workspaceId }
+    )
+    if (!status.healthy)
+      throw new BrowserSessionError(
+        "browser_feature_unsupported",
+        status.reason ?? "browser_runtime_unhealthy"
+      )
+    const availability = await caller.call<{ capabilities: string[] }>("browser_capability", {
+      workspaceId,
+      userEnabled: true,
+    })
+    if (!availability.capabilities.includes("browser"))
+      throw new BrowserSessionError("browser_feature_unsupported", "browser_remote_disabled")
+    const [profiles, grants] = await Promise.all([
+      listBrowserProfiles(workspaceId),
+      listBrowserDomainGrants(workspaceId),
+    ])
+    const profileId = profiles.find((profile) => profile.selected)?.id
+    try {
+      const { id } = await caller.call<{ id: string }>("browser_session_ensure", {
+        workspaceId,
+        chatSessionId: identity.chat,
+        ...(identity.chat !== identity.parent ? { parentChatSessionId: identity.parent } : {}),
+        ...(profileId ? { profileId } : {}),
+        domainGrants: grants.map((grant) => grant.domain),
+        backendPreference: "remote-chromium",
+        userEnabled: true,
+      })
+      return new RemoteChromiumEngine(id, caller)
+    } catch (error) {
+      if (
+        !error ||
+        typeof error !== "object" ||
+        !("code" in error) ||
+        error.code !== "interactive_approval_required"
+      )
+        throw error
+      const ready = remoteBindings.get(identity.key)?.get(workspaceId)
+      const authorized = ready && [...ready].at(-1)
+      if (
+        authorized?.enabled &&
+        authorized.healthy &&
+        authorized.engine instanceof RemoteChromiumEngine
+      )
+        return authorized.engine
+      const pending = pendingPreviews.get(JSON.stringify([identity.key, workspaceId]))
+      if (!pending) throw error
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        const engine = await Promise.race([
+          pending,
+          new Promise<null>((resolve) => {
+            timeout = setTimeout(() => resolve(null), 30000)
+          }),
+        ])
+        if (!engine || identity.scope !== getRuntimeTargetScopeKey()) throw error
+        return engine
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
+  }
+  let session: ReturnType<typeof ensure> | undefined
+  return new RemoteChromiumEngine(
+    () =>
+      (session ??= ensure().catch((error) => {
+        session = undefined
+        throw error
+      }))
+  )
 }
 
 // ── Desktop local runtime (ADR-0201, ADR-0214) ──────────────────────────────
 
-/**
- * The user's Chrome a browser pane is showing (`user-chrome` only). While
- * bound, the agent drives exactly that session — the user chose it.
- *
- * Cognia's own Chromium has no such binding any more: every local-Chromium
- * page lives in the one shared session (`shared-local-browser.ts`) and belongs
- * to a conversation, so the agent drives its conversation's page whatever pane
- * is on screen.
- */
-let paneLocalEngine: LocalChromiumEngine | null = null
-/** A user-chrome session the router created itself because no pane was bound. */
-let agentLocalEngine: LocalChromiumEngine | null = null
+/** A session belongs to its caller even when a pane borrows it. */
+interface UserChromeBinding {
+  engine: LocalChromiumEngine
+  browser: string
+}
+const paneChrome = new Map<string, UserChromeBinding>()
+const agentChrome = new Map<string, UserChromeBinding>()
+const attachingChrome = new Map<
+  string,
+  { browser: string; promise: Promise<LocalChromiumEngine> }
+>()
 let localChromiumInstalled = false
 
-/** Window event a pane listens to so it can show a router-created user-chrome session. */
 export const BROWSER_AGENT_LOCAL_SESSION_EVENT = "cognia:browser:agent-local-session"
 
 export interface BrowserAgentLocalSession {
   sessionId: string
   backend: LocalEngineBackend
+  chatSessionId?: string
+  browser?: string
 }
 
-/**
- * The browser pane binds (or, with `null`, unbinds) the user-chrome session it
- * is showing. A `local-chromium` session is not bound: it is the shared one,
- * and binding it would make every conversation's agent drive one page.
- */
-export function configureLocalBrowserEngine(session: BrowserAgentLocalSession | null): void {
+/** An agent may have attached before its pane mounted. */
+export function agentUserChromeSession(chatSessionId?: string): BrowserAgentLocalSession | null {
+  const binding = agentChrome.get(chatSessionId ?? "")
+  return binding
+    ? {
+        sessionId: binding.engine.sessionId,
+        backend: "user-chrome",
+        browser: binding.browser,
+        chatSessionId,
+      }
+    : null
+}
+
+/** Detach only the pane that owned the binding. Borrowing never transfers ownership. */
+export function configureLocalBrowserEngine(
+  session: BrowserAgentLocalSession | null,
+  chatSessionId?: string,
+  detachingId?: string
+): void {
+  const key = session?.chatSessionId ?? chatSessionId ?? ""
   if (!session) {
-    paneLocalEngine = null
+    if (!detachingId || paneChrome.get(key)?.engine.sessionId === detachingId)
+      paneChrome.delete(key)
     return
   }
   if (session.backend === "local-chromium") {
     localChromiumInstalled = true
     return
   }
-  if (agentLocalEngine?.sessionId === session.sessionId) agentLocalEngine = null
-  paneLocalEngine = new LocalChromiumEngine(session.sessionId, session.backend)
+  const agent = agentChrome.get(key)
+  paneChrome.set(
+    key,
+    agent?.engine.sessionId === session.sessionId
+      ? agent
+      : {
+          engine: new LocalChromiumEngine(session.sessionId, session.backend),
+          browser: session.browser ?? "chrome",
+        }
+  )
+}
+
+function forgetUserChromeSession(sessionId: string) {
+  for (const registry of [agentChrome, paneChrome]) {
+    for (const [key, binding] of registry)
+      if (binding.engine.sessionId === sessionId) registry.delete(key)
+  }
+}
+let chromeListener: Promise<() => void> | undefined
+function watchChromeSessions() {
+  if (!isTauri() || chromeListener) return
+  chromeListener = localBrowser.onEvent((event) => {
+    if (event.type === "session.closed" && event.sessionId) forgetUserChromeSession(event.sessionId)
+  })
+  void chromeListener.catch(() => {
+    chromeListener = undefined
+  })
 }
 
 /** Record whether the managed Chromium is installed (the pane / status poll feed this). */
@@ -795,15 +1004,18 @@ export function agentPageOwner(chatSessionId: string | undefined): string {
 
 /** Test seam: forget every local binding. */
 export function resetLocalBrowserRouting(): void {
-  paneLocalEngine = null
-  agentLocalEngine = null
+  paneChrome.clear()
+  agentChrome.clear()
+  attachingChrome.clear()
+  void chromeListener?.then(
+    (unlisten) => unlisten(),
+    () => undefined
+  )
+  chromeListener = undefined
   localChromiumInstalled = false
-  lazyLocalPending = null
   foreignOwners.clear()
   activeChatSessionId = () => null
 }
-
-let lazyLocalPending: Promise<LocalChromiumEngine> | null = null
 
 function announceAgentLocalSession(session: BrowserAgentLocalSession): void {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return
@@ -840,11 +1052,24 @@ export async function ensureAgentLocalEngine(
     localChromiumInstalled = true
     return ownedPageEngine(agentPageOwner(options.chatSessionId))
   }
-  if (paneLocalEngine) return paneLocalEngine
-  if (agentLocalEngine) return agentLocalEngine
-  if (lazyLocalPending) return lazyLocalPending
+  const key = options.chatSessionId ?? ""
+  const pane = paneChrome.get(key)
+  const agent = agentChrome.get(key)
+  if (pane && (!browser || pane.browser === browser)) return pane.engine
+  if (agent && (!browser || agent.browser === browser)) return agent.engine
+  const requested = browser ?? "chrome"
+  const pending = attachingChrome.get(key)
+  if (pending) {
+    if (browser && pending.browser !== browser)
+      throw new BrowserSessionError(
+        "browser_feature_unsupported",
+        "A different browser is already attaching to this conversation"
+      )
+    return pending.promise
+  }
+  watchChromeSessions()
   const sessionId = `agent-${backend}-${Math.random().toString(36).slice(2, 10)}`
-  lazyLocalPending = localBrowser
+  const promise = localBrowser
     .createSession({
       id: sessionId,
       kind: "user-chrome",
@@ -853,45 +1078,29 @@ export async function ensureAgentLocalEngine(
     })
     .then((created) => {
       const engine = new LocalChromiumEngine(created?.id ?? sessionId, backend)
-      agentLocalEngine = engine
-      announceAgentLocalSession({ sessionId: engine.sessionId, backend })
+      const binding = { engine, browser: requested }
+      agentChrome.set(key, binding)
+      // The explicit selection wins immediately, before React mounts the new pane.
+      paneChrome.delete(key)
+      announceAgentLocalSession({
+        sessionId: engine.sessionId,
+        backend,
+        ...(browser ? { browser } : {}),
+        ...(key ? { chatSessionId: key } : {}),
+      })
+      if (agent && agent.engine.sessionId !== engine.sessionId)
+        void localBrowser.closeSession(agent.engine.sessionId).catch(() => undefined)
       return engine
     })
+  attachingChrome.set(key, { promise, browser: requested })
   try {
-    return await lazyLocalPending
+    return await promise
   } finally {
-    lazyLocalPending = null
+    if (attachingChrome.get(key)?.promise === promise) attachingChrome.delete(key)
   }
 }
 
-/**
- * A `BrowserEngine` whose first call creates the router's user-chrome
- * session. `routeEngine` is synchronous; session creation is not — this
- * bridges them without making every caller async.
- */
-function lazyUserChromeEngine(): BrowserEngine {
-  const ready = () => ensureAgentLocalEngine("user-chrome")
-  return new Proxy({ backend: "user-chrome" } as BrowserEngine, {
-    get(target, property) {
-      if (property === "backend") return "user-chrome"
-      if (property === "then") return undefined
-      // A data property, not a method: report the session's post-fill lock
-      // once the session exists (none yet means nothing was filled).
-      if (property === "credentialFilled") return agentLocalEngine?.credentialFilled ?? false
-      return (...args: unknown[]) =>
-        ready().then((engine) => {
-          const method = (engine as unknown as Record<PropertyKey, unknown>)[property]
-          if (typeof method !== "function") {
-            throw new TypeError(`BrowserEngine has no method ${String(property)}`)
-          }
-          return (method as (...a: unknown[]) => unknown).apply(engine, args)
-        })
-    },
-  })
-}
-
-function userChromeRoute(tier: TrustTier): EngineRoute {
-  const engine = paneLocalEngine ?? agentLocalEngine ?? lazyUserChromeEngine()
+function userChromeRoute(tier: TrustTier, engine: LocalChromiumEngine): EngineRoute {
   return { engine, backend: "user-chrome", tier, untrusted: tier === "public" }
 }
 
@@ -933,13 +1142,39 @@ export function routeEngine(url: string, context: EngineRoutingContext = {}): En
   const tier = resolveTrustTier(url)
   const untrusted = tier === "public"
   const preference = context.backendPreference ?? "auto"
+  const identity = remoteIdentity(context)
+  // A preview's availability can guide auto-routing. Its workspace cannot
+  // stand in for the caller's project, even when only one pane is mounted.
+  const workspaces = remoteBindings.get(identity.key)
+  const workspace = context.workspaceId ?? (identity.chat ? undefined : "default")
+  const candidates =
+    workspace !== undefined
+      ? workspaces?.get(workspace)
+      : workspaces?.size === 1
+        ? [...workspaces.values()][0]
+        : undefined
+  const binding = candidates && [...candidates].at(-1)
+  const remoteEngine = workspace !== undefined ? binding?.engine : undefined
   const remoteReady =
-    !!remoteEngine &&
-    (context.remoteEnabled ?? remoteReadiness.enabled) &&
-    (context.remoteHealthy ?? remoteReadiness.healthy)
-  const profile = context.hostProfile ?? (remoteEngine ? detectHostProfile() : "desktop")
+    !!binding &&
+    (context.remoteEnabled ?? binding?.enabled) &&
+    (context.remoteHealthy ?? binding?.healthy)
+  const profile = context.hostProfile ?? detectHostProfile()
   const installed = context.localChromiumInstalled ?? localChromiumInstalled
   const remoteRoute = (): EngineRoute => {
+    if (
+      !remoteEngine &&
+      identity.chat &&
+      context.remoteEnabled !== false &&
+      context.remoteHealthy !== false
+    ) {
+      return {
+        engine: lazyRemoteEngine(identity, context.workspaceId),
+        backend: "remote-chromium",
+        tier,
+        untrusted,
+      }
+    }
     if (!remoteReady || !remoteEngine) {
       throw new BrowserSessionError(
         "browser_feature_unsupported",
@@ -955,6 +1190,9 @@ export function routeEngine(url: string, context: EngineRoutingContext = {}): En
     untrusted,
   })
 
+  const chromeKey = context.chatSessionId ?? ""
+  const paneLocalEngine = paneChrome.get(chromeKey)?.engine
+  const agentLocalEngine = agentChrome.get(chromeKey)?.engine
   switch (preference) {
     case "remote-chromium":
       return remoteRoute()
@@ -969,7 +1207,8 @@ export function routeEngine(url: string, context: EngineRoutingContext = {}): En
       }
       return localChromiumRoute(tier, context.chatSessionId)
     case "user-chrome":
-      if (paneLocalEngine || agentLocalEngine) return userChromeRoute(tier)
+      if (paneLocalEngine || agentLocalEngine)
+        return userChromeRoute(tier, (paneLocalEngine ?? agentLocalEngine)!)
       throw new BrowserSessionError(
         "browser_feature_unsupported",
         "No session is attached to your Chrome. Open the browser pane, choose “Your Chrome”, and allow the connection in Chrome."
@@ -1000,9 +1239,9 @@ export function routeEngine(url: string, context: EngineRoutingContext = {}): En
     return remoteRoute()
   }
   // The user chose their own Chrome in the pane: drive what they see.
-  if (paneLocalEngine) return userChromeRoute(tier)
+  if (paneLocalEngine) return userChromeRoute(tier, paneLocalEngine)
   if (untrusted && context.domainAuthorized === true && remoteReady) return remoteRoute()
-  if (agentLocalEngine) return userChromeRoute(tier)
+  if (agentLocalEngine) return userChromeRoute(tier, agentLocalEngine)
   // `profile` is the desktop here, so the shell half of the check holds.
   return bestLocalDesktopBackend({ tauri: true, localChromiumInstalled: installed }) ===
     "local-chromium"

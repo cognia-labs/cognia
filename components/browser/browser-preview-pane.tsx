@@ -1,5 +1,6 @@
 "use client"
 
+import { useLiveQuery } from "dexie-react-hooks"
 import {
   CameraIcon,
   BracesIcon,
@@ -47,7 +48,12 @@ import { useBrowserDevtools } from "@/hooks/browser/use-browser-devtools"
 import { useLocalBrowser } from "@/hooks/browser/use-local-browser"
 import { BrowserWebFallback } from "@/components/browser/browser-web-fallback"
 import { BrowserZoomControl, MAX_ZOOM, MIN_ZOOM } from "@/components/browser/browser-zoom-control"
-import { RemoteBrowserPreview } from "@/components/browser/remote-browser-preview"
+import {
+  RemoteBrowserPreview,
+  type RemoteBrowserPreviewProps,
+} from "@/components/browser/remote-browser-preview"
+import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
+import { getSession } from "@/lib/db/sessions"
 import { TooltipIconButton } from "@/components/chat/ui/tooltip-icon-button"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -131,6 +137,31 @@ export interface BrowserDockPage {
   onEngineChange: (engine: DockPageEngine) => void
   /** Where the preview went, so the tab can remember its URL (and title when available). */
   onNavigated?: (url: string, title?: string) => void
+}
+
+/** Mounted per chat and Host. Wait for the saved project before creating a remote session. */
+function RemotePaneForChat({
+  chatSessionId,
+  ...props
+}: Omit<RemoteBrowserPreviewProps, "workspaceId" | "chatSessionId"> & { chatSessionId?: string }) {
+  const parentId =
+    chatSessionId && (decodeSubSession(chatSessionId)?.teamSessionId ?? chatSessionId)
+  const activeProjectId = useProjectStore((state) => state.activeProjectId)
+  const session = useLiveQuery(
+    () => (parentId ? getSession(parentId) : undefined),
+    [parentId],
+    null
+  )
+  if (parentId && session === null) return null
+  const workspaceId = (parentId ? session?.projectId : activeProjectId) ?? "default"
+  return (
+    <RemoteBrowserPreview
+      key={workspaceId}
+      chatSessionId={chatSessionId ?? "browser-preview"}
+      workspaceId={workspaceId}
+      {...props}
+    />
+  )
 }
 
 /**
@@ -295,7 +326,6 @@ export function BrowserPreviewPane({
   const settingsUserChromeBrowser = useSettingsStore(
     (state) => state.settings?.browserUserChromeBrowser ?? null
   )
-  const activeProjectId = useProjectStore((state) => state.activeProjectId)
   // ADR-0201: four desktop engines. The preference is the user's pick in the
   // pane, else the Settings default; `resolveDesktopBackend` serves it when it
   // can and falls back (embedded) when it can't. Off the desktop the sandboxed
@@ -809,10 +839,9 @@ export function BrowserPreviewPane({
   }
   if (backend.backend === "remote") {
     return (
-      <RemoteBrowserPreview
-        key={runtimeSnapshot.target?.id ?? "local"}
-        chatSessionId={effectiveSessionId ?? "browser-preview"}
-        workspaceId={activeProjectId ?? "default"}
+      <RemotePaneForChat
+        key={JSON.stringify([runtimeSnapshot.target?.id, effectiveSessionId])}
+        chatSessionId={effectiveSessionId}
         initialUrl={effectiveCommittedUrl ?? normalizedInitialUrl ?? undefined}
         requestedUrl={surfaceRequest?.url}
         requestNonce={surfaceRequest?.nonce}

@@ -138,6 +138,64 @@ describe("polling", () => {
 })
 
 describe("navigation", () => {
+  it("places actions on both sides of multiple URL notifications inside one drain", async () => {
+    const rec = recorder()
+    await rec.start(BASE)
+    rec.noteNavigation(BASE + "#B")
+    rec.noteNavigation(BASE + "#C")
+    drainRecord.mockResolvedValueOnce([
+      clickStep("#open"),
+      { act: "navigate", at: 2, url: BASE + "#B" },
+      clickStep("#inB", 3),
+      { act: "navigate", at: 4, url: BASE + "#C" },
+      clickStep("#inC", 5),
+    ])
+    await rec.noteLoaded()
+    expect((await rec.stop())?.steps.map((s) => (s.act === "navigate" ? s.url : s.act))).toEqual([
+      BASE,
+      "click",
+      BASE + "#B",
+      "click",
+      BASE + "#C",
+      "click",
+    ])
+  })
+
+  it("coalesces a URL notification that arrives after the first action on the new route", async () => {
+    const rec = recorder()
+    await rec.start(BASE)
+    drainRecord.mockResolvedValueOnce([
+      { act: "navigate", at: 1, url: BASE + "#B" },
+      clickStep("#after"),
+    ])
+    await rec.poll()
+    rec.noteNavigation(BASE + "#B")
+    expect((await rec.stop())?.steps.map((s) => s.act)).toEqual(["navigate", "navigate", "click"])
+  })
+
+  it("consumes delayed route notifications once without suppressing a user reload", async () => {
+    const rec = recorder()
+    await rec.start(BASE)
+    drainRecord.mockResolvedValueOnce([
+      { act: "navigate", at: 1, url: BASE + "#B" },
+      clickStep("#after"),
+      { act: "navigate", at: 3, url: BASE + "#C" },
+      clickStep("#afterC", 4),
+    ])
+    await rec.poll()
+    rec.noteNavigation(BASE + "#B")
+    rec.noteNavigation(BASE + "#C")
+    expect(rec.current().map((s) => s.act)).toEqual([
+      "navigate",
+      "navigate",
+      "click",
+      "navigate",
+      "click",
+    ])
+    rec.noteNavigation(BASE + "#C")
+    expect((await rec.stop())?.steps.at(-1)).toMatchObject({ act: "navigate", url: BASE + "#C" })
+  })
+
   it("records a navigation reported by the pane", async () => {
     const rec = recorder()
     await rec.start(BASE)
@@ -282,4 +340,58 @@ describe("stop", () => {
     expect(rec.current()).toEqual([])
     expect(onChange).toHaveBeenLastCalledWith([])
   })
+})
+
+it("places a buffered click before the navigation it caused", async () => {
+  const rec = recorder()
+  await rec.start(BASE)
+  drainRecord.mockResolvedValueOnce([clickStep("#next")])
+  rec.noteNavigation(BASE + "/next")
+  await rec.noteLoaded()
+  expect((await rec.stop())?.steps.map((s) => s.act)).toEqual(["navigate", "click", "navigate"])
+})
+
+it("keeps a navigation boundary when an earlier read finishes empty during load", async () => {
+  const rec = recorder()
+  await rec.start(BASE)
+  const { promise, resolve } = Promise.withResolvers<RecordedStep[]>()
+  drainRecord.mockReturnValueOnce(promise).mockResolvedValueOnce([clickStep("#next")])
+  const poll = rec.poll()
+  rec.noteNavigation(BASE + "/next")
+  const loaded = rec.noteLoaded()
+  resolve([])
+  await Promise.all([poll, loaded])
+  expect(rec.current().map((s) => s.act)).toEqual(["navigate", "click", "navigate"])
+  await rec.stop()
+})
+
+it("serializes slow polling and completes the previous drain before restarting", async () => {
+  let finish!: (steps: RecordedStep[]) => void
+  drainRecord.mockReturnValueOnce(
+    new Promise<RecordedStep[]>((resolve) => {
+      finish = resolve
+    })
+  )
+  const rec = recorder()
+  await rec.start(BASE)
+  await jest.advanceTimersByTimeAsync(550)
+  expect(drainRecord).toHaveBeenCalledTimes(1)
+  const done = rec.stop()
+  const next = rec.start(BASE + "/second")
+  finish([clickStep("#old")])
+  expect((await done)?.steps.map((s) => s.act)).toEqual(["navigate", "click"])
+  await next
+  expect(rec.current()).toEqual([{ act: "navigate", at: 0, url: BASE + "/second" }])
+  await rec.stop()
+})
+
+it("stops pulling at the take-wide cap and keeps its head", async () => {
+  const rec = recorder()
+  await rec.start(BASE)
+  drainRecord.mockResolvedValue(Array.from({ length: 100 }, (_, i) => clickStep("#" + i)))
+  for (let i = 0; i < 6; i++) await rec.poll()
+  expect(rec.current()).toHaveLength(500)
+  expect(drainRecord).toHaveBeenCalledTimes(5)
+  expect((await rec.stop())?.steps[0]).toMatchObject({ url: BASE })
+  expect(stopRecord).toHaveBeenCalledTimes(1)
 })

@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { useEffect, useState } from "react"
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -63,7 +64,7 @@ function ImportPreviewPanel({
   const primaryPasswordSet = preview.errors.some((error) => error.includes(PRIMARY_PASSWORD_SET))
   const otherErrors = preview.errors.filter((error) => !error.includes(PRIMARY_PASSWORD_SET))
   return (
-    <div
+    <Surface
       className="grid gap-2 rounded-md border bg-muted/40 p-3 text-xs"
       data-testid="password-import-preview"
     >
@@ -126,7 +127,7 @@ function ImportPreviewPanel({
           {busy ? t("importing") : t("preview.commit")}
         </Button>
       </div>
-    </div>
+    </Surface>
   )
 }
 

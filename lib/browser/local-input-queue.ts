@@ -37,12 +37,14 @@ function numeric(value: unknown): number {
 
 /** `next` folded into the waiting `last`, or null when they must stay apart. */
 function coalesce(last: LocalBrowserInput, next: LocalBrowserInput): LocalBrowserInput | null {
-  if (isMouse(last, "mouseMoved") && isMouse(next, "mouseMoved")) return next
   if (
-    isMouse(last, "mouseWheel") &&
-    isMouse(next, "mouseWheel") &&
-    (last.payload.modifiers ?? 0) === (next.payload.modifiers ?? 0)
-  ) {
+    (last.payload.modifiers ?? 0) !== (next.payload.modifiers ?? 0) ||
+    (last.payload.buttons ?? 0) !== (next.payload.buttons ?? 0) ||
+    last.payload.button !== next.payload.button
+  )
+    return null
+  if (isMouse(last, "mouseMoved") && isMouse(next, "mouseMoved")) return next
+  if (isMouse(last, "mouseWheel") && isMouse(next, "mouseWheel")) {
     return {
       kind: "mouse",
       payload: {

@@ -1,4 +1,5 @@
 import {
+  appendSteps,
   appendStep,
   isReplayable,
   requiredSecrets,
@@ -273,4 +274,12 @@ describe("resolveStepUrl", () => {
   it("returns the raw value when neither the url nor the base can parse", () => {
     expect(resolveStepUrl(flow({ baseUrl: "not-a-url" }), "///")).toBe("///")
   })
+})
+
+it("collapses edits across batches before counting against a take-wide budget", () => {
+  const original = [fill("#name", "Bo")]
+  expect(
+    appendSteps(original, [fill("#name", "Bob"), click("#save"), click("#repeat")], 2)
+  ).toEqual([fill("#name", "Bob"), click("#save")])
+  expect(original[0].value).toBe("Bo")
 })

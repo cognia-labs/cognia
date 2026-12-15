@@ -38,7 +38,7 @@ export function BrowserLoadError({
       data-testid="browser-load-error"
     >
       <div className="my-auto flex w-full min-w-0 shrink-0 flex-col items-center gap-4 py-4 text-center">
-        <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-muted">
+        <div className="flex size-11 shrink-0 items-center justify-center rounded-stage bg-muted">
           <UnplugIcon className="size-5 text-muted-foreground" aria-hidden />
         </div>
         <div className="w-full max-w-sm space-y-2">

@@ -2,6 +2,8 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: jest.fn(), subscribe: jest.fn() },
 }))
 
+import { readFileSync } from "node:fs"
+import Ajv from "ajv/dist/2020"
 import { transport } from "@/lib/tauri/transport-instance"
 import {
   REMOTE_UNSUPPORTED_FEATURES,
@@ -173,18 +175,14 @@ describe("RemoteChromiumEngine", () => {
         { browserSessionId: "session-1", options: { scope: "element", ref: "target" } },
       ],
       [
-        "browser_act",
+        "browser_act_at",
         {
           browserSessionId: "session-1",
-          ref: "",
-          action: "act_at",
-          args: {
-            x: 100,
-            y: 200,
-            action: "click",
-            modifiers: ["shift"],
-            button: "left",
-          },
+          x: 100,
+          y: 200,
+          action: "click",
+          modifiers: ["shift"],
+          button: "left",
         },
       ],
     ])
@@ -227,4 +225,58 @@ describe("RemoteChromiumEngine desktop-only surface (ADR-0201)", () => {
     )
     expect(call).not.toHaveBeenCalled()
   })
+})
+
+it("validates actual adapter payloads on the service and expanded device planes", async () => {
+  const load = (path: string) => JSON.parse(readFileSync(path, "utf8"))
+  type Descriptor = { name: string; inputSchema: object }
+  const service: Descriptor[] = load("crates/cognia-cli/assets/host-command-catalog.json").commands
+  const device: Record<string, Descriptor> = load(
+    "crates/cognia-headless-contract/assets/device-plane-overrides.json"
+  ).commands
+  const ajv = new Ajv({ strict: false, allErrors: true })
+  const adapter = new RemoteChromiumEngine("session")
+  await adapter.actAt(5, 8, "click", { button: "left", modifiers: ["Shift"] })
+  await adapter.snapshot({ includeText: true, viewportOnly: true })
+  await adapter.screenshot({ scope: "viewport", annotate: true })
+  await adapter.selectionForRef("g1e1")
+  await adapter.readConsole("pane")
+  await adapter.readNetwork("pane")
+  const requests: [string, Record<string, unknown>][] = [
+    ...call.mock.calls.map(([command, args]): [string, Record<string, unknown>] => [command, args]),
+    [
+      "browser_download_save",
+      { browserSessionId: "session", downloadId: "d", targetPath: "report.pdf" },
+    ],
+    ["browser_download_delete", { browserSessionId: "session", downloadId: "d" }],
+    [
+      "browser_handle_dialog",
+      {
+        browserSessionId: "session",
+        pageId: "page",
+        accept: true,
+        promptText: "ok",
+        humanEpoch: 3,
+      },
+    ],
+    [
+      "browser_navigate",
+      { browserSessionId: "session", url: "https://example.com", humanEpoch: 3 },
+    ],
+  ]
+  expect(requests).toHaveLength(10)
+  for (const [name, args] of requests) {
+    const descriptor = service.find((row) => row.name === name)
+    expect(descriptor).toBeDefined()
+    for (const paired of [false, true]) {
+      const validate = ajv.compile(
+        (paired ? (device[name] ?? descriptor!) : descriptor!).inputSchema
+      )
+      const payload = { ...args }
+      if (paired && REMOTE_BROWSER_APPROVAL_OPERATIONS.some((command) => command === name))
+        payload.adminLease = "fixture"
+      validate(JSON.parse(JSON.stringify(payload)))
+      expect({ name, paired, errors: validate.errors }).toEqual({ name, paired, errors: null })
+    }
+  }
 })

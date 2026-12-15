@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -519,7 +520,7 @@ export function BrowserCookieImportDialog({
             {t("sink.unsupported")}
           </p>
         ) : !featureEnabled ? (
-          <div
+          <Surface
             role="status"
             data-testid="cookie-import-disabled"
             className="flex flex-col items-start gap-2 rounded-md border border-transparent bg-muted/70 p-3 text-sm text-muted-foreground"
@@ -530,7 +531,7 @@ export function BrowserCookieImportDialog({
                 {t("openSettings")}
               </Link>
             </Button>
-          </div>
+          </Surface>
         ) : !consented ? (
           <div className="grid gap-2 rounded-md border p-3">
             <p className="text-sm font-medium">{t("consent.title")}</p>

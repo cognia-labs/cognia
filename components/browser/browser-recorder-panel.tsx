@@ -17,6 +17,7 @@ import {
 import { exportFilename, exportFlow, type ExportFormat } from "@/lib/browser/recording/exporters"
 import {
   isReplayable,
+  MAX_RECORD_STEPS,
   type RecordedFlow,
   type RecordedStep,
 } from "@/lib/browser/recording/protocol"
@@ -446,6 +447,19 @@ export function BrowserRecorderPanel({
       toast.error(t("record.captureFailed", { error: String(error) }))
     }
   }, [recorder, t])
+
+  const limitAnnounced = useRef(false)
+  useEffect(() => {
+    if (liveSteps === null) {
+      limitAnnounced.current = false
+      return
+    }
+    if (liveSteps >= MAX_RECORD_STEPS && !limitAnnounced.current) {
+      limitAnnounced.current = true
+      toast.info(t("record.limitReached", { count: MAX_RECORD_STEPS }))
+      void stop()
+    }
+  }, [liveSteps, stop, t])
 
   const addAssertion = useCallback(() => {
     const text = assertion.trim()

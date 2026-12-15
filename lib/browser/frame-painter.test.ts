@@ -76,16 +76,19 @@ describe("createFramePainter", () => {
   it("updates frame metadata only after a successful draw", async () => {
     const { canvas, drawImage } = fakeCanvas()
     const onPaint = jest.fn()
+    const onTiming = jest.fn()
     const painter = createFramePainter(
       () => canvas,
       async () => fakeBitmap(800, 600, 1),
       {
         onPaint,
+        onTiming,
       }
     )
     const next = frame(1)
     painter.paint(next)
     await flush()
+    expect(onTiming).toHaveBeenCalledWith(next, expect.any(Number), expect.any(Number))
     expect(onPaint).toHaveBeenCalledWith(next)
     expect(onPaint.mock.invocationCallOrder[0]).toBeGreaterThan(
       drawImage.mock.invocationCallOrder[0]

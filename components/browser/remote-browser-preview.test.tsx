@@ -237,7 +237,14 @@ beforeEach(() => {
   mockProfiles = []
   transportCall.mockImplementation((name: string) => {
     if (name === "browser_capability") {
-      return Promise.resolve({ capabilities: ["browser"] })
+      return Promise.resolve({
+        capabilities: ["browser"],
+        operations: [
+          "browser_selection_for_ref",
+          "browser_download_save",
+          "browser_download_delete",
+        ],
+      })
     }
     if (name === "browser_runtime_status") {
       return Promise.resolve(mockRuntimeStatus)
@@ -254,6 +261,43 @@ beforeEach(() => {
   })
 })
 
+it("navigates one initial request once and keeps the same connection after a page change", async () => {
+  const props = {
+    chatSessionId: "a",
+    workspaceId: "work",
+    initialUrl: "https://example.com",
+    requestedUrl: "https://example.com",
+    requestNonce: 0,
+    createStream,
+  }
+  const view = render(<RemoteBrowserPreview {...props} />)
+  await waitFor(() => expect(connect).toHaveBeenCalledTimes(1))
+  expect(navigate).toHaveBeenCalledTimes(1)
+  view.rerender(<RemoteBrowserPreview {...props} initialUrl="https://example.com/next" />)
+  await act(async () => {})
+  expect(connect).toHaveBeenCalledTimes(1)
+  expect(navigate).toHaveBeenCalledTimes(1)
+})
+it("does not create a stream when endpoint resolution finishes after teardown", async () => {
+  let finish!: (value: Record<string, unknown>) => void
+  const pending = new Promise<Record<string, unknown>>((resolve) => {
+    finish = resolve
+  })
+  const resolved = jest.fn()
+  mockStreamEndpoint = {
+    then: (resolve: (v: unknown) => void) => {
+      resolved()
+      void pending.then(resolve)
+    },
+  }
+  const view = render(
+    <RemoteBrowserPreview chatSessionId="a" workspaceId="work" createStream={createStream} />
+  )
+  await waitFor(() => expect(resolved).toHaveBeenCalled())
+  view.unmount()
+  await act(async () => finish({ baseUrl: "https://example.com" }))
+  expect(connect).not.toHaveBeenCalled()
+})
 it("requires an explicit authorization gesture and exposes host consent before creating a session", async () => {
   setRuntimeSnapshot({
     target: { id: "host-1", kind: "companion", hostKind: "desktop", platform: "web" },
@@ -272,6 +316,9 @@ it("requires an explicit authorization gesture and exposes host consent before c
   render(
     <RemoteBrowserPreview
       chatSessionId="chat-approval"
+      initialUrl="https://example.com/"
+      requestedUrl="https://example.com/"
+      requestNonce={1}
       workspaceId="workspace-1"
       createStream={createStream}
     />
@@ -284,6 +331,7 @@ it("requires an explicit authorization gesture and exposes host consent before c
   expect(connect).not.toHaveBeenCalled()
   fireEvent.click(authorize)
   await waitFor(() => expect(connect).toHaveBeenCalled())
+  expect(navigate.mock.calls).toEqual([["https://example.com/"]])
   expect(issue).toHaveBeenLastCalledWith(
     ["browser_session_ensure", "browser_session_close", "browser_navigate"],
     600,
@@ -296,7 +344,7 @@ it("requires an explicit authorization gesture and exposes host consent before c
   expect(transportCall).toHaveBeenCalledWith("browser_runtime_status", {
     workspaceId: "workspace-1",
   })
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   const caller = jest.mocked(RemoteChromiumEngine).mock.calls.at(-1)?.[1]
   transportCall.mockRejectedValueOnce(
     Object.assign(new Error("expired lease"), { code: "interactive_approval_required" })
@@ -350,7 +398,7 @@ it("shows failed navigation while connected and retries the same address", async
   )
   await waitFor(() => expect(connect).toHaveBeenCalled())
   navigate.mockRejectedValueOnce(new Error("net::ERR_CONNECTION_REFUSED"))
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   const input = screen.getByRole("textbox", { name: "browser.url.placeholder" })
   fireEvent.change(input, { target: { value: "https://failed.example/" } })
   fireEvent.submit(input.closest("form")!)
@@ -374,7 +422,7 @@ it("keeps a failed startup address when the runtime remains on a blank page", as
     />
   )
   await waitFor(() => expect(connect).toHaveBeenCalled())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   expect(screen.getByRole("textbox", { name: "browser.url.placeholder" })).toHaveValue(
     "https://failed.example/"
   )
@@ -554,7 +602,7 @@ it("zooms and searches the remote page through the engine", async () => {
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
   // Controls enable once the stream reports connected.
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   fireEvent.click(screen.getByRole("button", { name: "browser.zoom.in" }))
   await waitFor(() => expect(setZoom).toHaveBeenCalledWith(1.1))
   fireEvent.click(screen.getByRole("button", { name: "browser.remote.find" }))
@@ -573,7 +621,7 @@ it("reuses the shared navigation controls with the remote engine", async () => {
     />
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
 
   // Back and forward are enabled from the modelled history stack now, so the
   // remote has to have actually been somewhere twice.
@@ -669,7 +717,7 @@ it("captures through the remote engine and reuses the chat screenshot pipeline",
     />
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => {
+  await act(async () => {
     streamOptions?.onState?.("connected")
     streamOptions?.onEvent?.({
       kind: "pages.changed",
@@ -733,7 +781,7 @@ it("selects a remote element by snapshot ref and sends it through the shared com
     />
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
 
   fireEvent.click(screen.getByRole("button", { name: "browser.actions.selectElement" }))
   const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
@@ -911,7 +959,7 @@ it("retains one connection with the default stream factory across ordinary rende
     <RemoteBrowserPreview chatSessionId="chat-1" workspaceId="workspace-1" />
   )
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(1))
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   rerender(<RemoteBrowserPreview chatSessionId="chat-1" workspaceId="workspace-1" />)
   fireEvent.change(screen.getByRole("textbox", { name: "browser.url.placeholder" }), {
     target: { value: "https://example.com/draft" },
@@ -933,7 +981,7 @@ it.each([false, true])(
     }
     const { rerender } = render(<RemoteBrowserPreview {...props} />)
     await waitFor(() => expect(connect).toHaveBeenCalled())
-    act(() => streamOptions?.onState?.("connected"))
+    await act(async () => streamOptions?.onState?.("connected"))
     mockConfiguredGrants = [{ domain: "example.com" }, { domain: "cdn.example.com" }]
     rerender(<RemoteBrowserPreview {...props} />)
     expect(
@@ -994,7 +1042,7 @@ it("keeps the running profile when permission reconnect follows a changed defaul
   const props = { chatSessionId: "chat-1", workspaceId: "workspace-1", createStream }
   const { rerender } = render(<RemoteBrowserPreview {...props} />)
   await waitFor(() => expect(connect).toHaveBeenCalled())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   mockProfiles = [{ id: "another-profile", selected: true }]
   mockConfiguredGrants = [{ domain: "example.com" }, { domain: "cdn.example.com" }]
   rerender(<RemoteBrowserPreview {...props} />)
@@ -1025,7 +1073,7 @@ it("does not publish an unsubmitted address draft as the page location", async (
     />
   )
   await waitFor(() => expect(connect).toHaveBeenCalled())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   onNavigated.mockClear()
   fireEvent.change(screen.getByRole("textbox", { name: "browser.url.placeholder" }), {
     target: { value: "https://draft.example/" },
@@ -1052,7 +1100,7 @@ it("carries the same collapsible tools strip as the embedded pane", async () => 
 /** Connect, arm select mode, and pick the snapshot's button onto the canvas. */
 async function pickElement() {
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => streamOptions?.onState?.("connected"))
+  await act(async () => streamOptions?.onState?.("connected"))
   fireEvent.click(screen.getByRole("button", { name: "browser.actions.selectElement" }))
   const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
   Object.defineProperty(canvas, "getBoundingClientRect", {
@@ -1258,7 +1306,7 @@ it("preserves double-click count, strips text on shortcut chords, handles IME an
     />
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => {
+  await act(async () => {
     streamOptions?.onState?.("connected")
     streamOptions?.onLease?.({ epoch: 4, controller: { kind: "human", id: "device-1" } })
   })
@@ -1316,7 +1364,11 @@ it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard past
   })
   transportCall.mockImplementation(async (name: string) => {
     if (name === "browser_runtime_status") return mockRuntimeStatus
-    if (name === "browser_capability") return { capabilities: ["browser"] }
+    if (name === "browser_capability")
+      return {
+        capabilities: ["browser"],
+        operations: ["browser_download_delete", "browser_download_save"],
+      }
     if (name === "browser_session_ensure") {
       return {
         id: "browser-1",
@@ -1346,7 +1398,7 @@ it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard past
     />
   )
   await waitFor(() => expect(streamOptions).not.toBeNull())
-  act(() => {
+  await act(async () => {
     streamOptions?.onState?.("connected")
     streamOptions?.onLease?.({ epoch: 4, controller: { kind: "human", id: "device-1" } })
     streamOptions?.onViewers?.(2)
@@ -1425,4 +1477,123 @@ it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard past
     })
   )
   await waitFor(() => expect(screen.queryByText("report.pdf")).not.toBeInTheDocument())
+})
+
+it("uses the human epoch only on toolbar commands, leaving the chat adapter unchanged", async () => {
+  render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
+  await waitFor(() => expect(connect).toHaveBeenCalled())
+  const [agent, toolbar] = jest
+    .mocked(RemoteChromiumEngine)
+    .mock.calls.slice(-2)
+    .map((args) => args[1]!)
+  act(() => streamOptions?.onLease?.({ epoch: 8, controller: { kind: "human", id: "mine" } }))
+  for (const op of ["browser_navigate", "browser_switch_page", "browser_set_zoom"]) {
+    await toolbar.call(op, { browserSessionId: "browser-1" })
+    expect(transportCall).toHaveBeenLastCalledWith(op, {
+      browserSessionId: "browser-1",
+      humanEpoch: 8,
+    })
+    await agent.call(op, { browserSessionId: "browser-1" })
+    expect(transportCall).toHaveBeenLastCalledWith(op, { browserSessionId: "browser-1" })
+  }
+})
+it("answers the correct page prompt after a stream event", async () => {
+  render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
+  await waitFor(() => expect(connect).toHaveBeenCalled())
+  act(() => {
+    streamOptions?.onLease?.({ epoch: 5, controller: { kind: "human", id: "mine" } })
+    streamOptions?.onEvent?.({
+      kind: "dialog.opened",
+      pageId: "page-1",
+      dialog: { type: "prompt", message: "Enter a value", defaultValue: "initial" },
+    })
+  })
+  const dialog = await screen.findByRole("alertdialog")
+  const prompt = within(dialog).getByRole("textbox")
+  expect(prompt).toHaveValue("initial")
+  fireEvent.change(prompt, { target: { value: "edited" } })
+  fireEvent.click(within(dialog).getByRole("button", { name: "browser.remote.dialog.accept" }))
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+  expect(transportCall).toHaveBeenCalledWith("browser_handle_dialog", {
+    browserSessionId: "browser-1",
+    accept: true,
+    pageId: "page-1",
+    promptText: "edited",
+    humanEpoch: 5,
+  })
+})
+
+it.each(["first connection", "reconnect"])(
+  "restores a pending confirm on %s and lets the owner dismiss it",
+  async (phase) => {
+    render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
+    await waitFor(() => expect(connect).toHaveBeenCalled())
+    listPages.mockResolvedValueOnce([
+      {
+        id: "page-1",
+        url: "https://example.com",
+        title: "Example",
+        active: true,
+        dialog: { type: "confirm", message: "Continue?" },
+      },
+    ])
+    await act(async () => {
+      if (phase === "reconnect") streamOptions?.onState?.("offline")
+      streamOptions?.onState?.("connected")
+    })
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "browser.remote.dialog.dismiss" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(transportCall).toHaveBeenCalledWith("browser_handle_dialog", {
+      browserSessionId: "browser-1",
+      accept: false,
+      pageId: "page-1",
+    })
+  }
+)
+
+it.each(["pointercancel", "lostpointercapture"])(
+  "releases the pressed button once on %s",
+  async (type) => {
+    render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
+    await waitFor(() => expect(connect).toHaveBeenCalled())
+    act(() => streamOptions?.onLease?.({ epoch: 1, controller: { kind: "human", id: "a" } }))
+    const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
+    fireEvent(canvas, new MouseEvent("pointerdown", { bubbles: true, button: 2, buttons: 2 }))
+    fireEvent(canvas, new MouseEvent(type, { bubbles: true, button: 0, buttons: 0 }))
+    fireEvent(canvas, new MouseEvent("lostpointercapture", { bubbles: true }))
+    expect(sendInput.mock.calls.map(([v]) => [v.payload.type, v.payload.button])).toEqual([
+      ["mousePressed", "right"],
+      ["mouseReleased", "right"],
+    ])
+  }
+)
+
+it("ignores a slow initial page read when a reconnect has a newer dialog", async () => {
+  render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
+  await waitFor(() => expect(connect).toHaveBeenCalled())
+  let release!: () => void
+  listPages.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve([])
+      })
+  )
+  await act(async () => streamOptions?.onState?.("connected"))
+  listPages.mockResolvedValueOnce([
+    {
+      id: "page-1",
+      url: "https://example.com",
+      title: "Page",
+      active: true,
+      dialog: { type: "confirm", message: "New dialog" },
+    },
+  ])
+  await act(async () => {
+    streamOptions?.onState?.("offline")
+    streamOptions?.onState?.("connected")
+  })
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("New dialog")
+  await act(async () => release())
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("New dialog")
 })

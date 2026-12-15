@@ -63,6 +63,16 @@ function withEmbedOwnerToken<T>(call: (ownerToken: string) => Promise<T>): Promi
   }
 }
 
+function parsePageReply(raw: string, diagnostic = "Invalid embedded browser response"): unknown {
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === "object") return value
+  } catch {
+    // Never forward page content in parser diagnostics.
+  }
+  throw new Error(diagnostic)
+}
+
 export const browserClient = {
   setEmbedOwnerToken: (token: string | null) => {
     embedOwnerToken = token
@@ -153,7 +163,7 @@ export const browserClient = {
         ? { args: JSON.stringify(opts), ownerToken: requiredEmbedOwnerToken() }
         : { ownerToken: requiredEmbedOwnerToken() }
     )
-    const env = JSON.parse(raw) as {
+    const env = parsePageReply(raw) as {
       ok: boolean
       error: string | null
       snapshot: BrowserSnapshot | null
@@ -165,7 +175,7 @@ export const browserClient = {
     const raw = await transport.call<string>("browser_embed_drain_selection", {
       ownerToken: requiredEmbedOwnerToken(),
     })
-    const env: unknown = JSON.parse(raw)
+    const env: unknown = parsePageReply(raw, "invalid selection drain envelope")
     if (!env || typeof env !== "object" || Array.isArray(env)) {
       throw new Error("invalid selection drain envelope")
     }
@@ -191,7 +201,7 @@ export const browserClient = {
       expr,
       ownerToken: requiredEmbedOwnerToken(),
     })
-    return JSON.parse(raw) as EvaluateResult
+    return parsePageReply(raw) as EvaluateResult
   },
   /**
    * Find-in-page over the embedded webview. Rides `browser_embed_evaluate`
@@ -207,7 +217,7 @@ export const browserClient = {
       expr,
       ownerToken: requiredEmbedOwnerToken(),
     })
-    const env = JSON.parse(raw) as EvaluateResult
+    const env = parsePageReply(raw) as EvaluateResult
     if (!env.ok) throw new Error(env.error ?? "find failed")
     const value = env.value as { matches?: number; index?: number } | null
     return { matches: value?.matches ?? 0, index: value?.index ?? 0 }
@@ -226,7 +236,7 @@ export const browserClient = {
     }),
   /** In-flight + completed request counters for network-idle detection. */
   embedNetworkState: async (): Promise<NetworkState> =>
-    JSON.parse(
+    parsePageReply(
       await transport.call<string>("browser_embed_network_state", {
         ownerToken: requiredEmbedOwnerToken(),
       })
@@ -243,16 +253,16 @@ export const browserClient = {
       args: JSON.stringify(args ?? {}),
       ownerToken: requiredEmbedOwnerToken(),
     })
-    return JSON.parse(raw) as BrowserActionResult
+    return parsePageReply(raw) as BrowserActionResult
   },
   embedReadConsole: async (): Promise<ConsoleEntry[]> =>
-    JSON.parse(
+    parsePageReply(
       await transport.call<string>("browser_embed_drain_console", {
         ownerToken: requiredEmbedOwnerToken(),
       })
     ) as ConsoleEntry[],
   embedReadNetwork: async (): Promise<NetworkEntry[]> =>
-    JSON.parse(
+    parsePageReply(
       await transport.call<string>("browser_embed_drain_network", {
         ownerToken: requiredEmbedOwnerToken(),
       })
@@ -297,7 +307,7 @@ export const browserClient = {
     }),
   /** Take the steps buffered since the last drain. */
   embedDrainRecord: async (): Promise<RecordedStep[]> =>
-    JSON.parse(
+    parsePageReply(
       await transport.call<string>("browser_embed_drain_record", {
         ownerToken: requiredEmbedOwnerToken(),
       })

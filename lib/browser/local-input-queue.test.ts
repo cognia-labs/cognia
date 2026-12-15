@@ -51,6 +51,17 @@ describe("createLocalInputQueue", () => {
     ])
   })
 
+  it("keeps separate pointer gestures when modifiers or buttons change", async () => {
+    const { sent, dispatch, release } = gatedDispatch()
+    const queue = createLocalInputQueue(dispatch)
+    queue.send(mouse("mousePressed"))
+    queue.send(mouse("mouseMoved", { buttons: 1 }))
+    queue.send(mouse("mouseMoved", { buttons: 0 }))
+    queue.send(mouse("mouseMoved", { buttons: 0, modifiers: 2 }))
+    for (let i = 0; i < 4; i++) await release()
+    expect(sent).toHaveLength(4)
+  })
+
   it("keeps only the latest waiting pointer move", async () => {
     const { sent, dispatch, release } = gatedDispatch()
     const queue = createLocalInputQueue(dispatch)

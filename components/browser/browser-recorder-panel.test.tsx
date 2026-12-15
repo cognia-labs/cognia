@@ -5,7 +5,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), success: jest.fn(), error: jest.fn() } }))
 // Radix's real DropdownMenu never dispatches onSelect under jsdom (its pointer
 // handling needs a layout engine), so the repo's convention is to flatten it —
 // see components/settings/search/search-provider-grid.test.tsx. The menu's own
@@ -753,4 +753,17 @@ describe("export", () => {
       expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Recorded browser flow"))
     )
   })
+})
+
+it("finishes and announces a full take exactly once", async () => {
+  const steps = Array.from({ length: 500 }, (_, at) => ({
+    act: "navigate" as const,
+    at,
+    url: BASE + "/" + at,
+  }))
+  const stop = jest.fn().mockResolvedValue(flow({ steps }))
+  recorderMock({ recording: true, steps, stop })
+  render(<BrowserRecorderPanel pageUrl={BASE} />)
+  await waitFor(() => expect(stop).toHaveBeenCalledTimes(1))
+  expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("record.limitReached"))
 })

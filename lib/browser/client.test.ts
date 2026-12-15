@@ -199,6 +199,16 @@ describe("browserClient agent methods", () => {
     await expect(browserClient.embedDrainSelection()).rejects.toThrow(/invalid selection drain/)
   })
 
+  it("rejects malformed page replies at the bridge", async () => {
+    for (const run of [
+      () => browserClient.embedEvaluate("1"),
+      () => browserClient.embedSnapshot(),
+      () => browserClient.embedReadConsole(),
+    ]) {
+      call.mockResolvedValueOnce("{")
+      await expect(run()).rejects.toThrow("Invalid embedded browser response")
+    }
+  })
   it("embedSnapshot unwraps the ok envelope", async () => {
     call.mockResolvedValueOnce(
       JSON.stringify({

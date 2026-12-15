@@ -54,20 +54,29 @@ function collapsed(prev: RecordedStep, next: RecordedStep): RecordedStep | null 
   return secret ? { ...(b as FillStep), secret: true, value: "" } : b
 }
 
-/**
- * Append a step, collapsing supersede-able edits and consecutive duplicate
- * navigations (a click that navigates reports through both the click handler
- * and the history hook, and a redirect chain reports every hop).
- */
-export function appendStep(steps: RecordedStep[], next: RecordedStep): RecordedStep[] {
-  const prev = steps[steps.length - 1]
-  if (!prev) return [next]
-  const merged = collapsed(prev, next)
-  if (merged) return [...steps.slice(0, -1), merged]
-  if (prev.act === "navigate" && next.act === "navigate" && prev.url === next.url) {
-    return steps
+/** ADR-0072 bounds a whole take, including its opening navigation. */
+export const MAX_RECORD_STEPS = 500
+
+/** Copy the accumulated history once per drain, preserving edit and navigation coalescing. */
+export function appendSteps(
+  steps: RecordedStep[],
+  batch: readonly RecordedStep[],
+  limit = MAX_RECORD_STEPS
+): RecordedStep[] {
+  const result = steps.slice(0, limit)
+  for (const next of batch) {
+    const prev = result.at(-1)
+    const merged = prev && collapsed(prev, next)
+    if (merged) result[result.length - 1] = merged
+    else if (prev?.act === "navigate" && next.act === "navigate" && prev.url === next.url) continue
+    else if (result.length < limit) result.push(next)
+    else break
   }
-  return [...steps, next]
+  return result
+}
+
+export function appendStep(steps: RecordedStep[], next: RecordedStep): RecordedStep[] {
+  return appendSteps(steps, [next])
 }
 
 /** A flow is replayable only if it actually does something. */

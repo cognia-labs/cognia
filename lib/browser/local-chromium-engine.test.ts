@@ -520,3 +520,13 @@ describe("element pick and Browser Adjust (ADR-0214)", () => {
     await expect(engine().adjust("preview", {})).rejects.toThrow("Browser adjustment failed")
   })
 })
+
+it("separates UI diagnostic cursors from agent reads", async () => {
+  const e = engine()
+  await e.readConsole("devtools")
+  await e.readNetwork("devtools")
+  expect(mockRpc.mock.calls).toEqual([
+    ["browser.console", { sessionId: "s1", readerId: "devtools" }],
+    ["browser.network", { sessionId: "s1", readerId: "devtools" }],
+  ])
+})

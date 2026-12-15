@@ -27,6 +27,7 @@ interface FramePainterOptions {
   /** Rechecked after decoding: the page or viewport may have changed meanwhile. */
   canPaint?: (frame: RemoteBrowserFrame) => boolean
   onPaint?: (frame: RemoteBrowserFrame) => void
+  onTiming?: (frame: RemoteBrowserFrame, decodeMs: number, paintMs: number) => void
 }
 
 interface WebCodecsDecodedImage {
@@ -96,7 +97,7 @@ async function tryDecodeWithWebCodecs(frame: RemoteBrowserFrame): Promise<Decode
 export function createFramePainter(
   getCanvas: () => HTMLCanvasElement | null,
   decode?: DecodeFrameBitmap,
-  { canPaint, onPaint }: FramePainterOptions = {}
+  { canPaint, onPaint, onTiming }: FramePainterOptions = {}
 ): FramePainter {
   const customDecode = decode !== undefined
   const fallbackDecode = decode ?? decodeWithBrowser
@@ -111,6 +112,7 @@ export function createFramePainter(
         const frame = waiting
         waiting = null
         if (canPaint && !canPaint(frame)) continue
+        const started = onTiming ? performance.now() : 0
         let surface: DecodedSurface | null = null
         try {
           if (!customDecode) {
@@ -132,6 +134,7 @@ export function createFramePainter(
               close: () => bitmap.close(),
             }
           }
+          const decoded = onTiming ? performance.now() : 0
           const canvas = getCanvas()
           if (disposed || !canvas || (canPaint && !canPaint(frame))) continue
           if (canvas.width !== surface.width) canvas.width = surface.width
@@ -139,6 +142,7 @@ export function createFramePainter(
           const context = canvas.getContext("2d")
           if (!context) continue
           context.drawImage(surface.drawable, 0, 0)
+          onTiming?.(frame, decoded - started, performance.now() - decoded)
           onPaint?.(frame)
         } catch {
           // A frame that fails to decode is skipped; the next one repaints.

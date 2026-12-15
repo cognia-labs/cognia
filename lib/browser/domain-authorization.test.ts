@@ -128,3 +128,12 @@ describe("live grants (ADR-0201)", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 })
+
+test("workspace grants cannot authorize another workspace or a bare suffix", () => {
+  setBrowserDomainGrantSnapshot([
+    { workspaceId: "one", domain: "a.test" },
+    { workspaceId: "two", domain: "test" },
+  ])
+  expect(isBrowserDomainAuthorized("https://a.test", "one")).toBe(true)
+  expect(isBrowserDomainAuthorized("https://a.test", "two")).toBe(false)
+})

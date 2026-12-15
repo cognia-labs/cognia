@@ -1,3 +1,4 @@
+import { createLocalInputQueue, type LocalInputQueue } from "./local-input-queue"
 export type RemoteBrowserCodec = "jpeg" | "webp" | "h264"
 
 export interface RemoteBrowserFrame {
@@ -104,6 +105,7 @@ export interface RemoteBrowserStreamOptions {
   issueTicket(): Promise<{ ticket: string; expiresAt: number }>
   createSocket?: (url: string) => WebSocket
   onFrame?: (frame: RemoteBrowserFrame) => void
+  onInputSent?: () => void
   onLease?: (lease: RemoteBrowserLease | null) => void
   onViewers?: (viewerCount: number) => void
   onEvent?: (event: Record<string, unknown>) => void
@@ -116,6 +118,12 @@ export class RemoteBrowserStream {
   private socket: WebSocket | null = null
   private lease: RemoteBrowserLease | null = null
   private generation = 0
+  private deviceId?: string
+  private latestEpoch = 0
+  private inputId = 0
+  private legacyInputReceipts = false
+  private queue: LocalInputQueue | null = null
+  private pending?: { id: number; finish: () => void }
   private readonly createSocket: (url: string) => WebSocket
 
   constructor(private readonly options: RemoteBrowserStreamOptions) {
@@ -126,7 +134,10 @@ export class RemoteBrowserStream {
     const previous = this.socket
     this.socket = null
     previous?.close()
-    this.lease = null
+    this.updateLease(null)
+    this.deviceId = undefined
+    this.legacyInputReceipts = false
+    this.latestEpoch = 0
     const attempt = ++this.generation
     this.options.onState?.("connecting")
     const { ticket } = await this.options.issueTicket()
@@ -136,10 +147,6 @@ export class RemoteBrowserStream {
     )
     socket.binaryType = "arraybuffer"
     this.socket = socket
-    socket.onopen = () => {
-      if (this.socket !== socket) return
-      this.options.onState?.("connected")
-    }
     socket.onerror = () => {
       if (this.socket !== socket) return
       this.options.onState?.("failed")
@@ -147,10 +154,7 @@ export class RemoteBrowserStream {
     socket.onclose = () => {
       if (this.socket !== socket) return
       this.socket = null
-      if (this.lease !== null) {
-        this.lease = null
-        this.options.onLease?.(null)
-      }
+      this.updateLease(null)
       this.options.onState?.("offline")
     }
     socket.onmessage = (event) => {
@@ -166,7 +170,7 @@ export class RemoteBrowserStream {
   sendInput(input: BrowserInput): boolean {
     if (!this.socket || !this.lease || this.lease.controller.kind !== "human") return false
     if (typeof this.socket.readyState === "number" && this.socket.readyState !== 1) return false
-    this.sendEnvelope("input", { epoch: this.lease.epoch, input })
+    this.queue?.send(input)
     return true
   }
 
@@ -175,7 +179,50 @@ export class RemoteBrowserStream {
     const socket = this.socket
     this.socket = null
     socket?.close()
-    this.lease = null
+    this.updateLease(null)
+  }
+
+  private updateLease(next: RemoteBrowserLease | null) {
+    if (next && next.epoch < this.latestEpoch) return
+    if (next) this.latestEpoch = next.epoch
+    // A broadcast lease names its controller, not necessarily this viewer.
+    const owned =
+      next?.controller.kind === "human" && this.deviceId === next.controller.id ? next : null
+    if (owned?.epoch === this.lease?.epoch) return
+    this.queue?.dispose()
+    this.pending?.finish()
+    this.queue = null
+    this.lease = owned
+    if (owned) {
+      this.queue = createLocalInputQueue(
+        (input) =>
+          new Promise<void>((resolve, reject) => {
+            const id = ++this.inputId
+            const timeout = setTimeout(() => {
+              this.options.onError?.("browser_input_timeout")
+              this.socket?.close()
+              this.updateLease(null)
+            }, 15000)
+            this.pending = {
+              id,
+              finish: () => {
+                clearTimeout(timeout)
+                this.pending = undefined
+                resolve()
+              },
+            }
+            try {
+              this.sendEnvelope("input", { inputId: id, epoch: owned.epoch, input })
+              this.options.onInputSent?.()
+            } catch (error) {
+              clearTimeout(timeout)
+              this.pending = undefined
+              reject(error)
+            }
+          })
+      )
+    }
+    this.options.onLease?.(owned)
   }
 
   private handleMessage(data: string | ArrayBuffer | Blob, socket: WebSocket): void {
@@ -184,7 +231,6 @@ export class RemoteBrowserStream {
       try {
         const frame = decodeRemoteBrowserFrame(data)
         this.options.onFrame?.(frame)
-        this.sendEnvelope("frame.ack", { sequence: frame.sequence })
       } catch {
         this.options.onError?.("browser_media_invalid")
       }
@@ -202,23 +248,27 @@ export class RemoteBrowserStream {
         type?: string
         payload?: {
           code?: string
-          lease?: RemoteBrowserLease
+          lease?: RemoteBrowserLease | null
+          deviceId?: string
+          inputId?: number
+          accepted?: boolean
           viewerCount?: number
           kind?: string
         }
       }
       if (envelope.version !== 1) return
       if (envelope.type === "connected") {
-        if (envelope.payload?.lease !== undefined) {
-          this.lease = envelope.payload.lease ?? null
-          this.options.onLease?.(this.lease)
-        }
+        this.deviceId = envelope.payload?.deviceId
+        this.legacyInputReceipts = this.deviceId === undefined
+        this.updateLease(envelope.payload?.lease ?? null)
+        this.options.onState?.("connected")
         if (typeof envelope.payload?.viewerCount === "number") {
           this.options.onViewers?.(envelope.payload.viewerCount)
         }
       } else if (envelope.type === "result" && envelope.payload?.lease) {
-        this.lease = envelope.payload.lease
-        this.options.onLease?.(this.lease)
+        // Only the response to our own takeover can identify us on older hosts.
+        this.deviceId ??= envelope.payload.lease.controller.id
+        this.updateLease(envelope.payload.lease)
       } else if (envelope.type === "event") {
         const eventPayload = envelope.payload as Record<string, unknown>
         if (
@@ -227,14 +277,31 @@ export class RemoteBrowserStream {
         ) {
           this.options.onViewers?.(eventPayload.viewerCount)
         }
+        if (eventPayload?.kind === "control.changed")
+          this.updateLease(envelope.payload?.lease ?? null)
         this.options.onEvent?.(eventPayload)
       } else if (envelope.type === "error") {
-        if (envelope.payload?.code === "browser_stale_lease") {
-          this.lease = null
-          this.options.onLease?.(null)
+        const code = envelope.payload?.code ?? "browser_stream_error"
+        if (code === "browser_stale_lease" || code === "browser_control_stale")
+          this.updateLease(null)
+        this.options.onError?.(code)
+        if (code === "browser_viewer_quota_exceeded") {
+          this.close()
+          this.options.onState?.("failed")
         }
-        this.options.onError?.(envelope.payload?.code ?? "browser_stream_error")
       }
+      if (
+        (envelope.type === "result" || envelope.type === "error") &&
+        this.pending &&
+        (this.pending.id === envelope.payload?.inputId ||
+          // Older v1 gateways only ACK acceptance. The input queue permits
+          // exactly one outstanding command on this socket.
+          (this.legacyInputReceipts &&
+            envelope.type === "result" &&
+            envelope.payload?.inputId === undefined &&
+            envelope.payload?.accepted === true))
+      )
+        this.pending.finish()
     } catch {
       this.options.onError?.("browser_message_invalid")
     }

@@ -5,6 +5,7 @@ import path from "node:path"
 
 type AutomationCore = {
   version: number
+  textMatches: (actual: string, expected: { regex: string }) => boolean
   directText: (element: Element) => string
   implicitRole: (element: Element) => string | null
   accessibleName: (element: Element) => string
@@ -210,3 +211,6 @@ test("a stability deadline releases a frame that never arrives", async () => {
     jest.useRealTimers()
   }
 })
+
+test("invalid page matcher fails closed", () =>
+  expect(core().textMatches("test", { regex: "[" })).toBe(false))

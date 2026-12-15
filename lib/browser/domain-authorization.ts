@@ -105,7 +105,7 @@ export async function primeBrowserDomainGrants(): Promise<string[]> {
  * unrelated host that merely *ends with* the same text (`notexample.com`) does
  * not.
  */
-export function isBrowserDomainAuthorized(url: string): boolean {
+export function isBrowserDomainAuthorized(url: string, workspaceId?: string): boolean {
   let host: string
   try {
     host = normalizeBrowserGrantDomain(url)
@@ -114,7 +114,9 @@ export function isBrowserDomainAuthorized(url: string): boolean {
     // and never needs to be — those stay on the embedded engine.
     return false
   }
-  for (const domain of snapshot.keys()) {
+  for (const [domain, workspaces] of snapshot) {
+    if (!domain.includes(".") || (workspaceId !== undefined && !workspaces.has(workspaceId)))
+      continue
     if (host === domain || host.endsWith(`.${domain}`)) return true
   }
   return false

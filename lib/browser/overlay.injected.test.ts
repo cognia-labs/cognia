@@ -76,6 +76,18 @@ beforeEach(() => {
   delete (window as unknown as Record<string, unknown>).__cogniaSetSelectMode
 })
 
+it("flags only a real snapshot overflow, including the last shadow tree", () => {
+  const api = install()
+  document.body.innerHTML = "<button>ok</button>".repeat(2000) + '<div id="last"></div>'
+  const shadow = document.getElementById("last")!.attachShadow({ mode: "open" })
+  shadow.innerHTML = "<button hidden>skip</button>"
+  expect(api.snapshot({})).not.toHaveProperty("truncated")
+  shadow.innerHTML = "<button>extra</button>"
+  const snapshot = api.snapshot({}) as unknown as { nodes: unknown[]; truncated?: boolean }
+  expect(snapshot.nodes).toHaveLength(2000)
+  expect(snapshot.truncated).toBe(true)
+})
+
 describe("overlay.injected find-in-page", () => {
   // jsdom has no CSS Custom Highlight API, so these exercise the <mark> fallback.
   it("wraps matches in <mark> and reports the count", () => {

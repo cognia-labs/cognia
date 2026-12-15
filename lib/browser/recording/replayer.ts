@@ -78,16 +78,26 @@ function secretValue(target: RecordedTarget, secrets: Record<string, string>): s
   return value
 }
 
+async function settleAction(engine: BrowserEngine): Promise<void> {
+  const result = await engine.waitForLoad({ timeoutMs: SETTLE_MS })
+  if (!result.ok)
+    throw new StepError("Action sent, but the page did not settle. Check the page before retrying.")
+}
+
 async function runStep(
   flow: RecordedFlow,
   engine: BrowserEngine,
   step: RecordedStep,
-  opts: ReplayOptions
+  opts: ReplayOptions,
+  previous?: RecordedStep
 ): Promise<void> {
   switch (step.act) {
     case "navigate": {
       const url = resolveStepUrl(flow, step.url)
-      await engine.navigate(url)
+      // A recorded click often already took us there. Confirm it without
+      // reloading the page and losing the result of that action.
+      const afterAction = previous && ["click", "double_click", "press_key"].includes(previous.act)
+      if (!afterAction || (await engine.getPage())?.url !== url) await engine.navigate(url)
       const arrived = await engine.waitForLoad({ targetUrl: url })
       if (!arrived.ok) throw new StepError(`navigation did not reach ${url}`)
       return
@@ -101,7 +111,7 @@ async function runStep(
       )
       // The click may have navigated; settle so the next step resolves its
       // selector against the document this click produced, not the old one.
-      await engine.waitForLoad({ timeoutMs: SETTLE_MS })
+      await settleAction(engine)
       return
     }
     case "double_click": {
@@ -111,7 +121,7 @@ async function runStep(
         "double_click",
         step.modifiers?.length ? { modifiers: step.modifiers } : {}
       )
-      await engine.waitForLoad({ timeoutMs: SETTLE_MS })
+      await settleAction(engine)
       return
     }
     case "hover": {
@@ -149,7 +159,7 @@ async function runStep(
       const ref = step.target ? await resolveRef(engine, step.target) : undefined
       const result = await engine.pressKey(step.key, ref)
       if (!result.ok) throw new StepError(result.error ?? `press ${step.key} failed`)
-      await engine.waitForLoad({ timeoutMs: SETTLE_MS })
+      await settleAction(engine)
       return
     }
     case "wait_for": {
@@ -184,7 +194,7 @@ export async function replayFlow(
     }
     let result: ReplayStepResult
     try {
-      await runStep(flow, engine, step, opts)
+      await runStep(flow, engine, step, opts, flow.steps[index - 1])
       result = { index, step, ok: true, error: null }
     } catch (error) {
       result = { index, step, ok: false, error: messageOf(error) }

@@ -499,6 +499,27 @@ describe("key capture", () => {
   })
 })
 
+it("records a route boundary before the first interaction on a new route", () => {
+  document.body.innerHTML = '<button id="go">go</button>'
+  const original = location.href
+  const button = document.querySelector("button")!
+  try {
+    click(button)
+    history.pushState({}, "", "#next")
+    click(button)
+    click(button)
+    expect(api.recordedSteps().map((step) => step.act)).toEqual([
+      "click",
+      "navigate",
+      "click",
+      "click",
+    ])
+    expect(api.recordedSteps()[1]).toMatchObject({ url: location.href })
+  } finally {
+    history.replaceState({}, "", original)
+  }
+})
+
 describe("drainRecord", () => {
   it("returns the buffered steps as json and empties the buffer", () => {
     document.body.innerHTML = `<button>go</button>`

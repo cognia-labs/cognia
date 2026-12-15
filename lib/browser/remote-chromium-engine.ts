@@ -72,6 +72,9 @@ export const REMOTE_BROWSER_APPROVAL_OPERATIONS = [
   "browser_session_close",
   "browser_navigate",
   "browser_act",
+  "browser_act_at",
+  "browser_download_save",
+  "browser_download_delete",
   "browser_press_key",
   "browser_scroll",
   "browser_evaluate",
@@ -103,11 +106,14 @@ function remoteUnsupported(feature: RemoteUnsupportedFeature): BrowserSessionErr
 export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEngine {
   readonly backend = "remote-chromium" as const
   constructor(
-    private readonly browserSessionId: string,
+    private readonly browserSessionId: string | (() => Promise<RemoteChromiumEngine>),
     private readonly caller: Pick<Transport, "call"> = transport
   ) {}
 
   private call<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+    if (typeof this.browserSessionId === "function") {
+      return this.browserSessionId().then((engine) => engine.call<T>(name, args))
+    }
     return this.caller.call<T>(name, { browserSessionId: this.browserSessionId, ...args })
   }
 
@@ -152,13 +158,7 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
     action: BrowserActAtAction,
     args?: BrowserActAtArgs
   ): Promise<BrowserActionResult> {
-    // Route over the existing interactive `browser_act` wire command so the
-    // companion gateway's lease, approval, and audit contracts apply unchanged.
-    return this.call("browser_act", {
-      ref: "",
-      action: "act_at",
-      args: { x, y, action, ...(args ?? {}) },
-    })
+    return this.call("browser_act_at", { x, y, action, ...args })
   }
   pressKey(key: string, ref?: string): Promise<BrowserActionResult> {
     return this.call("browser_press_key", { key, ref })
@@ -169,11 +169,11 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   evaluate(expression: string): Promise<EvaluateResult> {
     return this.call("browser_evaluate", { expression })
   }
-  readConsole(): Promise<ConsoleEntry[]> {
-    return this.call("browser_read_console")
+  readConsole(readerId?: string): Promise<ConsoleEntry[]> {
+    return this.call("browser_read_console", readerId ? { readerId } : {})
   }
-  readNetwork(): Promise<NetworkEntry[]> {
-    return this.call("browser_read_network")
+  readNetwork(readerId?: string): Promise<NetworkEntry[]> {
+    return this.call("browser_read_network", readerId ? { readerId } : {})
   }
   back(): Promise<void | BrowserMutationResult> {
     return this.call("browser_back")

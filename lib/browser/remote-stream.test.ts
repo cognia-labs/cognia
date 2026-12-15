@@ -60,7 +60,31 @@ it("builds a ticket-only browser stream URL", () => {
   expect(url).not.toContain("jwt")
 })
 
-it("acks frames and sends human input only with the current lease epoch", async () => {
+it("does not claim connected on upgrade or retry a rejected viewer", async () => {
+  const socket = new FakeSocket()
+  const onState = jest.fn()
+  const stream = new RemoteBrowserStream({
+    sessionId: "s",
+    serverBaseUrl: "https://example.com",
+    issueTicket: async () => ({ ticket: "t", expiresAt: 0 }),
+    createSocket: () => socket as unknown as WebSocket,
+    onState,
+  })
+  await stream.connect()
+  socket.onopen?.()
+  expect(onState).not.toHaveBeenCalledWith("connected")
+  socket.onmessage?.({
+    data: JSON.stringify({
+      version: 1,
+      type: "error",
+      payload: { code: "browser_viewer_quota_exceeded" },
+    }),
+  })
+  socket.close()
+  expect(onState).toHaveBeenLastCalledWith("failed")
+  expect(onState).not.toHaveBeenCalledWith("offline")
+})
+it("leaves frame acknowledgements to the gateway and sends human input only with the current lease epoch", async () => {
   const socket = new FakeSocket()
   const onFrame = jest.fn()
   const onLease = jest.fn()
@@ -79,14 +103,9 @@ it("acks frames and sends human input only with the current lease epoch", async 
   socket.onopen?.()
   socket.onmessage?.({ data: frameBytes() })
   expect(onFrame).toHaveBeenCalledWith(expect.objectContaining({ sequence: 42 }))
-  expect(JSON.parse(socket.sent[0])).toMatchObject({
-    version: 1,
-    type: "frame.ack",
-    payload: { sequence: 42 },
-  })
-
+  expect(socket.sent).toEqual([])
   stream.takeover()
-  expect(JSON.parse(socket.sent[1])).toMatchObject({ version: 1, type: "control.takeover" })
+  expect(JSON.parse(socket.sent[0])).toMatchObject({ version: 1, type: "control.takeover" })
   socket.onmessage?.({
     data: JSON.stringify({
       version: 1,
@@ -98,7 +117,7 @@ it("acks frames and sends human input only with the current lease epoch", async 
   expect(stream.sendInput({ kind: "mouse", payload: { type: "mouseMoved", x: 10, y: 20 } })).toBe(
     true
   )
-  expect(JSON.parse(socket.sent[2])).toMatchObject({
+  expect(JSON.parse(socket.sent[1])).toMatchObject({
     type: "input",
     payload: { epoch: 9 },
   })
@@ -110,6 +129,7 @@ it("acks frames and sends human input only with the current lease epoch", async 
     }),
   })
   expect(onEvent).toHaveBeenCalledWith({ kind: "pages.changed", activePageId: "page-2" })
+  stream.close()
 })
 
 it("does not send input before human takeover", async () => {
@@ -155,6 +175,7 @@ it("decodes sub-views zero-copy, hydrates initial lease on connected, and skips 
       type: "connected",
       payload: {
         sessionId: "browser-1",
+        deviceId: "device-1",
         lease: { epoch: 5, controller: { kind: "human", id: "device-1" } },
       },
     }),
@@ -313,6 +334,7 @@ describe("RemoteBrowserStream lifecycle fencing", () => {
 
     await stream.connect()
     socket.onopen?.()
+    socket.onmessage?.({ data: JSON.stringify({ version: 1, type: "connected", payload: {} }) })
     stream.close()
 
     socket.onopen?.()
@@ -364,3 +386,105 @@ describe("RemoteBrowserStream lifecycle fencing", () => {
     expect(socket.sent).toHaveLength(1)
   })
 })
+
+it("holds discrete events for dispatch confirmation, coalesces moves and drops the old controller's queue on takeover", async () => {
+  const socket = new FakeSocket()
+  const onLease = jest.fn()
+  const stream = new RemoteBrowserStream({
+    sessionId: "s",
+    serverBaseUrl: "https://example.com",
+    issueTicket: async () => ({ ticket: "t", expiresAt: 0 }),
+    createSocket: () => socket as unknown as WebSocket,
+    onLease,
+  })
+  await stream.connect()
+  const emit = (type: string, payload: Record<string, unknown>) =>
+    socket.onmessage?.({ data: JSON.stringify({ version: 1, type, payload }) })
+  const lease = (id: string, epoch: number) => ({ epoch, controller: { kind: "human", id } })
+  emit("connected", { deviceId: "a", lease: lease("b", 4) })
+  expect(stream.sendInput({ kind: "key", payload: { key: "a" } })).toBe(false)
+  emit("event", { kind: "control.changed", lease: lease("a", 5) })
+  for (const [index, type] of [
+    "mousePressed",
+    "mouseMoved",
+    "mouseMoved",
+    "mouseReleased",
+    "keyDown",
+    "keyUp",
+  ].entries())
+    stream.sendInput({
+      kind: type.startsWith("mouse") ? "mouse" : "key",
+      payload: { type, x: index },
+    })
+  expect(socket.sent).toHaveLength(1)
+  const sent = () => socket.sent.map((json) => JSON.parse(json).payload)
+  for (let i = 1; i <= 4; i++) {
+    emit("result", { inputId: i })
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  expect(sent().map((it) => it.input.payload.x)).toEqual([0, 2, 3, 4, 5])
+  stream.sendInput({ kind: "key", payload: { key: "b" } })
+  emit("event", { kind: "control.changed", lease: lease("b", 6) })
+  emit("result", { inputId: 5 })
+  emit("result", { lease: lease("a", 5) })
+  await Promise.resolve()
+  expect(onLease).toHaveBeenLastCalledWith(null)
+  expect(stream.sendInput({ kind: "key", payload: { key: "c" } })).toBe(false)
+  expect(socket.sent).toHaveLength(5)
+  stream.close()
+})
+
+it.each([false, true])(
+  "only matches an id-less acceptance from a pre-deviceId gateway (modern=%s)",
+  async (modern) => {
+    jest.useFakeTimers()
+    const socket = new FakeSocket()
+    const onError = jest.fn()
+    const stream = new RemoteBrowserStream({
+      onError,
+      sessionId: "s",
+      serverBaseUrl: "https://example.com",
+      issueTicket: async () => ({ ticket: "t", expiresAt: 0 }),
+      createSocket: () => socket as unknown as WebSocket,
+    })
+    try {
+      await stream.connect()
+      const emit = (type: string, payload: Record<string, unknown>) =>
+        socket.onmessage?.({ data: JSON.stringify({ version: 1, type, payload }) })
+      emit("connected", modern ? { deviceId: "a" } : {})
+      stream.takeover()
+      emit("result", { lease: { epoch: 1, controller: { kind: "human", id: "a" } } })
+      for (const type of ["mousePressed", "mouseReleased"])
+        stream.sendInput({ kind: "mouse", payload: { type } })
+      const sent = () =>
+        socket.sent
+          .map((x) => JSON.parse(x))
+          .filter((m) => m.type === "input")
+          .map((m) => m.payload.input.payload.type)
+      emit("result", { accepted: true, inputId: 99 })
+      await Promise.resolve()
+      expect(sent()).toEqual(["mousePressed"])
+      emit("result", { accepted: true })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(sent()).toEqual(modern ? ["mousePressed"] : ["mousePressed", "mouseReleased"])
+      if (modern) {
+        emit("result", { inputId: 1 })
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(sent()).toEqual(["mousePressed", "mouseReleased"])
+      }
+      // The gateway returns one receipt for each input, including the release.
+      emit("result", modern ? { inputId: 2 } : { accepted: true })
+      await jest.advanceTimersByTimeAsync(15001)
+      expect(onError).not.toHaveBeenCalled()
+      stream.sendInput({ kind: "key", payload: { type: "keyDown" } })
+      await jest.advanceTimersByTimeAsync(15001)
+      expect(onError).toHaveBeenCalledWith("browser_input_timeout")
+    } finally {
+      stream.close()
+      jest.useRealTimers()
+    }
+  }
+)

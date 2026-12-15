@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { localBrowser } from "@/lib/browser/local-client"
 import { getPendingSave, resolvePendingSave, type PendingSaveInfo } from "@/lib/browser/passwords"
@@ -156,10 +157,12 @@ export function BrowserSavePasswordPrompt({
 
   const values = { username: current.username, origin: current.origin }
   return (
-    <div
+    <Surface
+      layer="overlay"
+      elevation={2}
       role="region"
       aria-label={t("region")}
-      className="grid gap-2 rounded-md border bg-popover p-3 text-sm shadow-md"
+      className="grid gap-2 rounded-md border p-3 text-sm"
     >
       <div className="flex items-start gap-2">
         <KeyRoundIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -190,6 +193,6 @@ export function BrowserSavePasswordPrompt({
           {current.mode === "update" ? t("update") : t("save")}
         </Button>
       </div>
-    </div>
+    </Surface>
   )
 }

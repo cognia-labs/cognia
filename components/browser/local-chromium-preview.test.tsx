@@ -441,6 +441,7 @@ describe("adaptive viewport", () => {
       await jest.advanceTimersByTimeAsync(10_000)
     })
     expect(read).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledWith("devtools")
     await act(async () => finish())
   })
 

@@ -67,7 +67,11 @@ import { useBrowserHistory } from "@/hooks/browser/use-browser-history"
 import { useRecentPages } from "@/hooks/browser/use-recent-pages"
 import { useFlowRecorder } from "@/hooks/browser/use-flow-recorder"
 import { useSelectionToChat } from "@/hooks/browser/use-selection-to-chat"
-import { configureRemoteBrowserEngine, type BrowserEngine } from "@/lib/browser/agent-engine"
+import {
+  beginRemoteBrowserPreview,
+  configureRemoteBrowserEngine,
+  type BrowserEngine,
+} from "@/lib/browser/agent-engine"
 import type { BrowserBackend } from "@/lib/browser/backend-availability"
 import {
   RemoteChromiumEngine,
@@ -89,8 +93,8 @@ import {
   type RemoteBrowserLease,
   type RemoteBrowserStreamOptions,
 } from "@/lib/browser/remote-stream"
+import { recordOperationDuration } from "@/lib/perf/operation-performance"
 import { createFramePainter } from "@/lib/browser/frame-painter"
-import { createLocalInputQueue, type LocalInputQueue } from "@/lib/browser/local-input-queue"
 import { REMOTE_BROWSER_SETTINGS_HREF } from "@/lib/browser/preview-data"
 import type { BrowserDownloadSummary, BrowserPageSummary } from "@/lib/browser/session-types"
 import {
@@ -115,6 +119,22 @@ import {
   getRuntimeTargetScopeKey,
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+
+type PreviewPage = BrowserPageSummary & {
+  dialog?: { type: string; message: string; defaultValue?: string } | null
+}
+
+const TOOLBAR_COMMANDS = new Set([
+  "browser_navigate",
+  "browser_back",
+  "browser_forward",
+  "browser_reload",
+  "browser_stop",
+  "browser_switch_page",
+  "browser_close_page",
+  "browser_set_zoom",
+  "browser_handle_dialog",
+])
 
 interface RemoteSessionRpcSummary {
   id: string
@@ -151,9 +171,7 @@ export interface RemoteBrowserPreviewProps {
    * An address the host is asking this surface to go to now, e.g. a link the
    * pane claimed. `BrowserPreviewPane` passes its `surfaceRequest` here.
    *
-   * Deliberately not folded into `initialUrl`: that one is a dependency of the
-   * connect effect, so writing a live address into it would tear down and
-   * rebuild the whole remote session on every click.
+   * This request takes precedence over the initial address.
    */
   requestedUrl?: string
   /**
@@ -299,7 +317,19 @@ export function RemoteBrowserPreview({
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [connection, setConnection] = useState<RemoteBrowserConnectionState>("connecting")
   const [engine, setEngine] = useState<RemoteChromiumEngine | null>(null)
-  const [pages, setPages] = useState<BrowserPageSummary[]>([])
+  const [pages, setPages] = useState<PreviewPage[]>([])
+  const [operations, setOperations] = useState<string[]>([])
+  const [dialogBusy, setDialogBusy] = useState(false)
+  const promptRef = useRef<HTMLTextAreaElement>(null)
+  const [readerId] = useState(() => crypto.randomUUID())
+  const leaseRef = useRef<RemoteBrowserLease | null>(null)
+  const startup = useRef(requestedUrl ? undefined : initialUrl)
+  const retryUrlRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!requestedUrl) return
+    startup.current = undefined
+    retryUrlRef.current = null
+  }, [requestedUrl, requestNonce])
   const [activePageId, setActivePageId] = useState<string | null>(null)
   const [lease, setLease] = useState<RemoteBrowserLease | null>(null)
   const [viewerCount, setViewerCount] = useState(1)
@@ -312,7 +342,6 @@ export function RemoteBrowserPreview({
   /** Why the runtime is not usable, straight from the gateway. */
   const [runtimeReason, setRuntimeReason] = useState<string | null>(null)
   const [connectAttempt, setConnectAttempt] = useState(0)
-  const retryUrlRef = useRef<string | null>(null)
   const pendingReconnectRef = useRef<Promise<unknown> | null>(null)
   const reconnectProfileRef = useRef<{ profileId: string | null } | null>(null)
   const [remoteSession, setRemoteSession] = useState<{
@@ -361,6 +390,12 @@ export function RemoteBrowserPreview({
     }),
     [approval]
   )
+  const reconnect = (url: string | null) => {
+    // A pending host request will navigate as soon as it gets an engine.
+    // Retry the current location only after that request was consumed.
+    retryUrlRef.current = deliveredKeyRef.current === appliedKey ? url : null
+    setConnectAttempt((attempt) => attempt + 1)
+  }
   const authorizeBrowser = async () => {
     if (approving) return
     setApproving(true)
@@ -369,10 +404,7 @@ export function RemoteBrowserPreview({
       await approval.authorize()
       setApprovalRequired(false)
       setConsentCode(null)
-      if (connection !== "connected") {
-        retryUrlRef.current = recoveryUrl || null
-        setConnectAttempt((attempt) => attempt + 1)
-      }
+      if (connection !== "connected") reconnect(recoveryUrl || null)
     } catch (error) {
       setConsentCode(error instanceof HostConsentRequiredError ? error.consentCode : null)
       setApprovalFailed(!(error instanceof HostConsentRequiredError))
@@ -401,12 +433,12 @@ export function RemoteBrowserPreview({
         engine
           ? {
               source: engine,
-              readConsole: () => engine.readConsole(),
-              readNetwork: () => engine.readNetwork(),
+              readConsole: () => engine.readConsole(readerId),
+              readNetwork: () => engine.readNetwork(readerId),
               intervalMs: toolsExpanded ? DEVTOOLS_POLL_MS : DEVTOOLS_IDLE_POLL_MS,
             }
           : null,
-      [engine, toolsExpanded]
+      [engine, toolsExpanded, readerId]
     ),
   })
   const [clickPointer, setClickPointer] = useState<{ x: number; y: number; key: number } | null>(
@@ -417,8 +449,8 @@ export function RemoteBrowserPreview({
     const timer = setTimeout(() => setClickPointer(null), 450)
     return () => clearTimeout(timer)
   }, [clickPointer])
-  const inputQueueRef = useRef<LocalInputQueue | null>(null)
   const composingRef = useRef(false)
+  const mouseRef = useRef<{ pointerId: number; button: number; x: number; y: number } | null>(null)
   const touchRef = useRef<{
     pointerId: number
     startX: number
@@ -427,17 +459,6 @@ export function RemoteBrowserPreview({
     lastY: number
     scrolled: boolean
   } | null>(null)
-  useEffect(() => {
-    const queue = createLocalInputQueue((next) => {
-      streamRef.current?.sendInput(next)
-      return Promise.resolve()
-    })
-    inputQueueRef.current = queue
-    return () => {
-      queue.dispose()
-      if (inputQueueRef.current === queue) inputQueueRef.current = null
-    }
-  }, [])
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
   const [findOpen, setFindOpen] = useState(false)
@@ -474,14 +495,38 @@ export function RemoteBrowserPreview({
       setBlockedDomains(result.blockedDomains ?? [])
   }, [])
 
+  const finishPreview = useRef<ReturnType<typeof beginRemoteBrowserPreview> | null>(null)
+  useEffect(() => {
+    const finish = beginRemoteBrowserPreview({ chatSessionId, parentChatSessionId, workspaceId })
+    finishPreview.current = finish
+    return () => {
+      finish(null)
+      finishPreview.current = null
+    }
+  }, [chatSessionId, parentChatSessionId, workspaceId, targetScope])
+
   useEffect(() => {
     let disposed = false
     let reconnectAttempts = 0
+    let releaseEngine: (() => void) | undefined
+    let pageRevision = 0
 
-    const painter = createFramePainter(() => canvasRef.current)
+    let inputAt: number | undefined
+    const arrivals = new WeakMap<RemoteBrowserFrame, number>()
+    const painter = createFramePainter(() => canvasRef.current, undefined, {
+      onTiming(frame, decodeMs, paintMs) {
+        frameSizeRef.current = { width: frame.width, height: frame.height }
+        recordOperationDuration("network.browser.frame-decode", decodeMs)
+        recordOperationDuration("network.browser.frame-paint", paintMs)
+        if (inputAt !== undefined && (arrivals.get(frame) ?? 0) >= inputAt) {
+          recordOperationDuration("network.browser.input-to-frame", performance.now() - inputAt)
+          inputAt = undefined
+        }
+      },
+    })
     const drawFrame = (frame: RemoteBrowserFrame) => {
       if (disposed) return
-      frameSizeRef.current = { width: frame.width, height: frame.height }
+      arrivals.set(frame, performance.now())
       painter.paint(frame)
     }
 
@@ -514,10 +559,10 @@ export function RemoteBrowserPreview({
         const status = await transport
           .call<BrowserRuntimeStatus>("browser_runtime_status", { workspaceId })
           .catch(() => null)
+        if (disposed) return
         if (status && !status.healthy) {
           setRuntimeReason(status.reason ?? "browser_runtime_unhealthy")
         }
-        if (disposed) return
         // Nothing downstream can succeed without the runtime, and every one of
         // those calls fails in a vocabulary the pane cannot translate. Stop on
         // the honest reason instead of collecting a second, worse one.
@@ -528,10 +573,15 @@ export function RemoteBrowserPreview({
           setConnection("failed")
           return
         }
-        const readiness = await transport.call<{ capabilities: string[] }>("browser_capability", {
-          workspaceId,
-          userEnabled: true,
-        })
+        const readiness = await transport.call<{ capabilities: string[]; operations?: string[] }>(
+          "browser_capability",
+          {
+            workspaceId,
+            userEnabled: true,
+          }
+        )
+        if (disposed) return
+        setOperations(readiness.operations ?? [])
         if (!readiness.capabilities.includes("browser")) {
           throw new Error("browser_remote_disabled")
         }
@@ -539,6 +589,7 @@ export function RemoteBrowserPreview({
           listBrowserDomainGrants(workspaceId),
           listBrowserProfiles(workspaceId),
         ])
+        if (disposed) return
         const effectiveProfileId = reconnectProfileRef.current
           ? reconnectProfileRef.current.profileId
           : (profileId ?? profiles.find((candidate) => candidate.selected)?.id)
@@ -568,14 +619,31 @@ export function RemoteBrowserPreview({
           await touchBrowserProfile(effectiveProfileId).catch(() => {})
         }
         if (disposed) return
-        const engine = new RemoteChromiumEngine(summary.id, browserCaller)
+        const agent = new RemoteChromiumEngine(summary.id, browserCaller)
+        // Human epochs belong solely to explicit toolbar actions. Sharing
+        // this wrapper with the agent would let it keep acting after takeover.
+        const engine = new RemoteChromiumEngine(summary.id, {
+          call<T>(name: string, args?: Record<string, unknown>) {
+            const lease = leaseRef.current
+            return browserCaller.call<T>(
+              name,
+              lease && TOOLBAR_COMMANDS.has(name) ? { ...args, humanEpoch: lease.epoch } : args
+            )
+          },
+        })
         engineRef.current = engine
         setEngine(engine)
-        configureRemoteBrowserEngine(engine, {
-          enabled: status?.enabled ?? true,
-          healthy: status?.healthy ?? true,
-        })
-        const startUrl = retryUrlRef.current ?? initialUrl
+        releaseEngine = configureRemoteBrowserEngine(
+          agent,
+          {
+            enabled: status?.enabled ?? true,
+            healthy: status?.healthy ?? true,
+          },
+          { workspaceId, chatSessionId, parentChatSessionId: inheritedParent }
+        )
+        finishPreview.current?.(agent)
+        const startUrl = retryUrlRef.current ?? startup.current
+        startup.current = undefined
         retryUrlRef.current = null
         let navigationFailed = false
         if (startUrl) {
@@ -590,6 +658,7 @@ export function RemoteBrowserPreview({
             }
           }
         }
+        if (disposed) return
         const currentPages = await engine.listPages()
         if (disposed) return
         setPages(currentPages)
@@ -607,6 +676,7 @@ export function RemoteBrowserPreview({
         if (disposed) return
 
         const endpoint = await resolveStreamEndpoint()
+        if (disposed) return
         if (!endpoint?.baseUrl) throw new Error("browser_companion_unconfigured")
         const stream = createStream({
           sessionId: summary.id,
@@ -619,8 +689,16 @@ export function RemoteBrowserPreview({
                 })
               : issueCompanionSocketTicket({ channel: "browser", sessionId: summary.id }),
           onFrame: drawFrame,
+          onInputSent: () => {
+            if (inputAt !== undefined || disposed) return
+            inputAt = performance.now()
+          },
           onLease: (next) => {
-            if (!disposed) setLease(next)
+            if (disposed) return
+            leaseRef.current = next
+            mouseRef.current = null
+            touchRef.current = null
+            setLease(next)
           },
           onViewers: (count) => {
             if (!disposed) setViewerCount(count)
@@ -628,7 +706,8 @@ export function RemoteBrowserPreview({
           onEvent: (event) => {
             if (disposed) return
             if (event.kind === "pages.changed" && Array.isArray(event.pages)) {
-              const nextPages = event.pages as BrowserPageSummary[]
+              pageRevision++
+              const nextPages = event.pages as PreviewPage[]
               const nextActivePageId =
                 typeof event.activePageId === "string" ? event.activePageId : null
               const active =
@@ -640,8 +719,19 @@ export function RemoteBrowserPreview({
                 setUrlInput(active.url)
                 pushHistory(active.url)
               }
-            } else if (event.kind === "control.changed") {
-              setLease((event.lease as RemoteBrowserLease | undefined) ?? null)
+            } else if (
+              event.kind === "dialog.opened" &&
+              typeof event.pageId === "string" &&
+              event.dialog
+            ) {
+              pageRevision++
+              setPages((previous) =>
+                previous.map((page) =>
+                  page.id === event.pageId
+                    ? { ...page, dialog: event.dialog as PreviewPage["dialog"] }
+                    : page
+                )
+              )
             } else if (
               event.kind === "download.updated" &&
               event.download &&
@@ -668,12 +758,27 @@ export function RemoteBrowserPreview({
           onState: (state) => {
             if (disposed) return
             setConnection(state)
-            if (state === "connected") reconnectAttempts = 0
+            const revision = ++pageRevision
+            if (state === "connected") {
+              // The initial page read also precedes the socket subscription.
+              void engine
+                .listPages()
+                .then((next) => {
+                  if (disposed || revision !== pageRevision) return
+                  setPages(next)
+                  setActivePageId(next.find((page) => page.active)?.id ?? null)
+                })
+                .catch(() => {})
+              reconnectAttempts = 0
+            }
             if (state === "offline" && reconnectAttempts < 5) {
               reconnectAttempts += 1
               setConnection("reconnecting")
               reconnectTimerRef.current = setTimeout(
-                () => void stream.connect().catch(() => setConnection("failed")),
+                () =>
+                  void stream.connect().catch(() => {
+                    if (!disposed) setConnection("failed")
+                  }),
                 Math.min(1_000 * reconnectAttempts, 5_000)
               )
             }
@@ -681,7 +786,7 @@ export function RemoteBrowserPreview({
         })
         streamRef.current = stream
         await stream.connect()
-        if (navigationFailed) void refreshBlockedDomains()
+        if (!disposed && navigationFailed) void refreshBlockedDomains()
       } catch (error) {
         if (disposed) return
         setErrorCode(error instanceof Error ? error.message : "browser_remote_unavailable")
@@ -699,14 +804,22 @@ export function RemoteBrowserPreview({
       streamRef.current = null
       engineRef.current = null
       setEngine(null)
-      configureRemoteBrowserEngine(null)
+      releaseEngine?.()
+      leaseRef.current = null
+      mouseRef.current = null
+      touchRef.current = null
+      setLease(null)
+      setPages([])
+      setDownloads([])
+      setRemoteSession(null)
+      setOperations([])
+      setDialogBusy(false)
     }
   }, [
     chatSessionId,
     parentChatSessionId,
     workspaceId,
     profileId,
-    initialUrl,
     createStream,
     pushHistory,
     connectAttempt,
@@ -715,8 +828,9 @@ export function RemoteBrowserPreview({
   ])
 
   const refreshPages = useCallback(async () => {
-    const next = await engineRef.current?.listPages()
-    if (!next) return
+    const current = engineRef.current
+    const next = await current?.listPages()
+    if (!next || current !== engineRef.current) return
     setPages(next)
     setActivePageId(next.find((page) => page.active)?.id ?? null)
     const active = next.find((page) => page.active)
@@ -803,20 +917,23 @@ export function RemoteBrowserPreview({
   const switchPage = async (pageId: string) => {
     navigationAttemptRef.current += 1
     setNavigationFailure(null)
-    await engineRef.current?.activatePage(pageId)
-    await refreshPages()
+    await runNavigation(urlInput, async () => engineRef.current?.activatePage(pageId))
   }
 
   const closePage = async (pageId: string) => {
     navigationAttemptRef.current += 1
     setNavigationFailure(null)
-    await engineRef.current?.closePage(pageId)
-    await refreshPages()
+    await runNavigation(urlInput, async () => engineRef.current?.closePage(pageId))
   }
 
   const handleZoom = (next: number) => {
-    setZoom(next)
-    void engineRef.current?.setZoom(next).catch(() => {})
+    const current = engineRef.current
+    void current
+      ?.setZoom(next)
+      .then(() => {
+        if (current === engineRef.current) setZoom(next)
+      })
+      .catch(() => toast.error(t("toolbarFailed")))
   }
   const runFind = (query: string, options: { forward: boolean }) =>
     engineRef.current?.find(query, options) ?? Promise.resolve({ matches: 0, index: 0 })
@@ -840,13 +957,41 @@ export function RemoteBrowserPreview({
         toast.error(t("clipboard.empty"))
         return
       }
-      inputQueueRef.current?.send({
+      streamRef.current?.sendInput({
         kind: "key",
         payload: { type: "char", text },
       })
       toast.success(t("clipboard.pasted"))
     } catch {
       toast.error(t("clipboard.failed"))
+    }
+  }
+
+  const dialogPage = activePage?.dialog ? activePage : pages.find((page) => page.dialog)
+  const respondToDialog = async (accept: boolean) => {
+    if (!dialogPage?.dialog || !remoteSession || dialogBusy) return
+    const current = engineRef.current
+    const lease = leaseRef.current
+    setDialogBusy(true)
+    try {
+      const result = await browserCaller.call<{ ok?: boolean }>("browser_handle_dialog", {
+        browserSessionId: remoteSession.id,
+        pageId: dialogPage.id,
+        accept,
+        ...(lease ? { humanEpoch: lease.epoch } : {}),
+        ...(accept && dialogPage.dialog.type === "prompt"
+          ? { promptText: promptRef.current?.value ?? "" }
+          : {}),
+      })
+      if (current !== engineRef.current) return
+      if (result?.ok === false) throw new Error("browser_dialog_failed")
+      setPages((previous) =>
+        previous.map((page) => (page === dialogPage ? { ...page, dialog: null } : page))
+      )
+    } catch {
+      if (current === engineRef.current) toast.error(t("dialog.failed"))
+    } finally {
+      if (current === engineRef.current) setDialogBusy(false)
     }
   }
 
@@ -1031,6 +1176,26 @@ export function RemoteBrowserPreview({
     }
   }
 
+  const releaseMouse = (event: PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    const pressed = mouseRef.current
+    if (!pressed || pressed.pointerId !== event.pointerId) return
+    mouseRef.current = null
+    streamRef.current?.sendInput({
+      kind: "mouse",
+      payload: {
+        type: "mouseReleased",
+        ...pointerPayload(event, "release"),
+        ...(cancelled ? { x: pressed.x, y: pressed.y } : {}),
+        button: mouseButton(pressed.button),
+        buttons: 0,
+      },
+    })
+  }
+  const cancelPointer = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (touchRef.current?.pointerId === event.pointerId) touchRef.current = null
+    releaseMouse(event, true)
+  }
+
   const showClickPointer = (event: PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const x = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100))
@@ -1050,7 +1215,7 @@ export function RemoteBrowserPreview({
     }
     event.preventDefault()
     const hasShortcutModifier = event.ctrlKey || event.metaKey || event.altKey
-    inputQueueRef.current?.send({
+    streamRef.current?.sendInput({
       kind: "key",
       payload: {
         type,
@@ -1137,9 +1302,17 @@ export function RemoteBrowserPreview({
               {capturing ? <Loader2Icon className="animate-spin" /> : <CameraIcon />}
             </TooltipIconButton>
             <TooltipIconButton
-              tooltip={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
+              tooltip={
+                !operations.includes("browser_selection_for_ref")
+                  ? t("unsupportedOperation")
+                  : selectMode
+                    ? actionsT("cancelSelect")
+                    : actionsT("selectElement")
+              }
               aria-label={selectMode ? actionsT("cancelSelect") : actionsT("selectElement")}
-              disabled={connection !== "connected"}
+              disabled={
+                connection !== "connected" || !operations.includes("browser_selection_for_ref")
+              }
               className={cn(selectMode && "bg-primary/15 text-primary")}
               onClick={() => setSelectMode((enabled) => !enabled)}
             >
@@ -1224,8 +1397,15 @@ export function RemoteBrowserPreview({
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label={t("downloads.save")}
-                                title={t("downloads.save")}
-                                disabled={busyDownloadId === dl.id}
+                                title={
+                                  operations.includes("browser_download_save")
+                                    ? t("downloads.save")
+                                    : t("unsupportedOperation")
+                                }
+                                disabled={
+                                  busyDownloadId === dl.id ||
+                                  !operations.includes("browser_download_save")
+                                }
                                 onClick={() => void saveRemoteDownload(dl)}
                               >
                                 <FolderDownIcon className="size-3.5" />
@@ -1236,8 +1416,15 @@ export function RemoteBrowserPreview({
                               size="icon-xs"
                               variant="ghost"
                               aria-label={t("downloads.delete")}
-                              title={t("downloads.delete")}
-                              disabled={busyDownloadId === dl.id}
+                              title={
+                                operations.includes("browser_download_delete")
+                                  ? t("downloads.delete")
+                                  : t("unsupportedOperation")
+                              }
+                              disabled={
+                                busyDownloadId === dl.id ||
+                                !operations.includes("browser_download_delete")
+                              }
                               onClick={() => void deleteRemoteDownload(dl)}
                             >
                               <Trash2Icon className="size-3.5" />
@@ -1341,6 +1528,35 @@ export function RemoteBrowserPreview({
           )}
         </div>
       )}
+      {dialogPage?.dialog && (
+        <AlertDialog key={dialogPage.id + dialogPage.dialog.message} open>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {t("dialog.title", { page: dialogPage.title || dialogPage.url })}
+              </AlertDialogTitle>
+              <AlertDialogDescription className="max-h-64 overflow-auto break-words whitespace-pre-wrap">
+                {dialogPage.dialog.message}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {dialogPage.dialog.type === "prompt" && (
+              <Textarea
+                ref={promptRef}
+                aria-label={t("dialog.prompt")}
+                defaultValue={dialogPage.dialog.defaultValue}
+              />
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={dialogBusy} onClick={() => void respondToDialog(false)}>
+                {t("dialog.dismiss")}
+              </AlertDialogCancel>
+              <AlertDialogAction disabled={dialogBusy} onClick={() => void respondToDialog(true)}>
+                {t("dialog.accept")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       <AlertDialog open={confirmReconnect} onOpenChange={setConfirmReconnect}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1356,13 +1572,14 @@ export function RemoteBrowserPreview({
                 const session = remoteSession
                 if (!session || pendingReconnectRef.current) return
                 reconnectProfileRef.current = { profileId: session.profileId }
-                retryUrlRef.current = normalizePreviewUrl(
-                  navigationFailure ?? activePage?.url ?? requestedUrl ?? initialUrl ?? ""
-                )
                 pendingReconnectRef.current = browserCaller.call("browser_session_close", {
                   browserSessionId: session.id,
                 })
-                setConnectAttempt((attempt) => attempt + 1)
+                reconnect(
+                  normalizePreviewUrl(
+                    navigationFailure ?? activePage?.url ?? requestedUrl ?? initialUrl ?? ""
+                  )
+                )
               }}
             >
               {t("grants.confirm")}
@@ -1438,7 +1655,7 @@ export function RemoteBrowserPreview({
               if (touch.scrolled && (dx !== 0 || dy !== 0)) {
                 touch.lastX = event.clientX
                 touch.lastY = event.clientY
-                inputQueueRef.current?.send({
+                streamRef.current?.sendInput({
                   kind: "mouse",
                   payload: {
                     type: "mouseWheel",
@@ -1450,9 +1667,15 @@ export function RemoteBrowserPreview({
               }
               return
             }
-            inputQueueRef.current?.send({
+            const move = pointerPayload(event, "move")
+            const pressed = mouseRef.current
+            if (pressed && pressed.pointerId === event.pointerId) {
+              pressed.x = move.x
+              pressed.y = move.y
+            }
+            streamRef.current?.sendInput({
               kind: "mouse",
-              payload: { type: "mouseMoved", ...pointerPayload(event, "move") },
+              payload: { type: "mouseMoved", ...move },
             })
           }}
           onPointerDown={(event) => {
@@ -1473,50 +1696,57 @@ export function RemoteBrowserPreview({
               return
             }
             showClickPointer(event)
-            inputQueueRef.current?.send({
-              kind: "mouse",
-              payload: { type: "mousePressed", ...pointerPayload(event, "press") },
-            })
+            const press = pointerPayload(event, "press")
+            if (
+              streamRef.current?.sendInput({
+                kind: "mouse",
+                payload: { type: "mousePressed", ...press },
+              })
+            ) {
+              mouseRef.current = {
+                pointerId: event.pointerId,
+                button: event.button,
+                x: press.x,
+                y: press.y,
+              }
+              event.currentTarget.setPointerCapture?.(event.pointerId)
+            }
           }}
           onPointerUp={(event) => {
-            if (selectMode) return
             if (event.pointerType === "touch") {
+              if (selectMode) return
               const touch = touchRef.current
               touchRef.current = null
               if (!touch || touch.pointerId !== event.pointerId || touch.scrolled) return
               showClickPointer(event)
               const press = pointerPayload(event, "press")
-              inputQueueRef.current?.send({
+              streamRef.current?.sendInput({
                 kind: "mouse",
                 payload: { type: "mousePressed", ...press, button: "left", clickCount: 1 },
               })
-              inputQueueRef.current?.send({
+              streamRef.current?.sendInput({
                 kind: "mouse",
                 payload: { type: "mouseReleased", ...press, button: "left", clickCount: 1 },
               })
               return
             }
-            inputQueueRef.current?.send({
-              kind: "mouse",
-              payload: { type: "mouseReleased", ...pointerPayload(event, "release") },
-            })
+            releaseMouse(event)
           }}
-          onPointerCancel={() => {
-            touchRef.current = null
-          }}
+          onPointerCancel={cancelPointer}
+          onLostPointerCapture={cancelPointer}
           onPaste={(event) => {
             if (lease?.controller.kind !== "human") return
             const text = event.clipboardData?.getData("text/plain")
             if (!text) return
             event.preventDefault()
-            inputQueueRef.current?.send({
+            streamRef.current?.sendInput({
               kind: "key",
               payload: { type: "char", text },
             })
           }}
           onWheel={(event) => {
             event.preventDefault()
-            inputQueueRef.current?.send({
+            streamRef.current?.sendInput({
               kind: "mouse",
               payload: {
                 type: "mouseWheel",
@@ -1541,7 +1771,7 @@ export function RemoteBrowserPreview({
           onCompositionEnd={(event) => {
             composingRef.current = false
             if (event.data && lease?.controller.kind === "human") {
-              inputQueueRef.current?.send({
+              streamRef.current?.sendInput({
                 kind: "key",
                 payload: { type: "char", text: event.data },
               })
@@ -1577,8 +1807,7 @@ export function RemoteBrowserPreview({
                   void authorizeBrowser()
                   return
                 }
-                retryUrlRef.current = recoveryUrl || null
-                setConnectAttempt((attempt) => attempt + 1)
+                reconnect(recoveryUrl || null)
               }}
               retryLabel={approvalRequired ? t("approval.authorize") : undefined}
               retryDisabled={approving}

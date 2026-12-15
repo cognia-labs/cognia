@@ -190,6 +190,7 @@ function UserChromePreview(props: LocalChromiumPreviewProps) {
   const canvas = useFrameCanvas()
   const session = useLocalBrowserSession({
     backend: props.backend,
+    chatSessionId: props.chatSessionId ?? undefined,
     userChromeBrowser: props.userChromeBrowser,
     initialUrl: props.initialUrl,
     onFrame: canvas.drawFrame,
@@ -339,8 +340,8 @@ function LocalPreviewBody({
         engine
           ? {
               source: engine,
-              readConsole: () => engine.readConsole(),
-              readNetwork: () => engine.readNetwork(),
+              readConsole: () => engine.readConsole("devtools"),
+              readNetwork: () => engine.readNetwork("devtools"),
               intervalMs: toolsExpanded ? DEVTOOLS_POLL_MS : DEVTOOLS_IDLE_POLL_MS,
             }
           : null,

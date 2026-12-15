@@ -52,6 +52,12 @@ jest.mock("@/stores/chat/chat-store", () => ({
     }
   ),
 }))
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: (id: string) => ({
+    id,
+    projectId: id === "other-chat" ? "other-project" : "active-workspace",
+  }),
+}))
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: (selector: (state: unknown) => unknown) =>
     selector({ activeProjectId: "active-workspace" }),
@@ -291,7 +297,8 @@ jest.mock("dexie-react-hooks", () => ({
   // Run the factory so a test can assert which session the queue was scoped
   // to; the rows themselves still come from the fixture.
   useLiveQuery: (factory: () => unknown) => {
-    void factory()
+    const result = factory()
+    if (result && typeof result === "object" && "projectId" in result) return result
     return mockPendingAnnotations
   },
 }))
@@ -528,6 +535,16 @@ it("follows the desktop attaching to and detaching from a remote host", () => {
 
   act(() => setActiveRemoteTransport(null))
   expect(screen.queryByTestId("remote-browser-preview")).toBeNull()
+})
+
+it("uses the specified chat's workspace instead of the focused project for remote control", () => {
+  mockTauri = false
+  mockRemoteBrowserEnabled = true
+  renderPane(<BrowserPreviewPane initialUrl="https://example.com" sessionId="other-chat" />)
+  expect(mockRemoteProps).toMatchObject({
+    chatSessionId: "other-chat",
+    workspaceId: "other-project",
+  })
 })
 
 it("replaces the web iframe with remote Canvas after explicit opt-in", () => {
@@ -1194,7 +1211,25 @@ describe("bottom tools dock", () => {
       mockRefreshBounds.mockClear()
       fireEvent.click(screen.getByTestId("browser-tools-toggle"))
       jest.runOnlyPendingTimers()
-      expect(mockRefreshBounds).toHaveBeenCalled()
+      expect(mockRefreshBounds).toHaveBeenCalledTimes(1)
+
+      const dock = screen.getByTestId("browser-tools-dock")
+      const consoleTab = within(dock).getByRole("tab", { name: /Console/ })
+      act(() => {
+        fireEvent.mouseDown(consoleTab)
+        consoleTab.focus()
+      })
+      jest.runOnlyPendingTimers()
+      expect(dock).toHaveAttribute("data-tab", "console")
+      expect(mockRefreshBounds).toHaveBeenCalledTimes(2)
+
+      fireEvent.keyDown(consoleTab, { key: "ArrowRight" })
+      act(() => {
+        jest.runOnlyPendingTimers()
+      })
+      jest.runOnlyPendingTimers()
+      expect(dock).toHaveAttribute("data-tab", "network")
+      expect(mockRefreshBounds).toHaveBeenCalledTimes(3)
     } finally {
       jest.useRealTimers()
     }
