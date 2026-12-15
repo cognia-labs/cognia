@@ -487,14 +487,13 @@ export async function assessScheduledExternalAgentReadiness(
           agentId: string
           projectId?: string
           cwd?: string
-        }): Promise<
-          { ok: true } | { ok: false; code?: "missing-image" | "placement-refused"; reason: string }
-        > => {
+        }): Promise<{ ok: true }> => {
           const [{ ensureHostAgentPlacement }, { getExternalAgentManager }] = await Promise.all([
             import("@/lib/sandbox/host-agent-placement"),
             import("@/lib/ai/agent/external/manager"),
           ])
-          const result = await ensureHostAgentPlacement(
+          // Placement refusals throw RunEnvironmentRefusedError.
+          await ensureHostAgentPlacement(
             {
               agentId,
               ...(projectId ? { projectId } : {}),
@@ -502,22 +501,6 @@ export async function assessScheduledExternalAgentReadiness(
             },
             getExternalAgentManager()
           )
-          if (
-            result &&
-            typeof result === "object" &&
-            "kind" in result &&
-            result.kind === "refused"
-          ) {
-            const reason =
-              "reason" in result && typeof result.reason === "string"
-                ? result.reason
-                : "Host placement refused"
-            return {
-              ok: false,
-              code: /image|bundle/i.test(reason) ? "missing-image" : "placement-refused",
-              reason,
-            }
-          }
           return { ok: true }
         }
       : undefined)
@@ -541,7 +524,15 @@ export async function assessScheduledExternalAgentReadiness(
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      const isMissingImage = /image|bundle/i.test(message)
+      // The Host translates refusal messages. Only fall back to text for
+      // errors without a structured placement code.
+      const code = error instanceof Error && "code" in error ? error.code : undefined
+      const isMissingImage =
+        code === undefined
+          ? /image|bundle/i.test(message)
+          : code === "bundle_unavailable" ||
+            code === "bundle_pin_retired" ||
+            code === "image_digest_not_pinned"
       checks.push({
         dimension: "placement",
         status: "degraded",

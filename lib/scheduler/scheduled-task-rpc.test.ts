@@ -51,6 +51,34 @@ it("recognizes only the dedicated app-scheduler command family", () => {
   expect(isScheduledTaskRpc("scheduler_list_tasks")).toBe(false)
 })
 
+it("requires stop confirmation for remote deletion and propagates a timeout", async () => {
+  scheduler.deleteTask
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(new Error("scheduled_task_still_running"))
+  const payload = { taskId: "task-1", confirmStop: false }
+  await expect(dispatchScheduledTaskRpc("scheduled_task_delete", payload)).resolves.toBe(true)
+  expect(scheduler.deleteTask).toHaveBeenCalledWith("task-1", { confirmStop: true })
+  await expect(dispatchScheduledTaskRpc("scheduled_task_delete", payload)).rejects.toThrow(
+    "scheduled_task_still_running"
+  )
+})
+
+it("forwards the journaled counters and rejects malformed delete preconditions", async () => {
+  const expectedRunStats = { runCount: 3, successCount: 2, failureCount: 1 }
+  await dispatchScheduledTaskRpc("scheduled_task_delete", { taskId: "task-1", expectedRunStats })
+  expect(scheduler.deleteTask).toHaveBeenCalledWith("task-1", {
+    confirmStop: true,
+    expectedRunStats,
+  })
+  await expect(
+    dispatchScheduledTaskRpc("scheduled_task_delete", {
+      taskId: "task-1",
+      expectedRunStats: { runCount: 3 },
+    })
+  ).rejects.toThrow(/invalid_task_ledger/)
+  expect(scheduler.deleteTask).toHaveBeenCalledTimes(1)
+})
+
 it("lists filtered tasks and pages a task's executions", async () => {
   schedulerDb.getFilteredTasks.mockResolvedValue([])
   schedulerDb.getTaskExecutions.mockResolvedValue([])

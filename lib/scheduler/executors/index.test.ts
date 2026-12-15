@@ -252,6 +252,10 @@ jest.mock("@/lib/workspace/host-trust", () => ({
 const customModeStoreState = {
   customModes: {} as Record<string, { id: string; name: string }>,
 }
+const enabledPluginModes = jest.fn(() => [{ id: "plugin:work", name: "Work", type: "custom" }])
+jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
+  usePluginStore: { getState: () => ({ getAllModes: enabledPluginModes }) },
+}))
 jest.mock("@/stores/agent/custom-mode-store", () => ({
   useCustomModeStore: { getState: () => customModeStoreState },
 }))
@@ -593,14 +597,55 @@ describe("resolveAgentMode", () => {
     expect(resolveAgentMode("t", null)).toBeNull()
   })
   it("resolves a built-in mode", () => {
-    expect(resolveAgentMode("t", "general")).toMatchObject({ id: "general" })
+    expect(resolveAgentMode("t", "general")).toMatchObject({
+      presetId: "standard",
+      legacyModeId: "general",
+    })
   })
   it("falls back to a custom mode in the store", () => {
     customModeStoreState.customModes = { myMode: { id: "myMode", name: "My Mode" } }
-    expect(resolveAgentMode("t", "myMode")).toMatchObject({ id: "myMode" })
+    expect(resolveAgentMode("t", "myMode")).toMatchObject({ presetId: "myMode" })
   })
-  it("returns null for an unknown id", () => {
-    expect(resolveAgentMode("t", "nope")).toBeNull()
+  it("distinguishes an unknown id from an explicit opt-out", () => {
+    expect(() => resolveAgentMode("t", "nope")).toThrow("nope")
+  })
+  it.each(["minimal", "plugin:work"])(
+    "dispatches named %s through the live catalog",
+    async (agentModeId) => {
+      emitTerminalResult()
+      const result = await executeChatTask(
+        makeTask({ payload: { prompt: "go", agentModeId } }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(result.success).toBe(true)
+      expect(resolveSendOptionsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          compositionSelection: expect.objectContaining({ presetId: agentModeId }),
+        })
+      )
+    }
+  )
+  it("does not dispatch a workflow selection as scheduled chat", async () => {
+    const result = await executeChatTask(
+      makeTask({ payload: { prompt: "go", agentModeId: "workflow" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toContain("workflow")
+    expect(resolveSendOptionsMock).not.toHaveBeenCalled()
+  })
+  it("reports a disabled plugin before running the scheduled prompt", async () => {
+    enabledPluginModes.mockReturnValueOnce([])
+    const result = await executeChatTask(
+      makeTask({ payload: { prompt: "go", agentModeId: "plugin:work" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toContain("plugin:work")
+    expect(resolveSendOptionsMock).not.toHaveBeenCalled()
   })
 })
 

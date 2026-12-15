@@ -4,6 +4,7 @@ import { AlertTriangle, Info, Shield, ShieldAlert, ShieldCheck, Terminal } from 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 
+import { Surface } from "@/components/surface/surface"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -81,7 +82,7 @@ export function TaskConfirmationDialog({
           <AlertDialogDescription asChild>
             <div className="space-y-4">
               {/* Task name */}
-              <div className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
+              <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                 <div className="space-y-1">
                   <span className="text-sm font-medium">{confirmation.details.task_name}</span>
                   {(confirmation.target_task_id || confirmation.task_id) && (
@@ -100,7 +101,7 @@ export function TaskConfirmationDialog({
                     {confirmation.confirmation_id}
                   </span>
                 </div>
-              </div>
+              </Surface>
 
               <div className="text-muted-foreground grid grid-cols-2 gap-2 text-[11px]">
                 <div>

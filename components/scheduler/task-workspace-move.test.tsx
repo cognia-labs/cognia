@@ -56,6 +56,13 @@ function seedProjects() {
         { id: "ws_a", name: "Backend" },
         { id: "ws_b", name: "Docs" },
         { id: "ws_old", name: "Archived", isArchived: true },
+        {
+          id: "ws_retry",
+          name: "Retry",
+          metadata: {
+            "cognia:removal": { mode: "detach", startedAt: 1, done: ["contents"], schedules: [] },
+          },
+        },
       ] as never,
       activeProjectId: "ws_a",
       loaded: true,
@@ -71,6 +78,13 @@ beforeEach(() => {
 })
 
 describe("TaskWorkspaceMove", () => {
+  it("excludes a destination waiting for removal retry", () => {
+    render(<TaskWorkspaceMove task={task()} />)
+    fireEvent.click(screen.getByRole("combobox"))
+    expect(screen.getByRole("option", { name: "Docs" })).toBeVisible()
+    expect(screen.queryByRole("option", { name: "Retry" })).toBeNull()
+  })
+
   it("renders the binding a schedule already has", () => {
     render(<TaskWorkspaceMove task={task()} />)
     expect(screen.getByTestId("task-workspace-move")).toHaveTextContent("Backend")
@@ -85,6 +99,32 @@ describe("TaskWorkspaceMove", () => {
     })
 
     expect(updateTaskMock).toHaveBeenCalledWith("t1", { projectId: "ws_b" }, { source: "user" })
+    expect(toastSuccess).toHaveBeenCalledWith("moved")
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it.each(["missing", "rejected"])("only reports a persisted move (%s)", async (reason) => {
+    if (reason === "missing") updateTaskMock.mockResolvedValueOnce(null)
+    else updateTaskMock.mockRejectedValueOnce(new Error("write refused"))
+    render(<TaskWorkspaceMove task={task()} />)
+    fireEvent.click(screen.getByRole("combobox"))
+    await act(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "Docs" }))
+    })
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenCalledWith(
+      reason === "missing" ? "notSaved" : "failed:write refused"
+    )
+    expect(screen.getByRole("combobox")).toBeEnabled()
+  })
+
+  it.each([
+    [{ prompt: "hello" }, "newConversationHint"],
+    [{ sessionId: "existing" }, "existingConversationHint"],
+    [{ sessionId: "existing", executionContext: { projectId: "ws_fixed" } }, "pinnedContextHint"],
+  ] as const)("describes the execution effect of moving %p", (payload, expected) => {
+    render(<TaskWorkspaceMove task={task({ type: "chat", payload })} />)
+    expect(screen.getByText(expected)).toBeInTheDocument()
   })
 
   it("can un-bind a schedule so it belongs to every workspace again", async () => {
@@ -98,6 +138,7 @@ describe("TaskWorkspaceMove", () => {
     })
 
     expect(updateTaskMock).toHaveBeenCalledWith("t1", { projectId: null }, { source: "user" })
+    expect(toastSuccess).toHaveBeenCalledWith("cleared")
   })
 
   it("names a workspace that no longer exists instead of rendering an empty trigger", () => {

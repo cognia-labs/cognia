@@ -110,6 +110,7 @@ export class SchedulerError extends Error {
       | "overlap-cancelled"
       | "scheduler-stopped"
       | "task-deleted"
+      | "owned-elsewhere"
       | "user-cancelled" = "overlap-cancelled"
   ): SchedulerError {
     return new SchedulerError(
@@ -118,9 +119,11 @@ export class SchedulerError extends Error {
         ? "Execution cancelled because the scheduler stopped"
         : reason === "task-deleted"
           ? "Execution cancelled because the task was deleted"
-          : reason === "user-cancelled"
-            ? "Execution cancelled on request"
-            : "Execution cancelled by a newer start (cancel-previous overlap policy)",
+          : reason === "owned-elsewhere"
+            ? "Execution cancelled for host transfer"
+            : reason === "user-cancelled"
+              ? "Execution cancelled on request"
+              : "Execution cancelled by a newer start (cancel-previous overlap policy)",
       { taskName, reason }
     )
   }

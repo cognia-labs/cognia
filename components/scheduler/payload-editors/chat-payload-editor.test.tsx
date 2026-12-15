@@ -1,9 +1,32 @@
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 import { ChatPayloadEditor } from "./chat-payload-editor"
 import { EMPTY_CHAT_LIKE_DRAFT } from "./types"
+jest.mock("@/hooks/agent/use-preset-catalog", () => ({
+  useStoredModeChoices: () => [{ id: "plugin:work", name: "Work", source: "plugin" }],
+}))
 
 describe("ChatPayloadEditor", () => {
+  it("saves the enabled host's plugin mode id", async () => {
+    const user = userEvent.setup()
+    const onDraftChange = jest.fn()
+    render(
+      <ChatPayloadEditor
+        taskType="chat"
+        draft={{ ...EMPTY_CHAT_LIKE_DRAFT }}
+        onDraftChange={onDraftChange}
+        charactersForTesting={[]}
+        skillsForTesting={[]}
+        teamsForTesting={[]}
+      />
+    )
+    await user.click(screen.getByTestId("chat-payload-editor-mode-select"))
+    await user.click(await screen.findByRole("option", { name: /Work/ }))
+    expect(onDraftChange).toHaveBeenCalledWith(
+      expect.objectContaining({ agentModeId: "plugin:work" })
+    )
+  })
   it("renders the default chat editor without an unstable store snapshot loop", () => {
     render(
       <ChatPayloadEditor

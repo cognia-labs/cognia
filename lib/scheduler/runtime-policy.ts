@@ -1,3 +1,4 @@
+import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 /**
  * Pure helpers for scheduler runtime policy decisions: overlap policy
  * resolution (with legacy `allowConcurrent` fallback), scheduling jitter,
@@ -519,7 +520,9 @@ export function matchesStopConditionPattern(text: string, pattern?: string): boo
   if (regexMatch) {
     try {
       const flags = regexMatch[2].replace(/[gy]/g, "")
-      return new RegExp(regexMatch[1], flags).test(text)
+      const reason = validateSafePattern(regexMatch[1])
+      if (reason && reason !== "invalid-syntax") return false
+      return new RegExp(regexMatch[1], flags).test(text.slice(0, REGEX_INPUT_CAP))
     } catch {
       // Malformed regex falls back to literal substring matching.
     }

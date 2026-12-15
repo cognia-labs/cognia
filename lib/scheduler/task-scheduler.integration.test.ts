@@ -132,6 +132,81 @@ afterAll(async () => {
   await getDb().delete()
 })
 
+it("re-arms the host on a stale take-back snapshot and deletes after a fresh read", async () => {
+  const task = draft({ nextRunAt: new Date(Date.now() + 60_000) })
+  await schedulerDb.createTask(task)
+  await schedulerDb.mutateTask(task.id, () => ({ runCount: 1, successCount: 1 }))
+  const driver = timing()
+  const arm = jest.spyOn(driver, "arm")
+  const host = createTaskScheduler(driver)
+  await host.initialize()
+  arm.mockClear()
+  try {
+    await expect(
+      host.deleteTask(task.id, { confirmStop: true, expectedRunStats: task })
+    ).rejects.toThrow(/scheduled_task_ledger_changed/)
+    expect(arm).toHaveBeenCalledWith(task.id, task.nextRunAt!.getTime())
+    const current = await schedulerDb.getTask(task.id)
+    expect(current).toMatchObject({ runCount: 1, successCount: 1 })
+    await expect(
+      host.deleteTask(task.id, { confirmStop: true, expectedRunStats: current! })
+    ).resolves.toBe(true)
+  } finally {
+    host.stop()
+  }
+})
+
+it("reconciles independent offline runs once across retries and expires the exhausted task", async () => {
+  const task = draft({
+    status: "disabled",
+    config: { ...draft().config, maxRuns: 5 },
+    runCount: 3,
+    successCount: 2,
+    failureCount: 1,
+  })
+  await schedulerDb.createTask(task)
+  const takeBackOperationId = "take-1"
+  await scheduler.setTaskOwner(task.id, undefined, { status: "active", takeBackOperationId })
+  const lastRunAt = new Date()
+  await schedulerDb.mutateTask(task.id, () => ({ runCount: 4, successCount: 3, lastRunAt }))
+  const finish = () =>
+    scheduler.setTaskOwner(task.id, undefined, {
+      takeBackOperationId,
+      runStats: { runCount: 4, successCount: 2, failureCount: 2, lastRunAt: fixtureNow },
+    })
+  for (const result of [await finish(), await finish()]) {
+    expect(result).toMatchObject({
+      runCount: 5,
+      successCount: 3,
+      failureCount: 2,
+      status: "expired",
+      lastRunAt,
+    })
+    expect(result?.nextRunAt).toBeUndefined()
+  }
+  expect(await schedulerDb.getTask(task.id)).toMatchObject({ runCount: 5, status: "expired" })
+})
+
+it("tracks only new remote increments after a partial take-back and resets for the next move", async () => {
+  const task = draft({ status: "disabled", runCount: 3, successCount: 3 })
+  await schedulerDb.createTask(task)
+  const reconcile = (operationId: string, count: number) =>
+    scheduler.setTaskOwner(task.id, undefined, {
+      takeBackOperationId: operationId,
+      runStats: { runCount: count, successCount: count, failureCount: 0 },
+    })
+  await reconcile("first", 4)
+  await schedulerDb.mutateTask(task.id, () => ({ runCount: 5, successCount: 5, status: "paused" }))
+  expect(await reconcile("first", 5)).toMatchObject({
+    runCount: 6,
+    successCount: 6,
+    status: "paused",
+  })
+  expect(await reconcile("first", 4)).toMatchObject({ runCount: 6 })
+  expect(await reconcile("first", 5)).toMatchObject({ runCount: 6 })
+  expect(await reconcile("second", 7)).toMatchObject({ runCount: 7 })
+})
+
 it("rejects an early promoted one-shot wake even when a legacy row has no nextRunAt", async () => {
   const slot = new Date(Date.now() + 45_000)
   const task = draft({
@@ -1983,7 +2058,7 @@ describe("backfill account, epoch and lifecycle isolation (F01)", () => {
 
     const batch = scheduler.backfillTask(task.id, twoSlotRange(task))
     await entered.promise
-    await scheduler.setTaskOwner(task.id, {
+    const handoff = scheduler.setTaskOwner(task.id, {
       kind: "remote-host",
       hostId: "brain-2",
       hostLabel: "Always-on Brain",
@@ -1991,11 +2066,14 @@ describe("backfill account, epoch and lifecycle isolation (F01)", () => {
       operationId: "op-bf-move-1",
       movedAt: Date.now(),
     })
-    hold.release()
-
+    // The wrapper cancels immediately. The handoff must still wait for the executor itself.
     const results = await batch
+    expect((await schedulerDb.getTask(task.id))?.owner).toBeUndefined()
+    hold.release()
+    expect((await handoff)?.owner).toMatchObject({ hostId: "brain-2" })
     expect(executor).toHaveBeenCalledTimes(1)
     expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ status: "cancelled", terminalReason: "owned-elsewhere" })
   })
 
   it("stops an active task's backfill when paused mid-batch, while still allowing explicit backfill of an already-paused task", async () => {
@@ -2674,7 +2752,7 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
         maxRetries: 0,
         retryDelay: 50,
         runMissedOnStartup: true,
-        missedRunPolicy: "catch-up",
+        missedRunPolicy: "latest",
         catchupWindowMs: 60_000,
         maxMissedRuns: 1,
       },
@@ -2731,7 +2809,7 @@ describe("audit regressions: A1, A3, A11, and delivery-uncertain retry suppressi
         maxRetries: 0,
         retryDelay: 50,
         runMissedOnStartup: true,
-        missedRunPolicy: "catch-up",
+        missedRunPolicy: "latest",
         catchupWindowMs: 60_000,
         maxMissedRuns: 1,
       },

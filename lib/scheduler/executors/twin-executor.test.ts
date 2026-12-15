@@ -1,16 +1,14 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { executeTwinTask } from "./twin-executor"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createTwinSource } from "@/lib/db/twin-sources"
 import { listJobsByTwinAndKind } from "@/lib/db/twin-jobs"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   const db = getDb()
   await Promise.all([db.twinSources.clear(), db.twinJobs.clear()])
 })

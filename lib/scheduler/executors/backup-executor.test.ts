@@ -1,9 +1,8 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { listBackupHistory } from "@/lib/db/backup-history"
 import { getSettings, saveSettings } from "@/lib/db/settings"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import { executeBackupTask, __TESTING__ } from "./backup-executor"
 
 // The host gate (`lib/scheduler/host-support`) reads `detectPlatform()`.
@@ -117,15 +116,11 @@ function makeExecution(): TaskExecution {
   }
 }
 
-// The first `getDb()` open seeds the full Dexie schema (v140+), which can take
-// longer than Jest's default 5s hook budget on a loaded machine.
-jest.setTimeout(30_000)
-
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   hostState.tauri = true
   syncPassphrase = null
   writeTextFileMock.mockClear()

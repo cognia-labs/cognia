@@ -1,15 +1,9 @@
 /**
  * Move a scheduled task to a different Workspace.
  *
- * `ScheduledTask.projectId` decides which workspace a schedule is listed under
- * and which execution root it resolves. It was resolved once at creation and
- * nothing could change it afterwards, so a schedule attributed to the wrong
- * workspace was invisible from every other one and uncorrectable from the one
- * that owned it.
- *
- * Unlike a conversation, a task carries no durable execution context to
- * rebuild: the payload's own `cwd`, where it has one, is the user's text and is
- * deliberately left alone. Re-binding therefore writes exactly one field.
+ * Moving edits the schedule's workspace binding. A newly created conversation
+ * inherits that binding. A pinned execution context or existing conversation
+ * keeps its workspace, and a payload's explicit cwd stays as supplied.
  *
  * # Why an OS promotion is NOT a refusal
  *
@@ -29,7 +23,15 @@
  */
 
 import type { Project } from "@/types"
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ChatLikeTaskPayload, ScheduledTask } from "@/types/scheduler"
+
+/** Match the precedence in runChatPrompt without changing the saved payload. */
+export function workspaceMoveHint(task: Pick<ScheduledTask, "type" | "payload">) {
+  const payload = task.payload as Partial<ChatLikeTaskPayload> | undefined
+  if (payload?.executionContext?.projectId) return "pinnedContextHint"
+  if (payload?.sessionId) return "existingConversationHint"
+  return task.type === "chat" ? "newConversationHint" : "hint"
+}
 
 export type MoveTaskRefusal =
   "same-workspace" | "unknown-workspace" | "remote-host" | "task-running"

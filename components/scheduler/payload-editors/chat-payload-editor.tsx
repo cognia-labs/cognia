@@ -17,7 +17,6 @@
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { useShallow } from "zustand/react/shallow"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -34,8 +33,7 @@ import { ChevronDown, ChevronUp } from "lucide-react"
 import { listCharacters } from "@/lib/db/characters"
 import { listSkills } from "@/lib/db/skills"
 import { listTeams } from "@/lib/db/teams"
-import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
-import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
+import { useStoredModeChoices } from "@/hooks/agent/use-preset-catalog"
 import type { Character, Skill, Team, SendOptions } from "@cognia/agent-config-types"
 import type { ScheduledTaskType } from "@/types/scheduler"
 import { cn } from "@/lib/utils"
@@ -84,7 +82,10 @@ export function ChatPayloadEditor({
   const [characters, setCharacters] = useState<Character[] | null>(charactersForTesting ?? null)
   const [skills, setSkills] = useState<Skill[] | null>(skillsForTesting ?? null)
   const [teams, setTeams] = useState<Team[] | null>(teamsForTesting ?? null)
-  const customModes = useCustomModeStore(useShallow((s) => Object.values(s.customModes)))
+  const modeChoices = useStoredModeChoices()
+  const tMode = useTranslations("agentComposition.axis.toolPresentation.unavailable")
+  const unavailableId = draft.agentModeId
+  const unavailable = unavailableId && !modeChoices.some((m) => m.id === unavailableId)
 
   useEffect(() => {
     if (charactersForTesting) return
@@ -246,16 +247,20 @@ export function ChatPayloadEditor({
           <SelectContent>
             <SelectItem value={SENTINEL_RUNTIME}>{t("payload.modeUseRuntime")}</SelectItem>
             <SelectItem value={SENTINEL_NONE}>{t("payload.modeNone")}</SelectItem>
-            {BUILT_IN_AGENT_MODES.map((m) => (
-              <SelectItem key={m.id} value={m.id}>
-                {m.name}{" "}
-                <span className="text-xs text-muted-foreground">({t("payload.modeBuiltIn")})</span>
+            {unavailable && (
+              <SelectItem value={unavailableId} disabled>
+                {unavailableId} ({tMode("default")})
               </SelectItem>
-            ))}
-            {customModes.map((m) => (
+            )}
+            {modeChoices.map((m) => (
               <SelectItem key={m.id} value={m.id}>
-                {m.name}{" "}
-                <span className="text-xs text-muted-foreground">({t("payload.modeCustom")})</span>
+                {m.name}
+                {m.source !== "plugin" && (
+                  <span className="text-xs text-muted-foreground">
+                    {" "}
+                    ({m.source === "builtin" ? t("payload.modeBuiltIn") : t("payload.modeCustom")})
+                  </span>
+                )}
               </SelectItem>
             ))}
           </SelectContent>

@@ -18,6 +18,7 @@ import {
   DatabaseIcon,
   XIcon,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -354,7 +355,7 @@ export function BackupScheduleDialog({
           </div>
 
           {backupType === "full" && (
-            <div className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
+            <Surface className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
               <Label className="text-sm font-medium">{t("backup.includeOptions")}</Label>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex items-center gap-2 text-sm">
@@ -390,7 +391,7 @@ export function BackupScheduleDialog({
                   <Label htmlFor="include-indexeddb">{t("backup.options.indexedDB")}</Label>
                 </div>
               </div>
-            </div>
+            </Surface>
           )}
 
           <Collapsible open={showAdvanced} onOpenChange={setShowAdvanced}>

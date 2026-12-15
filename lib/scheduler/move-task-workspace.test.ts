@@ -1,4 +1,4 @@
-import { planTaskMove, type MoveTaskInput } from "./move-task-workspace"
+import { workspaceMoveHint, planTaskMove, type MoveTaskInput } from "./move-task-workspace"
 
 function input(over: Partial<MoveTaskInput> = {}): MoveTaskInput {
   return {
@@ -9,6 +9,21 @@ function input(over: Partial<MoveTaskInput> = {}): MoveTaskInput {
     ...over,
   } as MoveTaskInput
 }
+
+describe("workspaceMoveHint", () => {
+  it("does not promise to change an executor's working folder", () => {
+    expect(workspaceMoveHint({ type: "workflow", payload: { workflowId: "daily" } })).toBe("hint")
+  })
+
+  it("gives a frozen context priority over the existing conversation", () => {
+    expect(
+      workspaceMoveHint({
+        type: "chat",
+        payload: { sessionId: "s1", executionContext: { projectId: "p1" } },
+      })
+    ).toBe("pinnedContextHint")
+  })
+})
 
 describe("planTaskMove", () => {
   it("re-binds to the destination and reports where it came from", () => {

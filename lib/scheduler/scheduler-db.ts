@@ -35,7 +35,8 @@ import type {
 import { isTaskExecutionPhaseName } from "@/types/scheduler/execution-phases"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "@/lib/db/schema"
-import { parseItemOwner } from "@/lib/placement/ownership"
+import { parseStoredItemOwner } from "@/lib/placement/ownership"
+import { acceptsWorkspaceMove } from "@/lib/workspace/workspace-removal"
 import { loggers } from "@cognia/logging"
 import {
   parsePendingStarts,
@@ -47,6 +48,8 @@ import {
 } from "./pending-starts"
 
 const log = loggers.app
+
+export type TaskRunCounts = Pick<ScheduledTask, "runCount" | "successCount" | "failureCount">
 
 /**
  * Scheduler tables a headless host deliberately does NOT snapshot.
@@ -386,18 +389,32 @@ class SchedulerDatabase {
    */
   async mutateTask(
     taskId: string,
-    mutate: (current: ScheduledTask) => Partial<ScheduledTask> | null
+    mutate: (
+      current: ScheduledTask,
+      ledger: DBScheduledTask["takeBackLedger"]
+    ) => (Partial<ScheduledTask> & Pick<DBScheduledTask, "takeBackLedger">) | null
   ): Promise<ScheduledTask | null> {
-    return this.transaction("rw", [this.tasks], async () => {
+    const db = this.db()
+    return this.transaction("rw", [this.tasks, db.projects], async () => {
       const stored = await this.tasks.get(taskId)
       if (!stored) return null
-      const current = deserializeTask(stored)
-      const patch = mutate(current)
-      if (!patch) return null
+      const current = safeDeserializeTask(stored)
+      if (!current) return null
+      const mutation = mutate(current, stored.takeBackLedger)
+      if (!mutation) return null
+      // Commit the watermark and counters together. The watermark is private
+      // scheduler state and must never travel in a returned or exported task.
+      const { takeBackLedger, ...patch } = mutation
+      if (patch.projectId && patch.projectId !== current.projectId) {
+        const target = await db.projects.get(patch.projectId)
+        if (!acceptsWorkspaceMove(target))
+          throw new Error(`Workspace ${patch.projectId} is unavailable`)
+      }
       const updated: ScheduledTask = { ...current, ...patch, id: taskId }
       if (patch.updatedAt === undefined) updated.updatedAt = new Date()
       const serialized = serializeTask(updated)
       const changes: Record<string, unknown> = { updatedAt: serialized.updatedAt }
+      if ("takeBackLedger" in mutation) changes.takeBackLedger = takeBackLedger
       for (const field of Object.keys(patch) as (keyof ScheduledTask)[]) {
         if (field === "id") continue
         for (const column of TASK_FIELD_COLUMNS[field] ?? [field]) {
@@ -420,7 +437,8 @@ class SchedulerDatabase {
     return this.transaction("rw", [this.tasks], async () => {
       const stored = await this.tasks.get(taskId)
       if (!stored) return null
-      const current = deserializeTask(stored)
+      const current = safeDeserializeTask(stored)
+      if (!current) return null
       if (!accepts(current)) return null
       const updated = { ...current, promotion, updatedAt: new Date() }
       const serialized = serializeTask(updated)
@@ -432,21 +450,31 @@ class SchedulerDatabase {
     })
   }
 
-  /**
-   * Delete a task and its executions
-   */
-  async deleteTask(taskId: string): Promise<boolean> {
-    const task = await this.tasks.get(taskId)
-    if (!task) return false
-
-    await this.transaction("rw", [this.tasks, this.executions], () =>
-      Promise.all([
+  /** Compare and delete in one transaction so a run cannot settle between them. */
+  async deleteTask(taskId: string, expectedRunStats?: TaskRunCounts): Promise<boolean> {
+    return this.transaction("rw", [this.tasks, this.executions], async () => {
+      const task = await this.tasks.get(taskId)
+      if (!task) return false
+      if (expectedRunStats) {
+        if (
+          task.runCount !== expectedRunStats.runCount ||
+          task.successCount !== expectedRunStats.successCount ||
+          task.failureCount !== expectedRunStats.failureCount
+        ) {
+          throw new Error(`scheduled_task_ledger_changed: refresh the run counts for ${taskId}`)
+        }
+        // Another scheduler sharing the database may still own an execution
+        // that the receiving instance cannot drain itself.
+        if ((await this.listLiveTaskExecutionIds(taskId)).length) {
+          throw new Error(`scheduled_task_still_running: task ${taskId} is still active`)
+        }
+      }
+      await Promise.all([
         this.executions.where("taskId").equals(taskId).delete(),
         this.tasks.delete(taskId),
-      ]).then(() => undefined)
-    )
-
-    return true
+      ])
+      return true
+    })
   }
 
   /**
@@ -454,7 +482,7 @@ class SchedulerDatabase {
    */
   async getTask(taskId: string): Promise<ScheduledTask | null> {
     const dbTask = await this.tasks.get(taskId)
-    return dbTask ? deserializeTask(dbTask) : null
+    return dbTask ? safeDeserializeTask(dbTask) : null
   }
 
   /**
@@ -491,8 +519,9 @@ class SchedulerDatabase {
         return null
       }
 
-      const config = JSON.parse(dbTask.config) as ScheduledTask["config"]
-      const maxRuns = config.maxRuns
+      const task = safeDeserializeTask(dbTask)
+      if (!task?.config) return null
+      const maxRuns = task.config.maxRuns
       if (typeof maxRuns === "number" && maxRuns > 0 && dbTask.runCount >= maxRuns) {
         return null
       }
@@ -521,8 +550,10 @@ class SchedulerDatabase {
             }
           : {}),
       }
+      const taskResult = safeDeserializeTask(claimed)
+      if (!taskResult) return null
       await this.tasks.put(claimed)
-      return deserializeTask(claimed)
+      return taskResult
     })
   }
 
@@ -548,8 +579,10 @@ class SchedulerDatabase {
         updatedAt: now,
         ...(terminalReason ? { lastTerminalReason: terminalReason, lastTerminalAt: now } : {}),
       }
+      const taskResult = safeDeserializeTask(updated)
+      if (!taskResult) return null
       await this.tasks.put(updated)
-      return deserializeTask(updated)
+      return taskResult
     })
   }
 
@@ -652,9 +685,8 @@ class SchedulerDatabase {
   /**
    * Stamp the owning workspace onto rows written before scheduler v5.
    *
-   * Runs at boot rather than in the upgrade hook: the answer lives in the MAIN
-   * database (a creating session's workspace), and reaching across Dexie
-   * instances from inside an upgrade transaction is how you get a deadlock.
+   * Resolve legacy rows once. New tasks and moves write workspaceResolved
+   * with the binding, including when the user chooses every workspace.
    *
    * A row whose creator names no session is LEFT ALONE. Stamping it with
    * whatever workspace happened to be active at upgrade time would silently
@@ -667,17 +699,27 @@ class SchedulerDatabase {
   async backfillTaskWorkspaces(
     resolveSessionWorkspace: (sessionId: string) => Promise<string | null | undefined>
   ): Promise<number> {
-    const rows = await this.tasks.filter((row) => !row.projectId).toArray()
+    const db = this.pinnedTo === undefined ? this.pinned() : this
+    const unresolved = (row: DBScheduledTask) => !row.projectId && !row.workspaceResolved
+    const rows = await db.tasks.filter(unresolved).toArray()
     let stamped = 0
     for (const row of rows) {
-      const sessionId = row.createdBy
-        ? ((JSON.parse(row.createdBy) as { sessionId?: string }).sessionId ?? null)
-        : null
+      const sessionId = safeDeserializeTask(row)?.createdBy?.sessionId
       if (!sessionId) continue
-      const projectId = await resolveSessionWorkspace(sessionId).catch(() => null)
-      if (!projectId) continue
-      await this.tasks.update(row.id, { projectId })
-      stamped += 1
+      let projectId: string | null | undefined
+      try {
+        projectId = await resolveSessionWorkspace(sessionId)
+      } catch {
+        // Retry a failed read at next boot. An unbound session is a final answer.
+        continue
+      }
+      // A user move during the lookup wins, even if it cleared projectId.
+      const changed = await db.tasks
+        .where("id")
+        .equals(row.id)
+        .filter(unresolved)
+        .modify({ workspaceResolved: true, projectId: projectId ?? undefined })
+      if (projectId) stamped += changed
     }
     return stamped
   }
@@ -1162,7 +1204,7 @@ class SchedulerDatabase {
     options?: { includePendingStarts?: boolean }
   ): Promise<TaskExecution | null> {
     const dbExecution = await this.executions.get(executionId)
-    if (dbExecution) return deserializeExecution(dbExecution)
+    if (dbExecution) return safeDeserializeExecution(dbExecution)
 
     const tasks = await this.tasks
       .filter(
@@ -1431,6 +1473,7 @@ class SchedulerDatabase {
 const TASK_FIELD_COLUMNS: Partial<Record<keyof ScheduledTask, readonly string[]>> = {
   trigger: ["trigger", "eventType"],
   createdBy: ["createdBy", "createdBySource"],
+  projectId: ["projectId", "workspaceResolved"],
 }
 
 function clearConsumedNextRunOverride(triggerJson: string, expectedRunAtIso: string): string {
@@ -1518,6 +1561,7 @@ function serializeTask(task: ScheduledTask): DBScheduledTask {
     // same reason the blob above does.
     createdBySource: task.createdBy?.kind ?? "user",
     projectId: task.projectId,
+    workspaceResolved: true,
     status: task.status,
     tags: task.tags ? JSON.stringify(task.tags) : undefined,
     endAt: task.endAt?.toISOString(),
@@ -1559,14 +1603,6 @@ function deserializePromotion(serialized: string): ScheduledTask["promotion"] | 
       promotedAt: Number.isNaN(promotedAt.getTime()) ? new Date(0) : promotedAt,
       backend: typeof raw.backend === "string" ? raw.backend : undefined,
     }
-  } catch {
-    return undefined
-  }
-}
-
-function deserializeOwner(serialized: string): ScheduledTask["owner"] {
-  try {
-    return parseItemOwner(JSON.parse(serialized))
   } catch {
     return undefined
   }
@@ -1617,7 +1653,7 @@ function deserializeTask(dbTask: DBScheduledTask): ScheduledTask {
     tags: dbTask.tags ? JSON.parse(dbTask.tags) : undefined,
     endAt: dbTask.endAt ? new Date(dbTask.endAt) : undefined,
     promotion: dbTask.promotion ? deserializePromotion(dbTask.promotion) : undefined,
-    owner: dbTask.owner ? deserializeOwner(dbTask.owner) : undefined,
+    owner: parseStoredItemOwner(dbTask.owner),
     provenance: dbTask.provenance ? deserializeProvenance(dbTask.provenance) : undefined,
     onSuccessTaskIds: dbTask.onSuccessTaskIds ? JSON.parse(dbTask.onSuccessTaskIds) : undefined,
     onFailureTaskIds: dbTask.onFailureTaskIds ? JSON.parse(dbTask.onFailureTaskIds) : undefined,

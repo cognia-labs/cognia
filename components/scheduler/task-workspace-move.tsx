@@ -24,7 +24,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { planTaskMove } from "@/lib/scheduler/move-task-workspace"
+import { planTaskMove, workspaceMoveHint } from "@/lib/scheduler/move-task-workspace"
+import { acceptsWorkspaceMove } from "@/lib/workspace/workspace-removal"
 import { useSchedulerHostTarget } from "@/hooks/scheduler/use-scheduler-host-target"
 import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -56,7 +57,7 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
   // module-variable read would leave this control describing the previous one.
   const { target: hostTarget } = useSchedulerHostTarget()
   const remoteHost = hostTarget !== "local"
-  const available = useMemo(() => projects.filter((p) => !p.isArchived), [projects])
+  const available = useMemo(() => projects.filter((p) => acceptsWorkspaceMove(p)), [projects])
 
   /**
    * A task can point at a workspace that was archived or deleted. Radix renders
@@ -70,9 +71,14 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
 
   async function move(next: string) {
     const targetId = next === UNBOUND ? null : next
+    const target = targetId ? available.find((p) => p.id === targetId) : null
+    if (targetId && !acceptsWorkspaceMove(target)) {
+      toast.error(t("notSaved"))
+      return
+    }
     const plan = planTaskMove({
       task,
-      target: targetId ? (available.find((p) => p.id === targetId) ?? null) : null,
+      target: target ?? null,
       remoteHost,
       running,
     })
@@ -82,8 +88,9 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
     }
     setBusy(true)
     try {
-      await updateTask(task.id, { projectId: plan.projectId }, { source: "user" })
-      toast.success(plan.projectId ? t("moved") : t("cleared"))
+      const updated = await updateTask(task.id, { projectId: plan.projectId }, { source: "user" })
+      if (updated) toast.success(plan.projectId ? t("moved") : t("cleared"))
+      else toast.error(t("notSaved"))
     } catch (error) {
       toast.error(t("failed", { error: error instanceof Error ? error.message : String(error) }))
     } finally {
@@ -121,7 +128,9 @@ export function TaskWorkspaceMove({ task }: TaskWorkspaceMoveProps) {
           ) : null}
         </SelectContent>
       </Select>
-      <p className="text-xs text-muted-foreground">{disabledReason ?? t("hint")}</p>
+      <p className="text-xs text-muted-foreground">
+        {disabledReason ?? t(workspaceMoveHint(task))}
+      </p>
     </div>
   )
 }

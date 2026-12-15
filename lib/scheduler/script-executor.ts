@@ -172,9 +172,8 @@ function buildScriptCommand(action: ExecuteScriptAction): string | null {
 
     case "typescript":
     case "ts":
-      // Requires `tsx` or `ts-node` on PATH; fall back to running as JS if the
-      // user just wants to evaluate TypeScript that's also valid JS.
-      return `npx --yes tsx -e "${code.replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`
+      // tsx reads TypeScript on stdin, including on cmd.exe.
+      return `node -e "process.stdout.write(Buffer.from('${b64}','base64'))" | npx --yes tsx`
 
     case "bash":
     case "sh":
@@ -188,7 +187,7 @@ function buildScriptCommand(action: ExecuteScriptAction): string | null {
       return `powershell -EncodedCommand ${utf16}`
 
     case "ruby":
-      return `ruby -e "$(echo ${b64} | base64 -d)"`
+      return `ruby -e "eval('${b64}'.unpack1('m0').force_encoding('UTF-8'))"`
 
     case "go":
     case "rust":

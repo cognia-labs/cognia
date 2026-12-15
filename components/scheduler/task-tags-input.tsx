@@ -19,6 +19,7 @@ import { useId, useState } from "react"
 import { useTranslations } from "next-intl"
 import { XIcon } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -73,9 +74,9 @@ export function TaskTagsInput({ value, onChange, disabled, className }: TaskTags
       <label htmlFor={inputId} className="text-sm font-medium">
         {t("label")}
       </label>
-      <div
+      <Surface
         className={cn(
-          "flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border bg-background px-2 py-1.5",
+          "flex min-h-10 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 shadow-none",
           "focus-within:ring-2 focus-within:ring-primary/20",
           disabled && "opacity-60"
         )}
@@ -128,7 +129,7 @@ export function TaskTagsInput({ value, onChange, disabled, className }: TaskTags
           className="h-6 min-w-[8rem] flex-1 border-0 bg-transparent px-1 py-0 text-sm shadow-none focus-visible:ring-0 dark:bg-transparent"
           data-testid="task-tags-input-field"
         />
-      </div>
+      </Surface>
       <p id={hintId} className="text-[11px] text-muted-foreground">
         {t("hint")}
       </p>

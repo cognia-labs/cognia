@@ -263,7 +263,7 @@ describe("TaskScheduler", () => {
     mockSchedulerDb.mutateTask.mockImplementation(async (id, mutate) => {
       const current = await mockSchedulerDb.getTask(id)
       if (!current) return null
-      const patch = mutate(current)
+      const patch = mutate(current, undefined)
       if (!patch) return null
       const updated = { ...current, ...patch, updatedAt: patch.updatedAt ?? new Date() }
       await mockSchedulerDb.updateTask(updated)
@@ -2647,6 +2647,42 @@ describe("TaskScheduler", () => {
         sched.stop()
       })
 
+      it.each(["paused", "transferred"])(
+        "does not rearm on a stop timeout if the task was concurrently %s",
+        async (change) => {
+          const driver = makeMockDriver()
+          const sched = createTaskScheduler(driver)
+          const task = ownedTask("moving")
+          mockSchedulerDb.getTask.mockResolvedValue(task)
+          mockSchedulerDb.getTasksByStatus.mockResolvedValueOnce([task])
+          await sched.initialize()
+          jest.mocked(driver.arm).mockClear()
+          let release!: () => void
+          registerTaskExecutor(
+            "test",
+            () =>
+              new Promise<{ success: boolean }>((resolve) => {
+                release = () => resolve({ success: true })
+              })
+          )
+          const run = sched.runTaskNow(task.id)
+          await jest.advanceTimersByTimeAsync(0)
+          const handoff = sched.setTaskOwner(task.id, placeholder, { stopTimeoutMs: 25 })
+          const rejection = expect(handoff).rejects.toThrow(/scheduled_task_still_running/)
+          await jest.advanceTimersByTimeAsync(0)
+          mockSchedulerDb.getTask.mockResolvedValue(
+            change === "paused" ? { ...task, status: "paused" } : { ...task, owner: placeholder }
+          )
+          await jest.advanceTimersByTimeAsync(25)
+          await rejection
+          expect(driver.arm).not.toHaveBeenCalled()
+          release()
+          await run
+          sched.stop()
+          unregisterTaskExecutor("test")
+        }
+      )
+
       it("fences a task that moves away and arms it again when it comes back", async () => {
         const driver = makeMockDriver()
         const sched = createTaskScheduler(driver)
@@ -4109,7 +4145,7 @@ describe("TaskScheduler", () => {
         await Promise.resolve()
 
         const started = mockSchedulerDb.createExecution.mock.calls
-          .map(([execution]: [{ id: string; status: string }]) => execution)
+          .map(([execution]) => execution)
           .find((execution) => execution.status === "running")
         expect(started).toBeDefined()
 
@@ -4132,7 +4168,7 @@ describe("TaskScheduler", () => {
         const running = scheduler.runTaskNow(task.id)
         await Promise.resolve()
         const started = mockSchedulerDb.createExecution.mock.calls
-          .map(([execution]: [{ id: string; status: string }]) => execution)
+          .map(([execution]) => execution)
           .find((execution) => execution.status === "running")
 
         expect(await scheduler.cancelExecution(started!.id)).toEqual({ cancelled: true })
@@ -5752,6 +5788,206 @@ describe("TaskScheduler", () => {
       port.disableSystemTask.mockRejectedValueOnce(new Error("x"))
       mockSchedulerDb.getTask.mockResolvedValue(promoted)
       await expect(sched.pauseTask("task-p")).resolves.toBe(true)
+    })
+
+    it.each([true, false])(
+      "deletes only after the running executor exits (exits before timeout: %s)",
+      async (exitsInTime) => {
+        const driver = makeMockDriver()
+        const sched = createTaskScheduler(driver)
+        const task = makeTask({ nextRunAt: new Date(Date.now() + 60_000) })
+        mockSchedulerDb.getTasksByStatus.mockResolvedValueOnce([task])
+        mockSchedulerDb.getTask.mockResolvedValue(task)
+        await sched.initialize()
+        jest.mocked(driver.arm).mockClear()
+        let release!: () => void
+        let signal!: AbortSignal
+        registerTaskExecutor("test", (_task, _execution, abort) => {
+          signal = abort
+          return new Promise<{ success: boolean }>((resolve) => {
+            release = () => resolve({ success: true })
+          })
+        })
+        const run = sched.runTaskNow(task.id)
+        await jest.advanceTimersByTimeAsync(0)
+        const deletion = sched.deleteTask(task.id, { confirmStop: true, stopTimeoutMs: 25 })
+        await jest.advanceTimersByTimeAsync(0)
+        expect(signal.aborted).toBe(true)
+        await expect(sched.runTaskNow(task.id)).rejects.toMatchObject({
+          code: "EXECUTION_CANCELLED",
+          details: { reason: "task-deleted" },
+        })
+        expect(mockSchedulerDb.deleteTask).not.toHaveBeenCalled()
+        if (exitsInTime) {
+          release()
+          await expect(deletion).resolves.toBe(true)
+          expect(mockSchedulerDb.deleteTask).toHaveBeenCalledWith(task.id)
+          expect(driver.arm).not.toHaveBeenCalled()
+        } else {
+          const rejection = expect(deletion).rejects.toThrow(/scheduled_task_still_running/)
+          await jest.advanceTimersByTimeAsync(25)
+          await rejection
+          expect(mockSchedulerDb.deleteTask).not.toHaveBeenCalled()
+          expect(driver.arm).toHaveBeenCalledWith(task.id, task.nextRunAt!.getTime())
+          release()
+        }
+        await run
+        sched.stop()
+      }
+    )
+
+    it("migration import preserves runCount/lastRunAt and take-back merges ledger & enforces maxRuns (W04)", async () => {
+      const sched = createTaskScheduler(makeMockDriver())
+      const lastRun = new Date("2026-12-01T12:00:00.000Z")
+      mockSchedulerDb.getTask.mockResolvedValue(null)
+      mockSchedulerDb.createTask.mockResolvedValue(undefined)
+      const config = { ...makeTask().config, maxRuns: 5 }
+
+      const migrated = await sched.importTasks(
+        {
+          version: 1,
+          tasks: [
+            {
+              ...makeTask({ id: "task-budget", config }),
+              runCount: 3,
+              successCount: 2,
+              failureCount: 1,
+              lastRunAt: lastRun,
+            },
+          ],
+        },
+        "merge",
+        { provenance: { kind: "migration", operationId: "op-w04" } }
+      )
+      expect(migrated.imported).toBe(1)
+      expect(mockSchedulerDb.createTask).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "task-budget",
+          runCount: 3,
+          successCount: 2,
+          failureCount: 1,
+          lastRunAt: lastRun,
+        })
+      )
+
+      // Take-back merging remote runCount >= maxRuns expires the task locally.
+      const existingLocal = makeTask({
+        id: "task-budget",
+        status: "disabled",
+        config,
+        runCount: 3,
+        successCount: 2,
+        failureCount: 1,
+        owner: {
+          kind: "remote-host",
+          hostId: "h1",
+          hostLabel: "Mini",
+          remoteItemId: "task-budget",
+          operationId: "op-w04",
+          movedAt: 1,
+        },
+      })
+      mockSchedulerDb.getTask.mockResolvedValue(existingLocal)
+      mockSchedulerDb.mutateTask.mockImplementation(async (_id, updater) => ({
+        ...existingLocal,
+        ...updater(existingLocal, undefined),
+      }))
+      const restored = await sched.setTaskOwner("task-budget", undefined, {
+        status: "active",
+        runStats: {
+          runCount: 5,
+          successCount: 4,
+          failureCount: 1,
+          lastRunAt: new Date("2026-12-02T12:00:00.000Z"),
+        },
+      })
+      expect(restored?.runCount).toBe(5)
+      expect(restored?.status).toBe("expired")
+    })
+
+    it("setTaskOwner aborts and waits for active local execution before fencing, and refuses conflicting remote owners (W01/W02)", async () => {
+      const driver = makeMockDriver()
+      const sched = createTaskScheduler(driver)
+      const nextRunAt = new Date(Date.now() + 60_000)
+      const task = makeTask({ id: "task-run", status: "active", nextRunAt })
+      mockSchedulerDb.getTasksByStatus.mockResolvedValueOnce([task])
+      await sched.initialize()
+      jest.mocked(driver.arm).mockClear()
+      mockSchedulerDb.getTask.mockResolvedValue(task)
+      mockSchedulerDb.mutateTask.mockImplementation(async (_id, updater) => ({
+        ...task,
+        ...updater(task, undefined),
+      }))
+
+      // Inject a hanging execution that ignores abort to verify stop confirmation refusal.
+      const internal = sched as unknown as {
+        runningByTask: Map<string, Map<string, TaskExecution>>
+        executionControllers: Map<string, AbortController>
+        executionReleases: Map<string, Promise<void>>
+      }
+      const ctrl = new AbortController()
+      let releaseRun!: () => void
+      const releasePromise = new Promise<void>((resolve) => {
+        releaseRun = resolve
+      })
+      internal.runningByTask.set(
+        "task-run",
+        new Map([["exec-1", { id: "exec-1", taskId: "task-run" } as TaskExecution]])
+      )
+      internal.executionControllers.set("exec-1", ctrl)
+      internal.executionReleases.set("exec-1", releasePromise)
+
+      const pendingFence = sched.setTaskOwner(
+        "task-run",
+        {
+          kind: "remote-host",
+          hostId: "h1",
+          hostLabel: "Mini",
+          remoteItemId: "task-run",
+          operationId: "op-1",
+          movedAt: 1,
+        },
+        { stopTimeoutMs: 25 }
+      )
+      const rejection = expect(pendingFence).rejects.toThrow(/scheduled_task_still_running/)
+      await jest.advanceTimersByTimeAsync(0)
+      await expect(sched.runTaskNow(task.id)).rejects.toMatchObject({
+        code: "EXECUTION_CANCELLED",
+        details: { reason: "owned-elsewhere" },
+      })
+      await jest.advanceTimersByTimeAsync(30)
+      await rejection
+      expect(ctrl.signal.aborted).toBe(true)
+      expect(driver.arm).toHaveBeenCalledWith(task.id, nextRunAt.getTime())
+
+      // Once the execution settles, fencing succeeds cleanly.
+      releaseRun()
+      internal.runningByTask.clear()
+      internal.executionControllers.clear()
+      internal.executionReleases.clear()
+      const fenced = await sched.setTaskOwner("task-run", {
+        kind: "remote-host",
+        hostId: "h1",
+        hostLabel: "Mini",
+        remoteItemId: "task-run",
+        operationId: "op-1",
+        movedAt: 1,
+      })
+      expect(fenced?.status).toBe("disabled")
+
+      // A competing migration with a different operationId cannot overwrite the owner.
+      mockSchedulerDb.getTask.mockResolvedValue(fenced!)
+      await expect(
+        sched.setTaskOwner("task-run", {
+          kind: "remote-host",
+          hostId: "h2",
+          hostLabel: "Other",
+          remoteItemId: "task-run",
+          operationId: "op-2",
+          movedAt: 2,
+        })
+      ).rejects.toThrow(/ownership_conflict/)
+      sched.stop()
     })
   })
 })

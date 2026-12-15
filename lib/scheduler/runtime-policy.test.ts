@@ -334,6 +334,7 @@ describe("condition monitoring helpers", () => {
     expect(matchesStopConditionPattern("Release v2.0 is READY", "ready")).toBe(true)
     expect(matchesStopConditionPattern("Price: $19.99", "/\\$1[0-9]\\./")).toBe(true)
     expect(matchesStopConditionPattern("Price: $29.99", "/\\$1[0-9]\\./")).toBe(false)
+    expect(matchesStopConditionPattern("aaaa", "/(a+)+/")).toBe(false)
     // Malformed regex falls back gracefully instead of throwing
     expect(matchesStopConditionPattern("contains /[unclosed/", "/[unclosed/")).toBe(true)
   })

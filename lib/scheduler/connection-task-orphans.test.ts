@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.setTimeout(30_000)
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createAdapterInstance } from "@/lib/db/adapter-instances"
 import { schedulerDb } from "./scheduler-db"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -16,10 +16,8 @@ import {
   ADAPTER_DISABLED_PRESENCE_TAG,
 } from "./connection-task-orphans"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   const now = new Date()

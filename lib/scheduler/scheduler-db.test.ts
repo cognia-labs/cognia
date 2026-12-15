@@ -76,7 +76,108 @@ describe("SchedulerDatabase", () => {
     ...overrides,
   })
 
+  it("refuses a live move to a missing or already evacuated workspace", async () => {
+    const db = getDb()
+    await schedulerDb.createTask(createMockTask({ id: "moving", projectId: "original" }))
+    const move = () => schedulerDb.mutateTask("moving", () => ({ projectId: "destination" }))
+    await expect(move()).rejects.toThrow("destination")
+    await db.projects.put({
+      id: "destination",
+      metadata: {
+        "cognia:removal": { mode: "detach", startedAt: 1, done: ["contents"], schedules: [] },
+      },
+    } as never)
+    await expect(move()).rejects.toThrow("destination")
+    expect((await schedulerDb.getTask("moving"))?.projectId).toBe("original")
+    await db.projects.put({ id: "destination" } as never)
+    await expect(move()).resolves.toMatchObject({ projectId: "destination" })
+  })
+
+  describe("backfillTaskWorkspaces", () => {
+    const fromSession = { kind: "agent" as const, sessionId: "source" }
+    const legacyRow = async () => {
+      await schedulerDb.createTask(createMockTask({ id: "legacy", createdBy: fromSession }))
+      await getDb().scheduledTasks.update("legacy", { workspaceResolved: undefined })
+    }
+
+    it("keeps new and explicitly unbound schedules global across boots", async () => {
+      await schedulerDb.createTask(createMockTask({ id: "global", createdBy: fromSession }))
+      const task = createMockTask({ id: "unbound", createdBy: fromSession, projectId: "a" })
+      await schedulerDb.createTask(task)
+      await schedulerDb.updateTask({ ...task, projectId: undefined })
+      await legacyRow()
+      await schedulerDb.mutateTask("legacy", () => ({ projectId: undefined }))
+      const resolve = jest.fn(async () => "a")
+      for (let boot = 0; boot < 2; boot++) {
+        expect(await schedulerDb.backfillTaskWorkspaces(resolve)).toBe(0)
+        for (const id of ["global", "legacy", "unbound"]) {
+          expect((await schedulerDb.getTask(id))?.projectId).toBeUndefined()
+        }
+      }
+      expect(resolve).not.toHaveBeenCalled()
+    })
+
+    it.each(["a", null])(
+      "resolves an older session-owned schedule once even for %s",
+      async (projectId) => {
+        await legacyRow()
+        const resolve = jest.fn(async () => projectId)
+        expect(await schedulerDb.backfillTaskWorkspaces(resolve)).toBe(projectId ? 1 : 0)
+        expect(await schedulerDb.backfillTaskWorkspaces(resolve)).toBe(0)
+        expect(resolve).toHaveBeenCalledTimes(1)
+        expect(resolve).toHaveBeenCalledWith("source")
+        expect((await schedulerDb.getTask("legacy"))?.projectId).toBe(projectId ?? undefined)
+      }
+    )
+
+    it("does not restore the original workspace over a concurrent move", async () => {
+      await getDb().projects.put({ id: "b" } as never)
+      await legacyRow()
+      const count = await schedulerDb.backfillTaskWorkspaces(async () => {
+        await schedulerDb.mutateTask("legacy", () => ({ projectId: "b" }))
+        return "a"
+      })
+      expect(count).toBe(0)
+      expect((await schedulerDb.getTask("legacy"))?.projectId).toBe("b")
+    })
+
+    it("retries an unavailable session read on the next boot", async () => {
+      await legacyRow()
+      expect(
+        await schedulerDb.backfillTaskWorkspaces(async () => {
+          throw new Error("unavailable")
+        })
+      ).toBe(0)
+      expect(await schedulerDb.backfillTaskWorkspaces(async () => "a")).toBe(1)
+    })
+  })
+
   describe("mutateTask", () => {
+    it("keeps take-back counters private and commits them with the live task patch", async () => {
+      await schedulerDb.createTask(createMockTask({ id: "moved" }))
+      const takeBackLedger = {
+        operationId: "take-1",
+        runCount: 3,
+        successCount: 2,
+        failureCount: 1,
+      }
+      const result = await schedulerDb.mutateTask("moved", () => ({ runCount: 4, takeBackLedger }))
+      expect(result).not.toHaveProperty("takeBackLedger")
+      expect(await schedulerDb.getTask("moved")).not.toHaveProperty("takeBackLedger")
+      expect(await getDb().scheduledTasks.get("moved")).toMatchObject({
+        runCount: 4,
+        takeBackLedger,
+      })
+      await schedulerDb.mutateTask("moved", (current, ledger) => {
+        expect(ledger).toEqual(takeBackLedger)
+        return { runCount: current.runCount + 1 }
+      })
+      expect(await getDb().scheduledTasks.get("moved")).toMatchObject({
+        runCount: 5,
+        takeBackLedger,
+      })
+    })
+
     it("writes only the fields it returns, decided against the row as it is now", async () => {
       await schedulerDb.createTask(createMockTask({ id: "live", runCount: 4, successCount: 4 }))
       // A writer that read the row earlier changes the status; the counters a
@@ -391,6 +492,20 @@ describe("SchedulerDatabase", () => {
       )
     })
 
+    it("does not claim or mutate a corrupt task, or expose corrupt history", async () => {
+      const when = new Date()
+      const task = createMockTask({ nextRunAt: when })
+      await schedulerDb.createTask(task)
+      await getDb().scheduledTasks.update(task.id, { config: "{" })
+      expect(await schedulerDb.getTask(task.id)).toBeNull()
+      expect(await schedulerDb.claimTaskSlot(task.id, when)).toBeNull()
+      expect(await schedulerDb.advanceTaskSchedule(task.id, when, undefined)).toBeNull()
+      expect((await getDb().scheduledTasks.get(task.id))?.runCount).toBe(0)
+      const execution = createMockExecution(task.id)
+      await schedulerDb.createExecution(execution)
+      await getDb().scheduledTaskRuns.update(execution.id, { logs: "{" })
+      expect(await schedulerDb.getExecution(execution.id)).toBeNull()
+    })
     it("atomically claims a schedule slot only once, reserves runCount, and advances nextRunAt", async () => {
       const expectedRunAt = new Date("2026-07-25T09:00:00.000Z")
       const nextRunAt = new Date("2026-07-25T10:00:00.000Z")
@@ -512,6 +627,32 @@ describe("SchedulerDatabase", () => {
         status: "active",
         nextRunAt: replacement,
       })
+    })
+
+    it.each(["runCount", "successCount", "failureCount"] as const)(
+      "keeps a task and its executions when %s changes after the take-back snapshot",
+      async (key) => {
+        const expected = { runCount: 2, successCount: 1, failureCount: 0 }
+        const task = createMockTask({ ...expected, [key]: expected[key] + 1 })
+        await schedulerDb.createTask(task)
+        await schedulerDb.createExecution(createMockExecution(task.id))
+        await expect(schedulerDb.deleteTask(task.id, expected)).rejects.toThrow(
+          /scheduled_task_ledger_changed/
+        )
+        expect(await schedulerDb.getTask(task.id)).toMatchObject({ [key]: expected[key] + 1 })
+        expect(await schedulerDb.getTaskExecutions(task.id)).toHaveLength(1)
+        expect(await schedulerDb.deleteTask(task.id, task)).toBe(true)
+      }
+    )
+
+    it("refuses a take-back deletion while a peer is still running the task", async () => {
+      const task = createMockTask()
+      await schedulerDb.createTask(task)
+      await schedulerDb.createExecution(createMockExecution(task.id, { status: "running" }))
+      await expect(schedulerDb.deleteTask(task.id, task)).rejects.toThrow(
+        /scheduled_task_still_running/
+      )
+      expect(await schedulerDb.getTask(task.id)).not.toBeNull()
     })
 
     it("should delete a task and its executions", async () => {

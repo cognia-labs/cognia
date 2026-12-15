@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -109,7 +110,7 @@ export function PlanPayloadEditor({
         )}
       </div>
 
-      <div className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 px-3 py-2.5">
+      <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 px-3 py-2.5">
         <div>
           <Label className="text-sm font-medium">{t("payload.plan.replanOnFailure")}</Label>
           <p className="text-[11px] text-muted-foreground">
@@ -122,7 +123,7 @@ export function PlanPayloadEditor({
           disabled={disabled}
           data-testid={`${testId}-replan-switch`}
         />
-      </div>
+      </Surface>
     </div>
   )
 }

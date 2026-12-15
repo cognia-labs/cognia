@@ -5,7 +5,7 @@ import type {
   TaskFilter,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
-import { schedulerDb } from "./scheduler-db"
+import { schedulerDb, type TaskRunCounts } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
 
 const COMMANDS = new Set([
@@ -38,6 +38,22 @@ function stringField(payload: Record<string, unknown>, key: string): string {
     throw new Error(`${key} is required`)
   }
   return value
+}
+
+function expectedRunCounts(value: unknown): TaskRunCounts {
+  const stats = value as Partial<TaskRunCounts> | null
+  const count = (key: keyof TaskRunCounts) => {
+    const n = stats?.[key]
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`invalid_task_ledger: expected a non-negative integer for ${key}`)
+    }
+    return n
+  }
+  return {
+    runCount: count("runCount"),
+    successCount: count("successCount"),
+    failureCount: count("failureCount"),
+  }
 }
 
 function dateField(payload: Record<string, unknown>, key: string): Date {
@@ -156,7 +172,14 @@ export async function dispatchScheduledTaskRpc(
         payload.source === "user" ? { source: "user" } : {}
       )
     case "scheduled_task_delete":
-      return scheduler.deleteTask(stringField(payload, "taskId"))
+      // A successful remote delete lets the caller resume its local copy.
+      // Require the drain even for clients that omit the confirmation flag.
+      return scheduler.deleteTask(stringField(payload, "taskId"), {
+        confirmStop: true,
+        ...(payload.expectedRunStats !== undefined
+          ? { expectedRunStats: expectedRunCounts(payload.expectedRunStats) }
+          : {}),
+      })
     case "scheduled_task_pause":
       return scheduler.pauseTask(stringField(payload, "taskId"))
     case "scheduled_task_resume":

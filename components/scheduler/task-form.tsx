@@ -2440,7 +2440,7 @@ export function TaskForm({
           onClick={handleSubmit}
           disabled={isSubmitting || !f.name.trim()}
           data-testid="scheduler-task-submit"
-          className="flex-1 h-10 sm:h-11 bg-gradient-to-r from-primary to-primary/80 shadow-md transition-all hover:shadow-lg"
+          className="flex-1 h-10 sm:h-11 bg-gradient-to-r from-primary to-primary/80 shadow-(--elevation-2) transition-all hover:shadow-(--elevation-3)"
         >
           {isSubmitting ? t("saving") || "Saving..." : t("save") || "Save Task"}
         </Button>

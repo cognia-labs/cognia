@@ -42,7 +42,13 @@ import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./proces
 import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
 import { getNextCronTime, getPreviousCronTime } from "./cron-parser"
 import { enumerateBackfillSlots } from "./backfill"
-import { schedulerDb, type SchedulerDatabase } from "./scheduler-db"
+import { schedulerDb, type SchedulerDatabase, type TaskRunCounts } from "./scheduler-db"
+
+interface TaskDeleteOptions {
+  confirmStop?: boolean
+  stopTimeoutMs?: number
+  expectedRunStats?: TaskRunCounts
+}
 
 function isSchedulerDatabaseMovedError(error: unknown): boolean {
   return error instanceof Error && error.name === "SchedulerDatabaseMovedError"
@@ -595,6 +601,8 @@ interface ExecuteTaskContext {
   home?: SchedulerDatabase
 }
 
+type TaskDrainReason = "task-deleted" | "owned-elsewhere"
+
 /**
  * What becomes of buffered starts when their task stops taking runs: each is
  * settled `cancelled` with this reason and message. `"deleted"` writes
@@ -626,6 +634,8 @@ class TaskSchedulerImpl {
   private armedPrewarms: Map<string, number> = new Map()
   /** Prewarms in flight, aborted when their task is unscheduled or the scheduler stops. */
   private prewarmControllers: Map<string, AbortController> = new Map()
+  /** Tasks currently draining for migration fence or confirmed deletion; blocks new starts (W02). */
+  private stoppingTasks = new Map<string, TaskDrainReason>()
   /** Running executions per task (executionId → execution); >1 entry under "allow". */
   private runningByTask: Map<string, Map<string, TaskExecution>> = new Map()
   /**
@@ -2578,16 +2588,57 @@ class TaskSchedulerImpl {
   /**
    * Delete a task
    */
-  async deleteTask(taskId: string): Promise<boolean> {
-    return this.removeTask(taskId, { announce: true })
+  async deleteTask(taskId: string, options: TaskDeleteOptions = {}): Promise<boolean> {
+    return this.removeTask(taskId, { announce: true, ...options })
   }
 
   /**
    * Disarm a task, stop its runs and drop its row. `announce: false` is the
    * create undo: the create hook never announced that task, so neither does
-   * its removal.
+   * its removal. When `confirmStop` is true (remote host take-back), waits for
+   * active executions to settle before removing the row so the caller does not
+   * resume a second copy while the old execution is still running (W02).
    */
-  private async removeTask(taskId: string, options: { announce: boolean }): Promise<boolean> {
+  private async removeTask(
+    taskId: string,
+    options: TaskDeleteOptions & { announce: boolean }
+  ): Promise<boolean> {
+    const confirmStop = options.confirmStop || options.expectedRunStats !== undefined
+    const home = confirmStop ? schedulerDb.pinned() : schedulerDb
+    if (confirmStop) {
+      const version = this.lifecycleVersion
+      const taskVersion = this.getTaskLifecycleVersion(taskId)
+      // Reversible drain phase: block new starts and confirm all running/draining
+      // executions settle BEFORE irreversibly clearing retries/queues or deleting (W02).
+      try {
+        await this.drainTaskExecutions(
+          home,
+          taskId,
+          "task-deleted",
+          options.stopTimeoutMs ?? CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
+        )
+        // Preserve retries and queues until the database confirms the same
+        // counters the receiving machine durably recorded.
+        let deleted: boolean
+        try {
+          deleted = await this.finalizeTaskRemoval(
+            home,
+            taskId,
+            options.announce,
+            options.expectedRunStats
+          )
+        } catch (error) {
+          await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
+          throw error
+        }
+        this.invalidateTaskLifecycle(taskId)
+        this.clearTaskRetries(taskId)
+        this.dropQueuedStarts(taskId, "deleted")
+        return deleted
+      } finally {
+        this.stoppingTasks.delete(taskId)
+      }
+    }
     this.invalidateTaskLifecycle(taskId)
     this.unscheduleTask(taskId)
     this.clearTaskRetries(taskId)
@@ -2596,10 +2647,21 @@ class TaskSchedulerImpl {
     for (const executionId of running ? Array.from(running.keys()) : []) {
       this.executionControllers.get(executionId)?.abort("task-deleted")
     }
-    const existing = await schedulerDb.getTask(taskId)
-    const deleted = await schedulerDb.deleteTask(taskId)
+    return this.finalizeTaskRemoval(home, taskId, options.announce)
+  }
+
+  private async finalizeTaskRemoval(
+    home: SchedulerDatabase,
+    taskId: string,
+    announce: boolean,
+    expectedRunStats?: TaskRunCounts
+  ): Promise<boolean> {
+    const existing = await home.getTask(taskId)
+    const deleted = expectedRunStats
+      ? await home.deleteTask(taskId, expectedRunStats)
+      : await home.deleteTask(taskId)
     if (deleted) {
-      if (options.announce) void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
+      if (announce) void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
       log.info(`Deleted task: ${taskId}`)
       if (existing?.promotion) {
         // Best effort: an orphaned OS timer would keep waking the app for a
@@ -2995,9 +3057,21 @@ class TaskSchedulerImpl {
   async setTaskOwner(
     taskId: string,
     owner: ItemOwner | undefined,
-    options: { status?: ScheduledTaskStatus } = {}
+    options: {
+      status?: ScheduledTaskStatus
+      stopTimeoutMs?: number
+      /** Shared by offline restoration and every later attempt to finish it. */
+      takeBackOperationId?: string
+      runStats?: {
+        runCount: number
+        successCount: number
+        failureCount: number
+        lastRunAt?: Date
+      }
+    } = {}
   ): Promise<ScheduledTask | null> {
-    const task = await schedulerDb.getTask(taskId)
+    const home = schedulerDb.pinned()
+    const task = await home.getTask(taskId)
     if (!task) return null
     if (isRetiredMaintenanceTask(task) && options.status && options.status !== "disabled") {
       throw new SchedulerError(
@@ -3013,53 +3087,131 @@ class TaskSchedulerImpl {
           `scheduled_task_promoted: "${task.name}" is promoted to this machine's OS scheduler; unpromote it before moving it`
         )
       }
-      this.invalidateTaskLifecycle(taskId)
-      this.unscheduleTask(taskId)
-      this.clearTaskRetries(taskId)
-      this.dropQueuedStarts(taskId, {
-        reason: "owned-elsewhere",
-        message: `Not started: the task moved to ${owner.hostLabel} before this buffered start ran`,
-      })
-      const fenced = await schedulerDb.mutateTask(taskId, () => ({
-        owner,
-        status: "disabled",
-        nextRunAt: undefined,
-        updatedAt: now,
-      }))
-      if (!fenced) return null
-      void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(fenced), {
-        owner,
-        status: fenced.status,
-      })
-      log.info(`Task ${task.name} now runs on ${owner.hostLabel}`)
-      return fenced
+      if (isOwnedElsewhere(task.owner) && task.owner.operationId !== owner.operationId) {
+        throw new Error(
+          `ownership_conflict: "${task.name}" is already owned by ${task.owner.hostLabel} (${task.owner.operationId})`
+        )
+      }
+      // Reversible drain phase: hold the per-task barrier and confirm all
+      // in-flight local executions settle BEFORE clearing retries/queues,
+      // bumping lifecycle version, or committing the remote fence (W02).
+      try {
+        await this.drainTaskExecutions(
+          home,
+          taskId,
+          "owned-elsewhere",
+          options.stopTimeoutMs ?? CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
+        )
+        this.invalidateTaskLifecycle(taskId)
+        this.clearTaskRetries(taskId)
+        this.dropQueuedStarts(taskId, {
+          reason: "owned-elsewhere",
+          message: `Not started: the task moved to ${owner.hostLabel} before this buffered start ran`,
+        })
+        const fenced = await home.mutateTask(taskId, (current) => {
+          if (isOwnedElsewhere(current.owner) && current.owner.operationId !== owner.operationId) {
+            throw new Error(
+              `ownership_conflict: "${current.name}" is already owned by ${current.owner.hostLabel} (${current.owner.operationId})`
+            )
+          }
+          return {
+            owner,
+            status: "disabled",
+            nextRunAt: undefined,
+            updatedAt: now,
+          }
+        })
+        if (!fenced) return null
+        void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(fenced), {
+          owner,
+          status: fenced.status,
+        })
+        log.info(`Task ${task.name} now runs on ${owner.hostLabel}`)
+        return fenced
+      } finally {
+        this.stoppingTasks.delete(taskId)
+      }
     }
 
-    const status = options.status ?? task.status
     // Disarm first either way: the new owner may change whether this machine
     // is the one allowed to fire it.
     this.unscheduleTask(taskId)
-    if (status !== "active") {
+    const next = await home.mutateTask(taskId, (current, ledger) => {
+      const requestedStatus = options.status ?? current.status
+      // On offline restoration, the fenced counters are shared history. Once
+      // both copies can run, add only remote increments since that checkpoint.
+      // A stale or replayed snapshot must never lower the checkpoint.
+      const operationId = options.takeBackOperationId
+      const baseline = ledger && ledger.operationId === operationId ? ledger : current
+      const merged = (key: "runCount" | "successCount" | "failureCount") => {
+        const included = baseline[key] ?? 0
+        const remote = Math.max(included, options.runStats?.[key] ?? 0)
+        return { remote, total: (current[key] ?? 0) + (remote - included) }
+      }
+      const runs = merged("runCount")
+      const successes = merged("successCount")
+      const failures = merged("failureCount")
+      const incomingLastRunAt = options.runStats?.lastRunAt
+        ? new Date(options.runStats.lastRunAt)
+        : undefined
+      const validIncomingLastRunAt =
+        incomingLastRunAt && !Number.isNaN(incomingLastRunAt.getTime())
+          ? incomingLastRunAt
+          : undefined
+      const mergedLastRunAt =
+        validIncomingLastRunAt &&
+        (!current.lastRunAt ||
+          validIncomingLastRunAt.getTime() > new Date(current.lastRunAt).getTime())
+          ? validIncomingLastRunAt
+          : current.lastRunAt
+      const exhaustedMaxRuns =
+        current.config?.maxRuns !== undefined &&
+        current.config.maxRuns > 0 &&
+        runs.total >= current.config.maxRuns
+      const effectiveStatus: ScheduledTaskStatus = exhaustedMaxRuns ? "expired" : requestedStatus
+      const scheduleBasis = mergedLastRunAt ? { ...current, lastRunAt: mergedLastRunAt } : current
+      return {
+        owner,
+        status: effectiveStatus,
+        ...(operationId
+          ? {
+              takeBackLedger: {
+                operationId,
+                runCount: runs.remote,
+                successCount: successes.remote,
+                failureCount: failures.remote,
+              },
+            }
+          : {}),
+        ...(options.runStats
+          ? {
+              runCount: runs.total,
+              successCount: successes.total,
+              failureCount: failures.total,
+              ...(mergedLastRunAt ? { lastRunAt: mergedLastRunAt } : {}),
+            }
+          : {}),
+        nextRunAt:
+          effectiveStatus === "active"
+            ? this.calculateNextRunTime(scheduleBasis, { fromDate: now })
+            : undefined,
+        updatedAt: now,
+      }
+    })
+    if (!next) return null
+    if (next.status !== "active") {
       this.invalidateTaskLifecycle(taskId)
       this.clearTaskRetries(taskId)
       this.dropQueuedStarts(taskId, {
         reason: "user-cancelled",
-        message: `Not started: the task was set to ${status} before this buffered start ran`,
+        message: `Not started: the task was set to ${next.status} before this buffered start ran`,
       })
     }
-    const next = await schedulerDb.mutateTask(taskId, (current) => ({
-      owner,
-      status,
-      nextRunAt:
-        status === "active" ? this.calculateNextRunTime(current, { fromDate: now }) : undefined,
-      updatedAt: now,
-    }))
-    if (!next) return null
     void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(next), {
       owner,
-      status,
+      status: next.status,
     })
-    if (status === "active") await this.scheduleTask(next)
+    if (next.status === "active") await this.scheduleTask(next)
     return next
   }
 
@@ -3363,7 +3515,12 @@ class TaskSchedulerImpl {
           throw error
         }
       }
-      if (!home.isActive() || version !== this.lifecycleVersion) {
+      // A transfer can be draining the previous slot before it writes the new owner.
+      if (
+        !home.isActive() ||
+        version !== this.lifecycleVersion ||
+        taskVersion !== this.getTaskLifecycleVersion(taskId)
+      ) {
         break
       }
       if (!latest) {
@@ -3382,10 +3539,7 @@ class TaskSchedulerImpl {
         log.info(`Stopping backfill for ${latest.name}: task is disabled`)
         break
       }
-      if (
-        latest.status === "paused" &&
-        (!allowPaused || taskVersion !== this.getTaskLifecycleVersion(taskId))
-      ) {
+      if (latest.status === "paused" && !allowPaused) {
         log.info(`Stopping backfill for ${latest.name}: task was paused`)
         break
       }
@@ -3596,6 +3750,7 @@ class TaskSchedulerImpl {
     const isCurrent = () =>
       version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(task.id)
     if (!isCurrent()) return
+    if (this.stoppingTasks.has(task.id)) return
     if (task.status !== "active") return
     if (isRetiredMaintenanceTask(task)) return
     // An event task has no slot to arm, but a bounded one has a deadline: arm
@@ -3943,6 +4098,9 @@ class TaskSchedulerImpl {
     const holdSwitch = () => {
       releaseSwitch ??= this.holdAccountSwitch()
     }
+    const stoppingReason = this.stoppingTasks.get(task.id)
+    if (stoppingReason) throw SchedulerError.executionCancelled(task.name, stoppingReason)
+
     // Every run path ends here, so a placeholder for a task that moved to a
     // paired host (ADR-0224) is refused here once, whichever path asked: a
     // retry armed before the move, a workflow node, a chained follow-up. The
@@ -4958,6 +5116,67 @@ class TaskSchedulerImpl {
   }
 
   /**
+   * Abort all running/draining executions for `taskId` and loop until none
+   * remain (while `stoppingTasks` blocks new starts), bounded by `timeoutMs`.
+   * On timeout, re-arms the timer cleanly because retries, queues, and
+   * `taskLifecycleVersion` were left untouched (W02).
+   */
+  private async drainTaskExecutions(
+    home: SchedulerDatabase,
+    taskId: string,
+    abortReason: TaskDrainReason,
+    timeoutMs: number
+  ): Promise<void> {
+    this.stoppingTasks.set(taskId, abortReason)
+    this.unscheduleTask(taskId)
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const activeIds = new Set<string>()
+      const running = this.runningByTask.get(taskId)
+      for (const executionId of running ? Array.from(running.keys()) : []) {
+        activeIds.add(executionId)
+        this.executionControllers.get(executionId)?.abort(abortReason)
+      }
+      for (const executionId of this.drainingByTask.get(taskId) ?? []) {
+        activeIds.add(executionId)
+      }
+      if (activeIds.size === 0) return
+      const remaining = Math.max(0, deadline - Date.now())
+      await this.confirmTaskStopped(home, taskId, activeIds, remaining)
+    }
+  }
+
+  /** A failed handoff or deletion leaves the original owner responsible for future slots. */
+  private async confirmTaskStopped(
+    home: SchedulerDatabase,
+    taskId: string,
+    activeIds: Set<string>,
+    timeoutMs: number
+  ): Promise<void> {
+    const version = this.lifecycleVersion
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
+    if (await this.awaitReleased([...activeIds], timeoutMs)) return
+    await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
+    throw new Error(`scheduled_task_still_running: task ${taskId} did not stop in time`)
+  }
+
+  private async rearmAfterFailedDrain(
+    home: SchedulerDatabase,
+    taskId: string,
+    version: number,
+    taskVersion: number
+  ): Promise<void> {
+    // Release the draining barrier before deciding whether to re-arm so a
+    // still-active local task resumes cleanly while paused/transferred tasks stay disarmed.
+    this.stoppingTasks.delete(taskId)
+    // A concurrent pause, transfer or account switch takes precedence over recovery.
+    const latest = home.isActive() ? await home.getTask(taskId) : null
+    if (latest && home.isActive() && this.takesRunsHere(latest)) {
+      await this.scheduleTask(latest, version, taskVersion)
+    }
+  }
+
+  /**
    * Wait until each execution has stopped (see `executionReleases`), for at
    * most `timeoutMs`. True when all of them stopped in time.
    */
@@ -5669,15 +5888,16 @@ class TaskSchedulerImpl {
   /** The error an aborted execution settles with, named after why it was aborted. */
   private abortErrorFor(controller: AbortController, timeoutMs: number): SchedulerError {
     const reason = controller.signal.reason
-    return reason === "overlap-cancelled"
-      ? SchedulerError.executionCancelled("task", "overlap-cancelled")
-      : reason === "scheduler-stopped"
-        ? SchedulerError.executionCancelled("task", "scheduler-stopped")
-        : reason === "task-deleted"
-          ? SchedulerError.executionCancelled("task", "task-deleted")
-          : reason === "user-cancelled"
-            ? SchedulerError.executionCancelled("task", "user-cancelled")
-            : SchedulerError.executionTimeout("task", timeoutMs)
+    switch (reason) {
+      case "overlap-cancelled":
+      case "scheduler-stopped":
+      case "task-deleted":
+      case "owned-elsewhere":
+      case "user-cancelled":
+        return SchedulerError.executionCancelled("task", reason)
+      default:
+        return SchedulerError.executionTimeout("task", timeoutMs)
+    }
   }
 
   /**
@@ -5998,6 +6218,7 @@ class TaskSchedulerImpl {
     if (error instanceof SchedulerError && error.code === "EXECUTION_CANCELLED") {
       if (error.details?.reason === "scheduler-stopped") return "scheduler-stopped"
       if (error.details?.reason === "task-deleted") return "task-deleted"
+      if (error.details?.reason === "owned-elsewhere") return "owned-elsewhere"
       if (error.details?.reason === "user-cancelled") return "user-cancelled"
       return "overlap-cancelled"
     }
@@ -6376,6 +6597,25 @@ class TaskSchedulerImpl {
           humanRevision: _humanRevision,
           ...portable
         } = task
+        const isMigration = options.provenance?.kind === "migration"
+        const nonNegInt = (value: unknown): number => {
+          const n = Number(value)
+          return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+        }
+        const migratedRunCount = isMigration ? nonNegInt(task.runCount) : 0
+        const migratedSuccessCount = isMigration ? nonNegInt(task.successCount) : 0
+        const migratedFailureCount = isMigration ? nonNegInt(task.failureCount) : 0
+        const parsedMigratedLastRunAt =
+          isMigration && task.lastRunAt ? new Date(task.lastRunAt) : undefined
+        const migratedLastRunAt =
+          parsedMigratedLastRunAt && !Number.isNaN(parsedMigratedLastRunAt.getTime())
+            ? parsedMigratedLastRunAt
+            : undefined
+        const maxRunsExhausted =
+          isMigration &&
+          task.config?.maxRuns !== undefined &&
+          task.config.maxRuns > 0 &&
+          migratedRunCount >= task.config.maxRuns
         const importedTask: ScheduledTask = {
           ...portable,
           trigger: normalizeTaskTrigger(task.trigger, { now: new Date() }),
@@ -6397,15 +6637,15 @@ class TaskSchedulerImpl {
           },
           createdAt: new Date(task.createdAt),
           updatedAt: new Date(),
-          lastRunAt: undefined,
+          lastRunAt: migratedLastRunAt,
           nextRunAt: undefined,
-          runCount: 0,
-          successCount: 0,
-          failureCount: 0,
+          runCount: migratedRunCount,
+          successCount: migratedSuccessCount,
+          failureCount: migratedFailureCount,
           lastError: undefined,
           lastTerminalReason: undefined,
           lastTerminalAt: undefined,
-          status: importedTaskStatus(task.status),
+          status: maxRunsExhausted ? "expired" : importedTaskStatus(task.status),
           provenance: {
             kind: options.provenance?.kind ?? "import",
             at: Date.now(),

@@ -414,7 +414,9 @@ describe("executeScript", () => {
       language: "ts",
       code: "const x: number = 1\nconsole.log(x)",
     })
-    expect((mockedInvoke.mock.calls[0]?.[1] as { cmd: string }).cmd).toMatch(/tsx -e/)
+    const cmd = (mockedInvoke.mock.calls[0]?.[1] as { cmd: string }).cmd
+    expect(cmd).toContain(Buffer.from("const x: number = 1\nconsole.log(x)").toString("base64"))
+    expect(cmd).not.toContain("console.log")
   })
 
   it("builds a powershell command for powershell", async () => {
@@ -450,7 +452,9 @@ describe("executeScript", () => {
       language: "ruby",
       code: "puts 1",
     })
-    expect((mockedInvoke.mock.calls[0]?.[1] as { cmd: string }).cmd).toMatch(/ruby -e/)
+    const cmd = (mockedInvoke.mock.calls[0]?.[1] as { cmd: string }).cmd
+    expect(cmd).toMatch(/ruby -e/)
+    expect(cmd).not.toContain("$(")
   })
 })
 

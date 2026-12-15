@@ -202,6 +202,12 @@ describe("CARD_AUTHORED_TASK_TYPES covers every subsystem-authored type", () => 
   })
 })
 
+const mockEnsurePlacement = jest.fn()
+jest.mock("@/lib/sandbox/host-agent-placement", () => ({
+  ensureHostAgentPlacement: (...args: unknown[]) => mockEnsurePlacement(...args),
+}))
+jest.mock("@/lib/ai/agent/external/manager", () => ({ getExternalAgentManager: () => ({}) }))
+
 describe("assessScheduledExternalAgentReadiness (F4)", () => {
   const headlessHost = { platform: "headless" as const, capabilities: ["shell" as const] }
 
@@ -298,6 +304,33 @@ describe("assessScheduledExternalAgentReadiness (F4)", () => {
       "missing-image",
     ])
   })
+
+  it.each([
+    ["bundle_unavailable", "Environment unavailable", "missing-image"],
+    ["image_digest_not_pinned", "Digest required", "missing-image"],
+    ["environment_approval_pending", "Image needs approval", "placement-refused"],
+  ])(
+    "uses the Host's %s refusal code independently of display text",
+    async (code, message, expected) => {
+      const { assessScheduledExternalAgentReadiness } = await import("./host-support")
+      mockEnsurePlacement.mockRejectedValueOnce(Object.assign(new Error(message), { code }))
+      const result = await assessScheduledExternalAgentReadiness(
+        { agentId: "agent", cwd: "/repo" },
+        {
+          host: headlessHost,
+          loadAgentConfig: async () => ({ enabled: true, config: {} }),
+          assessAgentReadiness: async () => ({ status: "ready" }),
+        }
+      )
+      expect(result.status).toBe("degraded")
+      expect(result.checks).toContainEqual({
+        dimension: "placement",
+        status: "degraded",
+        code: expected,
+        reason: message,
+      })
+    }
+  )
 
   it("blocks before agent probes when the host lacks shell capability", async () => {
     const { assessScheduledExternalAgentReadiness } = await import("./host-support")

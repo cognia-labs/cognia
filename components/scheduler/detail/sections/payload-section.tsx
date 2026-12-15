@@ -22,6 +22,7 @@ import { useTranslations } from "next-intl"
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, CopyIcon } from "lucide-react"
 import Link from "next/link"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { FactList, FactRow } from "@/components/surface/fact-list"
@@ -293,7 +294,7 @@ function WideFact({
           <CopyButton value={text} label={label} />
         </span>
       </div>
-      <div
+      <Surface
         className={cn(
           "mt-1 rounded-md border border-transparent bg-muted/70 px-2.5 py-2 text-xs leading-relaxed break-words whitespace-pre-wrap",
           code && "font-mono text-[11px]",
@@ -302,7 +303,7 @@ function WideFact({
         data-testid={`payload-fact-${id}-body`}
       >
         {text}
-      </div>
+      </Surface>
       {clampable ? (
         <Button
           type="button"

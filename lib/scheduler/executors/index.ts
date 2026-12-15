@@ -130,9 +130,9 @@ import {
 import { getSettings } from "@/lib/db/settings"
 import type { WorkspaceCapabilityScope } from "@/lib/db/workspace-capabilities"
 import { resolveSendOptions } from "@/lib/claude/build-options"
-import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
-import type { AgentModeConfig } from "@/types/agent/agent-mode"
-import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
+import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
+import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
+import { visiblePresets } from "@/lib/agent/composition/preset-catalog"
 import { listEnabledSkillsByIds } from "@/lib/db/skills"
 import { resolveCharacterById } from "@/lib/db/characters"
 import {
@@ -280,33 +280,24 @@ function reconcileLegacyPromptFields(
 // Agent mode resolution
 // =============================================================================
 
-/**
- * Resolve a payload `agentModeId` against the built-in registry first, then
- * the custom-mode store. Returns:
- *   - `undefined` — defer to the session's composition (default behaviour
- *     of `resolveSendOptions` when `ctx.agentMode` is omitted).
- *   - `null`      — explicitly opt OUT of mode application.
- *   - `AgentModeConfig` — apply the resolved mode.
- *
- * An unknown id is treated as `null` (opt-out) and warned about so the user
- * gets feedback that the mode they picked is missing rather than silently
- * falling back to the runtime-store default.
- */
-function resolveAgentMode(
-  taskId: string,
-  agentModeId: string | null | undefined
-): AgentModeConfig | null | undefined {
-  if (agentModeId === undefined) return undefined
-  if (agentModeId === null) return null
-  const builtIn = BUILT_IN_AGENT_MODES.find((m) => m.id === agentModeId)
-  if (builtIn) return builtIn
-  const custom = useCustomModeStore.getState().customModes[agentModeId]
-  if (custom) return custom
-  log.warn("Scheduled task references unknown agent mode id; falling back to no mode", {
-    taskId,
-    agentModeId,
+/** Missing saved modes must stop a job. Only explicit null suppresses its mode. */
+function resolveAgentMode(taskId: string, agentModeId: string | null | undefined) {
+  if (agentModeId == null) return agentModeId
+  const presets = visiblePresets(appPresetCatalog(), {
+    developerMode: false,
+    includeExperimental: true,
   })
-  return null
+  const { selection, warning } = selectionFromLegacyModeId(
+    agentModeId,
+    new Set(presets.map((p) => p.id))
+  )
+  if (selection.orchestration === "workflow") {
+    throw new Error(`Scheduled chat task ${taskId} requires a workflow task with a workflow target`)
+  }
+  if (warning || !agentModeId.trim()) {
+    throw new Error(`Scheduled task ${taskId} requires an unavailable agent mode: ${agentModeId}`)
+  }
+  return selection
 }
 
 // =============================================================================
@@ -702,6 +693,13 @@ async function runChatPrompt(
     return { success: false, error: "Empty prompt" }
   }
 
+  let modeSelection: ReturnType<typeof resolveAgentMode>
+  try {
+    modeSelection = resolveAgentMode(task.id, payload.agentModeId)
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) }
+  }
+
   // Settings do not depend on anything the session step decides, so the read
   // starts now and overlaps it instead of queueing behind it.
   const settingsRead = inFlight(
@@ -756,8 +754,6 @@ async function runChatPrompt(
   const sendOptionsStartedAt = Date.now()
   const appSettings = await settingsRead
 
-  const agentMode = resolveAgentMode(task.id, payload.agentModeId)
-
   const capabilityGrant = buildSchedulerCapabilityGrant(task, payload)
 
   // A schedule fires for the workspace that owns its conversation, which is
@@ -809,7 +805,7 @@ async function runChatPrompt(
       // owning workspace, not the UI-active one `createSession` stamped.
       session: { ...session, projectId: owningProjectId ?? undefined },
       appSettings: withPayloadBuiltinTools(appSettings, payload),
-      agentMode,
+      ...(modeSelection === null ? { agentMode: null } : { compositionSelection: modeSelection }),
       capabilityGrants: [capabilityGrant],
       ...(options.skillId ? { ephemeralSkillIds: [options.skillId] } : {}),
       activeProject,

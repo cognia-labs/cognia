@@ -107,6 +107,7 @@ describe("SchedulerError", () => {
         "scheduler-stopped",
       ],
       ["task-deleted" as const, "Execution cancelled because the task was deleted", "task-deleted"],
+      ["owned-elsewhere" as const, "Execution cancelled for host transfer", "owned-elsewhere"],
     ])("executionCancelled() describes the %s reason", (reason, message, expectedReason) => {
       const err =
         reason === undefined
