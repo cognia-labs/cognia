@@ -22,6 +22,7 @@
   "detailEmptyDescription": "Pick a mode from the list to see what it changes.",
   "detailEmptyTitle": "No mode selected",
   "duplicate": "Duplicate",
+  "experimentalPresentation": "This experimental preset runs tools as code. Custom modes use native tools, so this preset cannot be copied.",
   "editMode": "Edit {name}",
   "exportedModes": "Exported {count} modes",
   "failedToImportMode": "Failed to import mode",

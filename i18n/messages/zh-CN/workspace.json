@@ -127,6 +127,8 @@
     "noMatchesDescription": "当前筛选条件下没有结果。清除筛选即可看到完整清单。"
   },
   "manage": {
+    "previewFailed": "无法确认受影响的应用。请取消后重试，再删除工作区数据。",
+    "previewLoading": "正在检查对话和已安装的应用…",
     "activeBadge": "活动",
     "addRoot": "添加文件夹",
     "addRootManual": "输入绝对路径…",
@@ -317,6 +319,7 @@
     "hostManagedSection": "由主机托管。请直接在主机上编辑工作区知识库与协作设置。"
   },
   "switcher": {
+    "openFailed": "无法将此目录打开为工作区。请检查目录是否可用后重试。",
     "active": "当前工作区：{name}",
     "allHeading": "全部",
     "clearSearch": "清除搜索",
@@ -462,7 +465,8 @@
       "invitationRevoked": "邀请已撤销。",
       "ownershipTransferred": "所有权已转让。",
       "left": "你已退出该工作区。",
-      "seatRenewed": "席位到期时间已更新。"
+      "seatRenewed": "席位到期时间已更新。",
+      "leftSeat": "已退出工作区席位。你仍可通过组织管理身份浏览此工作区。"
     },
     "inviteDialog": {
       "cancel": "取消",
@@ -503,8 +507,12 @@
       "seatEnds": "席位于 {date} 到期",
       "recipientLabel": "接收人邮箱（可选）",
       "recipientPlaceholder": "name@example.com",
-      "recipientHint": "只有登录邮箱已验证且与此一致的人才能接受。",
-      "recipientOnly": "只有 {email} 可以接受。"
+      "recipientHint": "多个邮箱请用逗号分隔。每份邀请仅限使用对应的已验证邮箱接受。",
+      "recipientOnly": "只有 {email} 可以接受。",
+      "seatTermChoose": "重新选择席位有效期",
+      "seatTermInvalid": "原席位有效期未超过链接有效期。请重新选择席位有效期后再发送。",
+      "recipientRequired": "请输入邮箱地址或清空此栏。",
+      "recipientFailed": "{email} · {message}"
     },
     "errors": {
       "forbidden": "协作服务器拒绝了这次更改：你当前的席位没有这个权限。",
@@ -512,6 +520,8 @@
       "notAvailable": "此配置文件上没有可用的协作平面。",
       "notSignedIn": "请重新登录后再管理成员。",
       "server": "协作服务器返回：{message}",
+      "directoryPaused": "请先在企业目录中恢复该成员的访问权限。",
+      "memberPaused": "该成员已暂停访问，请先在组织人员列表中恢复访问。",
       "lastMaintainer": "你持有最后一个维护者席位。退出前请指定接任者。",
       "successorIneligible": "此人无法接任：请选择已在此工作区且属于组织的成员。",
       "recipientUnverifiable": "此服务器无法核对接收人的已验证邮箱，因此不能把邀请绑定到某个邮箱。请留空邮箱。",
@@ -520,6 +530,7 @@
       "workspaceExists": "已存在使用这个 ID 的共享工作区。",
       "invalidTransition": "已停用的工作区需先恢复，才能归档。"
     },
+    "unknownOrgRole": "组织角色未知",
     "orgRoleAria": "组织角色",
     "orgRole": {
       "admin": "组织管理员",
@@ -581,6 +592,9 @@
         "invitationRedeemed": "邀请已接受",
         "invitationRevoked": "邀请已撤销",
         "orgMemberChanged": "已设置组织角色",
+        "directoryUserUpdated": "已更新企业目录人员信息",
+        "orgMemberPaused": "已暂停成员访问",
+        "orgMemberResumed": "已恢复成员访问",
         "orgMemberOffboarded": "已移出组织",
         "workspaceMemberChanged": "已设置工作区角色",
         "workspaceMemberRemoved": "已移出工作区",
@@ -651,7 +665,9 @@
       "successorHint": "你持有最后一个维护者席位。你选择的人会在你退出时成为维护者。",
       "successorPlaceholder": "选择一位成员",
       "noCandidates": "你持有最后一个维护者席位，而这里没有其他组织成员。请先让另一位组织成员加入此工作区，或联系组织管理员，然后再退出。",
-      "confirm": "退出"
+      "confirm": "退出",
+      "adminBody": "你将退出当前席位，仍可通过组织管理身份浏览工作区。此设备上的数据会保留。",
+      "successorTermEnds": "原定于 {date} 到期的席位将改为长期席位。"
     },
     "seatEnds": "席位于 {date} 到期",
     "renew": {
@@ -663,6 +679,15 @@
       "termDays": "{days, plural, other {从现在起 # 天}}",
       "termNone": "不设到期",
       "confirm": "保存"
+    },
+    "renewal": {
+      "lead": "席位提醒期限",
+      "window": "未来 {days} 天内到期",
+      "self": "你的席位将于 {date} 到期，请联系空间管理者续期。",
+      "show": "查看待续席位（{count}）",
+      "scope": "本组织内我的所有席位提醒",
+      "retry": "仅对当前页面生效。重试保存提醒设置",
+      "retryLoad": "无法读取提醒设置。重新加载"
     }
   },
   "activity": {
@@ -801,6 +826,42 @@
       "workspace_retired": "此共享工作区已停用，在内容清除前处于只读状态。组织所有者或管理员可在此之前恢复它。",
       "folder_untrusted": "受限模式：此工作区至少有一个目录未获主机信任，项目代码、钩子、LSP 与写磁盘工具已受限，请在工作区信任设置中授权。",
       "paired_client_host_managed": "当前为配对客户端：新建工作区与修改能力覆盖需在主机上操作。"
+    },
+    "inspect": "按操作和设备查看权限",
+    "closeInspect": "收起权限详情",
+    "collabSource": "协作服务 · 角色权限仍受功能及空间状态限制",
+    "seatEnd": "上次同步的名册显示，直接席位将于 {date} 到期。",
+    "seatPermanent": "上次同步的名册显示，直接席位无到期时间。",
+    "server": "服务端策略",
+    "directSeat": "空间直接席位",
+    "granted": "{action} · 由{source}授予",
+    "notGranted": "{action} · 未授予 · {source} · 需要{requirement}",
+    "reviewMembers": "查看空间成员",
+    "hostDetails": "主机 · 空间偏好及设备授权",
+    "reviewTrust": "运行代码前查看目录信任",
+    "reviewOverrides": "管理空间能力覆盖",
+    "overrideKind": {
+      "skill": "技能",
+      "mcpServer": "MCP 服务器",
+      "template": "模板"
+    },
+    "overrideOn": "{kind} · {id} · 此处开启",
+    "overrideOff": "{kind} · {id} · 此处关闭",
+    "reviewDevices": "管理已配对设备",
+    "grantsUnavailable": "主机暂时无法确认设备授权。",
+    "noDeviceGrants": "此空间没有单独的设备授权。",
+    "grantCurrent": "当前空间授权有效",
+    "grantEnd": "到期时间为 {date}",
+    "roleSource": "{kind} · {role}",
+    "seatSource": "空间直接席位 · {role} · {org}",
+    "noSeat": "没有空间席位或组织管理权限",
+    "requirements": {
+      "owner": "组织所有者身份",
+      "admin": "组织所有者或管理员身份",
+      "manage": "非访客的空间维护者席位或组织管理权限",
+      "internalWrite": "非访客的空间成员、维护者席位或组织管理权限",
+      "write": "空间成员、维护者席位或组织管理权限",
+      "read": "空间席位或组织管理权限"
     }
   },
   "shared": {
@@ -825,6 +886,8 @@
     "otherOrgDescription": "它共享在 {org} 中。切换到该组织后即可打开。",
     "localTitle": "{name} 已在本设备上",
     "localDescription": "你有这个工作区的文件夹，它会作为你自己的工作区打开。",
+    "localArchived": "此工作区已在本机归档。请先在工作区设置中恢复，再打开它。",
+    "manageLocal": "管理工作区",
     "openLocal": "打开工作区",
     "goneTitle": "该工作区已不再与你共享",
     "goneDescription": "它可能已被删除，或你在其中的席位已被移除。",

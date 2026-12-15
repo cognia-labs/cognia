@@ -24,6 +24,10 @@
     "taxonomy": "Failure taxonomy"
   },
   "calibration": {
+    "runPair": "Run A/B calibration",
+    "pairHelp": "For formal comparisons, add two different answers with confirmed labels per question. Each judge needs 30 valid pairs per rubric. Each pair uses up to two requests to check both answer orders.",
+    "pairError": "Each question needs exactly two distinct, confirmed answers with matching history and reference.",
+    "pairCount": "{count} pairs",
     "add": "Add",
     "addItem": "Add labeled example",
     "cancel": "Cancel",
@@ -174,6 +178,9 @@
     "tool-use": "Tool use"
   },
   "gate": {
+    "legacy": "Legacy scoring · read only",
+    "inconclusive": "Gate inconclusive",
+    "required": "Required scorers",
     "fields": {
       "maxTotalCostUsd": "Max total cost (USD)",
       "maxUngradedRatio": "Max ungraded ratio",
@@ -380,6 +387,7 @@
         "description": "Choose the exact target, inspect every changed field, then apply. Evaluation results never change configuration automatically.",
         "error": "Configuration change failed",
         "field": "Field",
+        "reviewChanged": "Review changed. Refresh the recommendation and preview the changes again.",
         "preview": "Preview diff",
         "rollback": "Rollback",
         "targetId": "Target id",
@@ -411,6 +419,9 @@
         "export": "Export bundle",
         "import": "Merge imported votes",
         "left": "Output A",
+        "assistant": "Assistant",
+        "user": "User",
+        "unjudgeable": "Required context is unavailable. Abstain or exclude this pair.",
         "noPairs": "At least two persisted variant outputs for the same case and repetition are required.",
         "pairCount": "{count, plural, =1 {# comparison} other {# comparisons}}",
         "password": "Bundle password",
@@ -458,7 +469,8 @@
       "recommended": "Recommended: {variant}",
       "recommendedHint": "This candidate is non-dominated, satisfies every hard constraint, and is separated by the configured confidence policy.",
       "statuses": {
-        "errored": "Errored",
+        "errored": "Execution error",
+        "scorerError": "Scoring error",
         "failed": "Failed",
         "passed": "Passed"
       },
@@ -665,6 +677,14 @@
     "label": "Running {label}"
   },
   "runConfig": {
+    "versionId": "Workflow version ID",
+    "collectOnly": "Collect outputs only (skip all scoring)",
+    "none": "Select a scorer or choose collection only.",
+    "external": "{count} selected scorers may call the judge model and incur fees.",
+    "evalDataset": "Evaluation dataset ID",
+    "evalSplit": "Evaluation split (leave empty for the full dataset)",
+    "evalStaging": "Evaluate staging version",
+    "judgeModel": "Judge model (optional)",
     "addTarget": "Add target",
     "cancelRun": "Cancel run",
     "capabilities": "Capabilities (comma-separated)",
@@ -699,6 +719,10 @@
     "twinModel": "Twin model"
   },
   "runDetail": {
+    "attempt": "Attempt {n}",
+    "judgeUsage": "Judge cost ({count} calls)",
+    "ragMap": "Mean AP@K (ranked chunks)",
+    "abstention": "Correct abstentions",
     "agentOutput": "Agent answer",
     "back": "Back",
     "calibration": {
@@ -727,6 +751,8 @@
     "pass": "Pass",
     "passAt1": "pass@1 {pct}%",
     "passHatK": "pass^{k} {pct}%",
+    "scorerError": "{id} scoring failed. {error}",
+    "traceCollection": "Trace collection took {ms} ms",
     "sampleError": "This case failed to run: {error}",
     "scorersFailed": "These scorers failed on every case and graded nothing: {scorers}. The numbers above are not trustworthy — check the judge provider and re-run.",
     "status": {
@@ -779,6 +805,7 @@
     "cost": "Cost",
     "exact-match": "Exact match",
     "judge-instruction-following": "Instruction following (LLM judge)",
+    "judge-twin-style": "Twin voice match (blind judge)",
     "judge-task-completion": "Task completion (LLM judge)",
     "numeric-match": "Numeric match",
     "rag-answer-relevancy": "Answer relevancy",

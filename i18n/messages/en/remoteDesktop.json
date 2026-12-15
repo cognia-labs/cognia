@@ -220,6 +220,15 @@
     "launcherUnknown": "This provider asks for an app Cognia cannot launch."
   },
   "native": {
+    "input": {
+      "accepted": "Input {sequence} delivered.",
+      "rejected": "Input {sequence} declined by the Host.",
+      "stale": "Input {sequence} skipped. Reposition on the current screen.",
+      "unsent": "The session ended with {count} unsent.",
+      "unconfirmed": "{count} inputs are unconfirmed, starting with input {sequence}. Check the desktop before retrying.",
+      "unknown": "Input {sequence} unconfirmed. Check the desktop before retrying.",
+      "busy": "Input {sequence} skipped. Allow pending input to finish."
+    },
     "touch": {
       "surfaceLabel": "Trackpad: drag to move the pointer, tap to click, tap with two fingers to right-click, drag with two fingers to scroll, press and hold to drag",
       "trackpad": "Trackpad",

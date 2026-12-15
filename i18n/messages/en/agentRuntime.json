@@ -16,7 +16,29 @@
   "engineMode": {
     "label": "Mode",
     "enhanced": "Enhanced",
-    "pure": "Pure"
+    "pure": "Pure",
+    "standard": "Standard",
+    "minimal": "Minimal",
+    "requiresHost": "Requires the desktop app, CLI or a compatible paired host.",
+    "disabled": "Minimal mode is suspended in AI SDK settings."
+  },
+  "aiSdkRuntime": {
+    "title": "AI SDK runtime",
+    "description": "Set defaults for direct conversations using the built-in AI SDK engine.",
+    "mode": "Default mode",
+    "modeHint": "Minimal loads fewer tools up front and lets the model manage context. A strong reasoning model is recommended.",
+    "disabled": "Suspend minimal mode",
+    "disabledHint": "Use Standard starting with the next turn, even in conversations set to Minimal. Saved choices stay in place.",
+    "meter": "Runtime meter",
+    "meterHint": "Show the model its time, token usage and available cost estimates. Automatic enables the meter only in Minimal.",
+    "auto": "Automatic",
+    "on": "On",
+    "off": "Off",
+    "timeout": "Maximum shell timeout (ms)",
+    "timeoutHint": "Leave blank for 10 minutes in Standard or 60 minutes in Minimal. Sandbox and run limits still apply.",
+    "timeoutError": "Enter a whole number from 1,000 to 86,400,000, or leave this field blank.",
+    "saveError": "Could not save the AI SDK settings. Try again.",
+    "paired": "Change these defaults on the paired host. Use the conversation menu to select a mode for one thread."
   },
   "sshWorkspaceBuiltinOnly": "A conversation in an SSH workspace runs on the built-in agent, which works on that machine through its SSH workspace tools."
 }

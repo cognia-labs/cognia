@@ -29,5 +29,27 @@
     "llmsIndex": "llms.txt",
     "llmsFull": "llms-full.txt",
     "navDocs": "Docs"
-  }
+  },
+  "footer": {
+    "edit": "Edit this page on GitHub",
+    "updated": "Last updated:",
+    "question": "Was this page helpful?",
+    "yes": "Helpful",
+    "no": "Not helpful",
+    "alternate": "中文版本"
+  },
+  "diagram": {
+    "error": "Mermaid render error",
+    "expand": "Expand diagram",
+    "viewer": "Diagram viewer",
+    "close": "Close (Esc)",
+    "source": "Source",
+    "zoomOut": "Zoom out",
+    "reset": "Reset zoom to fit",
+    "zoomIn": "Zoom in",
+    "fit": "Fit to screen",
+    "hide": "Hide source",
+    "view": "View source"
+  },
+  "backToTop": "Back to top"
 }

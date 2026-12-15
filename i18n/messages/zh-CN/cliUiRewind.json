@@ -1,0 +1,47 @@
+{
+  "picker": {
+    "title": "回退到检查点",
+    "scopeTitle": "回退到 #{seq} · {label}",
+    "filesOnly": "仅文件",
+    "fileOne": "1 个文件",
+    "files": "{count} 个文件",
+    "both": "文件和对话：撤销这一轮及之后所有轮次",
+    "files_scope": "仅文件：保留对话",
+    "conversation": "仅对话：文件保持现状"
+  },
+  "empty": "还没有检查点，agent 修改文件时会自动记录。",
+  "usage": "用法：/rewind {scope} [编号]，不带编号时打开列表。",
+  "busy": "当前轮次仍在运行。请先停止（Esc）再回退。",
+  "notFound": "未找到检查点 #{seq}。",
+  "ambiguous": "检查点 #{seq} 对应本会话不同运行留下的 {count} 个检查点，未执行恢复。",
+  "detached": "检查点 #{seq} 已不在对话中，只能恢复它的文件：/rewind files {seq}。",
+  "nativeUnavailable": "原生检查点运行时不可用。",
+  "nativeFailed": "原生检查点未能回退文件。",
+  "nativeCutUnavailable": "无法把这段对话截回到该轮：它的 Claude 会话没有记录前一条回复的结束位置。未做任何改动；可开启新会话（/clear）或只回退文件。",
+  "rewound": {
+    "both": "已将文件和对话回退到 #{seq}：{label}。",
+    "files": "已将文件回退到 #{seq}：{label}。对话保持不变。",
+    "conversation": "已将对话回退到 #{seq}：{label}。文件保持现状。"
+  },
+  "notRestored": "未恢复：{paths}。",
+  "notRestoredEntry": "{path}（{reason}）",
+  "reasons": {
+    "changed": "该轮之后已被修改，已保留",
+    "not-empty": "目录中有检查点之外的文件，已保留",
+    "shadow-missing": "备份缺失",
+    "failed": "失败：{detail}",
+    "too-large": "文件过大，无法快照",
+    "unreadable": "无法读取",
+    "outside-workspace": "不在工作区内"
+  },
+  "editUnavailable": "这条消息无法在此编辑：它不是本会话已保存对话中的轮次。",
+  "edited": "已编辑并从此处重新运行。文件改动已保留，可用 /rewind files 加检查点编号撤销。",
+  "patchNoSession": "没有可用于恢复部分补丁的活动会话。",
+  "patchRestored": "已从部分补丁快照 {id} 恢复 {count} 个文件。",
+  "patchEmpty": "部分补丁快照 {id} 中没有需要恢复的文件。",
+  "patchFailed": "部分补丁恢复失败（{id}）：{reason}",
+  "patchTitle": "恢复部分补丁",
+  "patchItemOne": "{id} · 已写入 1 个文件（在 {file} 处失败）",
+  "patchItemMany": "{id} · 已写入 {count} 个文件（在 {file} 处失败）",
+  "patchNone": "本会话没有可用的部分补丁恢复快照。"
+}

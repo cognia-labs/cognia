@@ -1,4 +1,11 @@
 {
+  "saveFailed": "无法保存当前模式。请检查会话后重试。",
+  "syncApplied": "执行端已保存此会话的模式。",
+  "syncUnconfirmed": "本机已保存，尚未收到执行端确认。",
+  "syncQueued": "本机已保存，等待执行端同步。",
+  "syncLocalOnly": "模式仅在本机生效，执行端尚未接收此更改。",
+  "officialEngine": "当前引擎使用自己的运行设置。切回 Cognia 后，已保存的模式会重新生效。",
+  "summaryUnavailable": "本轮未能生成模式摘要，工具使用原生呈现。",
   "advanced": "高级",
   "advancedHint": "独立调整权限、工具呈现与编排方式，不受预置限制。",
   "axis": {
@@ -6,6 +13,8 @@
       "label": "权限",
       "options": {
         "acceptEdits": "自动接受编辑",
+        "auto": "自动",
+        "dontAsk": "不询问",
         "bypassPermissions": "跳过权限确认",
         "default": "每次询问",
         "plan": "只读"
@@ -22,6 +31,7 @@
       },
       "unavailable": {
         "companionShell": "只能在运行 Agent 的宿主上使用，配对设备不可用",
+        "webStandalone": "独立浏览器没有本地 Agent 宿主，请在桌面应用中使用独立复核。",
         "notImplemented": "尚未实现",
         "viaMention": "用 @ 提及子 Agent",
         "viaSlashCommand": "用 /workflow 命令"
@@ -73,12 +83,19 @@
   "pinned": "已为本对话固定",
   "presetLabel": "预置",
   "summary": {
+    "sessionPermission": "当前会话的权限设置优先生效。",
     "cappedByCeiling": "受父 Agent 限制",
     "cappedByPreset": "受该预置限制",
     "title": "本轮将以此运行"
   },
   "title": "模式",
   "verification": {
+    "changes": {
+      "complete": "已对照本轮改动复核",
+      "partial": "仅获取到本轮的部分改动",
+      "empty": "本轮没有记录到改动",
+      "unavailable": "无法获取本轮改动"
+    },
     "failed": "复核未能运行",
     "noPoints": "Reviewer 没有提出具体问题。",
     "openSession": "打开 Reviewer 对话",
@@ -95,6 +112,10 @@
     "withoutDiff": "仅对照回复内容复核"
   },
   "warnings": {
+    "authority-capped-by-autonomy": "当前自主级别将权限限制为 {applied}。",
+    "autonomy-capped-by-preset": "预设将自主级别限制为 {applied}。",
+    "autonomy-capped-by-ceiling": "父任务将自主级别限制为 {applied}。",
+    "engagement-unavailable": "本轮无法使用 {requested}，已改用 {applied}。",
     "authority-capped-by-ceiling": "权限已降为 {applied}：子 Agent 不能超过父 Agent。",
     "authority-capped-by-preset": "权限已降为 {applied}：{preset} 预置不允许 {requested}。",
     "orchestration-unavailable": "此处不支持 {requested} 编排，已改为单个 Agent 运行。",

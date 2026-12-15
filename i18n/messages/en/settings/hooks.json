@@ -1,5 +1,10 @@
 {
   "addGroup": "Add group",
+  "workspaceSnapshot": {
+    "label": "Include workspace snapshot",
+    "description": "When a desktop AI SDK conversation starts or resumes in a trusted local workspace, share the folder path, file names and Git status with the model. Applies to all trusted local workspaces."
+  },
+  "invalidEvent": "This event contains a rule the editor cannot display. Correct it in the settings file and reload. Saving another event leaves these rules untouched.",
   "builtin": {
     "description": "Hooks that ship with cognia, merged under your own. Each one is a guard and stays off until you turn it on.",
     "items": {
@@ -26,7 +31,8 @@
     "saveError": "Couldn't update built-in hooks: {detail}",
     "saved": "Built-in hooks updated.",
     "summaryAria": "{enabled} of {total} enabled",
-    "title": "Built-in hooks"
+    "title": "Built-in hooks",
+    "unavailable": "{name} is enabled but cannot run. {detail}"
   },
   "busy": "Another Cognia window or process is saving this file. Try again in a moment.",
   "confirmSwitch": {
@@ -68,7 +74,10 @@
     "matcherInvalid": "Invalid regex: {detail}",
     "matcherLabel": "Matcher",
     "matcherPlaceholder": "Bash|Write or .* (leave empty to match all)",
-    "removeAria": "Remove this group"
+    "removeAria": "Remove this group",
+    "toolKindsLabel": "Tool kinds",
+    "toolKindsPlaceholder": "execute|edit",
+    "toolKindsHint": "Match a tool by what it does. Leave blank for all tools. Claude Code ignores this filter. Available kinds include {kinds}."
   },
   "handler": {
     "asyncHint": "Runs detached — its output can't block or add context.",
@@ -99,8 +108,9 @@
     "removeAria": "Remove handler",
     "serverLabel": "MCP server",
     "serverRequired": "MCP server is required.",
-    "timeoutLabel": "Timeout (ms)",
-    "timeoutPlaceholder": "5000",
+    "timeoutLabel": "Timeout (seconds)",
+    "timeoutLimit": "The runner caps this timeout at {seconds} seconds.",
+    "timeoutPlaceholder": "Default ({seconds} s)",
     "toolLabel": "Tool",
     "toolRequired": "MCP tool is required.",
     "typeCommand": "Command",
@@ -116,20 +126,35 @@
       "prompt": "Prompt",
       "plugin": "Plugin"
     },
+    "unavailable": "This engine does not list {type} for this event. The saved entry is preserved.",
     "urlInvalid": "Enter a valid http(s) URL.",
     "urlLabel": "URL",
     "urlPlaceholder": "https://example.com/hook",
     "urlRequired": "URL is required.",
-    "webhookUnsupported": "Webhooks aren't executed by the desktop runtime yet — this handler is saved but won't fire."
+    "webhookUnsupported": "Webhooks aren't executed by the desktop runtime yet — this handler is saved but won't fire.",
+    "failClosedLabel": "Block on hook failure",
+    "failClosedHint": "If the hook fails or times out, block the action on events that support blocking.",
+    "failClosedIgnored": "This setting applies only to foreground hooks in your user settings.",
+    "headersInvalid": "Use unique, valid HTTP header names and single-line values.",
+    "inputInvalid": "Enter a JSON object for the tool input.",
+    "timeoutInvalid": "Enter a positive whole number of seconds within the runner limit."
   },
   "loadError": "Could not read settings: {detail}",
   "loading": "Loading hooks…",
   "noGroupsForEvent": "No groups configured for {event}. Click \"Add group\" to attach a matcher.",
-  "noTriggerBadge": "No trigger source yet",
-  "noTriggerNote": "This event is recognised and saved, but the runtime has no trigger source for it yet — hooks configured here will not fire.",
+  "noTriggerBadge": "Unavailable on this engine",
+  "noTriggerNote": "This engine does not list the event. Existing entries remain available for other engines.",
   "reload": "Reload",
   "revert": "Revert",
-  "runtimeSummary": "Built-in agent: Claude Agent SDK {version}, {count} events",
+  "runtimeSummary": "{provider}{version} · {count, plural, one {# event} other {# events}} · {source}",
+  "providers": {
+    "claude": "Claude Agent SDK",
+    "codex": "Codex",
+    "opencode": "OpenCode",
+    "unknown": "Unknown engine"
+  },
+  "probed": "Checked at runtime",
+  "declared": "Declared capabilities",
   "save": "Save",
   "saveError": "Save failed: {detail}",
   "saved": "Saved.",
@@ -139,7 +164,8 @@
     "local": "Local",
     "noFolder": "Open a conversation in a project folder to edit its project and local hooks.",
     "project": "Project",
-    "user": "User"
+    "user": "User",
+    "draftFolder": "The active folder changed. Saving will still write to {path}. Revert to discard these edits and switch folders."
   },
   "summary": "{count, plural, one {# group} other {# groups}}",
   "title": "Lifecycle hooks",
@@ -172,6 +198,34 @@
     "runtimes": {
       "claude-agent-sdk": "Built-in agent (Claude Agent SDK)",
       "ai-sdk": "Built-in agent (AI SDK)"
-    }
+    },
+    "handlers": "Supported handlers include {names}",
+    "migration": "Before copying a rule, compare the event, handlers and effects. External agents show the Cognia Host bridge. Native configurations may ignore agents, toolKinds and failClosed. Check the match scope before migrating.",
+    "probe": "Check local Codex events",
+    "probing": "Checking…",
+    "probeSupported": "The local Codex CLI supports this event. This does not confirm that a hook ran.",
+    "probeUnsupported": "This event is outside the supported native Codex events.",
+    "probeUnavailable": "Unable to check. Use the desktop app with the Codex CLI installed."
+  },
+  "preview": {
+    "title": "Preview saved rules and test matching",
+    "hint": "Uses the Host’s saved, merged rules. Samples stay local and only test selectors. Handlers never run here. Unsaved changes are excluded. Use the entry ID to find the trace in Logs.",
+    "refresh": "Refresh",
+    "loading": "Loading rules…",
+    "failed": "Could not read rules. Check that the desktop Host supports previews and try again.",
+    "folderExcluded": "This folder is untrusted. Project and local rules are excluded.",
+    "empty": "No rules apply to this event.",
+    "duplicate": "Duplicate merged",
+    "sample": "Sample event (JSON object)",
+    "invalid": "Enter a valid JSON object.",
+    "sdkModelMatcher": "The SDK checks this model filter at runtime",
+    "match": "Selectors match",
+    "matcher": "Event filter mismatch",
+    "toolKinds": "Tool kind mismatch",
+    "agents": "Agent mismatch",
+    "unavailable": "Built-in handler unavailable",
+    "managedFailure": "Managed settings unavailable, action blocked",
+    "detached": "Runs in background",
+    "failClosed": "Blocks on failure"
   }
 }

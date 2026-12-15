@@ -7,8 +7,13 @@
   "managedDesktop": "Desktop {desktop}",
   "disabledDesktop": "Desktop {desktop} — {reason}",
   "agentControlDisabled": "Agent control is off or qualification is no longer current",
+  "workflowDescription": "Choose this computer or a sandbox for this workflow step.",
+  "workflowInvalidDraft": "Finish editing the JSON before changing the desktop.",
   "unsavedCharacter": "Save this agent before binding a managed desktop",
   "unavailable": "Selected target is unavailable",
   "loadFailed": "Managed desktops could not be loaded from this Host.",
+  "rebind": "Renew desktop binding",
+  "cleanupFailed": "The target was saved. The Host has not confirmed release of the previous delegation.",
+  "retryCleanup": "Retry release",
   "changeFailed": "The target could not be changed. Check its delegation and try again."
 }

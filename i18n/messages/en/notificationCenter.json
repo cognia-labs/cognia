@@ -55,7 +55,9 @@
     "issueAssignedTitle": "{actor} assigned you an issue",
     "issueFallback": "Open the shared issue board to see it.",
     "issueMentionedTitle": "{actor} mentioned you in an issue",
-    "someone": "A teammate"
+    "someone": "A teammate",
+    "seatExpiringTitle": "A workspace seat expires soon",
+    "seatExpiringBody": "Review the current end date and renewal options in Members."
   },
   "delivery": {
     "short": {

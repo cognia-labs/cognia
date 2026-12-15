@@ -188,6 +188,8 @@
   "pushHostUnpaired": "This notification came from a Host that is no longer paired with this phone, so it wasn't opened.",
   "pushHostAmbiguous": "This notification matches more than one paired Host, so it wasn't opened. Switch to the right Host and open it from there.",
   "pushHostSwitchFailed": "Couldn't switch to {name} to open this notification.",
+  "pushUnavailable": "Push notifications are unavailable. Open the app to check for updates.",
+  "retryFailedTables": "Retry failed tables",
   "pushHostUnreadable": "Couldn't check which Host this notification came from, so it wasn't opened.",
   "remoteBrowser": {
     "description": "Run an isolated Chromium session on the paired workspace runtime and stream it to Cognia.",
@@ -471,6 +473,7 @@
     "save": "Save",
     "clear": "Disconnect",
     "test": "Refresh now",
+    "partialRefresh": "{count, plural, one {One workspace roster could not be refreshed.} other {# workspace rosters could not be refreshed.}} Previously saved members are still shown.",
     "refreshed": "Refreshed: {issues} shared issues, {workspaces} workspaces.",
     "failed": "Could not refresh: {reason}",
     "skipped": {

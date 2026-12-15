@@ -352,7 +352,7 @@
     "tree": "无障碍树",
     "treeSummary": "Revision {revision}：已投影 {count} / 已采集 {total} 个元素。",
     "truncation": "树因 {reason} 截断：已物化 {materialized}，省略 {omitted}。",
-    "unavailable": "当前平台后端（{platform}）未暴露无障碍树。",
+    "unavailable": "本机 {platform} 后端不支持应用会话。聊天或工作流自动化可以选择支持应用会话的远程桌面。",
     "unnamed": "（未命名）",
     "views": {
       "compact": "紧凑树",
@@ -364,6 +364,10 @@
   },
   "overview": {
     "capabilities": {
+      "appSessions": "应用会话",
+      "windowOp": "窗口控制",
+      "elementClick": "元素点击",
+      "elementScroll": "元素滚动",
       "a11yTree": "无障碍树",
       "events": "事件",
       "inputSimulation": "输入模拟",
@@ -642,6 +646,7 @@
       "textPlaceholder": "在此输入或粘贴文字，支持中文输入法。",
       "sendText": "发送文字",
       "sendEscape": "发送 Escape",
+      "inputSkipped": "上一帧正在刷新，该次输入未发送。请稍候重试，或使用下方文本框一次发送多字。",
       "error": {
         "captureStreaming": "辅助截图暂时无法刷新。串流控制将在现有控制权有效期间继续。",
         "capture": "无法获取桌面画面，控制权已释放。",

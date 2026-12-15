@@ -1,4 +1,11 @@
 {
+  "saveFailed": "Could not save this mode. Check the conversation and try again.",
+  "syncApplied": "The execution host saved this mode for the conversation.",
+  "syncUnconfirmed": "Saved locally. The execution host has not confirmed the change.",
+  "syncQueued": "Saved locally. Waiting for the execution host to sync.",
+  "syncLocalOnly": "Saved on this device only. The execution host has not received this change.",
+  "officialEngine": "This engine uses its own settings. Your saved mode applies when you switch back to Cognia.",
+  "summaryUnavailable": "The mode summary was unavailable for this turn. Tools used native presentation.",
   "advanced": "Advanced",
   "advancedHint": "Adjust permission, tool presentation, and orchestration independently of the preset.",
   "axis": {
@@ -6,6 +13,8 @@
       "label": "Permission",
       "options": {
         "acceptEdits": "Accept edits",
+        "auto": "Auto",
+        "dontAsk": "Never ask",
         "bypassPermissions": "Bypass permissions",
         "default": "Ask each time",
         "plan": "Read-only"
@@ -22,6 +31,7 @@
       },
       "unavailable": {
         "companionShell": "Runs on the host that owns the agent, not from a paired device",
+        "webStandalone": "Independent verification requires a local agent host. Open the desktop app to use it.",
         "notImplemented": "Not built yet",
         "viaMention": "Reach it with @mention",
         "viaSlashCommand": "Reach it with /workflow"
@@ -73,12 +83,19 @@
   "pinned": "Pinned for this conversation",
   "presetLabel": "Preset",
   "summary": {
+    "sessionPermission": "This conversation’s permission setting takes precedence.",
     "cappedByCeiling": "Limited by the parent agent",
     "cappedByPreset": "Limited by this preset",
     "title": "This turn will run as"
   },
   "title": "Mode",
   "verification": {
+    "changes": {
+      "complete": "Checked against this turn’s changes",
+      "partial": "Only part of this turn’s changes was available",
+      "empty": "No changes were recorded for this turn",
+      "unavailable": "This turn’s changes were unavailable"
+    },
     "failed": "Verification could not run",
     "noPoints": "The reviewer raised no specific points.",
     "openSession": "Open reviewer conversation",
@@ -95,6 +112,10 @@
     "withoutDiff": "Checked against the reply only"
   },
   "warnings": {
+    "authority-capped-by-autonomy": "The autonomy setting limits permission to {applied}.",
+    "autonomy-capped-by-preset": "The preset limits autonomy to {applied}.",
+    "autonomy-capped-by-ceiling": "The parent task limits autonomy to {applied}.",
+    "engagement-unavailable": "This turn used {applied} because {requested} was unavailable.",
     "authority-capped-by-ceiling": "Permission lowered to {applied}: a subagent cannot exceed its parent.",
     "authority-capped-by-preset": "Permission lowered to {applied}: the {preset} preset does not allow {requested}.",
     "orchestration-unavailable": "{requested} orchestration is unavailable here; running as a single agent.",

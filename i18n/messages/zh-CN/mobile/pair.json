@@ -31,6 +31,7 @@
     "backToDiscover": "返回扫描列表",
     "baseUrlLocked": "地址已从扫描结果锁定",
     "discoveryFailedDescription": "附近设备发现出错已停止，列表为空不代表附近没有桌面端。可能未允许 Cognia 访问本地网络，请在设置中允许后重新扫描。",
+    "connectionRequirements": "局域网主机使用自签名证书时，请在桌面端启用中继或受信任的 HTTPS 隧道。升级后若找不到原主机，请用新邀请重新配对。",
     "discoveryFailedTitle": "无法搜索此网络",
     "emptyDescription": "请确认桌面与手机连在同一网络，且桌面端已开启 Companion 服务。",
     "emptyTitle": "未发现服务器",

@@ -1,0 +1,28 @@
+{
+  "allMatch": "匹配所有关键词",
+  "baseline": "基线",
+  "confirmUngraded": "仍然导入 {count} 条待补充评分规则的题目",
+  "confirmTools": "将记录的工具调用确认为预期工具",
+  "differentPlan": "配置或版本有差异。仅在评分设置一致且题目内容相同时显示变化。",
+  "matched": "共 {total} 题，其中 {count} 题在各次运行中均可比较。",
+  "membershipOnly": "仅恢复题目成员关系，保留已编辑的内容。",
+  "missing": "无记录",
+  "noRule": "无确定性答案判据",
+  "setBaseline": "设为基线",
+  "skippedRow": "跳过第 {row} 行 · {reason}",
+  "toolCheck": "检查工具调用",
+  "ungraded": "未评分",
+  "unknownCases": "有 {count} 道题的历史内容无法核实。",
+  "workflow": {
+    "incompleteImport": "导入尚未完成。请按原顺序和字段映射重新导入同一来源，重跑评测后再发布。",
+    "snapshotMismatch": "评测快照与当前数据集不一致，请重新运行评测。",
+    "caseSetMismatch": "评测题目范围不符合发布策略，请按指定分组重新运行评测。",
+    "missingRequiredGrades": "评测报告缺少必测判据的逐题评分记录。",
+    "datasetMissing": "找不到指定的评测数据集。",
+    "versionMissing": "此工作流版本还没有已完成的评测。",
+    "datasetVersionMismatch": "评测使用的数据集版本已过期。",
+    "expiredRun": "评测结果已超出有效期。",
+    "latencyUnknown": "评测平均延迟数据不完整或不可用。",
+    "latencyExceeded": "评测平均延迟超出设定上限。"
+  }
+}

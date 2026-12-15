@@ -55,7 +55,9 @@
     "issueAssignedTitle": "{actor} 给你分配了一个议题",
     "issueFallback": "打开共享议题看板查看。",
     "issueMentionedTitle": "{actor} 在议题中提到了你",
-    "someone": "一位队友"
+    "someone": "一位队友",
+    "seatExpiringTitle": "空间席位即将到期",
+    "seatExpiringBody": "前往成员页查看最新到期时间和续期选项。"
   },
   "delivery": {
     "short": {

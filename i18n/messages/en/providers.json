@@ -515,7 +515,8 @@
       "recommendation": "Scenario recommendation",
       "samples": "Samples / confidence",
       "status": "Status",
-      "throughput": "Output tokens/s",
+      "throughput": "End-to-end output tokens/s",
+      "visibleRate": "Visible chars/s",
       "title": "Benchmark matrix",
       "total": "Total duration",
       "ttft": "TTFT"

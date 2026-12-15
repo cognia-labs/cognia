@@ -7,8 +7,13 @@
   "managedDesktop": "桌面 {desktop}",
   "disabledDesktop": "桌面 {desktop} — {reason}",
   "agentControlDisabled": "Agent 控制已关闭或资格验证已过期",
+  "workflowDescription": "选择在本机或沙箱中执行此工作流步骤。",
+  "workflowInvalidDraft": "请先完成 JSON 编辑，再切换桌面。",
   "unsavedCharacter": "请先保存 Agent，再绑定托管桌面",
   "unavailable": "所选目标不可用",
   "loadFailed": "无法从此 Host 加载托管桌面。",
+  "rebind": "重新绑定桌面",
+  "cleanupFailed": "目标已保存，Host 尚未确认撤销之前的授权。",
+  "retryCleanup": "重试撤销",
   "changeFailed": "无法更改目标。请检查委托后重试。"
 }

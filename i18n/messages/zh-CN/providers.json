@@ -515,7 +515,8 @@
       "recommendation": "场景推荐",
       "samples": "样本 / 置信度",
       "status": "状态",
-      "throughput": "输出 token/秒",
+      "throughput": "端到端输出 token/秒",
+      "visibleRate": "可见字符/秒",
       "title": "测速矩阵",
       "total": "总耗时",
       "ttft": "TTFT"

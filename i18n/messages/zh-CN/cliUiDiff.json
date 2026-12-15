@@ -14,6 +14,7 @@
   "matches": "{current}/{total} 处匹配",
   "viewerNavigation": "↑/↓ 滚动 · PgUp/PgDn 翻页 · g/G 首尾 · / 搜索 · n/N 下/上一个",
   "copy": "y 复制全文",
+  "insert": "i 插入对话",
   "close": "q/esc 关闭",
   "workingTitle": "工作区变更",
   "changed": "{count} 个文件有变更",

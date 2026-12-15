@@ -24,6 +24,10 @@
     "taxonomy": "失败分类统计"
   },
   "calibration": {
+    "runPair": "运行 A/B 校准",
+    "pairHelp": "正式对比时，每题添加两个不同答案并分别确认标签。每位裁判在每项判据上至少需要 30 道有效配对题。每题交换答案顺序复核，最多调用两次。",
+    "pairError": "每题需要两个不同且已确认标签的答案，历史和参考答案须一致。",
+    "pairCount": "{count} 对",
     "add": "添加",
     "addItem": "添加标注样本",
     "cancel": "取消",
@@ -174,6 +178,9 @@
     "tool-use": "工具使用"
   },
   "gate": {
+    "legacy": "旧版评分 · 仅供查阅",
+    "inconclusive": "门禁证据不足",
+    "required": "必选评分器",
     "fields": {
       "maxTotalCostUsd": "最高总成本（USD）",
       "maxUngradedRatio": "最大无判定比例",
@@ -380,6 +387,7 @@
         "description": "选择准确目标，检查每个字段的差异后再应用。评估结果绝不会自动更改配置。",
         "error": "配置变更失败",
         "field": "字段",
+        "reviewChanged": "人工复核结果已变更。请刷新推荐并重新预览配置差异。",
         "preview": "预览差异",
         "rollback": "回滚",
         "targetId": "目标 ID",
@@ -411,6 +419,9 @@
         "export": "导出分配包",
         "import": "合并导入投票",
         "left": "输出 A",
+        "assistant": "助手",
+        "user": "用户",
+        "unjudgeable": "缺少必要上下文，无法判定。请弃权或排除此题对。",
         "noPairs": "同一用例和重复次数至少需要两个已持久化的变体输出。",
         "pairCount": "{count} 个对比",
         "password": "分配包密码",
@@ -458,7 +469,8 @@
       "recommended": "推荐：{variant}",
       "recommendedHint": "该候选项非支配、满足全部硬约束，并按配置的置信策略与其他候选项区分。",
       "statuses": {
-        "errored": "出错",
+        "errored": "执行错误",
+        "scorerError": "评分错误",
         "failed": "失败",
         "passed": "通过"
       },
@@ -665,6 +677,14 @@
     "label": "正在运行 {label}"
   },
   "runConfig": {
+    "versionId": "工作流版本 ID",
+    "collectOnly": "仅采集输出（跳过全部评分）",
+    "none": "请至少选择一个评分器，或选择仅采集输出。",
+    "external": "已选评分器中有 {count} 个可能调用裁判模型并产生费用。",
+    "evalDataset": "评测数据集 ID",
+    "evalSplit": "评测分组（留空时评测完整数据集）",
+    "evalStaging": "评测预发布版本",
+    "judgeModel": "裁判模型（可选）",
     "addTarget": "添加目标",
     "cancelRun": "取消运行",
     "capabilities": "能力（逗号分隔）",
@@ -699,6 +719,10 @@
     "twinModel": "孪生模型"
   },
   "runDetail": {
+    "attempt": "第 {n} 次",
+    "judgeUsage": "裁判费用（{count} 次调用）",
+    "ragMap": "平均 AP@K（按检索顺序）",
+    "abstention": "无答案拒答率",
     "agentOutput": "模型回答",
     "back": "返回",
     "calibration": {
@@ -727,6 +751,8 @@
     "pass": "通过",
     "passAt1": "pass@1 {pct}%",
     "passHatK": "pass^{k} {pct}%",
+    "scorerError": "{id} 评分失败，{error}",
+    "traceCollection": "轨迹采集耗时 {ms} 毫秒",
     "sampleError": "这条用例执行失败：{error}",
     "scorersFailed": "以下评分器在每条用例上都失败、未产出任何判定：{scorers}。上方数字不可信 —— 请检查评审模型的服务状态后重跑。",
     "status": {
@@ -779,6 +805,7 @@
     "cost": "成本",
     "exact-match": "精确匹配",
     "judge-instruction-following": "指令遵循（LLM 评委）",
+    "judge-twin-style": "分身风格一致性（盲评）",
     "judge-task-completion": "任务完成度（LLM 评委）",
     "numeric-match": "数值匹配",
     "rag-answer-relevancy": "回答相关性",

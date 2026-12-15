@@ -124,6 +124,7 @@
     "label": "元素审阅"
   },
   "record": {
+    "limitReached": "已达到 {count} 步上限，录制已停止。",
     "captureFailed": "录制失败：{error}",
     "addAssertion": "断言文本…",
     "assertionPlaceholder": "预期出现的文本",
@@ -182,6 +183,15 @@
     "title": "录制操作"
   },
   "remote": {
+    "unsupportedOperation": "当前 Host 不支持此操作，请更新 Host 并重新连接。",
+    "toolbarFailed": "浏览器操作失败。",
+    "dialog": {
+      "title": "来自 {page} 的消息",
+      "prompt": "你的回复",
+      "accept": "确定",
+      "dismiss": "取消",
+      "failed": "未能回复网页，请重试。"
+    },
     "grants": {
       "changed": "域名权限已变更，重连后才会应用到当前浏览器。",
       "blocked": "被阻止的域名：{domains}",

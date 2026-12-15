@@ -24,6 +24,8 @@
     "attachmentsNeedHost": "This desktop cannot receive attachments — the message was sent without them.",
     "branchNeedsHost": "This desktop cannot regenerate or edit from here — update it to the latest version.",
     "changes": {
+      "cancelled": "Change capture was cancelled or unavailable for this workspace.",
+      "failed": "Capture failed. File changes could not be confirmed.",
       "collapseDiff": "Hide the diff for {path}",
       "diffEmpty": "The desktop returned no diff body for this file.",
       "diffError": "Couldn't load this diff ({reason}).",
@@ -53,6 +55,8 @@
       "withheld": "{count, plural, one {# file has no viewable diff} other {# files have no viewable diff}}"
     },
     "collapseTurn": "Collapse turn details",
+    "continueAgent": "Continue in agent conversation",
+    "continueOnSource": "Continue with this agent on the original desktop.",
     "composerAria": "Follow-up message",
     "composerPlaceholder": "Send a follow-up…",
     "empty": "No messages yet.",
@@ -99,6 +103,25 @@
     "empty": "No sessions on the connected desktop yet.",
     "error": "Couldn't load sessions ({reason}).",
     "loading": "Loading sessions…",
+    "all": "All statuses",
+    "filter": "Filter by status",
+    "search": "Find a session, host, agent or repository",
+    "next": "Next page",
+    "previous": "Previous page",
+    "noMatches": "No matching sessions.",
+    "sourceAgent": "Desktop agent",
+    "status": {
+      "idle": "Idle",
+      "queued": "Queued",
+      "running": "Running",
+      "awaiting-decision": "Decision needed",
+      "stopping": "Stopping",
+      "completed": "Completed",
+      "aborted": "Stopped",
+      "retryable-error": "Retryable error",
+      "fatal-error": "Failed",
+      "unknown": "Status unknown"
+    },
     "openAria": "Open {title}",
     "untitled": "Untitled session"
   },

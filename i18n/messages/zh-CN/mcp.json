@@ -127,6 +127,7 @@
     "env": "环境变量",
     "errors": {
       "commandRequired": "stdio 传输需要填写命令。",
+      "configObjectRequired": "请使用 JSON 对象填写服务器配置。",
       "invalidJson": "配置必须是合法 JSON：{error}",
       "jsonRevertFailed": "无法切回 — JSON 不合法：{error}",
       "nameRequired": "请填写服务器名称。",
@@ -166,6 +167,7 @@
     "format": "格式",
     "formatCommand": "命令",
     "formatJson": "JSON",
+    "scopeRequiresJson": "安装命令会丢失 OAuth 授权范围，请使用通用 JSON 格式保留这些设置。",
     "secretNote": "已保存的凭据只会导出为引用，绝不会导出明文。",
     "subtitle": "{count, plural, other {# 个服务器}}，导出为其他工具的格式。",
     "target": "目标",
@@ -196,7 +198,8 @@
     "search": "搜索预设…",
     "subtitle": "选择一个常用预设，或选 Custom 自行配置。",
     "tagAll": "全部",
-    "title": "添加 MCP 服务器"
+    "title": "添加 MCP 服务器",
+    "tregDescription": "搜索 Treg 目录并查看价格。OAuth 仅授予目录访问权限。"
   },
   "group": {
     "disabled": "已停用",

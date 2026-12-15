@@ -1,0 +1,47 @@
+{
+  "picker": {
+    "title": "Rewind to checkpoint",
+    "scopeTitle": "Rewind to #{seq} · {label}",
+    "filesOnly": "files only",
+    "fileOne": "1 file",
+    "files": "{count} files",
+    "both": "Files and conversation — undo this turn and every later one",
+    "files_scope": "Files only — keep the conversation",
+    "conversation": "Conversation only — keep the files as they are"
+  },
+  "empty": "No checkpoints yet — they're captured as the agent works.",
+  "usage": "Usage: /rewind {scope} [seq] — without a number it opens the list.",
+  "busy": "A turn is running. Stop it first (Esc), then rewind.",
+  "notFound": "Checkpoint #{seq} not found.",
+  "ambiguous": "Checkpoint #{seq} matches {count} checkpoints written by different runs of this session, so nothing was restored.",
+  "detached": "Checkpoint #{seq} is no longer in the conversation; only its files can go back: /rewind files {seq}.",
+  "nativeUnavailable": "The native checkpoint runtime is unavailable.",
+  "nativeFailed": "The native checkpoint could not rewind the files.",
+  "nativeCutUnavailable": "This conversation can't be cut back to that turn: its Claude session did not record where the reply before it ended. Nothing was changed; start a new session (/clear) or rewind files only.",
+  "rewound": {
+    "both": "Rewound files and conversation to #{seq} — {label}.",
+    "files": "Rewound files to #{seq} — {label}. The conversation was kept.",
+    "conversation": "Rewound the conversation to #{seq} — {label}. Files were kept as they are."
+  },
+  "notRestored": "Not restored: {paths}.",
+  "notRestoredEntry": "{path} ({reason})",
+  "reasons": {
+    "changed": "changed since that turn; kept",
+    "not-empty": "directory holds files the checkpoint never saw; kept",
+    "shadow-missing": "backup missing",
+    "failed": "failed: {detail}",
+    "too-large": "too large to snapshot",
+    "unreadable": "unreadable",
+    "outside-workspace": "outside the workspace"
+  },
+  "editUnavailable": "This message cannot be edited here: it is not a turn of this session's saved conversation.",
+  "edited": "Edited and re-ran from here. File changes were kept — /rewind files with the checkpoint number undoes them.",
+  "patchNoSession": "No active session for partial patch recovery.",
+  "patchRestored": "Restored {count} file(s) from partial patch snapshot {id}.",
+  "patchEmpty": "Partial patch snapshot {id} had no files to restore.",
+  "patchFailed": "Partial patch recovery failed ({id}): {reason}",
+  "patchTitle": "Recover partial patch",
+  "patchItemOne": "{id} · 1 file written (failed at {file})",
+  "patchItemMany": "{id} · {count} files written (failed at {file})",
+  "patchNone": "No partial patch recovery snapshots available for this session."
+}

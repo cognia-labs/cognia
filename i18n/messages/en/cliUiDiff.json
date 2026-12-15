@@ -14,6 +14,7 @@
   "matches": "{current}/{total} matches",
   "viewerNavigation": "↑/↓ scroll · PgUp/PgDn page · g/G top/bottom · / search · n/N next/prev",
   "copy": "y copy all",
+  "insert": "i insert to chat",
   "close": "q/esc close",
   "workingTitle": "Working tree changes",
   "changed": "{count} files changed",

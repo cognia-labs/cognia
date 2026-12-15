@@ -1001,13 +1001,14 @@
       "hint": "本工作流两次触发之间的最短间隔——防止工作流自身的桌面操作再次触发它。",
       "label": "冷却时间（毫秒）"
     },
-    "desktopOnly": "仅桌面端——由 Windows 原生 UI Automation 的焦点、结构和属性变化触发；浏览器中无效。",
+    "desktopOnly": "Windows 支持下列全部事件。macOS 支持焦点和文本选区变化。",
     "kinds": {
-      "hint": "当所选的任一原生 UI Automation 事件发生时触发。",
+      "hint": "未勾选时默认监听受支持的事件，文本选区变化需单独勾选。",
       "label": "事件类型",
       "options": {
         "focus-changed": "焦点变化",
         "property-changed": "属性变化",
+        "text-selection-changed": "文本选区变化",
         "structure-changed": "结构变化"
       }
     },

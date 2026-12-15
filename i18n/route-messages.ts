@@ -1,6 +1,12 @@
 import type { AbstractIntlMessages } from "next-intl"
 import { defaultLocale, type Locale } from "./config"
 import { startupMessages } from "./messages"
+import enError from "./messages/en/errorPage.json"
+import zhError from "./messages/zh-CN/errorPage.json"
+import enNotFound from "./messages/en/notFound.json"
+import zhNotFound from "./messages/zh-CN/notFound.json"
+import enAuth from "./messages/en/plugins/auth.json"
+import zhAuth from "./messages/zh-CN/plugins/auth.json"
 
 /**
  * Route-scoped message catalogs.
@@ -18,8 +24,7 @@ import { startupMessages } from "./messages"
  *   `plugins.auth.callback`;
  * - `/share/view`, the public share viewer, reads `share` until a payload is
  *   ready; the payload renderers read the chat, A2UI, workflow and template
- *   namespaces, so `ShareView` frames them with the full catalog, which it
- *   starts downloading while the envelope is in flight.
+ *   namespaces, so only those kinds load the full catalog after decryption.
  *
  * Every scope also carries the startup namespaces (`loading`, `common`,
  * `account`, ...), which are already in the main bundle, and `errorPage` and
@@ -50,25 +55,11 @@ type Loader = () => Promise<AbstractIntlMessages>
  * namespaces, and the error and not-found pages, which the public group's
  * error boundary (`app/(public)/error.tsx`) renders inside the route's scope.
  */
-const DOCUMENT_BASE: Record<Locale, Loader> = {
-  en: () =>
-    Promise.all([
-      import("./messages/en/errorPage.json"),
-      import("./messages/en/notFound.json"),
-    ]).then(([errorPage, notFound]) => ({
-      ...startupMessages.en,
-      errorPage: errorPage.default,
-      notFound: notFound.default,
-    })),
-  "zh-CN": () =>
-    Promise.all([
-      import("./messages/zh-CN/errorPage.json"),
-      import("./messages/zh-CN/notFound.json"),
-    ]).then(([errorPage, notFound]) => ({
-      ...startupMessages["zh-CN"],
-      errorPage: errorPage.default,
-      notFound: notFound.default,
-    })),
+// OAuth handoff must work even when the next chunk request hangs. The
+// shared error copy and callback strings travel with the frame itself.
+const DOCUMENT_BASE = {
+  en: { ...startupMessages.en, errorPage: enError, notFound: enNotFound },
+  "zh-CN": { ...startupMessages["zh-CN"], errorPage: zhError, notFound: zhNotFound },
 }
 
 /** Each scope's own namespaces, merged over {@link DOCUMENT_BASE}. */
@@ -89,10 +80,8 @@ const SCOPE_LOADERS: Record<RouteMessageScope, Record<Locale, Loader>> = {
     "zh-CN": () => Promise.resolve({}),
   },
   pluginAuthCallback: {
-    en: () =>
-      import("./messages/en/plugins/auth.json").then((m) => ({ plugins: { auth: m.default } })),
-    "zh-CN": () =>
-      import("./messages/zh-CN/plugins/auth.json").then((m) => ({ plugins: { auth: m.default } })),
+    en: () => Promise.resolve({ plugins: { auth: enAuth } }),
+    "zh-CN": () => Promise.resolve({ plugins: { auth: zhAuth } }),
   },
   publicShare: {
     en: () => import("./messages/en/share.json").then((m) => ({ share: m.default })),
@@ -229,8 +218,8 @@ export function loadRouteMessages(
   locale: Locale
 ): Promise<AbstractIntlMessages> {
   const pick = (loaders: Record<Locale, Loader>) => loaders[locale] ?? loaders[defaultLocale]
-  return Promise.all([pick(DOCUMENT_BASE)(), pick(SCOPE_LOADERS[scope])()]).then(([base, own]) => ({
-    ...base,
+  return pick(SCOPE_LOADERS[scope])().then((own) => ({
+    ...(DOCUMENT_BASE[locale] ?? DOCUMENT_BASE[defaultLocale]),
     ...own,
   }))
 }

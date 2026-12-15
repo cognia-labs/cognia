@@ -318,6 +318,9 @@
       "fileSizeExceeded": "{count, plural, =1 {1 file exceeded} other {# files exceeded}} {max}MB.",
       "folderEmpty": "That folder has no attachable files.",
       "folderTruncated": "Only the first {max} files from the dropped folder were read.",
+      "hostToolsAndChanges": "{agent} uses only Host MCP tools. Remote filesystems may have no change history.",
+      "hostImagesConditional": "Images require a successful upload and agent support.",
+      "hostImagesUnsupported": "Images are unavailable with this configuration.",
       "linkSkipped": "{count, plural, =1 {1 link couldn't be read} other {# links couldn't be read}}; the original URL will still be sent.",
       "openPreviewAria": "Preview {filename}",
       "optimized": "{count, plural, =1 {1 large image was optimized} other {# large images were optimized}} before attaching.",
@@ -1132,6 +1135,8 @@
       "breakdownUserMessages": "User messages",
       "compactAgentOwned": "Compaction is managed by the agent",
       "compactDisabled": "Auto-compact is off",
+      "sdkOptionWarning": "Claude adjusted a runtime setting",
+      "sdkHistoryLost": "Claude could not save part of this conversation. Resuming may omit recent messages.",
       "compactFailed": "Couldn't compact this conversation: {reason}",
       "compactNow": "Compact now",
       "compactNothingYet": "Nothing to compact yet. Compaction becomes available after the first reply.",
@@ -1791,18 +1796,25 @@
     "pickDirAria": "Pick directory",
     "pickDirTitle": "Working directory for this conversation",
     "presetConflict": {
+      "fields": {
+        "systemPrompt": "System prompt",
+        "model": "Model",
+        "permissionMode": "Permission mode",
+        "workingDir": "Working directory",
+        "skillIds": "Skills attached to this conversation"
+      },
       "apply": "Apply",
       "cancel": "Cancel",
       "fillEmptyBody": "Keep your existing values; only apply preset fields where the conversation is currently empty. Safest default.",
       "fillEmptyTitle": "Only fill empty fields",
-      "mergeBody": "Same as \"fill empty\" for these scalar fields. (Useful when applying through the section editor where array fields are unioned.)",
+      "mergeBody": "Keep existing settings, fill empty fields, and combine the attached skills with the preset’s skills.",
       "mergeTitle": "Merge",
       "overwriteAllBody": "Every preset field replaces the conversation value, even when the conversation already has one set.",
       "overwriteAllTitle": "Overwrite everything",
       "summary": "This preset would overwrite the following conversation {count, plural, =1 {field} other {fields}}: {fields}.",
       "title": "Apply preset \"{name}\"?"
     },
-    "presetHelp": "Picks system prompt + model + permission mode + working dir from the preset.",
+    "presetHelp": "Apply the preset’s prompt, model, permission mode, working directory, agent mode and skills.",
     "presetLabel": "Apply a preset",
     "presetNoneOption": "(none)",
     "presetNonePlaceholder": "(none)",
@@ -2998,6 +3010,7 @@
     "turns": "Turns"
   },
   "sessionNotice": {
+    "contextPruned": "Model trimmed context from about {before, number} to {after, number} tokens (−{percent}%).",
     "hostRestarted": {
       "detail": "The Host restarted during this turn, so it is running again. Anything the first attempt already did may happen twice.",
       "label": "Retried after the Host restarted"
@@ -3354,6 +3367,8 @@
     "outcomeCheckFailed": "Could not reach Host to verify the original run",
     "outcomeNotFoundOnHost": "Original run not found on Host (Host may have restarted)",
     "outcomeStillRunning": "Original run is still executing on Host",
+    "outcomeTooLarge": "The Host retained only part of the reply. Check the original agent session for the full record.",
+    "outcomeInterrupted": "The Host was interrupted. Check the original session before retrying because the outcome is unknown.",
     "outcomeUnknown": "Host outcome unconfirmed — check status before retrying",
     "outcomeUnknownHint": "Connection was interrupted after sending. The Host may have already executed or completed this turn, so automatic retry is blocked to avoid duplicate actions.",
     "queued": "Queued — {reason}",

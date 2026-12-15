@@ -91,6 +91,11 @@
   "empty": "No workflows yet",
   "graphViewerEmpty": "No nodes in this workflow.",
   "humanInput": {
+    "removeFile": "Remove file",
+    "sensitive": "Sensitive field",
+    "staleList": "Could not refresh the forms. Last updated at {time}.",
+    "listUnavailable": "Could not load the forms.",
+    "retry": "Retry",
     "goneToast": "This form is no longer waiting for a response.",
     "heading": "{count, plural, one {# form waiting} other {# forms waiting}}",
     "numberMaxError": "{field} must be at most {max}.",

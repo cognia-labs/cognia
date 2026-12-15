@@ -1597,8 +1597,15 @@
       "official": {
         "description": "One account for Cognia on all your devices. Signing in is optional: everything you do stays on this device either way.",
         "noProviders": "No sign-in providers are currently enabled on this service. You can continue offline and sign in later.",
+        "notice": {
+          "passkeyAdded": "A recovery passkey was added. Review your account activity in Settings.",
+          "passkeyRemoved": "A recovery passkey was removed. Review your account activity in Settings.",
+          "passkeyUsed": "Your account was accessed with a recovery passkey. Review your cloud logins in Settings."
+        },
         "offlineHint": "You can sign in later from Settings → Account. This screen will not appear again.",
         "privacy": "Cognia keeps only who you are (your name, email and linked sign-ins), never access to the account you sign in with.",
+        "recover": "Recover with a passkey",
+        "recovered": "Signed in with a recovery passkey. Review your sign-in methods in Account settings.",
         "title": "Sign in to your Cognia account"
       },
       "provider": {
@@ -1743,6 +1750,48 @@
       "welcomeBack": "Welcome back"
     },
     "identity": {
+      "access": {
+        "active": "Last active {date}",
+        "askEnd": "Sign out {name}, signed in {date}?",
+        "askOthers": "Sign out all other cloud logins?",
+        "askRemove": "Remove the recovery passkey added {date}?",
+        "cancel": "Cancel",
+        "confirm": "Confirm",
+        "current": "Current login",
+        "end": "Sign out",
+        "ended": "Selected logins signed out.",
+        "enroll": "Save a recovery passkey",
+        "enrolled": "Passkey saved. You can now sign in without your social account.",
+        "error": {
+          "expired": "Please sign in again.",
+          "failed": "The request did not complete. Check your account and try again.",
+          "lastMethod": "Keep at least one sign-in method. Refresh to see available options.",
+          "stale": "This login already ended. Refresh the list.",
+          "unsupported": "This identity service does not offer login management yet."
+        },
+        "events": {
+          "othersEnded": "Other logins ended",
+          "passkeyAdded": "Recovery passkey added",
+          "passkeyRemoved": "Recovery passkey removed",
+          "passkeyUsed": "Signed in with a passkey",
+          "sessionEnded": "Login ended",
+          "signedIn": "Signed in"
+        },
+        "expires": "Expires {date}",
+        "explain": "Confirm your identity in your browser. Save a passkey where you can still reach it after losing your social login. You can then use it on the sign-in screen and update your sign-in methods here.",
+        "hint": "Signing out ends this browser login and its app renewals. Existing requests can continue for up to 15 minutes. Synced devices and paired hosts are managed separately.",
+        "history": "Recent account activity",
+        "others": "Sign out other logins",
+        "passkey": "Recovery passkey",
+        "recovery": "Recover your account with a passkey",
+        "refresh": "Refresh",
+        "remove": "Remove",
+        "removed": "Passkey removed from this account.",
+        "started": "Signed in {date}",
+        "title": "Cloud logins",
+        "unknown": "Unknown browser",
+        "waiting": "Waiting for confirmation…"
+      },
       "current": "Current",
       "deletion": {
         "awaitingSignIn": "Confirm in your browser",
@@ -1761,9 +1810,11 @@
           "inProgress": "Cooling-off has ended and deletion is already in progress. It can no longer be cancelled.",
           "notScheduled": "Account deletion was not scheduled because the server state changed. Refresh and check your account status.",
           "nothingToCancel": "There was no pending deletion to cancel. Your account may already have been deleted or cleared.",
+          "periodChanged": "The deletion waiting period changed. Review the new period before confirming again.",
           "staleSignIn": "That sign-in was not recent enough. Confirm again.",
           "stillPending": "Account deletion is still pending. Refresh and try again.",
-          "unauthorized": "Your session expired. Sign in again first."
+          "unauthorized": "Your session expired. Sign in again first.",
+          "unknownPeriod": "The service did not report the deletion waiting period. Refresh to check before continuing."
         },
         "loading": "Checking the account",
         "pending": "Your account will be deleted after {date}.",
@@ -1780,8 +1831,10 @@
       "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
       "foreignSession": "This profile holds a session from another provider. Sign in to use the configured deployment, or sign out to clear it.",
       "layerGuide": {
-        "cloud": "Cognia account & Sync Recovery Key connect your devices; keep a backup sign-in linked so losing one provider never locks out your cloud account.",
-        "local": "Local profile & Local Vault Recovery Key protect data stored on this device (managed under Security and Danger zone)."
+        "cloud": "If your provider becomes unavailable, sign in with an enrolled recovery passkey or another linked provider. Without either, contact the provider.",
+        "local": "Local profile & Local Vault Recovery Key protect data stored on this device (managed under Security and Danger zone).",
+        "session": "The profile sign-out button ends this login. You can manage other cloud logins below.",
+        "sync": "The Sync Recovery Key restores access to encrypted sync data after you sign in."
       },
       "linked": "Signs in with",
       "linkedManage": {
@@ -1801,7 +1854,7 @@
           "unauthorized": "Your session expired. Sign in again first.",
           "unavailable": "{provider} sign-in is not available right now."
         },
-        "lastMethodHint": "At least one sign-in method must stay linked. Add a backup provider before removing this one.",
+        "lastMethodHint": "Keep at least one sign-in method. Add a passkey or another provider before removing this one.",
         "loading": "Loading sign-in methods…",
         "onlyMethodBadge": "Only method",
         "remove": "Remove",
@@ -2551,8 +2604,10 @@
         "label": "Permission",
         "options": {
           "acceptEdits": "Accept edits",
+          "auto": "Auto",
           "bypassPermissions": "Bypass permissions",
           "default": "Ask each time",
+          "dontAsk": "Never ask",
           "plan": "Read-only"
         }
       },
@@ -2569,7 +2624,8 @@
           "companionShell": "Runs on the host that owns the agent, not from a paired device",
           "notImplemented": "Not built yet",
           "viaMention": "Reach it with @mention",
-          "viaSlashCommand": "Reach it with /workflow"
+          "viaSlashCommand": "Reach it with /workflow",
+          "webStandalone": "Independent verification requires a local agent host. Open the desktop app to use it."
         }
       },
       "toolPresentation": {
@@ -2614,16 +2670,30 @@
     },
     "inherit": "Preset default · {preset}",
     "inheritGeneric": "Preset default",
+    "officialEngine": "This engine uses its own settings. Your saved mode applies when you switch back to Cognia.",
     "overrides": "{count, plural, one {# override} other {# overrides}}",
     "pinned": "Pinned for this conversation",
     "presetLabel": "Preset",
+    "saveFailed": "Could not save this mode. Check the conversation and try again.",
     "summary": {
       "cappedByCeiling": "Limited by the parent agent",
       "cappedByPreset": "Limited by this preset",
+      "sessionPermission": "This conversation’s permission setting takes precedence.",
       "title": "This turn will run as"
     },
+    "summaryUnavailable": "The mode summary was unavailable for this turn. Tools used native presentation.",
+    "syncApplied": "The execution host saved this mode for the conversation.",
+    "syncLocalOnly": "Saved on this device only. The execution host has not received this change.",
+    "syncQueued": "Saved locally. Waiting for the execution host to sync.",
+    "syncUnconfirmed": "Saved locally. The execution host has not confirmed the change.",
     "title": "Mode",
     "verification": {
+      "changes": {
+        "complete": "Checked against this turn’s changes",
+        "empty": "No changes were recorded for this turn",
+        "partial": "Only part of this turn’s changes was available",
+        "unavailable": "This turn’s changes were unavailable"
+      },
       "failed": "Verification could not run",
       "noPoints": "The reviewer raised no specific points.",
       "openSession": "Open reviewer conversation",
@@ -2640,8 +2710,12 @@
       "withoutDiff": "Checked against the reply only"
     },
     "warnings": {
+      "authority-capped-by-autonomy": "The autonomy setting limits permission to {applied}.",
       "authority-capped-by-ceiling": "Permission lowered to {applied}: a subagent cannot exceed its parent.",
       "authority-capped-by-preset": "Permission lowered to {applied}: the {preset} preset does not allow {requested}.",
+      "autonomy-capped-by-ceiling": "The parent task limits autonomy to {applied}.",
+      "autonomy-capped-by-preset": "The preset limits autonomy to {applied}.",
+      "engagement-unavailable": "This turn used {applied} because {requested} was unavailable.",
       "orchestration-unavailable": "{requested} orchestration is unavailable here; running as a single agent.",
       "presentation-unavailable": "Code tools need a strict sandbox, which is unavailable here; using native tools.",
       "unknown-legacy-mode": "The saved mode \"{requested}\" is no longer available; using Standard with default permission.",
@@ -3257,15 +3331,37 @@
   },
   "agentRuntime": {
     "addExternalAgent": "Add an external agent…",
+    "aiSdkRuntime": {
+      "auto": "Automatic",
+      "description": "Set defaults for direct conversations using the built-in AI SDK engine.",
+      "disabled": "Suspend minimal mode",
+      "disabledHint": "Use Standard starting with the next turn, even in conversations set to Minimal. Saved choices stay in place.",
+      "meter": "Runtime meter",
+      "meterHint": "Show the model its time, token usage and available cost estimates. Automatic enables the meter only in Minimal.",
+      "mode": "Default mode",
+      "modeHint": "Minimal loads fewer tools up front and lets the model manage context. A strong reasoning model is recommended.",
+      "off": "Off",
+      "on": "On",
+      "paired": "Change these defaults on the paired host. Use the conversation menu to select a mode for one thread.",
+      "saveError": "Could not save the AI SDK settings. Try again.",
+      "timeout": "Maximum shell timeout (ms)",
+      "timeoutError": "Enter a whole number from 1,000 to 86,400,000, or leave this field blank.",
+      "timeoutHint": "Leave blank for 10 minutes in Standard or 60 minutes in Minimal. Sandbox and run limits still apply.",
+      "title": "AI SDK runtime"
+    },
     "ariaLabel": "Choose engine",
     "claudeCode": "Claude Code",
     "cogniaAgent": "Cognia Agent",
     "engineAiSdk": "Cognia's own agent loop, with any model",
     "engineClaudeAgentSdk": "Claude Code's own agent, in the bundled sidecar",
     "engineMode": {
+      "disabled": "Minimal mode is suspended in AI SDK settings.",
       "enhanced": "Enhanced",
       "label": "Mode",
-      "pure": "Pure"
+      "minimal": "Minimal",
+      "pure": "Pure",
+      "requiresHost": "Requires the desktop app, CLI or a compatible paired host.",
+      "standard": "Standard"
     },
     "externalEmpty": "No external agents configured yet.",
     "externalUnconfigured": "External (none selected)",
@@ -5985,7 +6081,7 @@
       "tree": "Accessibility Tree",
       "treeSummary": "Revision {revision}: {count} projected of {total} collected elements.",
       "truncation": "Tree truncated by {reason}: materialized {materialized}, omitted {omitted}.",
-      "unavailable": "The active platform back-end ({platform}) doesn't expose an accessibility tree.",
+      "unavailable": "The local {platform} backend cannot open app sessions. For chat or workflow automation, select a remote desktop that supports app sessions.",
       "unnamed": "(unnamed)",
       "views": {
         "compact": "Compact tree",
@@ -6128,11 +6224,15 @@
     "overview": {
       "capabilities": {
         "a11yTree": "Accessibility Tree",
+        "appSessions": "App sessions",
+        "elementClick": "Element click",
+        "elementScroll": "Element scroll",
         "events": "Events",
         "inputSimulation": "Input Simulation",
         "platform": "Platform",
         "screenshot": "Screenshot",
-        "uia": "UI Automation"
+        "uia": "UI Automation",
+        "windowOp": "Window control"
       },
       "capabilityProbeFailed": "Failed to read platform capabilities.",
       "metrics": {
@@ -6342,6 +6442,7 @@
           "release": "The release could not be confirmed. Control expires automatically within 15 seconds.",
           "session": "The account or Host connection changed. Close and reopen the desktop to observe again; take control explicitly when ready."
         },
+        "inputSkipped": "Input was skipped while waiting for the next frame. Wait a moment or use the text box below for multi-character typing.",
         "keys": {
           "alt": "Alt",
           "barLabel": "Special keys",
@@ -7118,6 +7219,7 @@
       "exportJson": "Flow JSON",
       "exportPlaywright": "Playwright test",
       "exported": "Copied to clipboard",
+      "limitReached": "Recording stopped at the limit of {count} steps.",
       "name": "Name",
       "recording": "Recording — {count} steps",
       "removeStep": "Remove step",
@@ -7183,6 +7285,13 @@
         "offline": "Offline",
         "reconnecting": "Reconnecting…"
       },
+      "dialog": {
+        "accept": "Accept",
+        "dismiss": "Dismiss",
+        "failed": "Could not respond to the page. Try again.",
+        "prompt": "Your response",
+        "title": "Message from {page}"
+      },
       "downloads": {
         "delete": "Delete download",
         "deleteFailed": "Could not delete download",
@@ -7209,6 +7318,8 @@
       "needsRemoteHost": "Connect a Cognia server to use the cloud browser",
       "runtimeUnavailable": "The cloud browser is not available ({reason})",
       "takeover": "Take control",
+      "toolbarFailed": "The browser action failed.",
+      "unsupportedOperation": "This Host does not support this action. Update the Host and reconnect.",
       "untitledPage": "Untitled page",
       "viewers": "{count} viewing",
       "waiting": "Waiting for the remote browser…"
@@ -8620,6 +8731,9 @@
         "fileSizeExceeded": "{count, plural, =1 {1 file exceeded} other {# files exceeded}} {max}MB.",
         "folderEmpty": "That folder has no attachable files.",
         "folderTruncated": "Only the first {max} files from the dropped folder were read.",
+        "hostImagesConditional": "Images require a successful upload and agent support.",
+        "hostImagesUnsupported": "Images are unavailable with this configuration.",
+        "hostToolsAndChanges": "{agent} uses only Host MCP tools. Remote filesystems may have no change history.",
         "imagesWithheld": {
           "agent": "{agent} reads text only, so the images in {names} weren't sent. Text extracted from {count, plural, =1 {it} other {them}} was. To share what they show, extract their text first, or use an agent that reads images.",
           "format": "The images in {names} are in a format that couldn't be converted for {agent}, so they weren't sent. Save {count, plural, =1 {it} other {them}} as PNG or JPEG and attach again.",
@@ -9520,6 +9634,8 @@
         "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
         "pluginExtensionOverflow": "More plugin actions",
         "quickActions": "Plugin quick actions",
+        "sdkHistoryLost": "Claude could not save part of this conversation. Resuming may omit recent messages.",
+        "sdkOptionWarning": "Claude adjusted a runtime setting",
         "sessionCost": "Conversation cost",
         "sessionTotal": "Conversation total ({turns, plural, =0 {no turns} =1 {# turn} other {# turns}})",
         "usageCached": "Cached",
@@ -10146,16 +10262,23 @@
       "presetConflict": {
         "apply": "Apply",
         "cancel": "Cancel",
+        "fields": {
+          "model": "Model",
+          "permissionMode": "Permission mode",
+          "skillIds": "Skills attached to this conversation",
+          "systemPrompt": "System prompt",
+          "workingDir": "Working directory"
+        },
         "fillEmptyBody": "Keep your existing values; only apply preset fields where the conversation is currently empty. Safest default.",
         "fillEmptyTitle": "Only fill empty fields",
-        "mergeBody": "Same as \"fill empty\" for these scalar fields. (Useful when applying through the section editor where array fields are unioned.)",
+        "mergeBody": "Keep existing settings, fill empty fields, and combine the attached skills with the preset’s skills.",
         "mergeTitle": "Merge",
         "overwriteAllBody": "Every preset field replaces the conversation value, even when the conversation already has one set.",
         "overwriteAllTitle": "Overwrite everything",
         "summary": "This preset would overwrite the following conversation {count, plural, =1 {field} other {fields}}: {fields}.",
         "title": "Apply preset \"{name}\"?"
       },
-      "presetHelp": "Picks system prompt + model + permission mode + working dir from the preset.",
+      "presetHelp": "Apply the preset’s prompt, model, permission mode, working directory, agent mode and skills.",
       "presetLabel": "Apply a preset",
       "presetNoneOption": "(none)",
       "presetNonePlaceholder": "(none)",
@@ -11439,6 +11562,7 @@
       "turns": "Turns"
     },
     "sessionNotice": {
+      "contextPruned": "Model trimmed context from about {before, number} to {after, number} tokens (−{percent}%).",
       "hostRestarted": {
         "detail": "The Host restarted during this turn, so it is running again. Anything the first attempt already did may happen twice.",
         "label": "Retried after the Host restarted"
@@ -11793,8 +11917,10 @@
       "interrupted": "Not sent — the app closed while this message was waiting",
       "interruptedHint": "This turn was queued when the app was closed or reloaded, so it never ran.",
       "outcomeCheckFailed": "Could not reach Host to verify the original run",
+      "outcomeInterrupted": "The Host was interrupted. Check the original session before retrying because the outcome is unknown.",
       "outcomeNotFoundOnHost": "Original run not found on Host (Host may have restarted)",
       "outcomeStillRunning": "Original run is still executing on Host",
+      "outcomeTooLarge": "The Host retained only part of the reply. Check the original agent session for the full record.",
       "outcomeUnknown": "Host outcome unconfirmed — check status before retrying",
       "outcomeUnknownHint": "Connection was interrupted after sending. The Host may have already executed or completed this turn, so automatic retry is blocked to avoid duplicate actions.",
       "queued": "Queued — {reason}",
@@ -12606,9 +12732,13 @@
   "cliHostState": {
     "abortPending": "Host abort pending: {error}",
     "approvalPending": "Host approval pending: {error}",
+    "attachBusy": "A local turn is running. Stop it (Esc) before attaching.",
+    "attachFailed": "Attach failed: {error}",
     "attached": "Attached to {target}{session} (generation {generation}).",
+    "detachFailed": "Detach failed: {error}",
     "detached": "Detached; standalone JSONL sessions were not modified.",
     "disconnected": "Host attachment disconnected: {error}",
+    "hostOwned": "The attached Host owns this conversation. Detach (/detach) to do this locally.",
     "invalidSavedAttachment": "Saved Host attachment is invalid: {error}",
     "outcome": "HostState {outcome}: {code}",
     "reattachFailed": "Host reattach failed: {error}",
@@ -12616,7 +12746,8 @@
     "sessionSuffix": " session {session}",
     "standalone": "Standalone (not attached).",
     "status": "Attached to {target}; generation {generation}; hostSeq {hostSeq}; local pending {pending}; local rejected/conflicted {terminal}; pending dispatch {pendingDispatch}; pending broadcast {pendingBroadcast}.",
-    "transcriptBoundaryRequired": "Attached transcript edits require a canonical Host message boundary."
+    "syncStatusFailed": "Sync status failed: {error}",
+    "unavailable": "Host attachment is unavailable."
   },
   "cliUiApproval": {
     "actions": "↑/↓ choose · Enter confirm · Esc deny and stop the turn",
@@ -12633,6 +12764,8 @@
     "confirmActions": "Enter confirm · Esc cancel · ↑/↓ scroll",
     "denied": "Denied \"{name}\".",
     "deny": "Deny",
+    "denyReasonPrompt": "Deny reason: {text}█ · Enter send · Esc back",
+    "denyWithFeedback": "f deny with feedback",
     "diff": "Complete proposed diff",
     "high": "high risk",
     "inspect": "v full details",
@@ -12758,6 +12891,7 @@
       "select": "in-app drag-to-select: off / manual / auto-copy on release",
       "sessions": "browse and resume past sessions",
       "settings": "open the unified settings panel",
+      "sidebar": "toggle or focus the session sidebar",
       "skill": "manage skills (browse, toggle, create)",
       "stack": "show the stacked branch chains recorded in this repository",
       "status": "show provider, credentials, git, and context health",
@@ -13087,6 +13221,14 @@
     },
     "cacheReused": "{count} reused",
     "cancel": "Esc to cancel",
+    "cell": {
+      "bashBgHint": "/bashes to view · kill · foreground",
+      "bashFgHint": "Ctrl+C kill · Ctrl+B background",
+      "planHint": "review & approve below · full text via /plan",
+      "planReady": "📋 Plan ready for review",
+      "thinking": "thinking",
+      "turnStopped": "Turn stopped by user"
+    },
     "clipboardImageReady": "image in clipboard · {key} to paste",
     "codexLimits": {
       "creditUnit": "credits",
@@ -13119,9 +13261,23 @@
     "editingDiscard": "Editing message #{position}/{total} · {later} later turn(s) will be discarded on send · Esc to cancel",
     "editingMessage": "Editing message #{position}/{total} — ↑/↓ choose · Enter to edit · Esc to cancel",
     "filterCommands": "type to filter commands",
+    "find": {
+      "hint": "↵/↓ next · ↑ prev · esc close",
+      "none": "No matches",
+      "prompt": "type to search"
+    },
     "imagesAttached": "{count} attached · /images to manage",
+    "inflight": {
+      "expandHint": "ctrl+o to expand",
+      "thinking": "Thinking…",
+      "waitingApproval": "Waiting for approval"
+    },
     "language": "Interface language",
     "languageHint": "Language for startup, approvals, errors, help and review panels.",
+    "listPanel": {
+      "filter": "filter: ",
+      "noMatches": "no matches"
+    },
     "manualSubagentUnsupported": "This backend cannot host manual CLI subagents.",
     "mcp": {
       "agentInventory": "Agent inventory: {status} (session not confirmed)",
@@ -13210,15 +13366,83 @@
     "predictionQuerying": "predicting…",
     "predictionStreaming": "receiving prediction…",
     "restartRequired": "Saved. Restart the CLI to apply screen reader mode.",
-    "rewindAmbiguousCheckpoint": "Checkpoint #{seq} matches {count} checkpoints from earlier runs of this session, so nothing was restored.",
-    "rewindNotRestored": "Not restored: {paths}.",
-    "rewindReasonOutsideWorkspace": "outside the workspace",
-    "rewindReasonTooLarge": "too large to snapshot",
-    "rewindReasonUnreadable": "unreadable",
     "screenReader": "Screen reader mode",
     "screenReaderHint": "Plain output without animation or mouse capture. Restart the CLI to apply.",
     "settings": "Settings",
     "settingsHint": "Tab section · ↑/↓ row · ←/→ change · Space toggle · Enter open · r reset · Esc close",
+    "sidebar": {
+      "actions": "n New · / Find · Tab · ?",
+      "all": "All",
+      "archived": "Archived",
+      "branch": "Branch",
+      "cancel": "Enter Apply · Esc Cancel",
+      "compact": "c Compact list",
+      "compactMode": "compact",
+      "confirmDelete": "Press d again to delete \"{title}\" · Esc Cancel",
+      "copiedId": "Session ID copied",
+      "detailActions": "Enter Open · y Copy ID",
+      "detailClose": "↑/↓ Scroll · Esc Back",
+      "details": "Session details",
+      "empty": "No matching sessions",
+      "focus": "{key} Focus sessions",
+      "fold": "←/→ Fold/expand · z All",
+      "group": "←/→ Fold · Enter Toggle",
+      "help": "Session shortcuts",
+      "helpClose": "? / Esc Back to list",
+      "helpScroll": "↑/↓ Scroll · PgUp/PgDn",
+      "id": "ID",
+      "inUse": "This session is open in another process. Return to its terminal to continue.",
+      "inactive": "Inactive",
+      "inspect": "i Details · y Copy ID",
+      "jump": "Home/End · PgUp/PgDn",
+      "leave": "Esc Chat · q Hide sidebar",
+      "locked": "In use",
+      "manage": "r Rename · p Pin · a Archive · f Fork · d Delete · x Close",
+      "narrow": "The sidebar needs fullscreen mode and a terminal at least 96 columns wide and 10 rows tall.",
+      "navigate": "↑/↓ Move · Enter Open",
+      "needsYou": "Needs you",
+      "newSession": "New session",
+      "noPrevious": "No previous session in this terminal.",
+      "openHere": "Open here",
+      "pinned": "Pinned",
+      "previous": "b Previous session",
+      "project": "by project",
+      "ready": "Ready",
+      "recent": "Recent",
+      "remote": "Other terminal",
+      "rename": "Rename",
+      "restore": "r Rename · p Pin · a Restore · d Delete",
+      "running": "Running",
+      "search": "Search",
+      "showUnread": "u Unread / all · Tab Filter",
+      "sort": "s Recent / by project",
+      "title": "Sessions",
+      "unarchive": "a Restore archived session",
+      "unavailable": "Session no longer available",
+      "unknown": "Other projects",
+      "unread": "Unread",
+      "unsaved": "Sidebar preference could not be saved.",
+      "updated": "Updated",
+      "waiting": "w Go to waiting session",
+      "workspace": "Project"
+    },
+    "statsSections": {
+      "bridgeNotStarted": "not started",
+      "bridgeRunning": "running · {count} connected",
+      "bridgeUnsupported": "unsupported by this agent",
+      "cogniaParity": "Cognia parity",
+      "cogniaTools": "Cognia tools",
+      "compactBridgeNotStarted": "bridge not started",
+      "compactBridgeUnavailable": "unavailable on this agent",
+      "context": "Context",
+      "contextVer": "Context ver",
+      "restartsOn": "Restarts on",
+      "toolBridge": "Tool bridge",
+      "toolsCompact": "{builtin} built-in · {host} host · {userMcp} user MCP",
+      "toolsDetailed": "{builtin} built-in · {host} host",
+      "topTools": "Top tools",
+      "userMcp": "User MCP"
+    },
     "stopping": "stopping",
     "thinking": "Thinking",
     "todos": "Todos",
@@ -13252,6 +13476,12 @@
       "search": "Search tool name, purpose, source or parameters",
       "source": "Source: {source}",
       "title": "Built-in tools"
+    },
+    "transcriptScroll": {
+      "jumpHint": " · End to jump to latest",
+      "moreBelowMany": "↑ {count} more lines below",
+      "moreBelowOne": "↑ 1 more line below",
+      "newCount": " · {count} new"
     },
     "trustChoose": "Choose another folder…",
     "trustDescription": "Cognia Agent may read and edit files and run commands in this folder.",
@@ -13374,6 +13604,7 @@
     "hunkNav": "[/] hunks",
     "hunkPosition": "hunk {current}/{total}",
     "hunks": "{count} hunks",
+    "insert": "i insert to chat",
     "loading": "Loading changes…",
     "markViewed": "x mark viewed",
     "matches": "{current}/{total} matches",
@@ -13462,22 +13693,75 @@
       "title": "Configured hooks ({count})"
     }
   },
+  "cliUiRewind": {
+    "ambiguous": "Checkpoint #{seq} matches {count} checkpoints written by different runs of this session, so nothing was restored.",
+    "busy": "A turn is running. Stop it first (Esc), then rewind.",
+    "detached": "Checkpoint #{seq} is no longer in the conversation; only its files can go back: /rewind files {seq}.",
+    "editUnavailable": "This message cannot be edited here: it is not a turn of this session's saved conversation.",
+    "edited": "Edited and re-ran from here. File changes were kept — /rewind files with the checkpoint number undoes them.",
+    "empty": "No checkpoints yet — they're captured as the agent works.",
+    "nativeCutUnavailable": "This conversation can't be cut back to that turn: its Claude session did not record where the reply before it ended. Nothing was changed; start a new session (/clear) or rewind files only.",
+    "nativeFailed": "The native checkpoint could not rewind the files.",
+    "nativeUnavailable": "The native checkpoint runtime is unavailable.",
+    "notFound": "Checkpoint #{seq} not found.",
+    "notRestored": "Not restored: {paths}.",
+    "notRestoredEntry": "{path} ({reason})",
+    "patchEmpty": "Partial patch snapshot {id} had no files to restore.",
+    "patchFailed": "Partial patch recovery failed ({id}): {reason}",
+    "patchItemMany": "{id} · {count} files written (failed at {file})",
+    "patchItemOne": "{id} · 1 file written (failed at {file})",
+    "patchNoSession": "No active session for partial patch recovery.",
+    "patchNone": "No partial patch recovery snapshots available for this session.",
+    "patchRestored": "Restored {count} file(s) from partial patch snapshot {id}.",
+    "patchTitle": "Recover partial patch",
+    "picker": {
+      "both": "Files and conversation — undo this turn and every later one",
+      "conversation": "Conversation only — keep the files as they are",
+      "fileOne": "1 file",
+      "files": "{count} files",
+      "filesOnly": "files only",
+      "files_scope": "Files only — keep the conversation",
+      "scopeTitle": "Rewind to #{seq} · {label}",
+      "title": "Rewind to checkpoint"
+    },
+    "reasons": {
+      "changed": "changed since that turn; kept",
+      "failed": "failed: {detail}",
+      "not-empty": "directory holds files the checkpoint never saw; kept",
+      "outside-workspace": "outside the workspace",
+      "shadow-missing": "backup missing",
+      "too-large": "too large to snapshot",
+      "unreadable": "unreadable"
+    },
+    "rewound": {
+      "both": "Rewound files and conversation to #{seq} — {label}.",
+      "conversation": "Rewound the conversation to #{seq} — {label}. Files were kept as they are.",
+      "files": "Rewound files to #{seq} — {label}. The conversation was kept."
+    },
+    "usage": "Usage: /rewind {scope} [seq] — without a number it opens the list."
+  },
   "cliUiSettings": {
+    "confirmRemoveRootBody": "Remove `{path}` from additional readable roots?",
+    "confirmRemoveRootTitle": "Remove additional root",
     "credentialDescription": "Set or replace the active provider's API key or subscription token.",
     "credentialDescriptionExternal": "Set or replace the saved built-in provider's API key or subscription token.",
     "editFooter": "Editing · ←/→ value · Enter save · Esc cancel · Tab section",
     "editFooterCompact": "←→ value · Enter save · Esc cancel",
     "editFooterTiny": "←→ Enter Esc",
-    "footer": "←/→ Tab section · ↑/↓ row · Enter edit/open · Space toggle · r reset · Esc close",
-    "footerCompact": "←→ Tab section · Enter edit · Esc close",
+    "fieldRequired": "{label} is required",
+    "fieldUpdated": "Updated {field}.",
+    "footer": "←/→ Tab section · / search · ↑/↓ row · Enter edit · Space toggle · r reset · e config · Esc close",
+    "footerCompact": "←→ Tab section · / search · Enter edit · Esc close",
     "footerTiny": "Tab ↑↓ Enter Esc",
+    "formFooter": "Tab/↑↓ field · ←→ cursor/choose · Ctrl+U clear · Enter submit · Esc cancel",
     "hookLabel": "Hook: {id}",
-    "keyDescription": "Current binding — change it from Rebind a key… below.",
+    "keyDescription": "Press Enter to rebind this shortcut, or r to reset it to default.",
     "keys": {
       "agentsPanel": "Open running-agents panel",
       "attachmentsPanel": "Manage image attachments",
       "clearScreen": "Clear screen",
       "collapseAll": "Expand / collapse all",
+      "composeInEditor": "Edit draft in external $EDITOR",
       "copyCodeBlock": "Copy last code block",
       "copyLast": "Copy last reply",
       "copyLastUser": "Copy your last message",
@@ -13496,6 +13780,7 @@
       "pasteImage": "Paste image from clipboard",
       "redo": "Redo edit",
       "selectionCycle": "Cycle drag-to-select mode",
+      "sidebar": "Focus or hide sidebar",
       "undo": "Undo edit",
       "verboseToggle": "Toggle detail mode",
       "workflowInspect": "Inspect workflow step"
@@ -13505,12 +13790,26 @@
     "providerDescription": "Which AI provider serves this session (opens the provider picker).",
     "providerDescriptionExternal": "Saved provider for the built-in backend; changing it leaves the active external agent unchanged.",
     "providerExternal": "Built-in provider",
+    "rebindField": "Key chord",
+    "rebindTitle": "Rebind · {action}",
     "removeRootDescription": "Remove this additional root from the session configuration.",
     "removeRootLabel": "Remove root {index}…",
+    "requiresAutoCompact": "Requires 'Auto-compact context' to be on.",
+    "requiresBell": "Requires 'Ring the bell when a turn finishes' to be on.",
+    "requiresFullscreen": "Applies only in fullscreen layout.",
+    "requiresMascot": "Requires 'Mascot' to be on.",
     "rows": {
       "additionalRoots": {
         "description": "Browse to add a root. Actual access depends on the external agent and its permissions.",
         "label": "Additional roots…"
+      },
+      "agentBackend": {
+        "description": "Switch between the built-in Cognia runtime and external CLI agents.",
+        "label": "Agent backend"
+      },
+      "agentMode": {
+        "description": "Choose a built-in or custom agent mode (.cognia/modes/*.json).",
+        "label": "Agent mode"
       },
       "aiSdkMaxSteps": {
         "description": "Max agentic tool-call legs per turn on OpenAI-compatible providers (runaway backstop).",
@@ -13531,6 +13830,14 @@
       "autoRoute": {
         "description": "One-shot/headless run only: route each prompt to the cheapest capable tier.",
         "label": "Auto tier routing (headless run)"
+      },
+      "autosuggestAi": {
+        "description": "Model-powered inline ghost-text continuations while typing (opt-in).",
+        "label": "AI autosuggest"
+      },
+      "autosuggestLocal": {
+        "description": "Inline ghost-text completions from command and prompt history.",
+        "label": "Local autosuggest"
       },
       "clickToExpand": {
         "description": "Fullscreen only: a mouse click toggles just that cell (disables burst-folding).",
@@ -13655,6 +13962,10 @@
         "description": "Max lines of an expanded inline result before the tail is summarised.",
         "label": "Inline result line cap"
       },
+      "mcpPanel": {
+        "description": "Inspect, reconnect, and toggle MCP servers and their tools.",
+        "label": "MCP servers…"
+      },
       "mode": {
         "description": "How tool calls are approved (default / acceptEdits / plan / bypass / …).",
         "label": "Permission mode"
@@ -13671,6 +13982,10 @@
         "description": "Ring the terminal bell after a long turn so you can tab away.",
         "label": "Ring the bell when a turn finishes"
       },
+      "openConfig": {
+        "description": "Open the user config file in your external editor.",
+        "label": "Open config.json…"
+      },
       "output-style": {
         "description": "Response style appended to the system prompt (concise / explanatory / learning).",
         "label": "Output style"
@@ -13683,12 +13998,16 @@
         "description": "Expose the in-tree first-party plugin tools (web-tools, workflow, …) to the agent.",
         "label": "Plugin tools (dynamic workflow)"
       },
+      "pluginsPanel": {
+        "description": "Inspect and manage installed Cognia plugins.",
+        "label": "Plugins…"
+      },
       "provider": {
         "label": "Provider"
       },
-      "rebind": {
-        "description": "Open the interactive keybinding editor.",
-        "label": "Rebind a key…"
+      "sandbox": {
+        "description": "Confine shell and file tools inside the OS/microVM sandbox.",
+        "label": "OS sandbox"
       },
       "selection": {
         "description": "In-app text selection over the rendered frame; auto-copy puts it on the clipboard on release.",
@@ -13697,6 +14016,10 @@
       "showActiveSkills": {
         "description": "Print an 'Active skills (N): …' notice whenever a turn loads enabled skills.",
         "label": "Announce active skills each turn"
+      },
+      "sidebar": {
+        "description": "Show the session list in wide fullscreen terminals.",
+        "label": "Session sidebar"
       },
       "skillDirs": {
         "description": "Extra directories to discover SKILL.md skills from.",
@@ -13709,6 +14032,10 @@
       "skillTool": {
         "description": "Let the agent load a skill's instructions on demand via the Skill tool.",
         "label": "Skill tool"
+      },
+      "skillsPanel": {
+        "description": "Browse, enable, disable, or author SKILL.md skills.",
+        "label": "Skills…"
       },
       "slashCommandTool": {
         "description": "Let the agent run a slash command via the SlashCommand tool.",
@@ -13831,6 +14158,11 @@
         "label": "Web tools (search/fetch)"
       }
     },
+    "saveFailed": "Setting changed (couldn't save to config).",
+    "searchEmpty": "No settings match.",
+    "searchFooter": "Type to filter · ↑/↓ row · Enter edit · Space toggle · Esc clear",
+    "searchFooterCompact": "Type filter · Enter edit · Esc clear",
+    "searchPlaceholder": "type to search all settings",
     "sections": {
       "advanced": "Advanced",
       "appearance": "Appearance",
@@ -13844,14 +14176,19 @@
       "tools": "Tools & Skills",
       "workspace": "Workspace"
     },
+    "statusAlreadyDefault": "Default",
+    "statusReset": "Reset",
+    "statusSaved": "Saved",
     "title": "Settings",
     "unavailable": "unavailable",
+    "unlistedModeModel": "{provider} does not list the selected mode's model {model}. Choose a compatible model with /model if needed.",
     "values": {
       "agentDefault": "agent default",
       "all": "all",
       "apiKey": "API key configured",
       "autoBranch": "auto (main → master)",
       "autoDetect": "auto-detect",
+      "builtin": "built-in",
       "custom": "custom",
       "customLimits": "{count} (edit in config.json)",
       "default": "default",
@@ -13865,17 +14202,17 @@
       "notConfigured": "not configured",
       "off": "off",
       "on": "on",
-      "openEditor": "open editor",
       "openPanel": "open panel",
       "overridden": "{count} overridden",
       "requested": "{effective} (requested {requested})",
       "roots": "{count} roots",
       "set": "set",
       "token": "token configured",
-      "tools": "{count} tools"
+      "tools": "{count} tools",
+      "unlimited": "unlimited"
     },
     "workspaceBusy": "Finish or stop the current response before switching directories.",
-    "workspaceChanged": "Working directory: {path}. Agent context will restart on the next message; the visible transcript is retained.",
+    "workspaceChanged": "Working directory: {path}. Started a new session there; previous messages are in /sessions.",
     "workspaceFailed": "Could not switch directory: {error}",
     "workspaceInvalid": "Not a directory: {path}",
     "workspaceRootsMemory": "Could not save additional directories. This change is active only for this CLI session.",
@@ -13890,7 +14227,10 @@
     "crash": "✗ Something went wrong",
     "crashHint": "The error was logged. Press r to reset the session · q or Esc to quit.",
     "doctor": "Run /doctor",
+    "exitWithoutTrust": "No, exit",
     "failure": "Couldn't start {backend} — failed while {stage}.",
+    "fallbackNotice": "Switched to the built-in agent — {backend} could not start.",
+    "filterPlaceholder": "Type to filter or paste a path…",
     "folderNotDirectory": "The selected path is no longer a directory.",
     "folderReadError": "Cannot read directory: {error}",
     "hiddenHidden": "show hidden",
@@ -14255,6 +14595,7 @@
   "computerUseTarget": {
     "agentControlDisabled": "Agent control is off or qualification is no longer current",
     "changeFailed": "The target could not be changed. Check its delegation and try again.",
+    "cleanupFailed": "The target was saved. The Host has not confirmed release of the previous delegation.",
     "description": "Choose where the agent controls the desktop. Managed cloud desktops require a live Host delegation.",
     "disabledDesktop": "Desktop {desktop} — {reason}",
     "inherit": "Follow the agent's target",
@@ -14263,8 +14604,12 @@
     "local": "This computer",
     "managedDesktop": "Desktop {desktop}",
     "managedGroup": "Managed cloud desktops",
+    "rebind": "Renew desktop binding",
+    "retryCleanup": "Retry release",
     "unavailable": "Selected target is unavailable",
-    "unsavedCharacter": "Save this agent before binding a managed desktop"
+    "unsavedCharacter": "Save this agent before binding a managed desktop",
+    "workflowDescription": "Choose this computer or a sandbox for this workflow step.",
+    "workflowInvalidDraft": "Finish editing the JSON before changing the desktop."
   },
   "connectors": {
     "audit": {
@@ -15401,10 +15746,9 @@
   },
   "customMode": {
     "a2uiSettings": "A2UI Template",
-    "a2uiSettingsDesc": "Pair this mode with an Agent-to-UI template.",
+    "a2uiSettingsDesc": "Choose whether this mode supports interactive responses. The sample is for the editor only.",
     "addTag": "Add tag",
     "advanced": "Advanced",
-    "aiGenerate": "AI Generate",
     "applyRecommendedMcpTools": "Apply Recommended",
     "available": "available",
     "basic": "Basic",
@@ -15431,7 +15775,7 @@
     "editMode": "Edit Custom Mode",
     "editModeDesc": "Update the configuration of this custom mode.",
     "enableA2UI": "Enable A2UI",
-    "enableA2UIDesc": "Render the mode response inside an A2UI template.",
+    "enableA2UIDesc": "Allow the agent to generate an interactive A2UI response.",
     "exampleCoding": "A coding assistant that helps debug Rust code and explains compiler errors.",
     "exampleData": "A data analyst that crunches CSVs, runs aggregations, and generates Markdown reports.",
     "exampleResearch": "A research assistant that finds, summarizes, and cross-references academic papers.",
@@ -15442,9 +15786,9 @@
     "formatMarkdown": "Markdown",
     "formatReact": "React",
     "formatText": "Text",
-    "generate": "Generate",
-    "generateFromDescription": "Generate from Description",
-    "generateFromDescriptionDesc": "Describe what you need; the editor fills in tools, prompt, and category.",
+    "generate": "Match template",
+    "generateFromDescription": "Match a template by description",
+    "generateFromDescriptionDesc": "Local keyword matching fills in tools, prompts and category. Review the suggestions before saving.",
     "generatedPrompts": {
       "business": "You are a business assistant. Help users with business planning, analysis, and communication.",
       "creative": "You are a creative assistant. Help users with writing, design, and creative projects.",
@@ -15460,8 +15804,11 @@
     "generationPromptPlaceholder": "e.g., A coding assistant that explains diffs and runs tests...",
     "icon": "Icon",
     "includeA2UITemplate": "Include A2UI template",
-    "livePreview": "Live Preview",
-    "livePreviewDesc": "Render generated output as a live preview when available.",
+    "invalidItem": "Mode {position} is invalid. No modes were imported.",
+    "invalidMaxTokens": "Enter a positive whole number or clear the field to use the default.",
+    "livePreview": "Preview template",
+    "livePreviewDesc": "Show the saved sample in this editor.",
+    "matchTemplate": "Match template",
     "maxTokens": "Max Tokens",
     "maxTokensPlaceholder": "Leave empty to use default",
     "mcpBudgetDescription": "Up to {maxTools} MCP tools can be active per mode (recommended: {minTools}).",
@@ -15484,14 +15831,16 @@
     "no": "No",
     "noMcpServers": "No MCP servers connected",
     "noToolsSelected": "No tools selected",
-    "outputFormat": "Output Format",
+    "outputFormat": "Preferred output format",
     "outputLabel": "Output:",
     "outputSettings": "Output",
     "permissionInherit": "Inherit conversation policy",
     "permissionMode": "Permission Mode",
     "previewLabel": "Preview:",
     "recommended": "Recommended",
+    "rejectedRecords": "Download {count} incompatible mode records to review and correct them.",
     "removeTag": "Remove {tag}",
+    "resetTemperature": "Use default temperature",
     "searchIcons": "Search icons...",
     "selected": "selected",
     "systemPrompt": "System Prompt",
@@ -15532,6 +15881,7 @@
     "detailEmptyTitle": "No mode selected",
     "duplicate": "Duplicate",
     "editMode": "Edit {name}",
+    "experimentalPresentation": "This experimental preset runs tools as code. Custom modes use native tools, so this preset cannot be copied.",
     "exportedModes": "Exported {count} modes",
     "failedToImportMode": "Failed to import mode",
     "failedToParseFile": "Failed to parse file",
@@ -16623,9 +16973,8 @@
           "sessionsRead": "Read conversations"
         },
         "capabilityLabel": "Capability",
-        "description": "Let a restricted paired device read or write files only inside the Host workspaces you pick (ADR-0245).",
-        "dormant": "not in effect yet",
-        "dormantOption": "{capability} (not in effect yet)",
+        "description": "Grant a restricted paired device file access or read-only conversation history in a selected Host workspace.",
+        "dormant": "Update the Host to enable scoped history and grant it again.",
         "durationLabel": "Lasts",
         "durations": {
           "1d": "1 day",
@@ -16638,7 +16987,8 @@
         "expired": "ended: no longer in effect",
         "expiresIn": "ends {when}",
         "grantedToast": "Granted {capability} on {workspaceId}.",
-        "hostLevelWarning": "Workspace grants confine the workspace file commands. Terminal, shell, and agent execution grants remain Host-level unless the workspace runs inside a container sandbox.",
+        "historyScope": "Only conversation titles and message text visible to this device in the selected folder are shared. Archived, embedded and shared conversations, tools and attachments are excluded.",
+        "hostLevelWarning": "File and history grants apply only to the selected workspace. Terminal, shell and agent execution remain Host-level unless the workspace runs in a container sandbox.",
         "hostLevelWarningTitle": "Host-level shell and agent grants bypass file-tool limits",
         "loadError": "Could not load workspace grants: {error}",
         "missing": "not in effect: this Host no longer has the workspace",
@@ -16652,7 +17002,7 @@
         "revokeAria": "Revoke {capability} on {workspaceId}",
         "revokedToast": "Revoked {capability} on {workspaceId}.",
         "saveError": "Could not update workspace grant: {error}",
-        "stale": "not in effect: the workspace now names another folder",
+        "stale": "Inactive until you confirm this folder again",
         "title": "Workspace grants",
         "workspaceLabel": "Workspace",
         "workspacePlaceholder": "Choose a workspace"
@@ -16975,11 +17325,12 @@
         "writeOnly": "This grant lets the device write here but not read, so the workspace cannot be listed. Ask the Host's owner for Read files as well."
       },
       "capabilities": {
+        "history": "History",
         "read": "Read",
         "write": "Write"
       },
       "choose": "Choose a workspace to browse.",
-      "description": "The folders on the Host this device may open. The Host's owner chooses them under Devices → Access.",
+      "description": "Open files or read conversations in workspaces granted by the Host owner under Devices → Access.",
       "emptyBody": "Ask the Host's owner to grant this device a workspace under Devices → Access → Workspace grants, then refresh.",
       "emptyTitle": "No workspace granted yet",
       "file": {
@@ -16999,6 +17350,21 @@
         "saving": "Saving…",
         "tooLarge": "{name} is {size}, too large to open here.",
         "unsaved": "Unsaved changes"
+      },
+      "files": "Files",
+      "history": {
+        "assistant": "Assistant",
+        "back": "Conversations",
+        "empty": "No conversations are available in this folder.",
+        "loading": "Loading history…",
+        "more": "Load more",
+        "noText": "This conversation has no visible text.",
+        "retry": "Try again",
+        "scope": "Read-only text from this folder. Some conversations and titles are private.",
+        "title": "Conversation history",
+        "unavailable": "History is unavailable. Check the Host connection and workspace grant.",
+        "untitled": "Conversation {id}",
+        "user": "User"
       },
       "listLabel": "Workspaces",
       "loadError": "Could not ask the Host which workspaces this device may open: {error}",
@@ -18973,6 +19339,28 @@
     }
   },
   "docsSite": {
+    "backToTop": "Back to top",
+    "diagram": {
+      "close": "Close (Esc)",
+      "error": "Mermaid render error",
+      "expand": "Expand diagram",
+      "fit": "Fit to screen",
+      "hide": "Hide source",
+      "reset": "Reset zoom to fit",
+      "source": "Source",
+      "view": "View source",
+      "viewer": "Diagram viewer",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out"
+    },
+    "footer": {
+      "alternate": "中文版本",
+      "edit": "Edit this page on GitHub",
+      "no": "Not helpful",
+      "question": "Was this page helpful?",
+      "updated": "Last updated:",
+      "yes": "Helpful"
+    },
     "home": {
       "browseEyebrow": "Browse by area",
       "browseTitle": "Pick up wherever your question starts.",
@@ -19209,12 +19597,16 @@
       "noRun": "No calibration run yet. Add examples and run the judge.",
       "output": "Assistant answer",
       "outputPlaceholder": "The answer the judge scores",
+      "pairCount": "{count} pairs",
+      "pairError": "Each question needs exactly two distinct, confirmed answers with matching history and reference.",
+      "pairHelp": "For formal comparisons, add two different answers with confirmed labels per question. Each judge needs 30 valid pairs per rubric. Each pair uses up to two requests to check both answer orders.",
       "pickSet": "Calibration set",
       "reference": "Reference (optional)",
       "referencePlaceholder": "Gold answer the judge may use",
       "rubric": "Rubric",
       "rubricPlaceholder": "What does pass vs fail mean?",
       "run": "Run calibration",
+      "runPair": "Run A/B calibration",
       "running": "Running…",
       "setName": "Set name",
       "setNamePlaceholder": "e.g. task-completion-v1",
@@ -19323,6 +19715,9 @@
       },
       "heading": "Quality gate",
       "hint": "Optional pass/fail thresholds applied to every run of this dataset.",
+      "inconclusive": "Gate inconclusive",
+      "legacy": "Legacy scoring · read only",
+      "required": "Required scorers",
       "save": "Save gate",
       "savedNotice": "Gate saved"
     },
@@ -19521,6 +19916,7 @@
           "error": "Configuration change failed",
           "field": "Field",
           "preview": "Preview diff",
+          "reviewChanged": "Review changed. Refresh the recommendation and preview the changes again.",
           "rollback": "Rollback",
           "targetId": "Target id",
           "targetType": "Configuration target",
@@ -19538,6 +19934,7 @@
           "adjudicator": "Adjudicator identity",
           "agreement": "Reviewer agreement",
           "agreementValue": "{agreed} of {eligible} eligible pairs agree ({rate, number, ::percent}).",
+          "assistant": "Assistant",
           "bundle": "Portable encrypted assignment bundle",
           "create": "Create blind review batch",
           "decisions": {
@@ -19563,7 +19960,9 @@
           "reviewer": "Reviewer identity",
           "right": "Output B",
           "tie": "Tie",
-          "title": "Blind multi-reviewer batch"
+          "title": "Blind multi-reviewer batch",
+          "unjudgeable": "Required context is unavailable. Abstain or exclude this pair.",
+          "user": "User"
         },
         "caseEvidence": "Case-level evidence",
         "caseEvidenceHint": "Inspect repetitions, outputs, trajectories, scorer provenance, and review state without exposing credentials.",
@@ -19598,9 +19997,10 @@
         "recommended": "Recommended: {variant}",
         "recommendedHint": "This candidate is non-dominated, satisfies every hard constraint, and is separated by the configured confidence policy.",
         "statuses": {
-          "errored": "Errored",
+          "errored": "Execution error",
           "failed": "Failed",
-          "passed": "Passed"
+          "passed": "Passed",
+          "scorerError": "Scoring error"
         },
         "title": "Review recommendation",
         "variant": "Variant"
@@ -19813,10 +20213,16 @@
       "capabilities": "Capabilities (comma-separated)",
       "character": "Character",
       "close": "Close",
+      "collectOnly": "Collect outputs only (skip all scoring)",
       "defaultCharacter": "Default agent",
       "deterministicOnly": "No judge provider configured — running deterministic scorers only.",
+      "evalDataset": "Evaluation dataset ID",
+      "evalSplit": "Evaluation split (leave empty for the full dataset)",
+      "evalStaging": "Evaluate staging version",
+      "external": "{count} selected scorers may call the judge model and incur fees.",
       "failed": "Run failed: {error}",
       "heading": "Configure run",
+      "judgeModel": "Judge model (optional)",
       "k": "Repetitions (k)",
       "kind": {
         "chat": "Chat",
@@ -19826,6 +20232,7 @@
       },
       "noCases": "This dataset has no cases yet. Add or import some before running it.",
       "noTargets": "Add at least one target with a model / Squad / workflow id.",
+      "none": "Select a scorer or choose collection only.",
       "progress": "{done} / {total} · {passing} passing · {ungraded} ungraded",
       "progressLabel": "Run progress",
       "removeTarget": "Remove target",
@@ -19839,10 +20246,13 @@
       "targetLabel": "Label",
       "targetRef": "Model / Squad / workflow id",
       "targets": "Targets",
-      "twinModel": "Twin model"
+      "twinModel": "Twin model",
+      "versionId": "Workflow version ID"
     },
     "runDetail": {
+      "abstention": "Correct abstentions",
       "agentOutput": "Agent answer",
+      "attempt": "Attempt {n}",
       "back": "Back",
       "calibration": {
         "cancel": "Cancel",
@@ -19862,6 +20272,7 @@
       "gateFailed": "Gate failed",
       "gatePassed": "Gate passed",
       "graded": "{graded} graded · {ungraded} ungraded",
+      "judgeUsage": "Judge cost ({count} calls)",
       "latency": "{ms} ms",
       "loading": "Loading run…",
       "noCases": "No per-case results recorded for this run.",
@@ -19870,7 +20281,9 @@
       "pass": "Pass",
       "passAt1": "pass@1 {pct}%",
       "passHatK": "pass^{k} {pct}%",
+      "ragMap": "Mean AP@K (ranked chunks)",
       "sampleError": "This case failed to run: {error}",
+      "scorerError": "{id} scoring failed. {error}",
       "scorersFailed": "These scorers failed on every case and graded nothing: {scorers}. The numbers above are not trustworthy — check the judge provider and re-run.",
       "status": {
         "aborted": "Cancelled",
@@ -19882,6 +20295,7 @@
         "running": "Running",
         "scored": "Scored"
       },
+      "traceCollection": "Trace collection took {ms} ms",
       "ungraded": "Ungraded",
       "ungradedHint": "{count} case(s) had no applicable scorer, so they are excluded from the pass rates above. Add a reference (expected output, tools or context) or select a scorer that can grade them.",
       "verdict": "Verdict"
@@ -19923,6 +20337,7 @@
       "exact-match": "Exact match",
       "judge-instruction-following": "Instruction following (LLM judge)",
       "judge-task-completion": "Task completion (LLM judge)",
+      "judge-twin-style": "Twin voice match (blind judge)",
       "numeric-match": "Numeric match",
       "rag-answer-relevancy": "Answer relevancy",
       "rag-context-precision": "Context precision",
@@ -20010,6 +20425,84 @@
       "tag": "Tag",
       "tagPlaceholder": "Tag (e.g. prod)",
       "version": "v{version}"
+    }
+  },
+  "evalOnline": {
+    "cancel": "Cancel",
+    "cap": "Daily budget (USD)",
+    "confirm": "Confirm and save regression case",
+    "consent": "Enabling sends redacted request and answer previews to the selected provider. Requires trace content capture. Errors bypass sampling. Daily limits still apply. Missing usage is charged at the reservation estimate.",
+    "dataset": "Regression dataset",
+    "datasetFirst": "Create a dataset before saving this trace as a regression case.",
+    "edit": "Edit policy",
+    "failed": "Failed",
+    "feedbackSaved": "Flagged for review.",
+    "feedbackUnavailable": "No eligible policy, or this trace was already flagged.",
+    "history": "Queue and recent traces",
+    "inputPerMillion": "Input USD per million tokens",
+    "judge": "Sample previews for a model judge",
+    "judgeCost": "Judge cost USD {cost}",
+    "ledger": "Today (UTC) · ${spent} booked · ${held} reserved · {started} judge requests · {judged} verdicts",
+    "limit": "Daily call limit",
+    "modelId": "Independent judge model ID",
+    "name": "Policy name",
+    "negativeFeedback": "Flag an unsatisfactory response",
+    "negativeReview": "Request review on negative feedback and prioritize the enabled judge within its limits",
+    "new": "Create a policy",
+    "noScores": "No observations found for this trace.",
+    "outputPerMillion": "Output USD per million tokens",
+    "outside": "This trace falls outside the sample.",
+    "passed": "Passed",
+    "pause": "Pause",
+    "preview": "Preview sampling by trace ID",
+    "prompt": "Review and edit the request",
+    "providerId": "Provider ID",
+    "queue": "{queued} waiting · {running} running · oldest wait {seconds}s · {arrivals} added in the past minute",
+    "rate": "Sampling probability (0–1)",
+    "requirement": "Required phrase in the answer",
+    "resume": "Enable",
+    "review": "Review requested",
+    "rubric": "Criterion for a passing answer",
+    "save": "Save and enable",
+    "saveError": "Could not save. Check the required fields and the current account.",
+    "saved": "Policy updated.",
+    "savedCase": "Regression case saved.",
+    "scope": "Blank filters include all recorded agent turns for this account. Use a recorded trace tag such as surface:chat or op:invoke_agent. The workspace defaults to the span’s project.",
+    "selected": "This trace falls inside the sample.",
+    "summary": "Evaluate persisted traces for tool repetition and cost. Collection requires agent tracing. No model runs unless you enable the judge.",
+    "tags": "Trace tags, comma separated",
+    "throughput": "Last minute · {completed} processed · {graded} graded · {measured} measured · {retries} deferred · {skipped} skipped · {failed} failed ({partialFailures} partial) · longest wait {waitSeconds}s · arrivals minus this window’s completions {net}",
+    "title": "Online evaluation",
+    "traceId": "Find observations by trace ID",
+    "tries": "Attempts {count}",
+    "workspace": "Workspace ID (optional)"
+  },
+  "evalRepair": {
+    "allMatch": "Require all terms",
+    "baseline": "Baseline",
+    "confirmTools": "Use recorded tool calls as expected tools",
+    "confirmUngraded": "Import {count} cases with grading rules still pending",
+    "differentPlan": "Settings or versions differ. Deltas require matching grading settings and unchanged cases.",
+    "matched": "{count} of {total} cases have comparable results in every run.",
+    "membershipOnly": "Only dataset membership will be restored. Edited content is preserved.",
+    "missing": "Missing",
+    "noRule": "No deterministic answer check",
+    "setBaseline": "Set as baseline",
+    "skippedRow": "Skipped row {row} · {reason}",
+    "toolCheck": "Check tool calls",
+    "ungraded": "Ungraded",
+    "unknownCases": "Content unknown for {count} cases.",
+    "workflow": {
+      "caseSetMismatch": "The Eval case set does not match the release policy",
+      "datasetMissing": "The configured Eval dataset was not found",
+      "datasetVersionMismatch": "The Eval run does not use the current dataset version",
+      "expiredRun": "The Eval run is older than the configured freshness window",
+      "incompleteImport": "Incomplete import. Re-import the same source with the same mapping and rerun Eval before release.",
+      "latencyExceeded": "Average Eval latency exceeds the configured limit",
+      "latencyUnknown": "Average Eval latency is incomplete or unavailable",
+      "missingRequiredGrades": "The Eval report lacks mandatory case grading evidence",
+      "snapshotMismatch": "The Eval snapshot does not match the current dataset",
+      "versionMissing": "No completed Eval run targets this immutable workflow version"
     }
   },
   "execution": {
@@ -21999,6 +22492,7 @@
       "approvalsSummaryNone": "None",
       "autoApprove": "Approve without asking",
       "autoApproveHint": "Approved without a prompt unless an \"Always ask for\" rule also matches.",
+      "autoApproveUnsupported": "This engine cannot enforce per-tool auto-approval patterns.",
       "codexWorkspaceAccessHint": "Network access and extra writable folders apply only when the effective permission mode is Accept edits (workspace write). These settings belong to this Cognia agent and do not inherit native Codex configuration.",
       "codexWorkspaceAccessInactive": "Inactive under the current default permissions or sandbox mode. These settings apply only to workspace-write runs; saved values are retained for per-run permission overrides.",
       "codexWritableRoots": "Extra writable folders",
@@ -22014,8 +22508,10 @@
       "maxSessions": "Maximum open sessions",
       "maxSessionsHint": "How many sessions this configuration keeps open at once. Opening one more first closes the least recently used idle sessions; a new session is refused only when every open one is busy. Leave empty for no limit.",
       "maxSessionsPlaceholder": "Unlimited",
+      "permissionModeUnsupported": "This engine cannot enforce the saved permission mode. It is kept as-is until you explicitly choose a supported mode.",
       "requireApprovalFor": "Always ask for",
       "requireApprovalForHint": "Shown to you even in modes that would approve them. In Don't ask mode they are denied.",
+      "requireApprovalUnsupported": "This engine cannot enforce mandatory per-tool approval rules.",
       "sandboxAllowedHosts": "Allowed hosts",
       "sandboxAllowedHostsEmpty": "An empty allowlist disables network access.",
       "sandboxAllowedHostsHint": "One host per line. Exact hostnames, IP literals, or *.domain patterns; no schemes, paths, or ports. A wildcard does not include the domain itself. Only HTTP proxy traffic and HTTPS CONNECT tunnels are supported; private and metadata addresses remain blocked.",
@@ -25189,6 +25685,7 @@
     },
     "conversationHeader": {
       "backToList": "Back to conversation list",
+      "characterDefault": "Inherited from the character",
       "computerUse": {
         "aria": "Computer Use is {state}",
         "cancelled": "No change — Computer Use stays off",
@@ -25245,6 +25742,7 @@
       "lastInboundMinutes": "Last message {minutes}min ago",
       "lastInboundTooltip": "Newest inbound message at {time}",
       "modeSwitchRequiresHost": "Mode switching needs a paired host",
+      "modeSwitchUnsupported": "This Host does not support mode changes for this conversation.",
       "more": "More",
       "moreAttention": "More — needs attention",
       "openContact": "Contact profile",
@@ -25720,6 +26218,9 @@
         "draft": "Draft",
         "silent": "Silent"
       },
+      "queued": "Mode change queued. Waiting for the Host to apply it.",
+      "saveFailed": "Could not save the conversation mode. Try again.",
+      "scope": "Inbox behavior is managed separately from chat presets. Changes apply to this conversation on the host.",
       "unavailable": {
         "assistant_inline_only": "Bound Squad or workflow runs in background as Delegate; unbind it first to answer inline."
       }
@@ -25799,6 +26300,13 @@
     },
     "outboundStatus": {
       "awaitingProvider": "Awaiting provider result",
+      "relay": {
+        "accepted": "Accepted by host",
+        "discarded": "Discarded on this device",
+        "failed": "Failed to reach host",
+        "pending": "Waiting for host",
+        "uncertain": "Host receipt unknown"
+      },
       "retry": "Retry",
       "status": {
         "deadlettered": "Dead-lettered",
@@ -29582,6 +30090,7 @@
       "env": "Environment variables",
       "errors": {
         "commandRequired": "Command is required for stdio transport.",
+        "configObjectRequired": "Enter a JSON object for the server configuration.",
         "invalidJson": "Config must be valid JSON: {error}",
         "jsonRevertFailed": "Can't switch back — JSON is invalid: {error}",
         "nameRequired": "Server name is required.",
@@ -29621,6 +30130,7 @@
       "format": "Format",
       "formatCommand": "Command",
       "formatJson": "JSON",
+      "scopeRequiresJson": "Use portable JSON to preserve OAuth scopes. Install commands omit them.",
       "secretNote": "Stored credentials are exported as their reference, never as the secret itself.",
       "subtitle": "{count, plural, one {# server} other {# servers}}, in another tool's format.",
       "target": "For",
@@ -29651,7 +30161,8 @@
       "search": "Search presets…",
       "subtitle": "Pick a preset to add a popular server, or choose Custom to configure one by hand.",
       "tagAll": "All",
-      "title": "Add MCP server"
+      "title": "Add MCP server",
+      "tregDescription": "Search the Treg catalog and inspect prices. OAuth grants catalog access only."
     },
     "group": {
       "disabled": "Disabled",
@@ -30840,6 +31351,7 @@
         "failed": "Could not refresh: {reason}",
         "help": "Where this profile's shared issues, workspaces and membership come from. Sign in above first — the server identifies you by that session, and the organisation comes from it too.",
         "openWorkspace": "Open workspace",
+        "partialRefresh": "{count, plural, one {One workspace roster could not be refreshed.} other {# workspace rosters could not be refreshed.}} Previously saved members are still shown.",
         "refreshed": "Refreshed: {issues} shared issues, {workspaces} workspaces.",
         "save": "Save",
         "skipped": {
@@ -30988,6 +31500,7 @@
       "pushHostUnpaired": "This notification came from a Host that is no longer paired with this phone, so it wasn't opened.",
       "pushHostUnreadable": "Couldn't check which Host this notification came from, so it wasn't opened.",
       "pushTokenFailed": "Couldn't tell the desktop about this phone's push token ({reason}).",
+      "pushUnavailable": "Push notifications are unavailable. Open the app to check for updates.",
       "remoteBrowser": {
         "description": "Run an isolated Chromium session on the paired workspace runtime and stream it to Cognia.",
         "domains": {
@@ -31053,6 +31566,7 @@
         "reason": "Confirm resuming {label}",
         "title": "Resume device"
       },
+      "retryFailedTables": "Retry failed tables",
       "revoke": {
         "blocked": "Revoke not completed. {reason}",
         "description": "The device loses access immediately.",
@@ -32497,6 +33011,7 @@
       "discover": {
         "backToDiscover": "Back to discover",
         "baseUrlLocked": "URL locked from discovery",
+        "connectionRequirements": "For a self-signed LAN certificate, enable a relay or trusted HTTPS tunnel on the desktop. If your Host is missing after an update, pair again with a new invitation.",
         "discoveryFailedDescription": "Nearby discovery stopped with an error, so an empty list doesn't mean no desktop is here. Local Network access for Cognia may be turned off. Allow it in Settings, then rescan.",
         "discoveryFailedTitle": "Couldn't search this network",
         "emptyDescription": "Make sure the desktop is on the same network with the companion server enabled.",
@@ -32832,12 +33347,14 @@
         "attachmentsNeedHost": "This desktop cannot receive attachments — the message was sent without them.",
         "branchNeedsHost": "This desktop cannot regenerate or edit from here — update it to the latest version.",
         "changes": {
+          "cancelled": "Change capture was cancelled or unavailable for this workspace.",
           "collapseDiff": "Hide the diff for {path}",
           "diffEmpty": "The desktop returned no diff body for this file.",
           "diffError": "Couldn't load this diff ({reason}).",
           "empty": "This turn changed no files.",
           "error": "Couldn't load changes ({reason}).",
           "expandDiff": "Show the diff for {path}",
+          "failed": "Capture failed. File changes could not be confirmed.",
           "kinds": {
             "created": "Added",
             "deleted": "Deleted",
@@ -32863,6 +33380,8 @@
         "collapseTurn": "Collapse turn details",
         "composerAria": "Follow-up message",
         "composerPlaceholder": "Send a follow-up…",
+        "continueAgent": "Continue in agent conversation",
+        "continueOnSource": "Continue with this agent on the original desktop.",
         "empty": "No messages yet.",
         "ended": "This session has ended.",
         "endedBadge": "Ended",
@@ -32904,10 +33423,29 @@
         "unsentRestored": "{count, plural, =1 {Stopped. Your unsent message is back in the message box.} other {Stopped. Your # unsent messages are back in the message box.}}"
       },
       "list": {
+        "all": "All statuses",
         "empty": "No sessions on the connected desktop yet.",
         "error": "Couldn't load sessions ({reason}).",
+        "filter": "Filter by status",
         "loading": "Loading sessions…",
+        "next": "Next page",
+        "noMatches": "No matching sessions.",
         "openAria": "Open {title}",
+        "previous": "Previous page",
+        "search": "Find a session, host, agent or repository",
+        "sourceAgent": "Desktop agent",
+        "status": {
+          "aborted": "Stopped",
+          "awaiting-decision": "Decision needed",
+          "completed": "Completed",
+          "fatal-error": "Failed",
+          "idle": "Idle",
+          "queued": "Queued",
+          "retryable-error": "Retryable error",
+          "running": "Running",
+          "stopping": "Stopping",
+          "unknown": "Status unknown"
+        },
         "untitled": "Untitled session"
       },
       "title": "Remote sessions"
@@ -33485,11 +34023,16 @@
       "humanInput": {
         "goneToast": "This form is no longer waiting for a response.",
         "heading": "{count, plural, one {# form waiting} other {# forms waiting}}",
+        "listUnavailable": "Could not load the forms.",
         "numberMaxError": "{field} must be at most {max}.",
         "numberMinError": "{field} must be at least {min}.",
+        "removeFile": "Remove file",
         "requiredError": "{field} is required.",
         "responded": "Response recorded; waiting for the remaining responders.",
+        "retry": "Retry",
         "selectPlaceholder": "Select an option",
+        "sensitive": "Sensitive field",
+        "staleList": "Could not refresh the forms. Last updated at {time}.",
         "submitFailedToast": "Couldn't reach the desktop — try again.",
         "submitRejectedToast": "The response was rejected.",
         "submittedToast": "Response submitted.",
@@ -33690,6 +34233,8 @@
       "issueAssignedTitle": "{actor} assigned you an issue",
       "issueFallback": "Open the shared issue board to see it.",
       "issueMentionedTitle": "{actor} mentioned you in an issue",
+      "seatExpiringBody": "Review the current end date and renewal options in Members.",
+      "seatExpiringTitle": "A workspace seat expires soon",
       "someone": "A teammate"
     },
     "delivery": {
@@ -34729,7 +35274,9 @@
       "pickerLabel": "Provider",
       "pickerSearch": "Search providers…",
       "title": "How do you want to sign in?",
-      "toastIncomplete": "Fill in what this provider needs before continuing."
+      "toastIncomplete": "Fill in what this provider needs before continuing.",
+      "variantCta": "Choose region or protocol",
+      "variantDescription": "Choose the region and protocol for your subscription account."
     },
     "rail": {
       "first-run": {
@@ -34868,25 +35415,73 @@
   },
   "organization": {
     "people": {
+      "assignClear": "Clear selection",
+      "assignConfirm": "Assign seats",
+      "assignEmpty": "No active workspaces.",
+      "assignExisting": "{person} · {workspace} · Unchanged · {role} · {term}",
+      "assignFailure": "{person} · {workspace} · Failed · {message}",
+      "assignHint": "Add {names} as members with no end date. Existing seats keep their roles and expiration dates.",
+      "assignOpen": "Assign workspaces ({count})",
+      "assignPerson": "Select {name} for workspace assignment",
+      "assignSuccess": "{person} · {workspace} · Added as member with no end date",
+      "directory": {
+        "applied": "Applied changes for {count} people.",
+        "apply": "Apply reviewed changes",
+        "changed": "The membership list changed. Review the latest changes before applying.",
+        "description": "Compare organization membership and workspace seats with the latest SCIM assignments.",
+        "disabled": "No directory is configured for this organization.",
+        "failed": "Could not reconcile the directory. Check the connection and workspace mappings, then retry.",
+        "manual": "A manually assigned or temporary seat conflicts with a directory assignment. Resolve the seat in Members.",
+        "mappingChanges": "Workspace mappings will change for {count} groups.",
+        "operation": {
+          "join": "Join",
+          "pause": "Pause",
+          "resume": "Resume",
+          "update": "Update"
+        },
+        "paused": "A manually paused member needs review before directory sync can continue.",
+        "preview": "Review directory changes",
+        "protected": "Directory assignments cannot manage organization owners or admins.",
+        "remove": "Remove seat",
+        "report": "{users} people, {groups} groups, {count} people with changes",
+        "title": "Directory sync",
+        "unmapped": "Groups with no workspace mapping: {groups}"
+      },
+      "directoryPaused": "Resume in the company directory",
       "empty": "Nobody is in this organization yet.",
       "handoverRow": "started by {creator} · {members, plural, one {# member} other {# members}}",
       "handoversBody": "Nobody left in these shared conversations may own them. Take one over from its workspace's members list.",
       "handoversTitle": "{count, plural, one {# conversation waits for a new owner} other {# conversations wait for a new owner}}",
       "loadFailed": "The people list could not be loaded.",
+      "loadMore": "Load more",
       "noMatches": "Nobody matches that search.",
+      "noPaused": "No members are paused.",
       "noSeats": "No workspace seats",
       "notPermittedBody": "Only the organization's owners and admins can see everyone in it. Ask one of them if something needs to change.",
       "notPermittedTitle": "Owners and admins only",
       "offboardHandsOn": "{count, plural, one {They own # shared conversation; it passes to another member or waits for an admin.} other {They own # shared conversations; each passes to another member or waits for an admin.}}",
       "ownedConversations": "{count, plural, one {Owns # shared conversation} other {Owns # shared conversations}}",
+      "pause": "Pause access",
+      "pauseBody": "Access to this organization and its workspaces will stop. Their role, workspace seats and history stay in place. Seat deadlines continue. Their shared chat memberships end, and invitations they issued are canceled.",
+      "pauseMember": "Pause access for {name}",
+      "pauseSuccess": "Member access paused",
+      "pausedOnly": "Show paused members only",
+      "pausedSince": "Paused since {date}",
       "peopleCount": "{count, plural, one {# person} other {# people}}",
       "peopleTitle": "People",
       "reason": {
+        "assigned": "Assigned from the organization directory",
         "offboarded": "Removed from the organization from the people list",
         "orgRoleChanged": "Organization role changed from the people list",
-        "ownershipTransferred": "Ownership transferred from the people list"
+        "ownershipTransferred": "Ownership transferred from the people list",
+        "paused": "Access paused from the people list",
+        "resumed": "Access restored from the people list"
       },
       "refresh": "Refresh",
+      "resume": "Resume access",
+      "resumeBody": "Their organization role and unexpired workspace seats will take effect again. They will need new invitations for shared chats. Handed-off conversations will stay with their current owners.",
+      "resumeMember": "Resume access for {name}",
+      "resumeSuccess": "Member access restored",
       "searchPlaceholder": "Search by name, id or workspace",
       "seat": "{workspace} · {role}",
       "truncated": "The organization has more people than this list shows.",
@@ -34909,18 +35504,28 @@
         "restore": "Restore",
         "retire": "Retire"
       },
+      "activity": "Activity in {name}",
       "create": "New workspace",
       "createBody": "Owners and admins reach it at once. Invite people from its members list.",
       "createTitle": "New shared workspace",
       "empty": "This organization has no shared workspaces yet.",
+      "filterAnyState": "All states",
+      "filterPerson": "Seat holder’s name or ID",
+      "filterRole": "Filter by workspace role",
+      "filterState": "Filter by workspace state",
+      "filterWorkspace": "Workspace name or ID",
       "lifecycle": "Archived workspaces stay readable and refuse every change. Retired ones stay readable until their content is purged.",
       "listCount": "{count, plural, one {# shared workspace} other {# shared workspaces}}",
       "listTitle": "Workspaces",
       "loadFailed": "The shared workspaces could not be loaded.",
+      "members": "Members of {name}",
       "nameLabel": "Name",
       "namePlaceholder": "Workspace name",
+      "noMatches": "No matching workspaces.",
       "notPermittedBody": "Only the organization's owners and admins manage its shared workspaces. Ask one of them if something needs to change.",
       "notPermittedTitle": "Owners and admins only",
+      "openActivity": "Activity",
+      "openMembers": "Members",
       "purgeOn": "Content purged {date}",
       "reason": {
         "archive": "Shared workspace archived from the organization settings",
@@ -34934,6 +35539,7 @@
       "renameTitle": "Rename workspace",
       "retireBody": "It becomes read-only now. After the grace period its shared conversations, canvases, files, issues, plans, runs, invitations and seats are deleted for good. Restore it before then to keep it.",
       "retireTitle": "Retire {name}?",
+      "seatHolder": "{name} · {role}",
       "state": {
         "active": "Active",
         "archived": "Archived (read-only)",
@@ -35870,6 +36476,22 @@
       "empty": "No timings recorded yet.",
       "filterLabel": "Filter by category",
       "hint": "Send a message in a conversation or open a heavy view to record timings.",
+      "outcomes": {
+        "cancelled": "Cancelled",
+        "description": "Closed attempts in this window since opening or clearing. Empty results count as success. Missing means the view left the foreground or tracking ended without an outcome.",
+        "error": "Error",
+        "missing": "Missing",
+        "success": "Success",
+        "title": "View outcomes",
+        "total": "Attempts",
+        "view": "View",
+        "views": {
+          "chat": "Conversation switches",
+          "inbox": "Inbox",
+          "search": "Search",
+          "workflow": "Workflow editor"
+        }
+      },
       "title": "Renderer timings"
     },
     "runtime": {
@@ -37830,7 +38452,8 @@
       "refresh": "Refresh",
       "selected": "{count} selected",
       "toggleFailedNames": "Failed: {names}",
-      "toggleResult": "{applied} applied, {queued} queued, {failed} failed, {skipped} skipped",
+      "toggleResult": "{applied} applied, {queued} queued, {waiting} waiting for services, {failed} failed, {skipped} skipped",
+      "toggleWaitingNames": "Waiting for a required service to start for {names}.",
       "toggling": "Working… {done}/{total}",
       "uninstall": "Uninstall",
       "uninstallSkipped": "{count, plural, =1 {1 plugin can't be uninstalled here and was skipped.} other {# plugins can't be uninstalled here and were skipped.}}",
@@ -40183,13 +40806,18 @@
     },
     "update": {
       "availableCount": "{count} available",
+      "checkFailed": "Could not check for updates for {plugins}. Try again later.",
       "checking": "Checking…",
       "close": "Close",
       "description": "Updates fetched from the marketplace.",
       "descriptionSingle": "Checks the marketplace for a newer version of this plugin.",
       "install": "Install",
       "installAll": "Install all",
+      "missing": "The registry no longer lists {plugins}.",
       "recheck": "Re-check",
+      "recoveryRequired": "Recovery is incomplete for {name}. Retry the restore from Backups.",
+      "restartRequired": "Restart the app to resume {name}.",
+      "restored": "Restored the previous version of {name}.",
       "scopeReview": {
         "approveAndInstall": "Approve & install",
         "cancel": "Cancel",
@@ -40204,6 +40832,7 @@
       },
       "title": "Plugin updates",
       "titleSingle": "Update {name}",
+      "unavailable": "No installed plugins could be checked here.",
       "upToDate": "All plugins are up to date.",
       "upToDateSingle": "This plugin is up to date.",
       "updatesAvailable": {
@@ -42818,10 +43447,11 @@
         "recommendation": "Scenario recommendation",
         "samples": "Samples / confidence",
         "status": "Status",
-        "throughput": "Output tokens/s",
+        "throughput": "End-to-end output tokens/s",
         "title": "Benchmark matrix",
         "total": "Total duration",
-        "ttft": "TTFT"
+        "ttft": "TTFT",
+        "visibleRate": "Visible chars/s"
       },
       "progress": {
         "aria": "Diagnostic progress: {percent}%",
@@ -44618,6 +45248,15 @@
       "close": "Close desktop",
       "docker": "Docker sandbox",
       "e2b": "E2B managed desktop",
+      "input": {
+        "accepted": "Input {sequence} delivered.",
+        "busy": "Input {sequence} skipped. Allow pending input to finish.",
+        "rejected": "Input {sequence} declined by the Host.",
+        "stale": "Input {sequence} skipped. Reposition on the current screen.",
+        "unconfirmed": "{count} inputs are unconfirmed, starting with input {sequence}. Check the desktop before retrying.",
+        "unknown": "Input {sequence} unconfirmed. Check the desktop before retrying.",
+        "unsent": "The session ended with {count} unsent."
+      },
       "keys": {
         "alt": "Alt",
         "barLabel": "Special keys",
@@ -47678,11 +48317,15 @@
     "workingDir": "Working Directory",
     "workspaceMove": {
       "cleared": "Schedule now belongs to every workspace.",
+      "existingConversationHint": "Moving the schedule changes its listing. The conversation keeps its workspace. Archiving either workspace pauses runs.",
       "failed": "Could not move the schedule: {error}",
-      "hint": "Which workspace this schedule is listed under, and whose folder it runs in.",
+      "hint": "Choose where this schedule appears. Moving it keeps any explicit working directory.",
       "label": "Workspace",
       "missingWorkspace": "Missing workspace ({id})",
       "moved": "Schedule moved.",
+      "newConversationHint": "New conversations use the selected workspace. An explicit working directory stays the same.",
+      "notSaved": "The move was not saved. Refresh the schedule list and try again.",
+      "pinnedContextHint": "Moving the schedule keeps its fixed execution workspace. Runs are skipped if the schedule, execution or conversation workspace is archived.",
       "placeholder": "Select a workspace",
       "refused": {
         "remote-host": "This schedule belongs to a paired host, whose workspaces are not the ones on this device.",
@@ -49335,6 +49978,7 @@
           "title": "Conversation history"
         },
         "sdk": {
+          "attachmentUnavailable": "Attachment unavailable in SDK history",
           "cancel": "Cancel",
           "close": "Close",
           "continueInChat": "Continue in Conversation",
@@ -49365,8 +50009,10 @@
             "tagFailed": "The SDK session tag could not be saved.",
             "unlinkAfterDeleteFailed": "The SDK session was deleted, but a linked conversation could not be unlinked. Unlink it from the SDK-bound conversations list."
           },
+          "filesystem": "Filesystem",
           "fork": "Fork SDK session",
           "forked": "SDK session forked.",
+          "hostSqlite": "Host SQLite",
           "importStore": "Import into SessionStore",
           "imported": "SDK session imported into SessionStore.",
           "lastModified": "Updated {time}",
@@ -49375,6 +50021,7 @@
           "loading": "Loading native SDK sessions",
           "loadingDetails": "Loading SDK session details",
           "mainTranscript": "Main transcript",
+          "partialList": "Some workspaces could not be loaded. Available sessions are shown.",
           "refresh": "Refresh SDK sessions",
           "rename": "Rename SDK session",
           "renameDescription": "Change the native SDK session title without changing its transcript.",
@@ -51812,7 +52459,7 @@
       },
       "title": "Context compaction",
       "toolResultCap": {
-        "description": "Cap each tool result to this many tokens during compaction. Set 0 to preserve complete results.",
+        "description": "Limit tool results during compaction. On the AI SDK, large MCP and plugin JSON results can also be read in pages for up to five minutes in the same session. Set 0 to turn off this cap and temporary storage.",
         "heading": "Tool-result cap",
         "label": "Max tool-result tokens"
       },
@@ -55195,6 +55842,7 @@
         "confirmTitle": "Clear storage category?",
         "hostManaged": "Managed by the Host",
         "hostManagedLocalOnly": "Host data is managed by the Host. Cleanup affects local-only data.",
+        "incomplete": "Size unavailable",
         "nativeStore": "Separately measured native store",
         "noData": "No storage data yet.",
         "other": "Other",
@@ -56322,15 +56970,23 @@
         "title": "Developer flags"
       },
       "inboxTelemetry": {
+        "acceptMs": "Durable acceptance",
+        "captureMs": "Model turn",
+        "claimMs": "Arrival to turn claim",
         "description": "Breadcrumb log of recent inbox events (inbound, outbound, breaker, quiet hours, A2UI downgrade). Capped at 3000 rows; rotates fastest first.",
         "emptyExport": "Nothing to export — the telemetry ring is empty.",
         "exportCsv": "Export CSV",
         "exportJson": "Export JSON",
         "exported": "Exported {filename}",
+        "firstTextMs": "First model text",
         "loadingCount": "Counting events…",
+        "outboundQueueMs": "Outbound queue",
+        "percentiles": "p95 {p95} ms · p99 {p99} ms · {count, plural, one {# sample} other {# samples}}",
+        "receiptMs": "Asynchronous receipt",
         "refresh": "Refresh",
         "rowCount": "{count, plural, =0 {No events captured yet} =1 {1 event captured} other {# events captured}}",
-        "title": "Inbox telemetry"
+        "title": "Inbox telemetry",
+        "wireMs": "Platform request"
       },
       "pluginMessaging": {
         "audit": {
@@ -57575,7 +58231,8 @@
         "saveError": "Couldn't update built-in hooks: {detail}",
         "saved": "Built-in hooks updated.",
         "summaryAria": "{enabled} of {total} enabled",
-        "title": "Built-in hooks"
+        "title": "Built-in hooks",
+        "unavailable": "{name} is enabled but cannot run. {detail}"
       },
       "busy": "Another Cognia window or process is saving this file. Try again in a moment.",
       "confirmSwitch": {
@@ -57603,6 +58260,7 @@
         },
         "title": "Not covered by lifecycle hooks"
       },
+      "declared": "Declared capabilities",
       "description": "Run shell commands or send webhooks at lifecycle events. Stored in ~/.claude/settings.json (User scope) or .claude/settings.json under a project. Saving changes only the events you edited; everything else in the file stays as it is.",
       "eventListLabel": "Events",
       "group": {
@@ -57617,7 +58275,10 @@
         "matcherInvalid": "Invalid regex: {detail}",
         "matcherLabel": "Matcher",
         "matcherPlaceholder": "Bash|Write or .* (leave empty to match all)",
-        "removeAria": "Remove this group"
+        "removeAria": "Remove this group",
+        "toolKindsHint": "Match a tool by what it does. Leave blank for all tools. Claude Code ignores this filter. Available kinds include {kinds}.",
+        "toolKindsLabel": "Tool kinds",
+        "toolKindsPlaceholder": "execute|edit"
       },
       "handler": {
         "asyncHint": "Runs detached — its output can't block or add context.",
@@ -57626,17 +58287,22 @@
         "commandLabel": "Shell command",
         "commandPlaceholder": "echo \"$CLAUDE_TOOL_NAME ran\"",
         "commandRequired": "Command can't be empty.",
+        "failClosedHint": "If the hook fails or times out, block the action on events that support blocking.",
+        "failClosedIgnored": "This setting applies only to foreground hooks in your user settings.",
+        "failClosedLabel": "Block on hook failure",
         "headerKeyPlaceholder": "X-Custom",
         "headerRemoveAria": "Remove header",
         "headerValuePlaceholder": "value",
         "headersAdd": "Add header",
         "headersEmpty": "No custom headers.",
+        "headersInvalid": "Use unique, valid HTTP header names and single-line values.",
         "headersLabel": "Headers",
         "hookIdLabel": "Hook",
         "hookIdPlaceholder": "onPreToolUse",
         "hookIdRequired": "Hook name is required",
         "httpCapability": "HTTP requests require the network capability.",
         "inertFields": "Ignored by every engine: {fields}. These keys round-trip in settings.json but no hook runner acts on them.",
+        "inputInvalid": "Enter a JSON object for the tool input.",
         "inputLabel": "Input JSON",
         "modelLabel": "Model (optional)",
         "pluginHint": "Runs the installed plugin's own hook handler. Desktop and CLI only — the plugin must be enabled, and gating a tool or prompt also requires it to declare hooks:chat-intercept.",
@@ -57648,8 +58314,10 @@
         "removeAria": "Remove handler",
         "serverLabel": "MCP server",
         "serverRequired": "MCP server is required.",
-        "timeoutLabel": "Timeout (ms)",
-        "timeoutPlaceholder": "5000",
+        "timeoutInvalid": "Enter a positive whole number of seconds within the runner limit.",
+        "timeoutLabel": "Timeout (seconds)",
+        "timeoutLimit": "The runner caps this timeout at {seconds} seconds.",
+        "timeoutPlaceholder": "Default ({seconds} s)",
         "toolLabel": "Tool",
         "toolRequired": "MCP tool is required.",
         "typeCommand": "Command",
@@ -57665,17 +58333,47 @@
           "plugin": "Plugin",
           "prompt": "Prompt"
         },
+        "unavailable": "This engine does not list {type} for this event. The saved entry is preserved.",
         "urlInvalid": "Enter a valid http(s) URL.",
         "urlLabel": "URL",
         "urlPlaceholder": "https://example.com/hook",
         "urlRequired": "URL is required.",
         "webhookUnsupported": "Webhooks aren't executed by the desktop runtime yet — this handler is saved but won't fire."
       },
+      "invalidEvent": "This event contains a rule the editor cannot display. Correct it in the settings file and reload. Saving another event leaves these rules untouched.",
       "loadError": "Could not read settings: {detail}",
       "loading": "Loading hooks…",
       "noGroupsForEvent": "No groups configured for {event}. Click \"Add group\" to attach a matcher.",
-      "noTriggerBadge": "No trigger source yet",
-      "noTriggerNote": "This event is recognised and saved, but the runtime has no trigger source for it yet — hooks configured here will not fire.",
+      "noTriggerBadge": "Unavailable on this engine",
+      "noTriggerNote": "This engine does not list the event. Existing entries remain available for other engines.",
+      "preview": {
+        "agents": "Agent mismatch",
+        "detached": "Runs in background",
+        "duplicate": "Duplicate merged",
+        "empty": "No rules apply to this event.",
+        "failClosed": "Blocks on failure",
+        "failed": "Could not read rules. Check that the desktop Host supports previews and try again.",
+        "folderExcluded": "This folder is untrusted. Project and local rules are excluded.",
+        "hint": "Uses the Host’s saved, merged rules. Samples stay local and only test selectors. Handlers never run here. Unsaved changes are excluded. Use the entry ID to find the trace in Logs.",
+        "invalid": "Enter a valid JSON object.",
+        "loading": "Loading rules…",
+        "managedFailure": "Managed settings unavailable, action blocked",
+        "match": "Selectors match",
+        "matcher": "Event filter mismatch",
+        "refresh": "Refresh",
+        "sample": "Sample event (JSON object)",
+        "sdkModelMatcher": "The SDK checks this model filter at runtime",
+        "title": "Preview saved rules and test matching",
+        "toolKinds": "Tool kind mismatch",
+        "unavailable": "Built-in handler unavailable"
+      },
+      "probed": "Checked at runtime",
+      "providers": {
+        "claude": "Claude Agent SDK",
+        "codex": "Codex",
+        "opencode": "OpenCode",
+        "unknown": "Unknown engine"
+      },
       "reach": {
         "description": "What a hook on this event can do on each agent Cognia runs, from the capability table each integration declares.",
         "effects": {
@@ -57685,12 +58383,19 @@
           "observe": "Observe only",
           "rewrite": "Rewrite"
         },
+        "handlers": "Supported handlers include {names}",
+        "migration": "Before copying a rule, compare the event, handlers and effects. External agents show the Cognia Host bridge. Native configurations may ignore agents, toolKinds and failClosed. Check the match scope before migrating.",
         "none": "Doesn't fire",
         "owner": {
           "host": "run by Cognia",
           "provider": "run by the agent",
           "sdk": "run by the SDK"
         },
+        "probe": "Check local Codex events",
+        "probeSupported": "The local Codex CLI supports this event. This does not confirm that a hook ran.",
+        "probeUnavailable": "Unable to check. Use the desktop app with the Codex CLI installed.",
+        "probeUnsupported": "This event is outside the supported native Codex events.",
+        "probing": "Checking…",
         "reasons": {
           "approvalRequestsOnly": "Only the calls the agent asks about wait for the hook.",
           "noApprovalChannel": "No tool call reaches Cognia before it runs.",
@@ -57708,12 +58413,13 @@
       },
       "reload": "Reload",
       "revert": "Revert",
-      "runtimeSummary": "Built-in agent: Claude Agent SDK {version}, {count} events",
+      "runtimeSummary": "{provider}{version} · {count, plural, one {# event} other {# events}} · {source}",
       "save": "Save",
       "saveError": "Save failed: {detail}",
       "saved": "Saved.",
       "saving": "Saving…",
       "scope": {
+        "draftFolder": "The active folder changed. Saving will still write to {path}. Revert to discard these edits and switch folders.",
         "folder": "Folder: {path}",
         "local": "Local",
         "noFolder": "Open a conversation in a project folder to edit its project and local hooks.",
@@ -57722,7 +58428,11 @@
       },
       "summary": "{count, plural, one {# group} other {# groups}}",
       "title": "Lifecycle hooks",
-      "unsaved": "Unsaved changes"
+      "unsaved": "Unsaved changes",
+      "workspaceSnapshot": {
+        "description": "When a desktop AI SDK conversation starts or resumes in a trusted local workspace, share the folder path, file names and Git status with the model. Applies to all trusted local workspaces.",
+        "label": "Include workspace snapshot"
+      }
     },
     "hostUnavailableSectionBody": "This section administers a capability the host you are connected to doesn't provide — it needs the desktop app, or a paired host that runs it. Open Cognia there to use it.",
     "hostUnavailableSectionTitle": "Not available on this host",
@@ -67203,7 +67913,8 @@
       "resetsAt": "Resets {at}",
       "resetsInHm": "Resets in {hours}h {minutes}m",
       "resetsInM": "Resets in {minutes}m",
-      "unavailable": "Limit lookup isn't available for this provider."
+      "unavailable": "Limit lookup isn't available for this provider.",
+      "windowAmountUsed": "{used} / {total} · {pct}% used"
     },
     "login": {
       "actions": {
@@ -67275,6 +67986,9 @@
       "inferenceDestination": "Inference endpoint",
       "invalidBaseUrl": "Enter a valid HTTP(S) URL without credentials or a fragment.",
       "invalidKey": "The API key cannot contain whitespace.",
+      "keepUsageCredentials": "Keep saved usage query credentials",
+      "keepUsageCredentialsGenericHint": "Leave secret fields blank to keep saved usage credentials, or uncheck to clear them.",
+      "keepUsageCredentialsHint": "Uncheck to clear saved AccessKey credentials, or enter new ones below to replace them.",
       "labelField": "Label (optional)",
       "modelContext": "Context tokens",
       "modelCredentialsRequired": "Enter a valid API key or activate an account to fetch models.",
@@ -67312,7 +68026,16 @@
       "unavailableTitle": "Subscription source unavailable",
       "unsupported": "Not supported",
       "updateTitle": "Update {provider} credentials",
-      "usageDestination": "Usage query destination"
+      "usageAccessKeyIdField": "AccessKey ID (optional)",
+      "usageCredentialsHint": "Volcengine plan quota uses signed OpenAPI requests with an IAM AccessKey ID and SecretAccessKey. Leave blank to skip automatic quota queries; these keys are never sent on chat requests.",
+      "usageCredentialsIncomplete": "Enter both AccessKey ID and SecretAccessKey without whitespace, or leave both blank.",
+      "usageCredentialsReplaceHint": "Leave blank to remove saved usage credentials when updating this account.",
+      "usageCredentialsTitle": "Usage query credentials (optional)",
+      "usageDestination": "Usage query destination",
+      "usageExtraCredentialsInvalid": "Check the usage query credential fields and fill in all required values without invalid characters.",
+      "usageSeatIdField": "Enterprise seat ID (optional)",
+      "usageSeatIdPlaceholder": "Auto-detected from caller seat when blank",
+      "usageSecretAccessKeyField": "SecretAccessKey (optional)"
     },
     "managedProvider": {
       "accountCount": "{count, plural, one {# saved account} other {# saved accounts}}",
@@ -67336,7 +68059,10 @@
       "subscriptionDescription": "This connection uses only its subscription account and the declared plan endpoint. Pay-as-you-go API accounts are separate. Cognia does not copy keys or switch billing sources automatically.",
       "unnamedAccount": "Subscription account",
       "usageConsole": "Usage console",
-      "usageDestination": "Usage query destination"
+      "usageDestination": "Usage query destination",
+      "variantLabel": "Endpoint variant",
+      "volcengineMissingCredentials": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account's credentials in Account Management to enable automatic quota queries.",
+      "volcengineUsageHint": "Quota queries sign Volcengine OpenAPI requests with the optional AccessKey ID and SecretAccessKey stored on this account."
     },
     "nav": {
       "groups": {
@@ -69194,6 +69920,7 @@
       "failed": "The handoff could not be started or resumed.",
       "frozenReadonly": "The source is frozen while the target verifies and accepts the transcript. Zero writable copies are allowed during recovery.",
       "lossDisclosure": "The target checks provider, model, credential, Workspace, protocol, and attachments. If a native engine cannot be restored, it will disclose transcript-seeded continuation before accepting.",
+      "minimalUnsupported": "This destination does not support Minimal mode. Switch this conversation to Standard or choose a compatible host.",
       "noDevices": "No eligible devices or Hosts are configured. Pair a standalone device or add a remote Host first.",
       "remoteAvailable": "Transfer ownership to this Host after preflight",
       "remoteCompleted": "Ownership transferred to the selected Host.",
@@ -72622,14 +73349,15 @@
           "hint": "Minimum time between fires for this workflow — guards against the workflow's own desktop actions re-triggering it.",
           "label": "Cooldown (ms)"
         },
-        "desktopOnly": "Desktop only — fires on native Windows UI Automation focus, structure, and property changes; has no effect in the browser.",
+        "desktopOnly": "Windows supports all listed events. macOS supports focus and text selection changes.",
         "kinds": {
-          "hint": "Fire when any of the selected native UI Automation events occur.",
+          "hint": "With no selection, all supported events except text selection changes are enabled.",
           "label": "Event kinds",
           "options": {
             "focus-changed": "Focus changed",
             "property-changed": "Property changed",
-            "structure-changed": "Structure changed"
+            "structure-changed": "Structure changed",
+            "text-selection-changed": "Text selection changed"
           }
         },
         "scope": {
@@ -78216,7 +78944,10 @@
     },
     "access": {
       "actionsHeading": "What you can do",
+      "closeInspect": "Hide access details",
+      "collabSource": "Collaboration server · role permissions before feature and workspace restrictions",
       "confirmed": "Last confirmed",
+      "directSeat": "Direct workspace seat",
       "effectiveLimits": {
         "folder_untrusted": "Restricted Mode: at least one folder in this workspace is not trusted by the Host, so project code, hooks, LSP servers and disk-mutating tools are limited until you trust it.",
         "paired_client_host_managed": "Connected as a paired client: creating workspaces and editing capability overrides are managed on the Host.",
@@ -78225,12 +78956,45 @@
       },
       "effectiveLimitsHeading": "Active limits",
       "featuresHeading": "Shared features",
+      "grantCurrent": "Current workspace grant",
+      "grantEnd": "Ends {date}",
+      "granted": "{action} · Granted by {source}",
+      "grantsUnavailable": "The Host could not confirm device grants.",
       "guest": "Guest",
+      "hostDetails": "Host · local preferences and device grants",
+      "inspect": "Show access by action and device",
       "loading": "Checking your access…",
       "noActions": "Nothing in this workspace yet. Ask a maintainer to add you.",
+      "noDeviceGrants": "No device has a workspace-specific grant here.",
+      "noSeat": "No workspace seat or organization admin access",
       "none": "None",
+      "notGranted": "{action} · Not granted · {source} · Requires {requirement}",
       "orgRole": "Organization role",
+      "overrideKind": {
+        "mcpServer": "MCP server",
+        "skill": "Skill",
+        "template": "Template"
+      },
+      "overrideOff": "{kind} · {id} · Off here",
+      "overrideOn": "{kind} · {id} · On here",
       "refresh": "Refresh access",
+      "requirements": {
+        "admin": "organization owner or admin",
+        "internalWrite": "a non-guest member or maintainer, or organization admin access",
+        "manage": "a non-guest maintainer or organization admin access",
+        "owner": "organization ownership",
+        "read": "a workspace seat or organization admin access",
+        "write": "a member or maintainer seat, or organization admin access"
+      },
+      "reviewDevices": "Manage paired devices",
+      "reviewMembers": "Review workspace members",
+      "reviewOverrides": "Manage workspace overrides",
+      "reviewTrust": "Review folder trust before running code",
+      "roleSource": "{kind} · {role}",
+      "seatEnd": "Direct seat ends {date} according to the last roster sync.",
+      "seatPermanent": "The last roster sync shows no end date for your direct seat.",
+      "seatSource": "Direct workspace seat · {role} · {org}",
+      "server": "Server policy",
       "stale": "Couldn't recheck your access ({message}). This is what the server said {time}; it may have changed since.",
       "title": "Your access",
       "unavailable": {
@@ -78621,6 +79385,8 @@
       "pickDir": "Choose directory",
       "pickDirTitle": "Select a directory",
       "portLease": "Root port lease",
+      "previewFailed": "Couldn't check the affected apps. Cancel and try again before deleting workspace data.",
+      "previewLoading": "Checking conversations and installed apps…",
       "primaryBadge": "Primary",
       "remotePicker": {
         "breadcrumb": "Current folder",
@@ -78718,11 +79484,14 @@
         "actions": {
           "accountBootstrapped": "Organization set up",
           "auditExported": "Audit exported",
+          "directoryUserUpdated": "Directory profile updated",
           "invitationCreated": "Invitation created",
           "invitationRedeemed": "Invitation accepted",
           "invitationRevoked": "Invitation revoked",
           "orgMemberChanged": "Organization role set",
           "orgMemberOffboarded": "Removed from organization",
+          "orgMemberPaused": "Member access paused",
+          "orgMemberResumed": "Member access restored",
           "orgOwnershipTransferred": "Organization ownership transferred",
           "sessionBreakGlassRead": "Conversation read with emergency access",
           "sessionBreakGlassRevoked": "Emergency access ended",
@@ -78779,9 +79548,11 @@
       "confirmRemoveTitle": "Remove {name} from this workspace?",
       "empty": "Nobody else is in this workspace yet.",
       "errors": {
+        "directoryPaused": "Restore this member in the company directory first.",
         "forbidden": "The collaboration server refused: your seat does not allow that change.",
         "invalidTransition": "A retired workspace is restored before it can be archived.",
         "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
+        "memberPaused": "This member is paused. Resume their access in Organization people first.",
         "noWorkspace": "No workspace is selected.",
         "notAvailable": "The collaboration plane is not available on this profile.",
         "notSignedIn": "Sign in again to manage members.",
@@ -78847,17 +79618,21 @@
         "reasonLabel": "Reason",
         "reasonPlaceholder": "Why this person is joining",
         "reasonRequired": "Give a reason. It goes into the audit log.",
-        "recipientHint": "Only the person whose verified sign-in email this is can accept it.",
+        "recipientFailed": "{email} · {message}",
+        "recipientHint": "Separate multiple addresses with commas. Each invitation can only be accepted with its matching verified email.",
         "recipientLabel": "Recipient email (optional)",
         "recipientOnly": "Only {email} can accept it.",
         "recipientPlaceholder": "name@example.com",
+        "recipientRequired": "Enter an email address or clear this field.",
         "roleLabel": "Role",
         "scopeLabel": "Invite to",
         "scopeOrg": "The whole organization",
         "scopeWorkspace": "This workspace only",
         "seatEnds": "Seat ends {date}",
+        "seatTermChoose": "Select a new seat duration",
         "seatTermDays": "{days, plural, one {# day} other {# days}}",
         "seatTermHint": "The seat ends this long after the invitation is created, separately from the link. It can be renewed from the roster.",
+        "seatTermInvalid": "The previous seat duration no longer outlasts the link. Choose a new duration before sending.",
         "seatTermLabel": "Seat lasts",
         "seatTermNone": "Until removed",
         "submit": "Create invitation",
@@ -78870,12 +79645,14 @@
       },
       "leave": {
         "action": "Leave workspace",
+        "adminBody": "You will give up this seat. You can still browse the workspace through your organization role. Nothing on this device will be deleted.",
         "body": "You lose access to its shared conversations, issues and files on every device. Nothing on this device is deleted. Coming back takes a new invitation.",
         "confirm": "Leave",
         "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
         "successorHint": "You hold the last maintainer seat. The person you pick becomes a maintainer when you leave.",
         "successorLabel": "Who maintains it after you",
         "successorPlaceholder": "Choose a member",
+        "successorTermEnds": "The seat ending on {date} will become permanent.",
         "title": "Leave this workspace?"
       },
       "loading": "Loading members",
@@ -78923,6 +79700,15 @@
         "termNone": "No end",
         "title": "When does {name}'s seat end?"
       },
+      "renewal": {
+        "lead": "Seat reminder period",
+        "retry": "Only this page updated. Retry saving reminders",
+        "retryLoad": "Could not load reminders. Retry loading",
+        "scope": "My reminders across this organization",
+        "self": "Your seat ends {date}. Ask a workspace manager about renewal.",
+        "show": "Review expiring seats ({count})",
+        "window": "Seats ending within {days, plural, one {# day} other {# days}}"
+      },
       "role": {
         "maintainer": "Maintainer",
         "member": "Member",
@@ -78944,6 +79730,7 @@
         "failed": "The collaboration server refused that change.",
         "invitationRevoked": "Invitation revoked.",
         "left": "You left the workspace.",
+        "leftSeat": "Your workspace seat was removed. You can still browse this workspace as an organization administrator.",
         "offboarded": "Removed from the organization.",
         "orgRoleChanged": "Organization role updated.",
         "ownershipTransferred": "Ownership transferred.",
@@ -78964,6 +79751,7 @@
         "not-permitted": "Only a maintainer of this workspace or an organization admin can manage its members.",
         "not-signed-in": "Sign in to manage members."
       },
+      "unknownOrgRole": "Organization role unknown",
       "you": "You"
     },
     "panelRoot": {
@@ -79006,8 +79794,10 @@
       "issuesEmpty": "No shared issues yet.",
       "issuesMore": "{count, plural, one {# more issue} other {# more issues}}",
       "issuesTitle": "Shared issues",
+      "localArchived": "This workspace is archived on this device. Restore it in workspace settings to open it.",
       "localDescription": "You have a folder for this workspace, so it opens as your own.",
       "localTitle": "{name} is on this device",
+      "manageLocal": "Manage workspace",
       "noOrgDescription": "Sign in to your organization's collaboration server to see the workspaces shared with you.",
       "noOrgTitle": "No collaboration server",
       "openConversation": "Open",
@@ -79040,6 +79830,7 @@
       "newWorkspace": "New workspace",
       "noMatches": "No matching workspaces",
       "none": "No active workspace",
+      "openFailed": "Couldn't open this folder as a workspace. Check that the folder is available and try again.",
       "openFolder": "Open folder…",
       "pin": "Pin {name}",
       "pinnedHeading": "Pinned",

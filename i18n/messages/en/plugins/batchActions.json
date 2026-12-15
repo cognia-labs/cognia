@@ -6,12 +6,13 @@
   "refresh": "Refresh",
   "selected": "{count} selected",
   "toggleFailedNames": "Failed: {names}",
-  "toggleResult": "{applied} applied, {queued} queued, {failed} failed, {skipped} skipped",
+  "toggleResult": "{applied} applied, {queued} queued, {waiting} waiting for services, {failed} failed, {skipped} skipped",
   "toggling": "Working… {done}/{total}",
   "uninstall": "Uninstall",
   "uninstallSkipped": "{count, plural, =1 {1 plugin can't be uninstalled here and was skipped.} other {# plugins can't be uninstalled here and were skipped.}}",
   "updateAll": "Update {count}",
   "updateResult": "{ok} updated, {failed} failed",
   "updating": "Updating…",
-  "updateNeedsReview": "{count, plural, =1 {1 plugin needs permission review in Updates before installing: {plugins}} other {# plugins need permission review in Updates before installing: {plugins}}}"
+  "updateNeedsReview": "{count, plural, =1 {1 plugin needs permission review in Updates before installing: {plugins}} other {# plugins need permission review in Updates before installing: {plugins}}}",
+  "toggleWaitingNames": "Waiting for a required service to start for {names}."
 }

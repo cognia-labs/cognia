@@ -127,6 +127,7 @@
     "env": "Environment variables",
     "errors": {
       "commandRequired": "Command is required for stdio transport.",
+      "configObjectRequired": "Enter a JSON object for the server configuration.",
       "invalidJson": "Config must be valid JSON: {error}",
       "jsonRevertFailed": "Can't switch back — JSON is invalid: {error}",
       "nameRequired": "Server name is required.",
@@ -166,6 +167,7 @@
     "format": "Format",
     "formatCommand": "Command",
     "formatJson": "JSON",
+    "scopeRequiresJson": "Use portable JSON to preserve OAuth scopes. Install commands omit them.",
     "secretNote": "Stored credentials are exported as their reference, never as the secret itself.",
     "subtitle": "{count, plural, one {# server} other {# servers}}, in another tool's format.",
     "target": "For",
@@ -196,7 +198,8 @@
     "search": "Search presets…",
     "subtitle": "Pick a preset to add a popular server, or choose Custom to configure one by hand.",
     "tagAll": "All",
-    "title": "Add MCP server"
+    "title": "Add MCP server",
+    "tregDescription": "Search the Treg catalog and inspect prices. OAuth grants catalog access only."
   },
   "group": {
     "disabled": "Disabled",

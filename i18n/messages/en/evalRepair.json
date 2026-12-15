@@ -1,0 +1,28 @@
+{
+  "allMatch": "Require all terms",
+  "baseline": "Baseline",
+  "confirmUngraded": "Import {count} cases with grading rules still pending",
+  "confirmTools": "Use recorded tool calls as expected tools",
+  "differentPlan": "Settings or versions differ. Deltas require matching grading settings and unchanged cases.",
+  "matched": "{count} of {total} cases have comparable results in every run.",
+  "membershipOnly": "Only dataset membership will be restored. Edited content is preserved.",
+  "missing": "Missing",
+  "noRule": "No deterministic answer check",
+  "setBaseline": "Set as baseline",
+  "skippedRow": "Skipped row {row} · {reason}",
+  "toolCheck": "Check tool calls",
+  "ungraded": "Ungraded",
+  "unknownCases": "Content unknown for {count} cases.",
+  "workflow": {
+    "incompleteImport": "Incomplete import. Re-import the same source with the same mapping and rerun Eval before release.",
+    "snapshotMismatch": "The Eval snapshot does not match the current dataset",
+    "caseSetMismatch": "The Eval case set does not match the release policy",
+    "missingRequiredGrades": "The Eval report lacks mandatory case grading evidence",
+    "datasetMissing": "The configured Eval dataset was not found",
+    "versionMissing": "No completed Eval run targets this immutable workflow version",
+    "datasetVersionMismatch": "The Eval run does not use the current dataset version",
+    "expiredRun": "The Eval run is older than the configured freshness window",
+    "latencyUnknown": "Average Eval latency is incomplete or unavailable",
+    "latencyExceeded": "Average Eval latency exceeds the configured limit"
+  }
+}

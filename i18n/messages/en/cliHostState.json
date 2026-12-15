@@ -1,9 +1,13 @@
 {
   "abortPending": "Host abort pending: {error}",
   "approvalPending": "Host approval pending: {error}",
+  "attachBusy": "A local turn is running. Stop it (Esc) before attaching.",
+  "attachFailed": "Attach failed: {error}",
   "attached": "Attached to {target}{session} (generation {generation}).",
+  "detachFailed": "Detach failed: {error}",
   "detached": "Detached; standalone JSONL sessions were not modified.",
   "disconnected": "Host attachment disconnected: {error}",
+  "hostOwned": "The attached Host owns this conversation. Detach (/detach) to do this locally.",
   "invalidSavedAttachment": "Saved Host attachment is invalid: {error}",
   "outcome": "HostState {outcome}: {code}",
   "reattachFailed": "Host reattach failed: {error}",
@@ -11,5 +15,6 @@
   "sessionSuffix": " session {session}",
   "standalone": "Standalone (not attached).",
   "status": "Attached to {target}; generation {generation}; hostSeq {hostSeq}; local pending {pending}; local rejected/conflicted {terminal}; pending dispatch {pendingDispatch}; pending broadcast {pendingBroadcast}.",
-  "transcriptBoundaryRequired": "Attached transcript edits require a canonical Host message boundary."
+  "syncStatusFailed": "Sync status failed: {error}",
+  "unavailable": "Host attachment is unavailable."
 }

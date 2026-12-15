@@ -467,6 +467,7 @@
     "noMeters": "该账号未上报任何限额窗口。",
     "noValue": "—",
     "percentUsed": "已用 {pct}%",
+    "windowAmountUsed": "{used} / {total} · 已用 {pct}%",
     "query": {
       "disable": "关闭额度查询",
       "disabledBody": "启用当前账号前不会向提供商发送请求。仅在你接受提供商、中转站及网络路径风险时开启。",
@@ -1009,9 +1010,22 @@
     "subscriptionKeyField": "订阅密钥",
     "subscriptionKeyHint": "请使用 Coding Plan 控制台中的密钥。Cognia 无法通过密钥格式判断其计费类型。推理请求和可选的额度查询仅向下方展示的目标地址发送此密钥。",
     "inferenceDestination": "推理端点",
-    "usageDestination": "用量查询目标地址"
+    "usageDestination": "用量查询目标地址",
+    "usageCredentialsTitle": "用量查询凭证（可选）",
+    "usageCredentialsHint": "火山方舟套餐额度需使用 IAM AccessKey ID 与 SecretAccessKey 签名调用 OpenAPI 查询。留空则跳过自动额度查询；该凭证不会随对话请求发送。",
+    "usageAccessKeyIdField": "AccessKey ID（可选）",
+    "usageSecretAccessKeyField": "SecretAccessKey（可选）",
+    "usageSeatIdField": "企业席位 ID（可选）",
+    "usageSeatIdPlaceholder": "留空时自动识别当前账号绑定的席位",
+    "usageCredentialsIncomplete": "请同时填写不含空白字符的 AccessKey ID 与 SecretAccessKey，或同时留空。",
+    "usageExtraCredentialsInvalid": "请检查用量查询凭证字段并完整填写不含非法字符的必填项。",
+    "usageCredentialsReplaceHint": "更新凭证时如留空，将清除已保存的用量查询凭证。",
+    "keepUsageCredentials": "保留已保存的用量查询凭证",
+    "keepUsageCredentialsHint": "取消勾选以清除已保存的 AccessKey 凭证，或在下方输入新凭证覆盖。",
+    "keepUsageCredentialsGenericHint": "留空密钥字段可保留已保存的用量凭证，取消勾选则清除。"
   },
   "managedProvider": {
+    "variantLabel": "端点变体",
     "subscriptionBadge": "订阅套餐",
     "paygBadge": "按量 API",
     "subscriptionDescription": "此连接仅使用对应订阅账户及声明的套餐端点。按量 API 账户独立管理，Cognia 不会自动复制密钥或切换计费来源。",
@@ -1033,6 +1047,8 @@
     "getKey": "获取密钥",
     "usageConsole": "用量控制台",
     "docs": "文档",
-    "quotaUnavailable": "此提供商尚未声明自动额度查询，请前往用量控制台查看套餐用量。"
+    "quotaUnavailable": "此提供商尚未声明自动额度查询，请前往用量控制台查看套餐用量。",
+    "volcengineUsageHint": "额度查询会使用此账号可选保存的 AccessKey ID 与 SecretAccessKey 对火山 OpenAPI 签名，不会消耗推理额度。",
+    "volcengineMissingCredentials": "当前激活账号尚未配置火山 IAM AccessKey ID / SecretAccessKey。请在账户管理中更新此账号凭证，以启用自动额度查询。"
   }
 }

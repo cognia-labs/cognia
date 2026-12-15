@@ -8,6 +8,14 @@
     "title": "Developer flags"
   },
   "inboxTelemetry": {
+    "acceptMs": "Durable acceptance",
+    "claimMs": "Arrival to turn claim",
+    "firstTextMs": "First model text",
+    "captureMs": "Model turn",
+    "outboundQueueMs": "Outbound queue",
+    "wireMs": "Platform request",
+    "receiptMs": "Asynchronous receipt",
+    "percentiles": "p95 {p95} ms · p99 {p99} ms · {count, plural, one {# sample} other {# samples}}",
     "description": "Breadcrumb log of recent inbox events (inbound, outbound, breaker, quiet hours, A2UI downgrade). Capped at 3000 rows; rotates fastest first.",
     "emptyExport": "Nothing to export — the telemetry ring is empty.",
     "exportCsv": "Export CSV",

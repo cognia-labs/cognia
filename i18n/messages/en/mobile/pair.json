@@ -31,6 +31,7 @@
     "backToDiscover": "Back to discover",
     "baseUrlLocked": "URL locked from discovery",
     "discoveryFailedDescription": "Nearby discovery stopped with an error, so an empty list doesn't mean no desktop is here. Local Network access for Cognia may be turned off. Allow it in Settings, then rescan.",
+    "connectionRequirements": "For a self-signed LAN certificate, enable a relay or trusted HTTPS tunnel on the desktop. If your Host is missing after an update, pair again with a new invitation.",
     "discoveryFailedTitle": "Couldn't search this network",
     "emptyDescription": "Make sure the desktop is on the same network with the companion server enabled.",
     "emptyTitle": "No servers detected",

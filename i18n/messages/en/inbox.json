@@ -198,6 +198,7 @@
     "unavailableTitle": "Conversation unavailable"
   },
   "conversationHeader": {
+    "characterDefault": "Inherited from the character",
     "backToList": "Back to conversation list",
     "computerUse": {
       "aria": "Computer Use is {state}",
@@ -254,6 +255,7 @@
     "lastInboundJustNow": "Last message just now",
     "lastInboundMinutes": "Last message {minutes}min ago",
     "lastInboundTooltip": "Newest inbound message at {time}",
+    "modeSwitchUnsupported": "This Host does not support mode changes for this conversation.",
     "modeSwitchRequiresHost": "Mode switching needs a paired host",
     "more": "More",
     "moreAttention": "More — needs attention",
@@ -699,6 +701,9 @@
     "none": "No earlier messages"
   },
   "modeSwitcher": {
+    "queued": "Mode change queued. Waiting for the Host to apply it.",
+    "scope": "Inbox behavior is managed separately from chat presets. Changes apply to this conversation on the host.",
+    "saveFailed": "Could not save the conversation mode. Try again.",
     "aria": "Switch behaviour",
     "presets": {
       "assistant": "Assistant",
@@ -755,6 +760,13 @@
   },
   "outboundStatus": {
     "awaitingProvider": "Awaiting provider result",
+    "relay": {
+      "accepted": "Accepted by host",
+      "discarded": "Discarded on this device",
+      "failed": "Failed to reach host",
+      "pending": "Waiting for host",
+      "uncertain": "Host receipt unknown"
+    },
     "retry": "Retry",
     "status": {
       "deadlettered": "Dead-lettered",

@@ -127,6 +127,8 @@
     "noMatchesDescription": "Nothing here matches the current filter. Clear it to see the whole inventory."
   },
   "manage": {
+    "previewFailed": "Couldn't check the affected apps. Cancel and try again before deleting workspace data.",
+    "previewLoading": "Checking conversations and installed apps…",
     "activeBadge": "Active",
     "addRoot": "Add folder",
     "addRootManual": "Type an absolute path…",
@@ -317,6 +319,7 @@
     "hostManagedSection": "Managed on the Host. Edit workspace knowledge and coordination settings directly on the Host."
   },
   "switcher": {
+    "openFailed": "Couldn't open this folder as a workspace. Check that the folder is available and try again.",
     "active": "Active workspace: {name}",
     "allHeading": "All",
     "clearSearch": "Clear search",
@@ -462,7 +465,8 @@
       "invitationRevoked": "Invitation revoked.",
       "ownershipTransferred": "Ownership transferred.",
       "left": "You left the workspace.",
-      "seatRenewed": "Seat end updated."
+      "seatRenewed": "Seat end updated.",
+      "leftSeat": "Your workspace seat was removed. You can still browse this workspace as an organization administrator."
     },
     "inviteDialog": {
       "cancel": "Cancel",
@@ -503,8 +507,12 @@
       "seatEnds": "Seat ends {date}",
       "recipientLabel": "Recipient email (optional)",
       "recipientPlaceholder": "name@example.com",
-      "recipientHint": "Only the person whose verified sign-in email this is can accept it.",
-      "recipientOnly": "Only {email} can accept it."
+      "recipientHint": "Separate multiple addresses with commas. Each invitation can only be accepted with its matching verified email.",
+      "recipientOnly": "Only {email} can accept it.",
+      "seatTermChoose": "Select a new seat duration",
+      "seatTermInvalid": "The previous seat duration no longer outlasts the link. Choose a new duration before sending.",
+      "recipientRequired": "Enter an email address or clear this field.",
+      "recipientFailed": "{email} · {message}"
     },
     "errors": {
       "forbidden": "The collaboration server refused: your seat does not allow that change.",
@@ -512,6 +520,8 @@
       "notAvailable": "The collaboration plane is not available on this profile.",
       "notSignedIn": "Sign in again to manage members.",
       "server": "The collaboration server answered: {message}",
+      "directoryPaused": "Restore this member in the company directory first.",
+      "memberPaused": "This member is paused. Resume their access in Organization people first.",
       "lastMaintainer": "You hold the last maintainer seat. Name a successor before you leave.",
       "successorIneligible": "That person cannot take over: pick someone already in this workspace who belongs to the organization.",
       "recipientUnverifiable": "This server cannot check a recipient's verified email, so it cannot bind an invitation to one. Leave the email empty.",
@@ -520,6 +530,7 @@
       "workspaceExists": "A shared workspace with this id already exists.",
       "invalidTransition": "A retired workspace is restored before it can be archived."
     },
+    "unknownOrgRole": "Organization role unknown",
     "orgRoleAria": "Organization role",
     "orgRole": {
       "admin": "Org admin",
@@ -581,6 +592,9 @@
         "invitationRedeemed": "Invitation accepted",
         "invitationRevoked": "Invitation revoked",
         "orgMemberChanged": "Organization role set",
+        "directoryUserUpdated": "Directory profile updated",
+        "orgMemberPaused": "Member access paused",
+        "orgMemberResumed": "Member access restored",
         "orgMemberOffboarded": "Removed from organization",
         "workspaceMemberChanged": "Workspace role set",
         "workspaceMemberRemoved": "Removed from workspace",
@@ -651,7 +665,9 @@
       "successorHint": "You hold the last maintainer seat. The person you pick becomes a maintainer when you leave.",
       "successorPlaceholder": "Choose a member",
       "noCandidates": "You hold the last maintainer seat and nobody else here belongs to the organization. Seat another organization member, or ask an organization admin, before you leave.",
-      "confirm": "Leave"
+      "confirm": "Leave",
+      "adminBody": "You will give up this seat. You can still browse the workspace through your organization role. Nothing on this device will be deleted.",
+      "successorTermEnds": "The seat ending on {date} will become permanent."
     },
     "seatEnds": "Seat ends {date}",
     "renew": {
@@ -663,6 +679,15 @@
       "termDays": "{days, plural, one {# day} other {# days}} from now",
       "termNone": "No end",
       "confirm": "Save"
+    },
+    "renewal": {
+      "lead": "Seat reminder period",
+      "window": "Seats ending within {days, plural, one {# day} other {# days}}",
+      "self": "Your seat ends {date}. Ask a workspace manager about renewal.",
+      "show": "Review expiring seats ({count})",
+      "scope": "My reminders across this organization",
+      "retry": "Only this page updated. Retry saving reminders",
+      "retryLoad": "Could not load reminders. Retry loading"
     }
   },
   "activity": {
@@ -801,6 +826,42 @@
       "workspace_retired": "This shared workspace is retired and read-only until its content is purged. An organization owner or admin can restore it before then.",
       "folder_untrusted": "Restricted Mode: at least one folder in this workspace is not trusted by the Host, so project code, hooks, LSP servers and disk-mutating tools are limited until you trust it.",
       "paired_client_host_managed": "Connected as a paired client: creating workspaces and editing capability overrides are managed on the Host."
+    },
+    "inspect": "Show access by action and device",
+    "closeInspect": "Hide access details",
+    "collabSource": "Collaboration server · role permissions before feature and workspace restrictions",
+    "seatEnd": "Direct seat ends {date} according to the last roster sync.",
+    "seatPermanent": "The last roster sync shows no end date for your direct seat.",
+    "server": "Server policy",
+    "directSeat": "Direct workspace seat",
+    "granted": "{action} · Granted by {source}",
+    "notGranted": "{action} · Not granted · {source} · Requires {requirement}",
+    "reviewMembers": "Review workspace members",
+    "hostDetails": "Host · local preferences and device grants",
+    "reviewTrust": "Review folder trust before running code",
+    "reviewOverrides": "Manage workspace overrides",
+    "overrideKind": {
+      "skill": "Skill",
+      "mcpServer": "MCP server",
+      "template": "Template"
+    },
+    "overrideOn": "{kind} · {id} · On here",
+    "overrideOff": "{kind} · {id} · Off here",
+    "reviewDevices": "Manage paired devices",
+    "grantsUnavailable": "The Host could not confirm device grants.",
+    "noDeviceGrants": "No device has a workspace-specific grant here.",
+    "grantCurrent": "Current workspace grant",
+    "grantEnd": "Ends {date}",
+    "roleSource": "{kind} · {role}",
+    "seatSource": "Direct workspace seat · {role} · {org}",
+    "noSeat": "No workspace seat or organization admin access",
+    "requirements": {
+      "owner": "organization ownership",
+      "admin": "organization owner or admin",
+      "manage": "a non-guest maintainer or organization admin access",
+      "internalWrite": "a non-guest member or maintainer, or organization admin access",
+      "write": "a member or maintainer seat, or organization admin access",
+      "read": "a workspace seat or organization admin access"
     }
   },
   "shared": {
@@ -825,6 +886,8 @@
     "otherOrgDescription": "It is shared in {org}. Switch to that organization to open it.",
     "localTitle": "{name} is on this device",
     "localDescription": "You have a folder for this workspace, so it opens as your own.",
+    "localArchived": "This workspace is archived on this device. Restore it in workspace settings to open it.",
+    "manageLocal": "Manage workspace",
     "openLocal": "Open workspace",
     "goneTitle": "This workspace is no longer shared with you",
     "goneDescription": "It may have been removed, or your seat in it was taken away.",

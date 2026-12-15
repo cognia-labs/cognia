@@ -16,7 +16,29 @@
   "engineMode": {
     "label": "模式",
     "enhanced": "增强",
-    "pure": "纯净"
+    "pure": "纯净",
+    "standard": "标准",
+    "minimal": "极简",
+    "requiresHost": "需要桌面应用、CLI 或支持此模式的配对主机。",
+    "disabled": "AI SDK 设置已暂停极简模式。"
+  },
+  "aiSdkRuntime": {
+    "title": "AI SDK 运行时",
+    "description": "设置内置 AI SDK 引擎在普通对话中的默认行为。",
+    "mode": "默认模式",
+    "modeHint": "极简模式仅预加载少量工具，由模型管理上下文。建议搭配推理能力较强的模型。",
+    "disabled": "暂停极简模式",
+    "disabledHint": "从下一轮开始，所有对话都将使用标准模式，即使之前为某个对话单独选了极简模式。已保存的选择仍会保留。",
+    "meter": "运行计量",
+    "meterHint": "向模型提供耗时、令牌用量和可用的费用估算。自动档仅在极简模式下开启。",
+    "auto": "自动",
+    "on": "开启",
+    "off": "关闭",
+    "timeout": "前台命令超时上限（毫秒）",
+    "timeoutHint": "留空时，标准模式为 10 分钟，极简模式为 60 分钟。沙箱和任务总时限仍然生效。",
+    "timeoutError": "请输入 1,000 到 86,400,000 之间的整数，或留空。",
+    "saveError": "无法保存 AI SDK 设置，请重试。",
+    "paired": "请在配对主机上修改默认设置。单个对话的模式可在对话菜单中选择。"
   },
   "sshWorkspaceBuiltinOnly": "SSH 工作区中的会话只能使用内置代理，它通过 SSH 工作区工具在那台机器上工作。"
 }

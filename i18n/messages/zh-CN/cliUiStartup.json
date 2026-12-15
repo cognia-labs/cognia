@@ -3,6 +3,8 @@
   "trustInfo": "Cognia Agent 可以读取和编辑此文件夹中的文件，并运行命令。",
   "proceed": "是，继续",
   "chooseOther": "选择其他文件夹…",
+  "exitWithoutTrust": "暂不信任并退出",
+  "filterPlaceholder": "输入以筛选或粘贴路径…",
   "useFolder": "✓ 使用此文件夹",
   "workingDirectory": "工作目录：{path}",
   "chooseFolder": "选择文件夹",
@@ -38,5 +40,6 @@
   "rootsDuplicate": "目录已添加：{path}",
   "rootsAdded": "已将 {path} 加入下次对话的目录配置。实际访问取决于当前 Agent 及其权限。",
   "folderNotDirectory": "所选路径已不再是目录。",
-  "workspaceBoundaryHint": "请选择可访问且位于 COGNIA_WORKSPACES_DIR 配置范围内的目录，或在目标工作区重新启动 CLI。"
+  "workspaceBoundaryHint": "请选择可访问且位于 COGNIA_WORKSPACES_DIR 配置范围内的目录，或在目标工作区重新启动 CLI。",
+  "fallbackNotice": "已改用内置 Agent：{backend} 无法启动。"
 }

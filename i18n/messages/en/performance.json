@@ -649,6 +649,22 @@
     "clear": "Clear",
     "empty": "No timings recorded yet.",
     "hint": "Send a message in a conversation or open a heavy view to record timings.",
+    "outcomes": {
+      "title": "View outcomes",
+      "description": "Closed attempts in this window since opening or clearing. Empty results count as success. Missing means the view left the foreground or tracking ended without an outcome.",
+      "view": "View",
+      "total": "Attempts",
+      "success": "Success",
+      "cancelled": "Cancelled",
+      "error": "Error",
+      "missing": "Missing",
+      "views": {
+        "chat": "Conversation switches",
+        "search": "Search",
+        "inbox": "Inbox",
+        "workflow": "Workflow editor"
+      }
+    },
     "columns": {
       "name": "Measure",
       "count": "Count",

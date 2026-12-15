@@ -1,6 +1,6 @@
 {
   "title": "设置",
-  "footer": "←/→ Tab 切分区 · ↑/↓ 选行 · Enter 编辑/打开 · Space 切换 · r 重置 · Esc 关闭",
+  "footer": "←/→ Tab 切分区 · / 搜索 · ↑/↓ 选行 · Enter 编辑 · Space 切换 · r 重置 · e 配置 · Esc 关闭",
   "moreAbove": "  ↑ 还有 {count} 项",
   "moreBelow": "  ↓ 还有 {count} 项",
   "unavailable": "不可用",
@@ -69,6 +69,14 @@
     "tool:webclone": {
       "label": "网页快照",
       "description": "将实时页面及其资源保存为独立资源包。"
+    },
+    "agentBackend": {
+      "label": "智能体后端",
+      "description": "在内置 Cognia 运行时与外部 CLI 智能体之间切换。"
+    },
+    "agentMode": {
+      "label": "智能体模式",
+      "description": "选择内置或自定义智能体模式（.cognia/modes/*.json）。"
     },
     "credential": {
       "label": "凭据"
@@ -157,6 +165,22 @@
       "label": "分页阈值（行）",
       "description": "超过此行数时显示预览及分页提示。"
     },
+    "mcpPanel": {
+      "label": "MCP 服务器…",
+      "description": "查看、重连并切换 MCP 服务器及其工具。"
+    },
+    "skillsPanel": {
+      "label": "技能管理…",
+      "description": "浏览、启用、禁用或编写 SKILL.md 技能。"
+    },
+    "pluginsPanel": {
+      "label": "插件管理…",
+      "description": "查看并管理已安装的 Cognia 插件。"
+    },
+    "sandbox": {
+      "label": "系统沙箱",
+      "description": "将 Shell 和文件工具限制在 OS/microVM 沙箱内运行。"
+    },
     "webTools": {
       "label": "网络工具（搜索/读取）",
       "description": "向智能体提供 web_search 和 web_fetch。"
@@ -225,6 +249,10 @@
       "label": "布局",
       "description": "选择全屏模式（固定标题和输入框）或终端原生滚动历史。"
     },
+    "sidebar": {
+      "label": "会话侧边栏",
+      "description": "在宽度足够的全屏终端中显示会话列表。"
+    },
     "mouse": {
       "label": "鼠标模式",
       "description": "在全屏模式下选择滚轮滚动对话或原生拖动文本选择。"
@@ -236,6 +264,14 @@
     "vim": {
       "label": "Vim 编辑模式",
       "description": "在输入框中使用 NORMAL/INSERT 编辑模式，也可通过 /vim 切换。"
+    },
+    "autosuggestLocal": {
+      "label": "本地自动补全",
+      "description": "基于命令和输入历史提供行内灰色补全建议。"
+    },
+    "autosuggestAi": {
+      "label": "AI 自动补全",
+      "description": "输入时由模型生成行内灰色续写建议（按需启用）。"
     },
     "terminalTitle": {
       "label": "动态终端标题",
@@ -305,10 +341,6 @@
       "label": "子智能体最大并发数",
       "description": "一次 dispatch_agent 调度中可并行运行的子智能体数量；1 表示依次执行。"
     },
-    "rebind": {
-      "label": "重新绑定快捷键…",
-      "description": "打开交互式快捷键编辑器。"
-    },
     "cwd": {
       "label": "工作目录…",
       "description": "选择目录。切换后会重新创建 Agent 上下文，已显示的对话记录保留。"
@@ -316,6 +348,10 @@
     "additionalRoots": {
       "label": "额外根目录…",
       "description": "浏览并添加额外目录。实际访问能力取决于外部 Agent 及其权限设置。"
+    },
+    "openConfig": {
+      "label": "打开 config.json…",
+      "description": "在外部编辑器中打开用户配置文件。"
     },
     "customLimits": {
       "label": "自定义额度来源",
@@ -365,8 +401,10 @@
     "copyToolOutput": "复制最后一次工具输出",
     "copyTranscript": "复制完整对话",
     "mouseToggle": "切换鼠标模式",
+    "sidebar": "聚焦或收起会话侧边栏",
     "selectionCycle": "切换拖动选择模式",
-    "clearScreen": "清屏"
+    "clearScreen": "清屏",
+    "composeInEditor": "在外部 $EDITOR 中编辑草稿"
   },
   "values": {
     "on": "开",
@@ -392,8 +430,9 @@
     "set": "已设置",
     "autoDetect": "自动检测",
     "never": "不轮换",
+    "builtin": "内置",
+    "unlimited": "不限",
     "openPanel": "打开面板",
-    "openEditor": "打开编辑器",
     "requested": "{effective}（请求值 {requested}）"
   },
   "providerExternal": "内置模型服务商",
@@ -402,16 +441,36 @@
   "credentialDescription": "设置或替换当前服务商的 API key 或订阅 token。",
   "credentialDescriptionExternal": "设置或替换已保存的内置服务商 API key 或订阅 token。",
   "hookLabel": "钩子：{id}",
-  "keyDescription": "当前快捷键；可通过下方“重新绑定快捷键…”修改。",
-  "footerCompact": "←→ Tab 分区 · Enter 编辑 · Esc 关闭",
+  "keyDescription": "按 Enter 重新绑定此快捷键，或按 r 重置为默认值。",
+  "footerCompact": "←→ Tab 分区 · / 搜索 · Enter 编辑 · Esc 关闭",
   "editFooter": "编辑中 · ←/→ 改值 · Enter 保存 · Esc 取消 · Tab 切分区",
   "editFooterCompact": "←→ 改值 · Enter 保存 · Esc 取消",
   "footerTiny": "Tab ↑↓ Enter Esc",
   "editFooterTiny": "←→ Enter Esc",
+  "searchPlaceholder": "输入关键词搜索全部设置",
+  "searchEmpty": "没有匹配的设置项。",
+  "searchFooter": "输入筛选 · ↑/↓ 选行 · Enter 编辑 · Space 切换 · Esc 清除",
+  "searchFooterCompact": "输入筛选 · Enter 编辑 · Esc 清除",
+  "formFooter": "Tab/↑↓ 切项 · ←→ 光标/选值 · Ctrl+U 清空 · Enter 提交 · Esc 取消",
+  "fieldRequired": "{label} 为必填项",
+  "rebindTitle": "改绑快捷键 · {action}",
+  "rebindField": "快捷键",
+  "confirmRemoveRootTitle": "移除额外根目录",
+  "confirmRemoveRootBody": "确认将 `{path}` 从额外可读根目录中移除？",
+  "requiresBell": "需要先开启“完成时响铃”。",
+  "requiresMascot": "需要先开启“吉祥物”。",
+  "requiresAutoCompact": "需要先开启“自动压缩上下文”。",
+  "requiresFullscreen": "仅在全屏布局下生效。",
+  "statusSaved": "已保存",
+  "statusReset": "已重置",
+  "statusAlreadyDefault": "已是默认",
+  "saveFailed": "设置已生效（无法写入配置文件）。",
+  "fieldUpdated": "已更新 {field}。",
   "workspaceBusy": "请先等待当前回复完成或停止回复，再切换目录。",
+  "unlistedModeModel": "{provider} 的目录中没有当前模式指定的模型 {model}。如有需要，请用 /model 选择兼容模型。",
   "workspaceInvalid": "目录不存在或无法访问：{path}",
   "workspaceSame": "当前已在目录：{path}",
-  "workspaceChanged": "工作目录：{path}。下条消息将使用新的 Agent 上下文，已显示的对话记录保留。",
+  "workspaceChanged": "工作目录：{path}。已在此开启新会话，之前的消息可在 /sessions 中找到。",
   "workspaceFailed": "切换目录失败：{error}",
   "removeRootLabel": "移除目录 {index}…",
   "removeRootDescription": "从会话配置中移除此额外目录。",

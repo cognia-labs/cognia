@@ -1,6 +1,12 @@
 {
   "addGroup": "新建分组",
+  "workspaceSnapshot": {
+    "label": "附加工作区快照",
+    "description": "在桌面端启动或恢复 AI SDK 对话时，将工作区路径、文件名和 Git 状态发送给模型。此设置对所有受信任的本地工作区生效。"
+  },
+  "invalidEvent": "此事件包含编辑器无法显示的规则。请在设置文件中修正后重新加载。保存其他事件不会改动这些规则。",
   "builtin": {
+    "unavailable": "{name} 已启用但无法运行。{detail}",
     "description": "随 cognia 自带的 Hook,合并在你自己的 Hook 之下。每一项都是防护规则,开启前不会生效。",
     "items": {
       "pii-safety-guard": {
@@ -68,7 +74,10 @@
     "matcherInvalid": "正则无效：{detail}",
     "matcherLabel": "Matcher",
     "matcherPlaceholder": "Bash|Write 或 .* (留空匹配所有)",
-    "removeAria": "移除该分组"
+    "removeAria": "移除该分组",
+    "toolKindsLabel": "工具类别",
+    "toolKindsPlaceholder": "execute|edit",
+    "toolKindsHint": "按工具用途筛选，留空匹配全部。Claude Code 会忽略此筛选。可用类别包括 {kinds}。"
   },
   "handler": {
     "asyncHint": "以分离进程运行 —— 其输出无法拦截操作或注入上下文。",
@@ -99,8 +108,9 @@
     "removeAria": "移除处理器",
     "serverLabel": "MCP 服务器",
     "serverRequired": "MCP 服务器不能为空。",
-    "timeoutLabel": "超时 (ms)",
-    "timeoutPlaceholder": "5000",
+    "timeoutLabel": "超时（秒）",
+    "timeoutLimit": "执行器最多等待 {seconds} 秒。",
+    "timeoutPlaceholder": "默认 {seconds} 秒",
     "toolLabel": "工具",
     "toolRequired": "MCP 工具不能为空。",
     "typeCommand": "命令",
@@ -116,20 +126,35 @@
       "prompt": "提示词",
       "plugin": "插件"
     },
+    "unavailable": "当前引擎未列出此事件的 {type} 处理器，已保存的配置会保留。",
     "urlInvalid": "请输入有效的 http(s) URL。",
     "urlLabel": "URL",
     "urlPlaceholder": "https://example.com/hook",
     "urlRequired": "URL 不能为空。",
-    "webhookUnsupported": "桌面运行时暂不执行 webhook——该处理器会被保存,但不会触发。"
+    "webhookUnsupported": "桌面运行时暂不执行 webhook——该处理器会被保存,但不会触发。",
+    "failClosedLabel": "Hook 执行失败时阻止操作",
+    "failClosedHint": "Hook 失败或超时时，若该事件支持拦截，则阻止操作。",
+    "failClosedIgnored": "此选项仅适用于用户设置中的前台 Hook。",
+    "headersInvalid": "请输入有效且不重复的 HTTP 请求头名称，并使用单行值。",
+    "inputInvalid": "工具输入必须是有效的 JSON 对象。",
+    "timeoutInvalid": "请输入不超过执行器上限的正整数秒数。"
   },
   "loadError": "读取设置失败：{detail}",
   "loading": "正在加载 hooks…",
   "noGroupsForEvent": "{event} 事件下还没有任何分组,点击\"新建分组\"添加 matcher。",
-  "noTriggerBadge": "暂无触发源",
-  "noTriggerNote": "该事件可被识别并保存,但运行时暂无对应的触发源——在此配置的 hook 不会被触发。",
+  "noTriggerBadge": "此引擎不可用",
+  "noTriggerNote": "当前引擎未列出该事件。已保存的配置仍可供其他引擎使用。",
   "reload": "重新加载",
   "revert": "还原",
-  "runtimeSummary": "内置 Agent：Claude Agent SDK {version}，{count} 个事件",
+  "runtimeSummary": "{provider}{version} · {count} 个事件 · {source}",
+  "providers": {
+    "claude": "Claude Agent SDK",
+    "codex": "Codex",
+    "opencode": "OpenCode",
+    "unknown": "未知引擎"
+  },
+  "probed": "已探测",
+  "declared": "声明的能力",
   "save": "保存",
   "saveError": "保存失败：{detail}",
   "saved": "已保存。",
@@ -139,7 +164,8 @@
     "local": "本地",
     "noFolder": "在项目目录中打开一个对话后，才能编辑它的项目和本地 Hook。",
     "project": "项目",
-    "user": "用户"
+    "user": "用户",
+    "draftFolder": "当前目录已变化。保存仍会写入 {path}。选择“还原”可放弃更改并切换目录。"
   },
   "summary": "{count} 个分组",
   "title": "生命周期钩子",
@@ -172,6 +198,34 @@
     "runtimes": {
       "claude-agent-sdk": "内置 Agent（Claude Agent SDK）",
       "ai-sdk": "内置 Agent（AI SDK）"
-    }
+    },
+    "handlers": "可用处理器为 {names}",
+    "migration": "跨 Agent 迁移时，先核对事件、处理器和可用效果。外部 Agent 行描述 Cognia 宿主的能力。原生配置可能忽略 agents、toolKinds 和 failClosed，迁移前请核对匹配范围。",
+    "probe": "检查本机 Codex 事件",
+    "probing": "正在检查…",
+    "probeSupported": "本机 Codex CLI 支持此事件。此结果无法确认钩子是否已执行。",
+    "probeUnsupported": "此事件不在支持的 Codex 原生事件范围内。",
+    "probeUnavailable": "无法检查。请在已安装 Codex CLI 的电脑上使用桌面应用。"
+  },
+  "preview": {
+    "title": "查看已生效的规则并测试匹配",
+    "hint": "读取宿主已保存并合并的配置。样例仅在本地检查选择条件，不执行处理器。未保存的修改不参与测试。可用规则 ID 在日志中查找执行记录。",
+    "refresh": "刷新",
+    "loading": "正在读取规则…",
+    "failed": "无法读取规则，请确认桌面宿主支持预览后重试。",
+    "folderExcluded": "当前目录未受信任，已排除项目和本地规则。",
+    "empty": "此事件没有生效的规则。",
+    "duplicate": "已合并重复项",
+    "sample": "样例事件（JSON 对象）",
+    "invalid": "请输入有效的 JSON 对象。",
+    "sdkModelMatcher": "由 SDK 在运行时判断此模型条件",
+    "match": "条件匹配",
+    "matcher": "事件条件不匹配",
+    "toolKinds": "工具类别不匹配",
+    "agents": "Agent 不匹配",
+    "unavailable": "内置处理器不可用",
+    "managedFailure": "受管配置不可用，阻止操作",
+    "detached": "后台运行",
+    "failClosed": "失败时阻止操作"
   }
 }

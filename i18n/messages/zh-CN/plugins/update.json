@@ -29,5 +29,11 @@
     "readPaths": "新增读取目录：{items}",
     "writePaths": "新增写入目录：{items}",
     "wasmPreopens": "新增 WASM 预打开目录：{items}"
-  }
+  },
+  "checkFailed": "无法检查以下插件的更新，请稍后重试：{plugins}。",
+  "missing": "市场中找不到以下插件：{plugins}。",
+  "unavailable": "没有可在此处检查更新的已安装插件。",
+  "restored": "已恢复 {name} 的旧版本。",
+  "restartRequired": "请重启应用以重新运行 {name}。",
+  "recoveryRequired": "{name} 尚未恢复，请从备份中重试恢复。"
 }

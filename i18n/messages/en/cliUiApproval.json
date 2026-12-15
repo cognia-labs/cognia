@@ -22,5 +22,7 @@
   "bypassCancel": "Cancel",
   "bypassActions": "↑/↓ choose · Enter confirm · Esc cancel · PgUp/PgDn scroll",
   "confirmActions": "Enter confirm · Esc cancel · ↑/↓ scroll",
-  "bypassRememberFailed": "Bypass enabled for this session; the confirmation preference could not be saved."
+  "bypassRememberFailed": "Bypass enabled for this session; the confirmation preference could not be saved.",
+  "denyWithFeedback": "f deny with feedback",
+  "denyReasonPrompt": "Deny reason: {text}█ · Enter send · Esc back"
 }

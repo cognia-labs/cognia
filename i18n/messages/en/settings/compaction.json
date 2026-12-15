@@ -71,7 +71,7 @@
   },
   "title": "Context compaction",
   "toolResultCap": {
-    "description": "Cap each tool result to this many tokens during compaction. Set 0 to preserve complete results.",
+    "description": "Limit tool results during compaction. On the AI SDK, large MCP and plugin JSON results can also be read in pages for up to five minutes in the same session. Set 0 to turn off this cap and temporary storage.",
     "heading": "Tool-result cap",
     "label": "Max tool-result tokens"
   },

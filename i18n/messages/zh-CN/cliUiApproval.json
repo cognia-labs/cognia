@@ -22,5 +22,7 @@
   "bypassCancel": "取消",
   "bypassActions": "↑/↓ 选择 · Enter 确认 · Esc 取消 · PgUp/PgDn 滚动",
   "confirmActions": "Enter 确认 · Esc 取消 · ↑/↓ 滚动",
-  "bypassRememberFailed": "已为本次会话启用绕过权限确认，但未能保存确认偏好。"
+  "bypassRememberFailed": "已为本次会话启用绕过权限确认，但未能保存确认偏好。",
+  "denyWithFeedback": "f 附理由拒绝",
+  "denyReasonPrompt": "拒绝理由：{text}█ · Enter 发送 · Esc 返回"
 }

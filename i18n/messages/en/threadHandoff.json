@@ -5,6 +5,7 @@
     "continue": "Freeze and continue there",
     "description": "Choose a paired standalone device or configured Host. This source freezes before ownership moves.",
     "failed": "The handoff could not be started or resumed.",
+    "minimalUnsupported": "This destination does not support Minimal mode. Switch this conversation to Standard or choose a compatible host.",
     "frozenReadonly": "The source is frozen while the target verifies and accepts the transcript. Zero writable copies are allowed during recovery.",
     "lossDisclosure": "The target checks provider, model, credential, Workspace, protocol, and attachments. If a native engine cannot be restored, it will disclose transcript-seeded continuation before accepting.",
     "noDevices": "No eligible devices or Hosts are configured. Pair a standalone device or add a remote Host first.",

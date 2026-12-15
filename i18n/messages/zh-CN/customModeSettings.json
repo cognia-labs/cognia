@@ -22,6 +22,7 @@
   "detailEmptyDescription": "从列表中选择一个模式，查看它会改变什么。",
   "detailEmptyTitle": "未选择模式",
   "duplicate": "复制",
+  "experimentalPresentation": "此实验性预设以代码形式运行工具。自定义模式使用原生工具，因此无法复制此预设。",
   "editMode": "编辑 {name}",
   "exportedModes": "已导出 {count} 个模式",
   "failedToImportMode": "模式导入失败",

@@ -352,7 +352,7 @@
     "tree": "Accessibility Tree",
     "treeSummary": "Revision {revision}: {count} projected of {total} collected elements.",
     "truncation": "Tree truncated by {reason}: materialized {materialized}, omitted {omitted}.",
-    "unavailable": "The active platform back-end ({platform}) doesn't expose an accessibility tree.",
+    "unavailable": "The local {platform} backend cannot open app sessions. For chat or workflow automation, select a remote desktop that supports app sessions.",
     "unnamed": "(unnamed)",
     "views": {
       "compact": "Compact tree",
@@ -364,6 +364,10 @@
   },
   "overview": {
     "capabilities": {
+      "appSessions": "App sessions",
+      "windowOp": "Window control",
+      "elementClick": "Element click",
+      "elementScroll": "Element scroll",
       "a11yTree": "Accessibility Tree",
       "events": "Events",
       "inputSimulation": "Input Simulation",
@@ -642,6 +646,7 @@
       "textPlaceholder": "Compose or paste text here, including Chinese input.",
       "sendText": "Send text",
       "sendEscape": "Send Escape",
+      "inputSkipped": "Input was skipped while waiting for the next frame. Wait a moment or use the text box below for multi-character typing.",
       "error": {
         "captureStreaming": "The auxiliary screenshot could not be refreshed. Live-stream control continues while its lease remains valid.",
         "capture": "Unable to capture the desktop. Control has been released.",

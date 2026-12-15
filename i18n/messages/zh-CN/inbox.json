@@ -198,6 +198,7 @@
     "unavailableTitle": "对话暂不可用"
   },
   "conversationHeader": {
+    "characterDefault": "继承自角色默认设置",
     "backToList": "返回对话列表",
     "computerUse": {
       "aria": "Computer Use 当前 {state}",
@@ -254,6 +255,7 @@
     "lastInboundJustNow": "刚刚收到消息",
     "lastInboundMinutes": "{minutes} 分钟前收到消息",
     "lastInboundTooltip": "最近一条入站消息：{time}",
+    "modeSwitchUnsupported": "当前宿主不支持切换此会话的模式。",
     "modeSwitchRequiresHost": "切换模式需要已配对的宿主",
     "more": "更多",
     "moreAttention": "更多 — 有待处理项",
@@ -699,6 +701,9 @@
     "none": "没有更早的消息"
   },
   "modeSwitcher": {
+    "queued": "模式切换已排队，等待宿主应用。",
+    "scope": "收件箱行为独立于聊天预置。此处的更改仅作用于宿主上的当前会话。",
+    "saveFailed": "会话模式保存失败，请重试。",
     "aria": "切换行为模式",
     "presets": {
       "assistant": "助理",
@@ -755,6 +760,13 @@
   },
   "outboundStatus": {
     "awaitingProvider": "等待平台结果",
+    "relay": {
+      "accepted": "Host 已受理",
+      "discarded": "已在本机丢弃",
+      "failed": "发送至 Host 失败",
+      "pending": "等待 Host 接收",
+      "uncertain": "Host 接收结果未知"
+    },
     "retry": "重试",
     "status": {
       "deadlettered": "已死信",

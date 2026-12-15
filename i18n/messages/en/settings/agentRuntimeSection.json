@@ -273,6 +273,10 @@
       "title": "Conversation history"
     },
     "sdk": {
+      "attachmentUnavailable": "Attachment unavailable in SDK history",
+      "filesystem": "Filesystem",
+      "hostSqlite": "Host SQLite",
+      "partialList": "Some workspaces could not be loaded. Available sessions are shown.",
       "cancel": "Cancel",
       "close": "Close",
       "continueInChat": "Continue in Conversation",

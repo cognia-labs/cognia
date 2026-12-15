@@ -246,6 +246,7 @@
     "confirmTitle": "清理此存储类别？",
     "hostManaged": "由 Host 管理",
     "hostManagedLocalOnly": "Host 数据由 Host 管理，清理仅影响本地数据。",
+    "incomplete": "无法统计大小",
     "nativeStore": "单独测量的原生存储",
     "noData": "暂无存储数据。",
     "other": "其他",

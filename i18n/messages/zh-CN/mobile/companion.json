@@ -188,6 +188,8 @@
   "pushHostUnpaired": "这条通知来自一台已不再与本机配对的 Host，因此没有打开。",
   "pushHostAmbiguous": "这条通知对应了不止一台已配对的 Host，因此没有打开。请先切换到正确的 Host 再查看。",
   "pushHostSwitchFailed": "未能切换到 {name}，这条通知没有打开。",
+  "pushUnavailable": "推送通知暂不可用，请打开应用查看更新。",
+  "retryFailedTables": "重试失败的表",
   "pushHostUnreadable": "无法确认这条通知来自哪台 Host，因此没有打开。",
   "remoteBrowser": {
     "description": "在已配对的工作区运行时中启动隔离的 Chromium 会话，并将画面串流到 Cognia。",
@@ -471,6 +473,7 @@
     "save": "保存",
     "clear": "断开",
     "test": "立即刷新",
+    "partialRefresh": "{count} 个工作区的成员列表刷新失败，仍显示上次保存的成员。",
     "refreshed": "已刷新：{issues} 条共享事项、{workspaces} 个工作区。",
     "failed": "刷新失败：{reason}",
     "skipped": {

@@ -467,6 +467,7 @@
     "noMeters": "No limit windows reported for this account.",
     "noValue": "—",
     "percentUsed": "{pct}% used",
+    "windowAmountUsed": "{used} / {total} · {pct}% used",
     "query": {
       "disable": "Disable quota queries",
       "disabledBody": "No provider request is sent until this exact account is enabled. Turn it on only if you accept the provider, relay, and network-path risk.",
@@ -1009,9 +1010,22 @@
     "subscriptionKeyField": "Subscription key",
     "subscriptionKeyHint": "Use the key from your Coding Plan console. Cognia cannot determine a key’s billing type from its format. Inference and optional quota queries send this key only to the destinations shown below.",
     "inferenceDestination": "Inference endpoint",
-    "usageDestination": "Usage query destination"
+    "usageDestination": "Usage query destination",
+    "usageCredentialsTitle": "Usage query credentials (optional)",
+    "usageCredentialsHint": "Volcengine plan quota uses signed OpenAPI requests with an IAM AccessKey ID and SecretAccessKey. Leave blank to skip automatic quota queries; these keys are never sent on chat requests.",
+    "usageAccessKeyIdField": "AccessKey ID (optional)",
+    "usageSecretAccessKeyField": "SecretAccessKey (optional)",
+    "usageSeatIdField": "Enterprise seat ID (optional)",
+    "usageSeatIdPlaceholder": "Auto-detected from caller seat when blank",
+    "usageCredentialsIncomplete": "Enter both AccessKey ID and SecretAccessKey without whitespace, or leave both blank.",
+    "usageExtraCredentialsInvalid": "Check the usage query credential fields and fill in all required values without invalid characters.",
+    "usageCredentialsReplaceHint": "Leave blank to remove saved usage credentials when updating this account.",
+    "keepUsageCredentials": "Keep saved usage query credentials",
+    "keepUsageCredentialsHint": "Uncheck to clear saved AccessKey credentials, or enter new ones below to replace them.",
+    "keepUsageCredentialsGenericHint": "Leave secret fields blank to keep saved usage credentials, or uncheck to clear them."
   },
   "managedProvider": {
+    "variantLabel": "Endpoint variant",
     "subscriptionBadge": "Subscription plan",
     "paygBadge": "Pay-as-you-go API",
     "subscriptionDescription": "This connection uses only its subscription account and the declared plan endpoint. Pay-as-you-go API accounts are separate. Cognia does not copy keys or switch billing sources automatically.",
@@ -1033,6 +1047,8 @@
     "getKey": "Get key",
     "usageConsole": "Usage console",
     "docs": "Documentation",
-    "quotaUnavailable": "This provider does not declare automatic quota queries. Check its usage console for plan usage."
+    "quotaUnavailable": "This provider does not declare automatic quota queries. Check its usage console for plan usage.",
+    "volcengineUsageHint": "Quota queries sign Volcengine OpenAPI requests with the optional AccessKey ID and SecretAccessKey stored on this account.",
+    "volcengineMissingCredentials": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account's credentials in Account Management to enable automatic quota queries."
   }
 }

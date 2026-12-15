@@ -220,6 +220,15 @@
     "launcherUnknown": "此提供方要求的应用 Cognia 无法启动。"
   },
   "native": {
+    "input": {
+      "accepted": "操作 {sequence} 已送达。",
+      "rejected": "Host 已拒绝操作 {sequence}。",
+      "stale": "画面已更新，已跳过操作 {sequence}，请重新定位。",
+      "unsent": "有 {count} 条排队操作未发送。",
+      "unconfirmed": "从操作 {sequence} 起有 {count} 条操作的结果未知，请先检查桌面再重试。",
+      "unknown": "操作 {sequence} 的结果未知，请先检查桌面再重试。",
+      "busy": "操作 {sequence} 已跳过，请等待之前的输入处理完毕。"
+    },
     "touch": {
       "surfaceLabel": "触控板：拖动移动指针，轻点单击，双指轻点右键，双指拖动滚动，长按后拖动",
       "trackpad": "触控板",

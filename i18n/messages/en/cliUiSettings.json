@@ -1,6 +1,6 @@
 {
   "title": "Settings",
-  "footer": "←/→ Tab section · ↑/↓ row · Enter edit/open · Space toggle · r reset · Esc close",
+  "footer": "←/→ Tab section · / search · ↑/↓ row · Enter edit · Space toggle · r reset · e config · Esc close",
   "moreAbove": "  ↑ {count} more",
   "moreBelow": "  ↓ {count} more",
   "unavailable": "unavailable",
@@ -69,6 +69,14 @@
     "tool:webclone": {
       "label": "Web page snapshot",
       "description": "Snapshot a live page with its assets into a self-contained bundle."
+    },
+    "agentBackend": {
+      "label": "Agent backend",
+      "description": "Switch between the built-in Cognia runtime and external CLI agents."
+    },
+    "agentMode": {
+      "label": "Agent mode",
+      "description": "Choose a built-in or custom agent mode (.cognia/modes/*.json)."
     },
     "credential": {
       "label": "Credential"
@@ -157,6 +165,22 @@
       "label": "Pager threshold (lines)",
       "description": "Above this many lines, show a preview + pager hint instead of the whole body."
     },
+    "mcpPanel": {
+      "label": "MCP servers…",
+      "description": "Inspect, reconnect, and toggle MCP servers and their tools."
+    },
+    "skillsPanel": {
+      "label": "Skills…",
+      "description": "Browse, enable, disable, or author SKILL.md skills."
+    },
+    "pluginsPanel": {
+      "label": "Plugins…",
+      "description": "Inspect and manage installed Cognia plugins."
+    },
+    "sandbox": {
+      "label": "OS sandbox",
+      "description": "Confine shell and file tools inside the OS/microVM sandbox."
+    },
     "webTools": {
       "label": "Web tools (search/fetch)",
       "description": "Expose web_search / web_fetch to the agent."
@@ -225,6 +249,10 @@
       "label": "Layout",
       "description": "Fullscreen (pinned banner/composer) vs native terminal scrollback."
     },
+    "sidebar": {
+      "label": "Session sidebar",
+      "description": "Show the session list in wide fullscreen terminals."
+    },
     "mouse": {
       "label": "Mouse model",
       "description": "Wheel-scroll the transcript vs native click-drag text selection (fullscreen)."
@@ -236,6 +264,14 @@
     "vim": {
       "label": "Vim editing mode",
       "description": "Modal NORMAL/INSERT editing in the composer (also /vim)."
+    },
+    "autosuggestLocal": {
+      "label": "Local autosuggest",
+      "description": "Inline ghost-text completions from command and prompt history."
+    },
+    "autosuggestAi": {
+      "label": "AI autosuggest",
+      "description": "Model-powered inline ghost-text continuations while typing (opt-in)."
     },
     "terminalTitle": {
       "label": "Dynamic terminal title",
@@ -305,10 +341,6 @@
       "label": "Subagent max concurrency",
       "description": "How many subagents one dispatch_agent fan-out may run at once over the live sidecar. 1 = one after another."
     },
-    "rebind": {
-      "label": "Rebind a key…",
-      "description": "Open the interactive keybinding editor."
-    },
     "cwd": {
       "label": "Working directory…",
       "description": "Choose a directory. Switching recreates the agent context; the visible transcript remains."
@@ -316,6 +348,10 @@
     "additionalRoots": {
       "label": "Additional roots…",
       "description": "Browse to add a root. Actual access depends on the external agent and its permissions."
+    },
+    "openConfig": {
+      "label": "Open config.json…",
+      "description": "Open the user config file in your external editor."
     },
     "customLimits": {
       "label": "Custom limits sources",
@@ -365,8 +401,10 @@
     "copyToolOutput": "Copy last tool output",
     "copyTranscript": "Copy whole conversation",
     "mouseToggle": "Toggle mouse model",
+    "sidebar": "Focus or hide sidebar",
     "selectionCycle": "Cycle drag-to-select mode",
-    "clearScreen": "Clear screen"
+    "clearScreen": "Clear screen",
+    "composeInEditor": "Edit draft in external $EDITOR"
   },
   "values": {
     "on": "on",
@@ -392,8 +430,9 @@
     "set": "set",
     "autoDetect": "auto-detect",
     "never": "never",
+    "builtin": "built-in",
+    "unlimited": "unlimited",
     "openPanel": "open panel",
-    "openEditor": "open editor",
     "requested": "{effective} (requested {requested})"
   },
   "providerExternal": "Built-in provider",
@@ -402,16 +441,36 @@
   "credentialDescription": "Set or replace the active provider's API key or subscription token.",
   "credentialDescriptionExternal": "Set or replace the saved built-in provider's API key or subscription token.",
   "hookLabel": "Hook: {id}",
-  "keyDescription": "Current binding — change it from Rebind a key… below.",
-  "footerCompact": "←→ Tab section · Enter edit · Esc close",
+  "keyDescription": "Press Enter to rebind this shortcut, or r to reset it to default.",
+  "footerCompact": "←→ Tab section · / search · Enter edit · Esc close",
   "editFooter": "Editing · ←/→ value · Enter save · Esc cancel · Tab section",
   "editFooterCompact": "←→ value · Enter save · Esc cancel",
   "footerTiny": "Tab ↑↓ Enter Esc",
   "editFooterTiny": "←→ Enter Esc",
+  "searchPlaceholder": "type to search all settings",
+  "searchEmpty": "No settings match.",
+  "searchFooter": "Type to filter · ↑/↓ row · Enter edit · Space toggle · Esc clear",
+  "searchFooterCompact": "Type filter · Enter edit · Esc clear",
+  "formFooter": "Tab/↑↓ field · ←→ cursor/choose · Ctrl+U clear · Enter submit · Esc cancel",
+  "fieldRequired": "{label} is required",
+  "rebindTitle": "Rebind · {action}",
+  "rebindField": "Key chord",
+  "confirmRemoveRootTitle": "Remove additional root",
+  "confirmRemoveRootBody": "Remove `{path}` from additional readable roots?",
+  "requiresBell": "Requires 'Ring the bell when a turn finishes' to be on.",
+  "requiresMascot": "Requires 'Mascot' to be on.",
+  "requiresAutoCompact": "Requires 'Auto-compact context' to be on.",
+  "requiresFullscreen": "Applies only in fullscreen layout.",
+  "statusSaved": "Saved",
+  "statusReset": "Reset",
+  "statusAlreadyDefault": "Default",
+  "saveFailed": "Setting changed (couldn't save to config).",
+  "fieldUpdated": "Updated {field}.",
   "workspaceBusy": "Finish or stop the current response before switching directories.",
+  "unlistedModeModel": "{provider} does not list the selected mode's model {model}. Choose a compatible model with /model if needed.",
   "workspaceInvalid": "Not a directory: {path}",
   "workspaceSame": "Already in {path}",
-  "workspaceChanged": "Working directory: {path}. Agent context will restart on the next message; the visible transcript is retained.",
+  "workspaceChanged": "Working directory: {path}. Started a new session there; previous messages are in /sessions.",
   "workspaceFailed": "Could not switch directory: {error}",
   "removeRootLabel": "Remove root {index}…",
   "removeRootDescription": "Remove this additional root from the session configuration.",

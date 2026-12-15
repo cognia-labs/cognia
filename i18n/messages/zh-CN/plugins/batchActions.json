@@ -6,12 +6,13 @@
   "refresh": "刷新",
   "selected": "已选择 {count}",
   "toggleFailedNames": "失败：{names}",
-  "toggleResult": "已应用 {applied} 个，已排队 {queued} 个，失败 {failed} 个，跳过 {skipped} 个",
+  "toggleResult": "已应用 {applied} 个，已排队 {queued} 个，等待服务 {waiting} 个，失败 {failed} 个，跳过 {skipped} 个",
   "toggling": "处理中… {done}/{total}",
   "uninstall": "卸载",
   "uninstallSkipped": "{count} 个插件无法在此卸载，已跳过。",
   "updateAll": "更新 {count} 个",
   "updateResult": "成功 {ok} 个，失败 {failed} 个",
   "updating": "更新中…",
-  "updateNeedsReview": "{count} 个插件扩大了权限范围，请在更新对话框中核对并批准后再安装：{plugins}"
+  "updateNeedsReview": "{count} 个插件扩大了权限范围，请在更新对话框中核对并批准后再安装：{plugins}",
+  "toggleWaitingNames": "以下插件正等待所需服务启动：{names}。"
 }

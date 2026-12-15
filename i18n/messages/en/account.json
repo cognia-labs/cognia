@@ -504,7 +504,14 @@
       "description": "One account for Cognia on all your devices. Signing in is optional: everything you do stays on this device either way.",
       "offlineHint": "You can sign in later from Settings → Account. This screen will not appear again.",
       "privacy": "Cognia keeps only who you are (your name, email and linked sign-ins), never access to the account you sign in with.",
-      "noProviders": "No sign-in providers are currently enabled on this service. You can continue offline and sign in later."
+      "noProviders": "No sign-in providers are currently enabled on this service. You can continue offline and sign in later.",
+      "recover": "Recover with a passkey",
+      "recovered": "Signed in with a recovery passkey. Review your sign-in methods in Account settings.",
+      "notice": {
+        "passkeyAdded": "A recovery passkey was added. Review your account activity in Settings.",
+        "passkeyRemoved": "A recovery passkey was removed. Review your account activity in Settings.",
+        "passkeyUsed": "Your account was accessed with a recovery passkey. Review your cloud logins in Settings."
+      }
     },
     "legal": {
       "prefix": "By signing in, you agree to the",
@@ -575,7 +582,9 @@
     "officialDescription": "The person this profile is signed in as, and the sign-ins linked to them.",
     "layerGuide": {
       "local": "Local profile & Local Vault Recovery Key protect data stored on this device (managed under Security and Danger zone).",
-      "cloud": "Cognia account & Sync Recovery Key connect your devices; keep a backup sign-in linked so losing one provider never locks out your cloud account."
+      "cloud": "If your provider becomes unavailable, sign in with an enrolled recovery passkey or another linked provider. Without either, contact the provider.",
+      "sync": "The Sync Recovery Key restores access to encrypted sync data after you sign in.",
+      "session": "The profile sign-out button ends this login. You can manage other cloud logins below."
     },
     "linked": "Signs in with",
     "linkedNone": "No linked sign-ins reported.",
@@ -587,7 +596,7 @@
       "add": "Add {provider}",
       "remove": "Remove",
       "onlyMethodBadge": "Only method",
-      "lastMethodHint": "At least one sign-in method must stay linked. Add a backup provider before removing this one.",
+      "lastMethodHint": "Keep at least one sign-in method. Add a passkey or another provider before removing this one.",
       "awaitingReauth": "Confirm your identity in the browser…",
       "awaitingProvider": "Finish linking {provider} in the browser…",
       "stop": "Stop",
@@ -634,10 +643,54 @@
         "nothingToCancel": "There was no pending deletion to cancel. Your account may already have been deleted or cleared.",
         "stillPending": "Account deletion is still pending. Refresh and try again.",
         "notScheduled": "Account deletion was not scheduled because the server state changed. Refresh and check your account status.",
-        "generic": "Could not reach the account service: {message}"
+        "generic": "Could not reach the account service: {message}",
+        "unknownPeriod": "The service did not report the deletion waiting period. Refresh to check before continuing.",
+        "periodChanged": "The deletion waiting period changed. Review the new period before confirming again."
       }
     },
-    "signInOtherProfile": "Switch to this profile to sign it in."
+    "signInOtherProfile": "Switch to this profile to sign it in.",
+    "access": {
+      "title": "Cloud logins",
+      "refresh": "Refresh",
+      "current": "Current login",
+      "unknown": "Unknown browser",
+      "started": "Signed in {date}",
+      "active": "Last active {date}",
+      "expires": "Expires {date}",
+      "end": "Sign out",
+      "others": "Sign out other logins",
+      "askEnd": "Sign out {name}, signed in {date}?",
+      "askOthers": "Sign out all other cloud logins?",
+      "confirm": "Confirm",
+      "cancel": "Cancel",
+      "ended": "Selected logins signed out.",
+      "hint": "Signing out ends this browser login and its app renewals. Existing requests can continue for up to 15 minutes. Synced devices and paired hosts are managed separately.",
+      "recovery": "Recover your account with a passkey",
+      "passkey": "Recovery passkey",
+      "enroll": "Save a recovery passkey",
+      "enrolled": "Passkey saved. You can now sign in without your social account.",
+      "explain": "Confirm your identity in your browser. Save a passkey where you can still reach it after losing your social login. You can then use it on the sign-in screen and update your sign-in methods here.",
+      "remove": "Remove",
+      "removed": "Passkey removed from this account.",
+      "askRemove": "Remove the recovery passkey added {date}?",
+      "waiting": "Waiting for confirmation…",
+      "history": "Recent account activity",
+      "error": {
+        "unsupported": "This identity service does not offer login management yet.",
+        "expired": "Please sign in again.",
+        "stale": "This login already ended. Refresh the list.",
+        "lastMethod": "Keep at least one sign-in method. Refresh to see available options.",
+        "failed": "The request did not complete. Check your account and try again."
+      },
+      "events": {
+        "signedIn": "Signed in",
+        "sessionEnded": "Login ended",
+        "othersEnded": "Other logins ended",
+        "passkeyAdded": "Recovery passkey added",
+        "passkeyRemoved": "Recovery passkey removed",
+        "passkeyUsed": "Signed in with a passkey"
+      }
+    }
   },
   "invite": {
     "title": "Invitation",

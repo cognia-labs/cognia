@@ -246,6 +246,7 @@
     "confirmTitle": "Clear storage category?",
     "hostManaged": "Managed by the Host",
     "hostManagedLocalOnly": "Host data is managed by the Host. Cleanup affects local-only data.",
+    "incomplete": "Size unavailable",
     "nativeStore": "Separately measured native store",
     "noData": "No storage data yet.",
     "other": "Other",

@@ -356,9 +356,9 @@
     },
     "workspaceGrants": {
       "title": "Workspace grants",
-      "description": "Let a restricted paired device read or write files only inside the Host workspaces you pick (ADR-0245).",
+      "description": "Grant a restricted paired device file access or read-only conversation history in a selected Host workspace.",
       "hostLevelWarningTitle": "Host-level shell and agent grants bypass file-tool limits",
-      "hostLevelWarning": "Workspace grants confine the workspace file commands. Terminal, shell, and agent execution grants remain Host-level unless the workspace runs inside a container sandbox.",
+      "hostLevelWarning": "File and history grants apply only to the selected workspace. Terminal, shell and agent execution remain Host-level unless the workspace runs in a container sandbox.",
       "workspaceLabel": "Workspace",
       "workspacePlaceholder": "Choose a workspace",
       "capabilityLabel": "Capability",
@@ -373,8 +373,8 @@
       "saveError": "Could not update workspace grant: {error}",
       "grantedToast": "Granted {capability} on {workspaceId}.",
       "revokedToast": "Revoked {capability} on {workspaceId}.",
-      "dormant": "not in effect yet",
-      "stale": "not in effect: the workspace now names another folder",
+      "dormant": "Update the Host to enable scoped history and grant it again.",
+      "stale": "Inactive until you confirm this folder again",
       "missing": "not in effect: this Host no longer has the workspace",
       "regrant": "Grant again",
       "regrantAria": "Grant {capability} again on {workspaceId}",
@@ -390,17 +390,17 @@
       "expired": "ended: no longer in effect",
       "renew": "Renew",
       "renewAria": "Renew {capability} on {workspaceId} for another term",
-      "dormantOption": "{capability} (not in effect yet)",
       "capabilities": {
         "filesRead": "Read files",
         "filesWrite": "Write files",
         "sessionsRead": "Read conversations"
-      }
+      },
+      "historyScope": "Only conversation titles and message text visible to this device in the selected folder are shared. Archived, embedded and shared conversations, tools and attachments are excluded."
     }
   },
   "grantedWorkspaces": {
     "title": "Granted workspaces",
-    "description": "The folders on the Host this device may open. The Host's owner chooses them under Devices → Access.",
+    "description": "Open files or read conversations in workspaces granted by the Host owner under Devices → Access.",
     "back": "Devices",
     "refresh": "Refresh",
     "loading": "Asking the Host…",
@@ -415,7 +415,8 @@
     "unsavedSwitch": "Save or discard the open file's changes first.",
     "capabilities": {
       "read": "Read",
-      "write": "Write"
+      "write": "Write",
+      "history": "History"
     },
     "notice": {
       "title": "Granted workspaces",
@@ -468,6 +469,21 @@
       "discardBody": "Your edits have not been saved to the Host.",
       "keepEditing": "Keep editing",
       "discard": "Discard"
+    },
+    "files": "Files",
+    "history": {
+      "title": "Conversation history",
+      "scope": "Read-only text from this folder. Some conversations and titles are private.",
+      "back": "Conversations",
+      "untitled": "Conversation {id}",
+      "more": "Load more",
+      "loading": "Loading history…",
+      "empty": "No conversations are available in this folder.",
+      "noText": "This conversation has no visible text.",
+      "unavailable": "History is unavailable. Check the Host connection and workspace grant.",
+      "retry": "Try again",
+      "user": "User",
+      "assistant": "Assistant"
     }
   },
   "runtime": {

@@ -29,5 +29,11 @@
     "readPaths": "New read paths: {items}",
     "writePaths": "New write paths: {items}",
     "wasmPreopens": "New WASM directories: {items}"
-  }
+  },
+  "checkFailed": "Could not check for updates for {plugins}. Try again later.",
+  "missing": "The registry no longer lists {plugins}.",
+  "unavailable": "No installed plugins could be checked here.",
+  "restored": "Restored the previous version of {name}.",
+  "restartRequired": "Restart the app to resume {name}.",
+  "recoveryRequired": "Recovery is incomplete for {name}. Retry the restore from Backups."
 }

@@ -71,7 +71,7 @@
   },
   "title": "上下文压缩",
   "toolResultCap": {
-    "description": "压缩时将每个工具结果上限设为该 token 数。设为 0 时保留完整结果，不进行裁剪。",
+    "description": "限制压缩时每个工具结果的 token 数。AI SDK 还可在同一会话中分页读取较大的 MCP 和插件 JSON 结果，最多保留 5 分钟。设为 0 可关闭这两项功能。",
     "heading": "工具结果上限",
     "label": "工具结果最大 token 数"
   },

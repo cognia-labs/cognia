@@ -1,9 +1,13 @@
 {
   "abortPending": "Host 中止请求待处理：{error}",
   "approvalPending": "Host 审批待处理：{error}",
+  "attachBusy": "本地轮次仍在运行。请先停止（Esc）再连接。",
+  "attachFailed": "连接失败：{error}",
   "attached": "已连接到 {target}{session}（第 {generation} 代）。",
+  "detachFailed": "断开失败：{error}",
   "detached": "已断开连接；独立 JSONL 会话未被修改。",
   "disconnected": "Host 连接已断开：{error}",
+  "hostOwned": "当前对话由已连接的 Host 管理。如需在本地执行，请先断开（/detach）。",
   "invalidSavedAttachment": "已保存的 Host 连接无效：{error}",
   "outcome": "HostState {outcome}：{code}",
   "reattachFailed": "Host 重新连接失败：{error}",
@@ -11,5 +15,6 @@
   "sessionSuffix": " 会话 {session}",
   "standalone": "独立模式（未连接）。",
   "status": "已连接到 {target}；第 {generation} 代；hostSeq {hostSeq}；本地待处理 {pending}；本地已拒绝/冲突 {terminal}；待分发 {pendingDispatch}；待广播 {pendingBroadcast}。",
-  "transcriptBoundaryRequired": "编辑已连接的记录需要规范的 Host 消息边界。"
+  "syncStatusFailed": "获取同步状态失败：{error}",
+  "unavailable": "Host 连接不可用。"
 }

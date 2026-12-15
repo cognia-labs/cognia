@@ -21,6 +21,18 @@
     "truncated": "组织中的人数超出了此列表能显示的数量。",
     "noMatches": "没有匹配的人。",
     "empty": "这个组织里还没有人。",
+    "pause": "暂停访问",
+    "resume": "恢复访问",
+    "pauseMember": "暂停 {name} 的访问权限",
+    "resumeMember": "恢复 {name} 的访问权限",
+    "directoryPaused": "需在企业目录中恢复访问",
+    "pausedOnly": "仅显示已暂停成员",
+    "noPaused": "没有已暂停的成员。",
+    "pausedSince": "自 {date} 起暂停",
+    "pauseBody": "该成员将无法访问组织及工作区。保留组织角色、工作区席位和历史记录，席位仍按原时间到期。该成员将退出共享会话，其发出的邀请会被撤销。",
+    "resumeBody": "该成员的组织角色和未过期的工作区席位将重新生效。共享会话需要重新邀请，已交接的会话仍归现任负责人。",
+    "pauseSuccess": "已暂停成员访问",
+    "resumeSuccess": "已恢复成员访问",
     "noSeats": "没有工作区席位",
     "seat": "{workspace} · {role}",
     "ownedConversations": "{count, plural, other {拥有 # 个共享对话}}",
@@ -30,8 +42,44 @@
     "offboardHandsOn": "{count, plural, other {对方拥有 # 个共享对话，每个对话会移交给其他成员，或等待管理员接管。}}",
     "reason": {
       "orgRoleChanged": "从人员列表更改了组织角色",
+      "paused": "从人员列表暂停访问",
+      "resumed": "从人员列表恢复访问",
       "offboarded": "从人员列表移出组织",
-      "ownershipTransferred": "从人员列表转让所有权"
+      "ownershipTransferred": "从人员列表转让所有权",
+      "assigned": "从组织人员页批量分配"
+    },
+    "loadMore": "加载更多",
+    "assignPerson": "选择 {name} 分配到空间",
+    "assignOpen": "分配空间（{count} 人）",
+    "assignClear": "清空选择",
+    "assignHint": "将 {names} 添加为长期空间成员。已有席位的角色及有效期保持不变。",
+    "assignFailure": "{person} · {workspace} · 失败 · {message}",
+    "assignSuccess": "{person} · {workspace} · 已添加为长期成员",
+    "assignExisting": "{person} · {workspace} · 未更改 · {role} · {term}",
+    "assignEmpty": "没有可分配的活跃空间。",
+    "assignConfirm": "确认分配",
+    "directory": {
+      "title": "企业目录同步",
+      "description": "对照最近收到的 SCIM 分配记录，核对组织成员与空间席位。",
+      "preview": "预览目录变更",
+      "apply": "应用已核对的变更",
+      "disabled": "此组织尚未配置企业目录。",
+      "report": "目录中有 {users} 人、{groups} 个组，涉及 {count} 人的变更",
+      "applied": "已应用 {count} 人的变更。",
+      "mappingChanges": "有 {count} 个组的空间映射将变化。",
+      "unmapped": "以下组尚未映射到空间：{groups}",
+      "remove": "移除席位",
+      "changed": "成员信息已变化，请重新核对后再应用。",
+      "manual": "手动分配或临时席位与目录冲突，请先在成员页处理。",
+      "paused": "存在手动暂停的成员，请先核对其状态。",
+      "protected": "企业目录无法管理组织所有者或管理员。",
+      "failed": "目录对账失败。请检查连接与空间映射后重试。",
+      "operation": {
+        "join": "加入组织",
+        "pause": "暂停",
+        "resume": "恢复",
+        "update": "更新"
+      }
     }
   },
   "workspaces": {
@@ -79,6 +127,17 @@
       "restore": "已恢复 {name}。",
       "retire": "已停用 {name}，宽限期结束后将清除其内容。",
       "failed": "无法修改该工作区。"
-    }
+    },
+    "filterWorkspace": "空间名称或 ID",
+    "filterState": "按空间状态筛选",
+    "filterAnyState": "全部状态",
+    "filterPerson": "席位持有人姓名或 ID",
+    "filterRole": "按空间角色筛选",
+    "noMatches": "没有匹配的空间。",
+    "seatHolder": "{name} · {role}",
+    "members": "{name} 的成员",
+    "activity": "{name} 的活动",
+    "openMembers": "成员",
+    "openActivity": "活动"
   }
 }

@@ -64,6 +64,7 @@
     "agent-mode": "switch the agent mode (plan / build / code-gen / custom …)",
     "backend": "switch the agent backend (builtin / codex / claude-code / …)",
     "layout": "switch the TUI layout (fullscreen / scrollback)",
+    "sidebar": "toggle or focus the session sidebar",
     "mouse": "switch the fullscreen mouse model (select / scroll)",
     "select": "in-app drag-to-select: off / manual / auto-copy on release",
     "open": "open a file in your editor (defaults to the last file referenced)",

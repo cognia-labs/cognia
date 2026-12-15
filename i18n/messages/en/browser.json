@@ -124,6 +124,7 @@
     "label": "Element inspection"
   },
   "record": {
+    "limitReached": "Recording stopped at the limit of {count} steps.",
     "captureFailed": "Recording failed: {error}",
     "addAssertion": "Expect text…",
     "assertionPlaceholder": "Text that should appear",
@@ -182,6 +183,15 @@
     "title": "Record actions"
   },
   "remote": {
+    "unsupportedOperation": "This Host does not support this action. Update the Host and reconnect.",
+    "toolbarFailed": "The browser action failed.",
+    "dialog": {
+      "title": "Message from {page}",
+      "prompt": "Your response",
+      "accept": "Accept",
+      "dismiss": "Dismiss",
+      "failed": "Could not respond to the page. Try again."
+    },
     "canvas": "Remote browser canvas",
     "closePage": "Close page",
     "connection": {

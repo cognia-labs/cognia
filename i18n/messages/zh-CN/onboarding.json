@@ -190,7 +190,9 @@
       "description": "使用支持 Provider API 的 CommandCode 方案密钥（不含 Go）。",
       "cta": "粘贴 CommandCode 密钥"
     },
-    "addSubscription": "添加订阅账号"
+    "addSubscription": "添加订阅账号",
+    "variantDescription": "选择此订阅账号对应的地区与协议。",
+    "variantCta": "选择地区或协议"
   },
   "rail": {
     "label": "设置进度",

@@ -1001,13 +1001,14 @@
       "hint": "Minimum time between fires for this workflow — guards against the workflow's own desktop actions re-triggering it.",
       "label": "Cooldown (ms)"
     },
-    "desktopOnly": "Desktop only — fires on native Windows UI Automation focus, structure, and property changes; has no effect in the browser.",
+    "desktopOnly": "Windows supports all listed events. macOS supports focus and text selection changes.",
     "kinds": {
-      "hint": "Fire when any of the selected native UI Automation events occur.",
+      "hint": "With no selection, all supported events except text selection changes are enabled.",
       "label": "Event kinds",
       "options": {
         "focus-changed": "Focus changed",
         "property-changed": "Property changed",
+        "text-selection-changed": "Text selection changed",
         "structure-changed": "Structure changed"
       }
     },

@@ -318,6 +318,9 @@
       "fileSizeExceeded": "{count, plural, =1 {1 个文件超过} other {# 个文件超过}} {max}MB。",
       "folderEmpty": "该文件夹中没有可添加的文件。",
       "folderTruncated": "仅读取了拖入文件夹中的前 {max} 个文件。",
+      "hostToolsAndChanges": "{agent} 只使用主机上的 MCP 工具。远程文件系统可能无法记录变更。",
+      "hostImagesConditional": "图片需上传成功且 Agent 支持。",
+      "hostImagesUnsupported": "当前配置不支持图片。",
       "linkSkipped": "有 {count} 个链接无法读取，仍会发送原始网址。",
       "openPreviewAria": "预览 {filename}",
       "optimized": "添加前已优化 {count} 张大图。",
@@ -1132,6 +1135,8 @@
       "breakdownUserMessages": "用户消息",
       "compactAgentOwned": "压缩由该 Agent 自行管理",
       "compactDisabled": "自动压缩已关闭",
+      "sdkOptionWarning": "Claude 运行设置已调整",
+      "sdkHistoryLost": "Claude 未能保存部分对话，继续对话时可能缺少最近的消息。",
       "compactFailed": "无法压缩此对话：{reason}",
       "compactNow": "立即压缩",
       "compactNothingYet": "暂无可压缩的内容。收到第一条回复后即可压缩。",
@@ -1791,18 +1796,25 @@
     "pickDirAria": "选择目录",
     "pickDirTitle": "为本对话选择工作目录",
     "presetConflict": {
+      "fields": {
+        "systemPrompt": "系统提示",
+        "model": "模型",
+        "permissionMode": "权限模式",
+        "workingDir": "工作目录",
+        "skillIds": "当前会话附加的技能"
+      },
       "apply": "应用",
       "cancel": "取消",
       "fillEmptyBody": "保留你已经填写的内容，只在对话当前为空时套用预设。最安全的默认。",
       "fillEmptyTitle": "仅填充空字段",
-      "mergeBody": "对这些标量字段而言等同于“仅填充空字段”。（适用于通过分区编辑器应用、且数组字段会被合并的场景。）",
+      "mergeBody": "保留已有设置，填充空字段，并合并当前会话与预设中的技能。",
       "mergeTitle": "合并",
       "overwriteAllBody": "无论对话是否已填写，都用预设的字段值覆盖。",
       "overwriteAllTitle": "全部覆盖",
       "summary": "该预设会覆盖以下{count, plural, =1 {字段} other {字段}}：{fields}。",
       "title": "应用预设「{name}」？"
     },
-    "presetHelp": "从预设中应用系统提示、模型、权限模式与工作目录。",
+    "presetHelp": "应用预设中的系统提示、模型、权限模式、工作目录、智能体模式和技能。",
     "presetLabel": "应用预设",
     "presetNoneOption": "（无）",
     "presetNonePlaceholder": "（无）",
@@ -2998,6 +3010,7 @@
     "turns": "轮次"
   },
   "sessionNotice": {
+    "contextPruned": "模型已整理上下文，约 {before, number} → {after, number} tokens（减少 {percent}%）。",
     "hostRestarted": {
       "detail": "本轮运行时主机重启了，因此重新运行。第一次尝试已经执行的操作可能会再执行一次。",
       "label": "主机重启后重试"
@@ -3354,6 +3367,8 @@
     "outcomeCheckFailed": "无法联系 Host 核对原任务状态",
     "outcomeNotFoundOnHost": "Host 未找到原任务记录（Host 可能已重启）",
     "outcomeStillRunning": "原任务仍在 Host 上运行",
+    "outcomeTooLarge": "主机只保留了部分回复。请在原 Agent 会话中查看完整记录。",
+    "outcomeInterrupted": "主机中断，无法确认运行结果。重试前请检查原会话。",
     "outcomeUnknown": "Host 执行结果未确认 — 请先查询状态再重试",
     "outcomeUnknownHint": "发送后连接中断。Host 可能已执行或完成此回合，为避免重复执行副作用，已阻止盲目重试。",
     "queued": "排队中 — {reason}",

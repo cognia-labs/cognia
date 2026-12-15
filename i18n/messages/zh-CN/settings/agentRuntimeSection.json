@@ -273,6 +273,10 @@
       "title": "对话历史"
     },
     "sdk": {
+      "attachmentUnavailable": "附件无法从 SDK 历史记录恢复",
+      "filesystem": "文件系统",
+      "hostSqlite": "主机 SQLite",
+      "partialList": "部分工作区加载失败，已显示可用会话。",
       "cancel": "取消",
       "close": "关闭",
       "continueInChat": "在对话中继续",
