@@ -90,8 +90,34 @@ export const TEXT_EXTS = new Set([
  * unaffected. "Screen Shot 2026-01-01 at 10.14.32.png" and extension-less files
  * like `Makefile` are reachable only through the quoted form.
  */
-const FILE_REF = /@"([^"\n]+)"|@([^\s"]+\.[A-Za-z0-9]+)/g
 const SKILL_OR_AGENT = /^(skill|agent):/
+
+/**
+ * Scripts written without spaces between words. In `请看@src/a.ts` the `@`
+ * still opens a reference: no email address or identifier is spelled with
+ * these characters, so the embedded-`@` rule below must not apply to them.
+ * Source of the composer's popup and highlight boundaries too.
+ */
+export const UNSPACED_SCRIPT_CHAR = "\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}"
+const UNSPACED_SCRIPT = new RegExp(`[${UNSPACED_SCRIPT_CHAR}]`, "u")
+// A bare path may contain `@` (`node_modules/@types/…`), but an `@` right after
+// CJK text opens the next reference: `看@a.ts和@b.ts` is two files.
+const FILE_REF = new RegExp(
+  String.raw`@"([^"\n]+)"|@((?:[^\s"@]|(?<![${UNSPACED_SCRIPT_CHAR}])@)+\.[A-Za-z0-9]+)`,
+  "gu"
+)
+/** A letter, digit or address/identifier punctuation glued to an `@` makes it ordinary text. */
+const EMBEDDING_CHAR = /[\p{L}\p{N}_.$%+/@-]/u
+
+/** Whether the `@` at `index` may start a reference, judged by the code point before it. */
+export function atStartsReference(text: string, index: number): boolean {
+  if (index === 0) return true
+  // Step back over a whole surrogate pair (Han extension B and later).
+  const unit = text.charCodeAt(index - 1)
+  const at = index >= 2 && unit >= 0xdc00 && unit <= 0xdfff ? index - 2 : index - 1
+  const prev = String.fromCodePoint(text.codePointAt(at) ?? 0)
+  return UNSPACED_SCRIPT.test(prev) || !EMBEDDING_CHAR.test(prev)
+}
 
 /** Source spans shared by extraction and historical-context escaping. */
 export function extractFileRefSpans(
@@ -101,7 +127,7 @@ export function extractFileRefSpans(
   for (const m of prompt.matchAll(FILE_REF)) {
     const start = m.index
     // An @ embedded in an email, URL, or identifier is ordinary text, not a file request.
-    if (start > 0 && /[\p{L}\p{N}_.$%+/@-]/u.test(prompt[start - 1])) continue
+    if (!atStartsReference(prompt, start)) continue
     const ref = (m[1] ?? m[2] ?? "").trim()
     if (!ref || SKILL_OR_AGENT.test(ref)) continue
     refs.push({ ref, start, end: start + m[0].length })

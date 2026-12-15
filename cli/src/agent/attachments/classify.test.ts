@@ -1,13 +1,40 @@
 /**
  * @jest-environment node
  */
-import { extractFileRefs, extractFileRefSpans, classifyRef } from "./classify"
+import { atStartsReference, extractFileRefs, extractFileRefSpans, classifyRef } from "./classify"
 
 describe("extractFileRefs", () => {
   it("does not interpret email addresses or internal identifiers as attachment refs", () => {
     expect(
       extractFileRefs("alice@example.com member@company.org value@module.ts @decorator @bob")
     ).toEqual([])
+  })
+
+  it("accepts an @ glued to CJK text, which no address or identifier is spelled with", () => {
+    expect(extractFileRefs("请看@src/a.ts里的代码")).toEqual(["src/a.ts"])
+    expect(extractFileRefs("看@a.ts和@b.ts")).toEqual(["a.ts", "b.ts"])
+    expect(extractFileRefs("@文档/报告.md")).toEqual(["文档/报告.md"])
+    expect(extractFileRefs("@node_modules/@types/node/index.d.ts")).toEqual([
+      "node_modules/@types/node/index.d.ts",
+    ])
+    expect(extractFileRefs("ファイル@notes.md を読んで")).toEqual(["notes.md"])
+    expect(extractFileRefs("파일@data.csv 확인")).toEqual(["data.csv"])
+    // A surrogate-pair Han character (extension B) counts as one code point.
+    expect(extractFileRefs("𠀀@a.png")).toEqual(["a.png"])
+    expect(extractFileRefSpans('看@"my file.txt"')).toEqual([
+      { ref: "my file.txt", start: 1, end: 15 },
+    ])
+    // Latin, digits and address punctuation still embed the @.
+    expect(extractFileRefs("用户user@example.com 和 v1@a.ts")).toEqual([])
+  })
+
+  it("decides the @ boundary from the code point before it", () => {
+    expect(atStartsReference("@a", 0)).toBe(true)
+    expect(atStartsReference("x @a", 2)).toBe(true)
+    expect(atStartsReference("中@a", 1)).toBe(true)
+    expect(atStartsReference("，@a", 1)).toBe(true)
+    expect(atStartsReference("é@a", 1)).toBe(false)
+    expect(atStartsReference("_@a", 1)).toBe(false)
   })
 
   it("returns exact spans across quoted padding, punctuation, Windows paths, and newlines", () => {

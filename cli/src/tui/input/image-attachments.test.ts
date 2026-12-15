@@ -160,20 +160,29 @@ describe("compact image labels", () => {
       return { raw: `${prefix}${images.text}${suffix}`, pastes: images.pastes }
     }
 
+    // An `@` glued to CJK text already opens a reference, so only a Latin word
+    // needs the separating space.
     it.each([
-      ["after Chinese text", "请分析", 1, "", ["/shots/1.png"]],
-      ["after an English word", "describe", 1, "", ["/shots/1.png"]],
-      ["two images in a row after Chinese text", "比较", 2, "", ["/shots/1.png", "/shots/2.png"]],
-      ["mid-line between words", "看看", 1, "里的按钮", ["/shots/1.png"]],
-    ])("%s", (_name, prefix, count, suffix, files) => {
+      ["after Chinese text", "请分析", 1, "", ["/shots/1.png"], ""],
+      ["after an English word", "describe", 1, "", ["/shots/1.png"], " "],
+      [
+        "two images in a row after Chinese text",
+        "比较",
+        2,
+        "",
+        ["/shots/1.png", "/shots/2.png"],
+        "",
+      ],
+      ["mid-line between words", "看看", 1, "里的按钮", ["/shots/1.png"], ""],
+    ])("%s", (_name, prefix, count, suffix, files, separator) => {
       const { raw, pastes } = draft(prefix, count, suffix)
       const sent = expandComposerPastes(raw, pastes)
       // The sender's parser finds every image, in draft order.
       expect(extractFileRefs(sent)).toEqual(files)
       // The transcript shows a label exactly where an image was sent.
       expect(collapseImageRefs(sent).text.match(/\[Image \d+\]/g)).toHaveLength(files.length)
-      // The surrounding text is untouched apart from the one separating space.
-      expect(sent.startsWith(`${prefix} @"`)).toBe(true)
+      // The surrounding text is untouched apart from a separating space where needed.
+      expect(sent.startsWith(`${prefix}${separator}@"`)).toBe(true)
       expect(sent.endsWith(suffix)).toBe(true)
     })
 
@@ -196,7 +205,7 @@ describe("compact image labels", () => {
     })
 
     it("does not collapse an @ the sender would treat as plain text", () => {
-      for (const text of ['请分析@"/tmp/x.png"', "mail user@host.png"]) {
+      for (const text of ['analyse@"/tmp/x.png"', "mail user@host.png"]) {
         expect(extractFileRefs(text)).toEqual([])
         expect(collapseImageRefs(text)).toEqual({ text, pastes: {} })
       }

@@ -4,6 +4,7 @@
  * changing the underlying plain-text buffer. Pure + cosmetic.
  */
 import type { MentionKind } from "./types"
+import { UNSPACED_SCRIPT_CHAR } from "../../agent/attachments/classify"
 
 export interface LineSegment {
   text: string
@@ -12,10 +13,18 @@ export interface LineSegment {
 }
 
 // Explicit `@skill:`, `@agent:`, `@file:` tokens OR bare `@path/to/file`,
-// `@file.ext`, or `@"path with spaces"` at start-of-line / after whitespace
-// (never matching email addresses like `user@example.com`, P31).
-const TOKEN =
-  /(^|\s)(@(?:(skill|agent|file):\S+|"[^"\n]+"|(?:[^\s@"]*[/\\][^\s@"]*|[^\s@"]+\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)))/g
+// `@file.ext`, or `@"path with spaces"` at start-of-line, after whitespace or
+// right after CJK text (never matching email addresses like `user@example.com`, P31).
+const TOKEN = new RegExp(
+  String.raw`(^|\s|[${UNSPACED_SCRIPT_CHAR}])(@(?:(skill|agent|file):\S+|"[^"\n]+"|(?:[^\s@"]*[/\\][^\s@"]*|[^\s@"]+\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)))`,
+  "gu"
+)
+/** A path token runs on into following CJK prose (`@src/a.ts的代码`); the file
+ * ends at its extension, as send-time extraction reads it. */
+const PATH_BEFORE_PROSE = new RegExp(
+  String.raw`^(@[^\s@"]*\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)[${UNSPACED_SCRIPT_CHAR}]`,
+  "u"
+)
 
 /**
  * Tokenize a single line into plain + mention segments, in order. A line with
@@ -26,8 +35,8 @@ export function highlightMentions(line: string): LineSegment[] {
   let last = 0
   for (const m of line.matchAll(TOKEN)) {
     const leading = m[1] ?? ""
-    const token = m[2]
     const explicit = m[3] as "skill" | "agent" | "file" | undefined
+    const token = (!explicit && PATH_BEFORE_PROSE.exec(m[2])?.[1]) || m[2]
     const start = m.index + leading.length
     if (start > last) segments.push({ text: line.slice(last, start) })
     segments.push({ text: token, kind: (explicit ?? "file") as MentionKind })

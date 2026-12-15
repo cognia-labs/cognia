@@ -40,6 +40,21 @@ describe("highlightMentions", () => {
     ])
   })
 
+  it("highlights a file mention glued to CJK text but not a Latin-embedded @", () => {
+    expect(highlightMentions("请看@src/a.ts的代码")).toEqual([
+      { text: "请看" },
+      { text: "@src/a.ts", kind: "file" },
+      { text: "的代码" },
+    ])
+    expect(highlightMentions("@文档/报告.md")).toEqual([{ text: "@文档/报告.md", kind: "file" }])
+    expect(highlightMentions("看@a.ts 好")).toEqual([
+      { text: "看" },
+      { text: "@a.ts", kind: "file" },
+      { text: " 好" },
+    ])
+    expect(highlightMentions("联系user@example.com")).toEqual([{ text: "联系user@example.com" }])
+  })
+
   it("handles a token at the very end with no trailing text", () => {
     expect(highlightMentions("run @skill:concise")).toEqual([
       { text: "run " },

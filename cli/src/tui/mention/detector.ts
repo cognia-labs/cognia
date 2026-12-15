@@ -10,9 +10,11 @@
  *   - bare `@<q>` (no recognised prefix, no slash) → mixed (file+skill+agent)
  */
 import type { DetectedMention } from "./types"
+import { UNSPACED_SCRIPT_CHAR } from "../../agent/attachments/classify"
 
-/** The trailing `@token` regex — identical shape to `file-completer.activeAtToken`. */
-const AT_TOKEN = /(^|\s)(@\S*)$/
+/** The trailing `@token`: at line start, after whitespace, or right after CJK
+ * text (`请看@src`), the same boundary the send-time file-ref extraction uses. */
+const AT_TOKEN = new RegExp(`(^|\\s|[${UNSPACED_SCRIPT_CHAR}])(@\\S*)$`, "u")
 
 /** Recognised explicit prefixes and the mode they select. */
 const PREFIXES: Array<{ prefix: string; mode: DetectedMention["mode"] }> = [

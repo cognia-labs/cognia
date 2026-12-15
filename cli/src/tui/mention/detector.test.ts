@@ -42,6 +42,12 @@ describe("detectMention", () => {
     expect(detectMention("@SKILL:x")).toEqual({ query: "x", start: 0, mode: "skill" })
   })
 
+  it("opens right after CJK text, the same boundary send-time extraction uses", () => {
+    expect(detectMention("请看@src/")).toEqual({ query: "src/", start: 2, mode: "file" })
+    expect(detectMention("看@")).toEqual({ query: "", start: 1, mode: "mixed" })
+    expect(detectMention("user@exa")).toBeNull()
+  })
+
   it("computes start relative to the @ position with preceding text", () => {
     const text = "look at @agent:researcher"
     const d = detectMention(text)
