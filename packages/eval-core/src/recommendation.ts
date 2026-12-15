@@ -1,3 +1,4 @@
+import type { EvalPairedUtility } from "./candidate-evidence"
 import { paretoFrontier } from "./statistics"
 import type {
   EvalCandidateEvidence,
@@ -35,6 +36,7 @@ function intervalsOverlap(
   policy: EvalDecisionPolicy
 ): boolean {
   const comparable = policy.dimensions.flatMap((dimension) => {
+    if (dimension.weight === 0) return []
     const a = left.intervals[dimension.metric]
     const b = right.intervals[dimension.metric]
     return a && b ? [{ a, b }] : []
@@ -44,7 +46,8 @@ function intervalsOverlap(
 
 export function recommendVariants(
   policy: EvalDecisionPolicy,
-  candidates: readonly EvalCandidateEvidence[]
+  candidates: readonly EvalCandidateEvidence[],
+  pairedUtilities?: readonly EvalPairedUtility[]
 ): EvalRecommendationResult {
   const excluded: EvalRecommendationResult["excluded"] = []
   const minimumEffectiveCases = policy.formal
@@ -102,7 +105,7 @@ export function recommendVariants(
 
   const frontier = paretoFrontier(
     sufficient.map((candidate) => ({ ...candidate, id: candidate.variantId })),
-    policy.dimensions
+    policy.dimensions.filter((d) => d.weight > 0)
   )
   for (const candidate of sufficient) {
     if (!frontier.some((item) => item.variantId === candidate.variantId)) {
@@ -115,10 +118,20 @@ export function recommendVariants(
   const ranked = [...frontier].sort(
     (a, b) => utilityByVariant[b.variantId] - utilityByVariant[a.variantId]
   )
-  const runnerUp = sufficient
-    .filter((candidate) => candidate.variantId !== ranked[0].variantId)
-    .sort((a, b) => utility(b, policy) - utility(a, policy))[0]
-  if (runnerUp && intervalsOverlap(ranked[0], runnerUp, policy)) {
+  const leader = ranked[0]
+  const uncertain = sufficient.some((other) => {
+    if (other.variantId === leader.variantId) return false
+    if (utility(leader, policy) === utility(other, policy)) return true
+    if (!pairedUtilities) return intervalsOverlap(leader, other, policy)
+    const pair = pairedUtilities.find(
+      (pair) =>
+        (pair.leftVariantId === leader.variantId && pair.rightVariantId === other.variantId) ||
+        (pair.rightVariantId === leader.variantId && pair.leftVariantId === other.variantId)
+    )
+    if (!pair || pair.result.sampleSize < minimumEffectiveCases) return true
+    return pair.leftVariantId === leader.variantId ? pair.result.low <= 0 : pair.result.high >= 0
+  })
+  if (uncertain) {
     return {
       status: "no_conclusion",
       reason: "confidence_overlap",

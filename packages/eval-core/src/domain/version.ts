@@ -30,6 +30,7 @@ export interface EvalDatasetVersion {
    */
   cases?: EvalCase[]
   /** Stable content hash of the case CONTENT (order-independent) for dedup. */
+  caseDigests?: Record<string, string>
   casesHash: string
   /** Optional human label, e.g. "prod" | "v1". */
   tag?: string

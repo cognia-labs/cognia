@@ -47,6 +47,7 @@ export interface EvalVariant {
   isLocal: boolean
   price?: EvalVariantPrice
   capabilities: EvalCapability[]
+  declaredCapabilities?: EvalCapability[]
   available: boolean
   credentialReady: boolean
   runtimeReady?: boolean
@@ -88,6 +89,8 @@ export interface EvalJudgePolicy {
   price?: EvalVariantPrice
   maxOutputTokens?: number
   calibrated: boolean
+  calibrationRunIds?: string[]
+  calibrationProtocol?: string
   anchorCount: number
   kappa: number
   accuracy: number
@@ -207,6 +210,8 @@ export interface EvalTask {
   interruptionSpendAmbiguous?: boolean
   /** Serialize a shared runtime target independently of provider capacity. */
   concurrencyKey?: string
+  /** Serialize same-case observations until peer evidence is durably recorded. */
+  pairedJudging?: boolean
   /** Stable order in the pre-registered, seeded execution schedule. */
   scheduleOrder?: number
   attempts?: EvalAttemptObservation[]
@@ -218,6 +223,8 @@ export interface EvalTask {
 export interface EvalPreflightIssue {
   code:
     | "DATASET_EMPTY"
+    | "VARIANT_ID_INVALID"
+    | "CASE_PLAN_INVALID"
     | "TOO_FEW_VARIANTS"
     | "VARIANT_UNAVAILABLE"
     | "CREDENTIAL_MISSING"

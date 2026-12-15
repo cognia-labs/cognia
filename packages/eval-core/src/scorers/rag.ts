@@ -18,7 +18,7 @@
  * is down" must not look alike in the report.
  */
 
-import type { EvalJudgeClient } from "./judge-client"
+import { runJudgedScore, type EvalJudgeClient } from "./judge-client"
 import { extractJson } from "@cognia/primitives/extract-json"
 import type { EvalCase, EvalSample, Score, Scorer } from "../domain/eval"
 
@@ -95,8 +95,20 @@ export function makeRagScorer(options: RagScorerOptions): Scorer {
     dimension: "rag",
     requiresLlm,
     gating: true,
-    async score(sample: EvalSample, evalCase: EvalCase): Promise<Score> {
+    async score(sample: EvalSample, evalCase: EvalCase, signal): Promise<Score> {
       if (metric === "context-recall") {
+        const abstentions = evalCase.reference?.expectedAbstentions
+        if (abstentions?.length) {
+          const abstained = abstentions.some((answer) => answer.trim() === sample.output.trim())
+          return {
+            scorerId: id,
+            dimension: "rag",
+            status: "scored",
+            value: Number(abstained),
+            passed: abstained,
+            metadata: { abstained },
+          }
+        }
         const expected = evalCase.reference?.expectedContext
         if (!expected || expected.length === 0) return naScore(id, "no expectedContext reference")
         const haystack = sample.retrievedChunks.map((c) => c.text.toLowerCase()).join("\n")
@@ -115,77 +127,100 @@ export function makeRagScorer(options: RagScorerOptions): Scorer {
       const client = options.client
       if (!client) return errScore(id, `${metric} requires an LLM client`)
 
-      if (metric === "faithfulness") {
-        if (sample.retrievedChunks.length === 0) return naScore(id, "no retrieved context")
-        const prompt =
-          `Given the CONTEXT and the ANSWER, break the answer into atomic statements and, ` +
-          `for each, decide whether it can be directly inferred from the context.\n\n` +
-          `CONTEXT:\n${contextText(sample)}\n\nANSWER:\n${sample.output}\n\n` +
-          `Output JSON: {"statements":[{"text":"...","supported":true|false}]}`
-        const res = await callJson<{ statements?: { supported?: unknown }[] }>(
-          client,
-          prompt,
-          maxTokens
-        )
-        if (!res.ok) return errScore(id, res.error)
-        const statements = Array.isArray(res.value.statements) ? res.value.statements : []
-        if (statements.length === 0) {
+      return runJudgedScore(client, signal, async (judge) => {
+        if (metric === "faithfulness") {
+          if (sample.retrievedChunks.length === 0) return naScore(id, "no retrieved context")
+          const prompt =
+            `Given the CONTEXT and the ANSWER, break the answer into atomic statements and, ` +
+            `for each, decide whether it can be directly inferred from the context.\n\n` +
+            `CONTEXT:\n${contextText(sample)}\n\nANSWER:\n${sample.output}\n\n` +
+            `Output JSON: {"statements":[{"text":"...","supported":true|false}]}`
+          const res = await callJson<{ statements?: { text?: unknown; supported?: unknown }[] }>(
+            judge,
+            prompt,
+            maxTokens
+          )
+          if (!res.ok) return errScore(id, res.error)
+          const statements = res.value?.statements
+          if (
+            !Array.isArray(statements) ||
+            !statements.every(
+              (s) =>
+                typeof s?.text === "string" && s.text.trim() && typeof s.supported === "boolean"
+            )
+          )
+            return errScore(id, "faithfulness: invalid statements")
+          if (!statements.length) return naScore(id, "answer has no verifiable statements")
+          const supported = statements.filter((s) => s.supported === true).length
+          const value = supported / statements.length
           return {
             scorerId: id,
             dimension: "rag",
             status: "scored",
-            value: 1,
-            passed: true,
-            metadata: { total: 0 },
+            value,
+            passed: value >= 1,
+            metadata: { supported, total: statements.length },
           }
         }
-        const supported = statements.filter((s) => s.supported === true).length
-        const value = supported / statements.length
-        return {
-          scorerId: id,
-          dimension: "rag",
-          status: "scored",
-          value,
-          passed: value >= 1,
-          metadata: { supported, total: statements.length },
-        }
-      }
 
-      if (metric === "context-precision") {
-        if (sample.retrievedChunks.length === 0) return naScore(id, "no retrieved context")
+        if (metric === "context-precision") {
+          if (sample.retrievedChunks.length === 0) return naScore(id, "no retrieved context")
+          const prompt =
+            `For the QUESTION, decide for each retrieved CHUNK whether it is relevant ` +
+            `(useful to answer the question).\n\nQUESTION:\n${evalCase.input}\n\n` +
+            `CHUNKS:\n${contextText(sample)}\n\n` +
+            `Output JSON: {"verdicts":[true|false, ...]} with one boolean per chunk in order.`
+          const res = await callJson<{ verdicts?: unknown[] }>(judge, prompt, maxTokens)
+          if (!res.ok) return errScore(id, res.error)
+          const verdicts = Array.isArray(res.value?.verdicts) ? res.value.verdicts : []
+          if (verdicts.length === 0) return errScore(id, "context-precision: empty verdicts")
+          if (
+            verdicts.length !== sample.retrievedChunks.length ||
+            !verdicts.every((v) => typeof v === "boolean")
+          )
+            return errScore(id, "context-precision: expected one boolean per retrieved chunk")
+          // AP@K over the judged top K. P@K is still the original gate metric.
+          let relevant = 0
+          let precisionSum = 0
+          verdicts.forEach((value, index) => {
+            if (value) precisionSum += ++relevant / (index + 1)
+          })
+          const value = relevant / verdicts.length
+          return {
+            scorerId: id,
+            dimension: "rag",
+            status: "scored",
+            value,
+            passed: value >= threshold,
+            metadata: {
+              relevant,
+              total: verdicts.length,
+              averagePrecisionAtK: relevant ? precisionSum / relevant : 0,
+            },
+          }
+        }
+
+        // answer-relevancy
         const prompt =
-          `For the QUESTION, decide for each retrieved CHUNK whether it is relevant ` +
-          `(useful to answer the question).\n\nQUESTION:\n${evalCase.input}\n\n` +
-          `CHUNKS:\n${contextText(sample)}\n\n` +
-          `Output JSON: {"verdicts":[true|false, ...]} with one boolean per chunk in order.`
-        const res = await callJson<{ verdicts?: unknown[] }>(client, prompt, maxTokens)
+          `Rate how directly the ANSWER addresses the QUESTION on a 0..1 scale ` +
+          `(1 = fully on-point, 0 = irrelevant).\n\nQUESTION:\n${evalCase.input}\n\n` +
+          `ANSWER:\n${sample.output}\n\nOutput JSON: {"relevancy": <number 0..1>}`
+        const res = await callJson<{ relevancy?: unknown }>(judge, prompt, maxTokens)
         if (!res.ok) return errScore(id, res.error)
-        const verdicts = Array.isArray(res.value.verdicts) ? res.value.verdicts : []
-        if (verdicts.length === 0) return errScore(id, "context-precision: empty verdicts")
-        const relevant = verdicts.filter((v) => v === true).length
-        const value = relevant / verdicts.length
+        const relevancy = typeof res.value?.relevancy === "number" ? res.value.relevancy : NaN
+        if (!Number.isFinite(relevancy))
+          return errScore(id, "answer-relevancy: missing relevancy number")
+        if (relevancy < 0 || relevancy > 1)
+          return errScore(id, "answer-relevancy: expected a number between 0 and 1")
+        const value = relevancy
         return {
           scorerId: id,
           dimension: "rag",
           status: "scored",
           value,
           passed: value >= threshold,
-          metadata: { relevant, total: verdicts.length },
         }
-      }
-
-      // answer-relevancy
-      const prompt =
-        `Rate how directly the ANSWER addresses the QUESTION on a 0..1 scale ` +
-        `(1 = fully on-point, 0 = irrelevant).\n\nQUESTION:\n${evalCase.input}\n\n` +
-        `ANSWER:\n${sample.output}\n\nOutput JSON: {"relevancy": <number 0..1>}`
-      const res = await callJson<{ relevancy?: unknown }>(client, prompt, maxTokens)
-      if (!res.ok) return errScore(id, res.error)
-      const relevancy = typeof res.value.relevancy === "number" ? res.value.relevancy : NaN
-      if (!Number.isFinite(relevancy))
-        return errScore(id, "answer-relevancy: missing relevancy number")
-      const value = Math.max(0, Math.min(1, relevancy))
-      return { scorerId: id, dimension: "rag", status: "scored", value, passed: value >= threshold }
+      })
     },
   }
 }

@@ -1,6 +1,8 @@
 import { bootstrapMean, pairedBootstrap, type BootstrapResult } from "./statistics"
 import type { EvalCandidateEvidence, EvalExperimentManifest, EvalTask } from "./types"
 import type { EvalSample, Score } from "./domain/eval"
+import { LAB_PAIR_PROTOCOL_VERSION } from "./judging"
+import { LAB_JUDGE_RUBRICS } from "./scorers/index"
 import { sampleExecutionFailed } from "./report"
 
 export type EvalEvidenceManifest = Pick<
@@ -15,16 +17,23 @@ export interface EvalMetricSample {
   variantId: string
   caseId: string
   actualCost: number
+  /** The task ledger includes grading. Ranking compares the target work alone. */
+  judgeCost?: number
+  targetLatencyMs?: number
+  requiredScorerIds?: string[]
   latencyMs: number
   executionStatus?: EvalSample["executionStatus"]
   error?: string
   metricAvailability?: EvalSample["metricAvailability"]
   repetition?: number
   expectedRepetitions?: number
+  reviewQuality?: number
+  /** Overall preference cannot stand in for a specific disputed comparison. */
+  reviewByPeer?: ReadonlyMap<string, number>
 }
 
 export type EvalMetricScore = Pick<Score, "scorerId" | "value" | "passed"> &
-  Partial<Pick<Score, "status">> & { sampleId: string }
+  Partial<Pick<Score, "status" | "insufficientEvidence" | "metadata">> & { sampleId: string }
 
 export interface EvalEvidenceInput {
   samples: readonly EvalMetricSample[]
@@ -66,12 +75,21 @@ export function projectEvalTaskEvidence(
     return { samples, scores: input.scores, resourceSamples: input.resourceSamples }
   }
   const taskIds = new Set(input.tasks.map((task) => task.id))
+  const samplesByTask = new Map<string, EvalMetricSample[]>()
+  for (const sample of samples) {
+    if (!sample.taskId) continue
+    const list = samplesByTask.get(sample.taskId) ?? []
+    list.push(sample)
+    samplesByTask.set(sample.taskId, list)
+  }
   const resourceSamples = input.tasks.flatMap<EvalMetricSample>((task) => {
-    const finalSamples = samples.filter((sample) => sample.taskId === task.id)
+    const finalSamples = samplesByTask.get(task.id) ?? []
     if (!task.attempts?.length) return finalSamples
     const variantId = task.variantId ?? finalSamples[0]?.variantId
     const caseId = task.caseId ?? finalSamples[0]?.caseId
     if (!variantId || !caseId) return []
+    const final = finalSamples.at(-1)
+    const judgeCost = finalSamples.reduce((sum, row) => sum + (row.judgeCost ?? 0), 0)
     const measured = task.attempts.filter((attempt) => attempt.capturedCostUsd !== undefined)
     const incomplete = task.attempts.some(
       (attempt) => attempt.costStatus === "partial" || attempt.costStatus === "unavailable"
@@ -91,6 +109,15 @@ export function projectEvalTaskEvidence(
           manifest.executionProtocol?.repetitions ??
           expectedByCase.get(key({ variantId, caseId })) ??
           1,
+        judgeCost,
+        // Keep retries. The last attempt includes the judge round-trip and persistence.
+        ...(final?.judgeCost !== undefined && task.attempts.at(-1)?.state === "completed"
+          ? {
+              targetLatencyMs:
+                task.attempts.slice(0, -1).reduce((sum, row) => sum + row.elapsedMs, 0) +
+                final.latencyMs,
+            }
+          : {}),
         actualCost: measured.reduce((sum, attempt) => sum + attempt.capturedCostUsd!, 0),
         latencyMs: task.attempts.reduce((sum, attempt) => sum + attempt.elapsedMs, 0),
         executionStatus,
@@ -109,21 +136,30 @@ export function projectEvalTaskEvidence(
 
 /** A terminal execution failure is evidence even when no final answer survived. */
 function samplesWithResourceFailures(rows: EvalEvidenceInput): EvalMetricSample[] {
+  if (!rows.resourceSamples?.length) return [...rows.samples]
+  const taskIds = new Set<string>()
+  const unbound = new Set<string>()
+  const identity = (sample: EvalMetricSample) =>
+    JSON.stringify([sample.variantId, sample.caseId, sample.repetition])
+  for (const sample of rows.samples) {
+    if (sample.taskId) taskIds.add(sample.taskId)
+    else unbound.add(identity(sample))
+  }
   return [
     ...rows.samples,
-    ...(rows.resourceSamples ?? []).filter(
+    ...rows.resourceSamples.filter(
       (resource) =>
         sampleExecutionFailed(resource) &&
-        !rows.samples.some(
-          (sample) =>
-            (sample.taskId && (resource.taskId ?? resource.id) === sample.taskId) ||
-            (!sample.taskId &&
-              sample.variantId === resource.variantId &&
-              sample.caseId === resource.caseId &&
-              sample.repetition === resource.repetition)
-        )
+        !taskIds.has(resource.taskId ?? resource.id) &&
+        !unbound.has(identity(resource))
     ),
   ]
+}
+
+function reviewedQuality(sample: EvalMetricSample, value?: number): number | undefined {
+  if (sampleExecutionFailed(sample)) return 0
+  if (sample.reviewQuality === undefined) return value
+  return value === undefined ? sample.reviewQuality : (value + sample.reviewQuality) / 2
 }
 
 function mean(values: number[]): number {
@@ -133,6 +169,7 @@ function mean(values: number[]): number {
 function calibrationPassed(manifest: EvalEvidenceManifest): boolean {
   if (!manifest.decisionPolicy.formal) return true
   return (
+    manifest.judgePolicy.calibrationProtocol === LAB_PAIR_PROTOCOL_VERSION &&
     manifest.judgePolicy.calibrated &&
     manifest.judgePolicy.anchorCount >= 30 &&
     manifest.judgePolicy.kappa >= 0.6 &&
@@ -140,17 +177,75 @@ function calibrationPassed(manifest: EvalEvidenceManifest): boolean {
   )
 }
 
-function qualityBySample(rows: EvalEvidenceInput): Map<string, number> {
-  const values = new Map<string, number[]>()
+function groupScores(rows: EvalEvidenceInput) {
+  const scoresBySample = new Map<string, EvalMetricScore[]>()
   for (const score of rows.scores) {
-    if (score.status !== undefined && score.status !== "scored") continue
-    const sampleValues = values.get(score.sampleId) ?? []
-    sampleValues.push(score.value)
-    values.set(score.sampleId, sampleValues)
+    const list = scoresBySample.get(score.sampleId) ?? []
+    list.push(score)
+    scoresBySample.set(score.sampleId, list)
   }
-  const result = new Map([...values].map(([sampleId, scores]) => [sampleId, mean(scores)]))
+  return scoresBySample
+}
+
+function conflictRating(sample: EvalMetricSample, score: EvalMetricScore): number | undefined {
+  if (
+    score.status !== "errored" ||
+    score.metadata?.reviewableConflict !== true ||
+    !LAB_JUDGE_RUBRICS.some((rule) => rule.id === score.scorerId)
+  )
+    return
+  const peer = score.metadata.peerSampleId
+  if (typeof peer === "string") return sample.reviewByPeer?.get(peer)
+  // A legacy verdict without a peer is unambiguous only for a single comparison.
+  if (sample.reviewByPeer && sample.reviewByPeer.size !== 1) return
+  return sample.reviewQuality
+}
+
+function unresolvedJudgeError(sample: EvalMetricSample, score: EvalMetricScore) {
+  return (
+    score.status === "errored" &&
+    (score.scorerId === "evaluation-configuration" ||
+      score.scorerId.startsWith("judge-") ||
+      score.scorerId.startsWith("rag-")) &&
+    conflictRating(sample, score) === undefined
+  )
+}
+
+function gradeSample(sample: EvalMetricSample, observations: EvalMetricScore[]) {
+  const scores = observations.filter(
+    (score) => score.status === undefined || score.status === "scored"
+  )
+  const resolved = observations.flatMap((score) => {
+    const rating = conflictRating(sample, score)
+    return rating === undefined ? [] : [{ scorerId: score.scorerId, rating }]
+  })
+  const incomplete =
+    observations.some((score) => score.insufficientEvidence) ||
+    sample.requiredScorerIds?.some(
+      (id) =>
+        !scores.some((score) => score.scorerId === id) &&
+        !resolved.some((score) => score.scorerId === id)
+    )
+  const failed = sampleExecutionFailed(sample)
+  const quality =
+    !failed &&
+    ((incomplete && scores.every((score) => score.passed)) || (!scores.length && !resolved.length))
+      ? undefined
+      : reviewedQuality(
+          sample,
+          scores.length ? mean(scores.map((score) => score.value)) : undefined
+        )
+  const reliable =
+    !failed && scores.every((score) => score.passed) && resolved.every(({ rating }) => rating > 0.5)
+  return { reliable, quality }
+}
+
+function qualityBySample(rows: EvalEvidenceInput): Map<string, number> {
+  const grouped = groupScores(rows)
+  const result = new Map<string, number>()
   for (const sample of samplesWithResourceFailures(rows)) {
-    if (sampleExecutionFailed(sample)) result.set(sample.id, 0)
+    const { quality } = gradeSample(sample, grouped.get(sample.id) ?? [])
+    if (quality !== undefined) result.set(sample.id, quality)
   }
   return result
 }
@@ -211,36 +306,24 @@ export function buildPairedQualityComparisons(
   return comparisons
 }
 
-export function buildEvalCandidateEvidence(
-  manifest: EvalEvidenceManifest,
-  rows: EvalEvidenceInput
-): EvalCandidateEvidence[] {
-  const scoresBySample = new Map<string, EvalMetricScore[]>()
-  for (const score of rows.scores) {
-    const list = scoresBySample.get(score.sampleId) ?? []
-    list.push(score)
-    scoresBySample.set(score.sampleId, list)
-  }
+function measureCandidates(manifest: EvalEvidenceManifest, rows: EvalEvidenceInput) {
+  const scoresBySample = groupScores(rows)
+  const allGradingSamples = samplesWithResourceFailures(rows)
   const provisional = manifest.variants.map((variant, variantIndex) => {
     const samples = rows.samples.filter((sample) => sample.variantId === variant.id)
     const resourceSamples = (rows.resourceSamples ?? rows.samples).filter(
       (sample) => sample.variantId === variant.id
     )
-    const gradingSamples = samplesWithResourceFailures(rows).filter(
-      (sample) => sample.variantId === variant.id
-    )
+    const gradingSamples = allGradingSamples.filter((sample) => sample.variantId === variant.id)
     const graded = gradingSamples.flatMap((sample) => {
-      const scores = (scoresBySample.get(sample.id) ?? []).filter(
-        (score) => score.status === undefined || score.status === "scored"
-      )
-      const failed = sampleExecutionFailed(sample)
-      if (!scores.length && !failed) return []
+      const { reliable, quality } = gradeSample(sample, scoresBySample.get(sample.id) ?? [])
+      if (quality === undefined) return []
       return [
         {
           caseId: sample.caseId,
           sampleId: sample.id,
-          quality: failed ? 0 : mean(scores.map((score) => score.value)),
-          reliability: !failed && scores.every((score) => score.passed) ? 1 : 0,
+          quality,
+          reliability: reliable ? 1 : 0,
         },
       ]
     })
@@ -257,7 +340,7 @@ export function buildEvalCandidateEvidence(
         values.push(value(item))
         byCase.set(item.caseId, values)
       }
-      return [...byCase.values()].map(mean)
+      return new Map([...byCase].map(([id, values]) => [id, mean(values)]))
     }
     const knownCost = resourceSamples.filter(
       (sample) =>
@@ -276,44 +359,40 @@ export function buildEvalCandidateEvidence(
       byCase.set(sample.caseId, group)
     }
     const verdicts = new Map(graded.map((item) => [item.sampleId, item.reliability]))
-    const completeCases: number[] = []
+    const completeCases = new Map<string, number>()
     let incompleteCases = 0
-    for (const group of byCase.values()) {
+    for (const [caseId, group] of byCase) {
       const expected = Math.max(
         ...group.map((item) => item.expectedRepetitions ?? item.repetition ?? group.length)
       )
       if (group.length < expected) {
         incompleteCases += 1
-        if (group.some((item) => verdicts.has(item.id))) completeCases.push(0)
+        if (group.some((item) => verdicts.has(item.id))) completeCases.set(caseId, 0)
         continue
       }
       if (!group.every((item) => verdicts.has(item.id))) {
-        if (group.some((item) => verdicts.has(item.id))) completeCases.push(0)
+        if (group.some((item) => verdicts.has(item.id))) completeCases.set(caseId, 0)
         continue
       }
-      completeCases.push(group.every((item) => verdicts.get(item.id) === 1) ? 1 : 0)
+      completeCases.set(caseId, group.every((item) => verdicts.get(item.id) === 1) ? 1 : 0)
     }
     const values = {
       quality: clusterMeans(graded, (item) => item.quality),
       reliability: clusterMeans(graded, (item) => item.reliability),
       allRepeatReliability: completeCases,
-      cost: clusterMeans(knownCost, (item) => item.actualCost),
-      latency: clusterMeans(knownLatency, (item) => item.latencyMs),
+      cost: clusterMeans(knownCost, (item) => Math.max(0, item.actualCost - (item.judgeCost ?? 0))),
+      latency: clusterMeans(knownLatency, (item) => item.targetLatencyMs ?? item.latencyMs),
     }
     const seed = manifest.randomSeed + variantIndex * 10_007
     const interval = (metric: keyof typeof values) =>
-      values[metric].length
-        ? bootstrapMean(values[metric], {
+      values[metric].size
+        ? bootstrapMean([...values[metric].values()], {
             seed,
             confidenceLevel: manifest.decisionPolicy.confidenceLevel,
           })
         : { mean: 0, low: 0, high: 0 }
     const hasErroredJudge = samples.some((sample) =>
-      (scoresBySample.get(sample.id) ?? []).some(
-        (score) =>
-          score.status === "errored" &&
-          (score.scorerId.startsWith("judge-") || score.scorerId.startsWith("rag-"))
-      )
+      (scoresBySample.get(sample.id) ?? []).some((score) => unresolvedJudgeError(sample, score))
     )
     return {
       variantId: variant.id,
@@ -352,6 +431,7 @@ export function buildEvalCandidateEvidence(
               ? ("partial" as const)
               : ("unavailable" as const),
       },
+      values,
       raw: {
         quality: interval("quality"),
         reliability: interval("reliability"),
@@ -364,7 +444,7 @@ export function buildEvalCandidateEvidence(
   })
   const maxCost = Math.max(1e-12, ...provisional.map((item) => item.raw.cost.mean))
   const maxLatency = Math.max(1e-12, ...provisional.map((item) => item.raw.latency.mean))
-  return provisional.map((item) => ({
+  const evidence: EvalCandidateEvidence[] = provisional.map((item) => ({
     variantId: item.variantId,
     effectiveCases: item.effectiveCases,
     observationCounts: item.observationCounts,
@@ -394,4 +474,66 @@ export function buildEvalCandidateEvidence(
     },
     calibrationPassed: calibrationPassed(manifest) && !item.hasErroredJudge,
   }))
+  return { evidence, provisional, maxCost, maxLatency }
+}
+
+export function buildEvalCandidateEvidence(
+  manifest: EvalEvidenceManifest,
+  rows: EvalEvidenceInput
+): EvalCandidateEvidence[] {
+  return measureCandidates(manifest, rows).evidence
+}
+
+export interface EvalPairedUtility {
+  leftVariantId: string
+  rightVariantId: string
+  result: BootstrapResult
+}
+
+export function buildEvalDecisionEvidence(manifest: EvalEvidenceManifest, rows: EvalEvidenceInput) {
+  const { evidence, provisional, maxCost, maxLatency } = measureCandidates(manifest, rows)
+  const dimensions = manifest.decisionPolicy.dimensions.filter((d) => d.weight > 0)
+  const utilities = provisional
+    .map(({ variantId, values }) => {
+      const scores = new Map<string, number>()
+      for (const caseId of values.quality.keys()) {
+        let utility = 0
+        let missing = false
+        for (const { metric, direction, weight } of dimensions) {
+          const source = metric === "attemptReliability" ? "reliability" : metric
+          const raw = values[source as keyof typeof values]?.get(caseId)
+          if (raw === undefined) {
+            missing = true
+            break
+          }
+          const normalized =
+            raw / (metric === "cost" ? maxCost : metric === "latency" ? maxLatency : 1)
+          utility += weight * (direction === "maximize" ? normalized : 1 - normalized)
+        }
+        if (!missing) scores.set(caseId, utility)
+      }
+      return { variantId, scores }
+    })
+    .sort((a, b) => a.variantId.localeCompare(b.variantId))
+  const pairedUtilities: EvalPairedUtility[] = []
+  for (const [index, left] of utilities.entries()) {
+    for (const right of utilities.slice(index + 1)) {
+      const common = [...left.scores.keys()].filter((id) => right.scores.has(id)).sort()
+      if (!common.length) continue
+      pairedUtilities.push({
+        leftVariantId: left.variantId,
+        rightVariantId: right.variantId,
+        result: pairedBootstrap(
+          common.map((id) => left.scores.get(id)!),
+          common.map((id) => right.scores.get(id)!),
+          { seed: manifest.randomSeed, confidenceLevel: manifest.decisionPolicy.confidenceLevel }
+        ),
+      })
+    }
+  }
+  return {
+    evidence,
+    pairedUtilities,
+    pairedComparisons: buildPairedQualityComparisons(manifest, rows),
+  }
 }

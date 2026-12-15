@@ -42,6 +42,17 @@ export function pairedBootstrap(
   const confidenceLevel = options.confidenceLevel ?? 0.95
   const random = createSeededRandom(options.seed)
   const differences = left.map((value, index) => value - right[index])
+  if (differences.every((value) => value === differences[0])) {
+    const delta = mean(differences)
+    return {
+      meanDifference: delta,
+      low: delta,
+      high: delta,
+      confidenceLevel,
+      separated: delta !== 0,
+      sampleSize: left.length,
+    }
+  }
   const resampled = new Array<number>(iterations)
   for (let iteration = 0; iteration < iterations; iteration++) {
     let sum = 0
@@ -69,6 +80,16 @@ export function bootstrapMean(
   options: { seed: number; iterations?: number; confidenceLevel?: number }
 ): BootstrapMeanResult {
   if (values.length === 0) throw new Error("Bootstrap mean requires a non-empty sample")
+  if (values.every((value) => value === values[0])) {
+    const center = mean(values)
+    return {
+      mean: center,
+      low: center,
+      high: center,
+      confidenceLevel: options.confidenceLevel ?? 0.95,
+      sampleSize: values.length,
+    }
+  }
   const iterations = options.iterations ?? 10_000
   const confidenceLevel = options.confidenceLevel ?? 0.95
   const random = createSeededRandom(options.seed)

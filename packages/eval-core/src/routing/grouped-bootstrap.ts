@@ -7,8 +7,8 @@
  * numerator, and only independently accepted runs enter the denominator. With
  * zero accepted runs the figure is undefined (`null`), never 0.
  *
- * The promotion gate compares a candidate routing policy against a paired
- * baseline on the same groups (tasks / sessions). It resamples WHOLE GROUPS
+ * By default the gate compares matched groups. Randomized replay instead
+ * uses all matches from each policy. Both modes resample WHOLE GROUPS
  * with replacement — turns of one session are never treated as independent —
  * and recomputes both arms' accepted cost and pass rate on each replicate.
  * A candidate passes only when, at the one-sided confidence level:
@@ -20,7 +20,7 @@
  *     (candidate − baseline) is at least `minPassRateDelta` (default −1
  *     percentage point).
  *
- * Too few paired groups, an arm with nothing accepted, or any replicate in
+ * Too few groups per arm, an arm with nothing accepted, or any replicate in
  * which an arm accepted nothing make the verdict `inconclusive`, which never
  * promotes. The seeded resampling is independent of input order.
  */
@@ -39,6 +39,8 @@ export interface CostObservation {
 }
 
 export interface AcceptedCostSummary {
+  /** Kish effective sample size when rates use inverse probability weights. Raw counts and spend are unchanged. */
+  effectiveSampleSize?: number
   runCount: number
   acceptedCount: number
   totalCostMicrousd: number
@@ -87,6 +89,8 @@ export function acceptedCost(observations: Iterable<CostObservation>): AcceptedC
 export type PromotionArm = "candidate" | "baseline"
 
 export interface PromotionObservation extends CostObservation {
+  /** Logged choice probability for nonuniform randomized replay. */
+  propensity?: number
   /** Task / session the run belongs to; the resampling unit. */
   groupId: string
   arm: PromotionArm
@@ -98,7 +102,9 @@ export interface GroupedBootstrapGateOptions {
   iterations?: number
   /** One-sided confidence level of each bound. Default 0.95. */
   confidenceLevel?: number
-  /** Paired groups required before any verdict but `inconclusive`. Default 30. */
+  /** Randomized logs retain sessions even when only one policy matched. */
+  population?: "paired" | "randomized-replay"
+  /** Independent groups required in each arm. Default 30. */
   minGroups?: number
   /** The cost-delta upper bound must be strictly below this (microusd per accepted run). Default 0. */
   maxCostPerAcceptedDeltaMicrousd?: number
@@ -138,9 +144,9 @@ export interface GroupedBootstrapGateResult {
   seed: number
   iterations: number
   confidenceLevel: number
-  /** Groups with observations in both arms — the resampling units. */
+  /** Groups with observations in both arms. */
   pairedGroupCount: number
-  /** Groups with only one arm; left out of the comparison. */
+  /** Groups with only one arm. Included for randomized replay. */
   unpairedGroupCount: number
   candidate: AcceptedCostSummary
   baseline: AcceptedCostSummary
@@ -152,6 +158,10 @@ export interface GroupedBootstrapGateResult {
 }
 
 interface ArmTotals {
+  weight: number
+  squaredWeight: number
+  acceptedWeight: number
+  weightedCost: number
   runs: number
   accepted: number
   cost: number
@@ -162,13 +172,29 @@ function percentile(sorted: readonly number[], quantile: number): number {
   return sorted[index]
 }
 
+function emptyArm(): ArmTotals {
+  return {
+    runs: 0,
+    accepted: 0,
+    cost: 0,
+    weight: 0,
+    squaredWeight: 0,
+    acceptedWeight: 0,
+    weightedCost: 0,
+  }
+}
+
 function summary(totals: ArmTotals): AcceptedCostSummary {
   return {
     runCount: totals.runs,
     acceptedCount: totals.accepted,
     totalCostMicrousd: totals.cost,
-    costPerAcceptedMicrousd: totals.accepted === 0 ? null : totals.cost / totals.accepted,
-    passRate: totals.runs === 0 ? null : totals.accepted / totals.runs,
+    costPerAcceptedMicrousd:
+      totals.acceptedWeight === 0 ? null : totals.weightedCost / totals.acceptedWeight,
+    passRate: totals.weight === 0 ? null : totals.acceptedWeight / totals.weight,
+    ...(totals.weight !== totals.runs
+      ? { effectiveSampleSize: totals.weight ** 2 / totals.squaredWeight }
+      : {}),
   }
 }
 
@@ -226,41 +252,66 @@ export function groupedBootstrapGate(
     let group = byGroup.get(observation.groupId)
     if (!group) {
       group = {
-        candidate: { runs: 0, accepted: 0, cost: 0 },
-        baseline: { runs: 0, accepted: 0, cost: 0 },
+        candidate: emptyArm(),
+        baseline: emptyArm(),
       }
       byGroup.set(observation.groupId, group)
     }
     const arm = group[observation.arm]
+    const p = observation.propensity ?? 1
+    if (!(p > 0 && p <= 1))
+      throw new RoutingMathError("INVALID_SAMPLE", "Invalid logging probability")
+    const w = 1 / p
+    arm.weight += w
+    arm.squaredWeight += w * w
+    arm.weightedCost += w * observation.costMicrousd
+    if (observation.accepted) arm.acceptedWeight += w
     arm.runs++
     arm.cost += observation.costMicrousd
     if (observation.accepted) arm.accepted++
   })
 
-  const paired = [...byGroup.entries()]
-    .filter(([, group]) => group.candidate.runs > 0 && group.baseline.runs > 0)
+  // Conditioning on matches in both arms selects longer sessions. Replay
+  // estimates each arm over all its randomized matches, clustering by session.
+  const observed = [...byGroup.entries()]
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
     .map(([, group]) => group)
-  const candidateTotals: ArmTotals = { runs: 0, accepted: 0, cost: 0 }
-  const baselineTotals: ArmTotals = { runs: 0, accepted: 0, cost: 0 }
-  for (const group of paired) {
-    candidateTotals.runs += group.candidate.runs
-    candidateTotals.accepted += group.candidate.accepted
-    candidateTotals.cost += group.candidate.cost
-    baselineTotals.runs += group.baseline.runs
-    baselineTotals.accepted += group.baseline.accepted
-    baselineTotals.cost += group.baseline.cost
+  const paired = observed.filter((group) => group.candidate.runs > 0 && group.baseline.runs > 0)
+  const groups = options.population === "randomized-replay" ? observed : paired
+  const supported = Math.min(
+    groups.filter((group) => group.candidate.runs > 0).length,
+    groups.filter((group) => group.baseline.runs > 0).length
+  )
+  const candidateTotals: ArmTotals = emptyArm()
+  const baselineTotals: ArmTotals = emptyArm()
+  for (const group of groups) {
+    for (const [total, arm] of [
+      [candidateTotals, group.candidate],
+      [baselineTotals, group.baseline],
+    ] as const) {
+      total.runs += arm.runs
+      total.accepted += arm.accepted
+      total.cost += arm.cost
+      total.weight += arm.weight
+      total.squaredWeight += arm.squaredWeight
+      total.weightedCost += arm.weightedCost
+      total.acceptedWeight += arm.acceptedWeight
+    }
   }
   if (!Number.isSafeInteger(candidateTotals.cost) || !Number.isSafeInteger(baselineTotals.cost)) {
     throw new RoutingMathError("INVALID_COST", "total cost exceeds the safe integer range")
+  }
+  for (const totals of [candidateTotals, baselineTotals]) {
+    if (!Number.isFinite(totals.weightedCost + totals.squaredWeight + totals.weight ** 2))
+      throw new RoutingMathError("INVALID_SAMPLE", "Logging weights exceed numeric range")
   }
   const candidate = summary(candidateTotals)
   const baseline = summary(baselineTotals)
 
   const reasons: PromotionGateReason[] = []
-  if (paired.length < resolved.minGroups) reasons.push("INSUFFICIENT_GROUPS")
-  if (paired.length > 0 && candidate.acceptedCount === 0) reasons.push("NO_ACCEPTED_CANDIDATE")
-  if (paired.length > 0 && baseline.acceptedCount === 0) reasons.push("NO_ACCEPTED_BASELINE")
+  if (supported < resolved.minGroups) reasons.push("INSUFFICIENT_GROUPS")
+  if (supported > 0 && candidate.acceptedCount === 0) reasons.push("NO_ACCEPTED_CANDIDATE")
+  if (supported > 0 && baseline.acceptedCount === 0) reasons.push("NO_ACCEPTED_BASELINE")
 
   const costEstimate =
     candidate.costPerAcceptedMicrousd !== null && baseline.costPerAcceptedMicrousd !== null
@@ -275,11 +326,11 @@ export function groupedBootstrapGate(
   const passDelta: GateDeltaInterval = { estimate: passEstimate, low: null, high: null }
   let undefinedReplicates = 0
 
-  if (paired.length > 0) {
+  if (supported > 0) {
     const random = createSeededRandom(resolved.seed)
     const costReplicates: number[] = []
-    const passReplicates = new Array<number>(resolved.iterations)
-    const size = paired.length
+    const passReplicates: number[] = []
+    const size = groups.length
     for (let iteration = 0; iteration < resolved.iterations; iteration++) {
       let cRuns = 0
       let cAccepted = 0
@@ -288,22 +339,24 @@ export function groupedBootstrapGate(
       let bAccepted = 0
       let bCost = 0
       for (let draw = 0; draw < size; draw++) {
-        const group = paired[Math.floor(random() * size)]
-        cRuns += group.candidate.runs
-        cAccepted += group.candidate.accepted
-        cCost += group.candidate.cost
-        bRuns += group.baseline.runs
-        bAccepted += group.baseline.accepted
-        bCost += group.baseline.cost
+        const group = groups[Math.floor(random() * size)]
+        cRuns += group.candidate.weight
+        cAccepted += group.candidate.acceptedWeight
+        cCost += group.candidate.weightedCost
+        bRuns += group.baseline.weight
+        bAccepted += group.baseline.acceptedWeight
+        bCost += group.baseline.weightedCost
       }
-      passReplicates[iteration] = cAccepted / cRuns - bAccepted / bRuns
+      if (cRuns && bRuns) passReplicates.push(cAccepted / cRuns - bAccepted / bRuns)
       if (cAccepted === 0 || bAccepted === 0) undefinedReplicates++
       else costReplicates.push(cCost / cAccepted - bCost / bAccepted)
     }
     const tail = 1 - resolved.confidenceLevel
     passReplicates.sort((left, right) => left - right)
-    passDelta.low = percentile(passReplicates, tail)
-    passDelta.high = percentile(passReplicates, 1 - tail)
+    if (passReplicates.length === resolved.iterations) {
+      passDelta.low = percentile(passReplicates, tail)
+      passDelta.high = percentile(passReplicates, 1 - tail)
+    }
     if (undefinedReplicates === 0) {
       costReplicates.sort((left, right) => left - right)
       costDelta.low = percentile(costReplicates, tail)

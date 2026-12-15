@@ -22,6 +22,25 @@ const evidence = (overrides: Partial<EvalCandidateEvidence>): EvalCandidateEvide
 })
 
 describe("recommendVariants", () => {
+  it("cannot separate a tie using a zero-weight dimension", () => {
+    const rows = [0.1, 0.8].map((cost, index) =>
+      evidence({
+        variantId: String(index),
+        metrics: { quality: 0.9, cost },
+        intervals: { quality: { low: 0.9, high: 0.9 }, cost: { low: cost, high: cost } },
+      })
+    )
+    const decision = {
+      ...policy,
+      dimensions: policy.dimensions.map((d) => ({ ...d, weight: d.metric === "quality" ? 1 : 0 })),
+    }
+    for (const candidates of [rows, [...rows].reverse()])
+      expect(recommendVariants(decision, candidates)).toMatchObject({
+        status: "no_conclusion",
+        reason: "confidence_overlap",
+      })
+  })
+
   it("cannot bypass the formal evidence floor with a smaller configured minimum", () => {
     expect(
       recommendVariants({ ...policy, minimumEffectiveCases: 1 }, [evidence({ effectiveCases: 1 })])

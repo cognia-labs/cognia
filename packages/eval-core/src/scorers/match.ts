@@ -129,7 +129,8 @@ export function extractChoice(text: string, alphabet = DEFAULT_ALPHABET): string
   }
 
   // Decorated letter inside prose. Scan all matches, keep the last.
-  const re = new RegExp(`(?:^|[^\\p{L}])\\(?([${letters}])\\)?(?=[^\\p{L}]|$)`, "giu")
+  const escaped = letters.replace(/[\\\]\[\-^]/g, "\\$&")
+  const re = new RegExp(`(?:^|[^\\p{L}])\\(?([${escaped}])\\)?(?=[^\\p{L}]|$)`, "giu")
   let found: string | null = null
   for (const m of trimmed.matchAll(re)) found = m[1].toUpperCase()
   return found

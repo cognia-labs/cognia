@@ -79,6 +79,8 @@ export interface EvalMetricAvailability {
  * by `lib/ai/eval/targets/chat.ts:assembleSampleFromSpans`.
  */
 export interface EvalSample {
+  /** Required evidence was unavailable or withheld. Empty collections cannot prove non-use. */
+  evidenceWithheld?: boolean
   /** Final assistant reply text. */
   output: string
   /** Tool calls in invocation order. */
@@ -91,6 +93,8 @@ export interface EvalSample {
   costUsd: number
   /** Wall-clock latency in ms. */
   latencyMs: number
+  /** Time spent collecting execution evidence after the target finished. */
+  traceCollectionMs?: number
   /** Step count (tool calls + LLM turns) for efficiency scoring. */
   stepCount: number
   /** True when the run degraded to text-only (no sidecar/tools available). */
@@ -111,16 +115,22 @@ export interface EvalSample {
 
 /** Reference values a case may carry for reference-based scoring. */
 export interface EvalReference {
+  /** A passing observation must include every case-specific criterion. */
+  requiredScorerIds?: string[]
   /** Ideal set / sequence of tool names. */
   expectedTools?: string[]
-  /** Per-tool expected args (subset match). Keyed by tool name. */
+  /** Nonempty references match a subset. An explicit {} requires a known zero-argument call. */
   expectedToolArgs?: Record<string, Record<string, unknown>>
   /** Golden final answer (for similarity / reference-based judging). */
   expectedOutput?: string
   /** Substrings the output must contain (assertion scorer). */
   expectedContains?: string[]
+  /** Literal substring assertions, e.g. promptfoo contains. */
+  containsCaseSensitive?: boolean
   /** Ground-truth context needed (RAG context recall). */
   expectedContext?: string[]
+  /** Accepted exact refusal texts for deliberately unanswerable retrieval cases. */
+  expectedAbstentions?: string[]
   /**
    * How {@link expectedOutput} / {@link expectedContains} should be compared
    * against the answer — see {@link import("./grading").GradingSpec}. Without
@@ -192,6 +202,8 @@ export interface EvalDataset {
   capability: string
   /** Monotonic version, bumped on case add / edit / remove. */
   version: number
+  /** Only committed chunks are visible. Re-import the same source to resume before release. */
+  incompleteImport?: { id: string; total: number; written: number; rowNamespace: string }
   /** Optional pass/fail thresholds applied to this dataset's runs. */
   gate?: import("./gate").GateThresholds
   /**
@@ -227,7 +239,16 @@ export type EvalDimension = "tool-use" | "response-quality" | "rag" | "cost"
 export type ScoreStatus = "scored" | "not-applicable" | "errored" | "measurement"
 
 /** Output of one scorer on one sample. */
+export interface EvalJudgeUsage extends EvalUsage {
+  calls: number
+  costUsd: number
+  costStatus: "estimated" | "partial" | "unavailable"
+}
+
 export interface Score {
+  /** Missing evidence for an applicable reference prevents an unrelated score from passing it. */
+  insufficientEvidence?: boolean
+  judgeUsage?: EvalJudgeUsage
   scorerId: string
   dimension: EvalDimension
   /** What this score means — see {@link ScoreStatus}. */
@@ -261,11 +282,12 @@ export interface Scorer {
    * scorer's contract and is pinned by `scorers/catalog.test.ts`.
    */
   gating: boolean
-  score(sample: EvalSample, evalCase: EvalCase): Promise<Score> | Score
+  score(sample: EvalSample, evalCase: EvalCase, signal?: AbortSignal): Promise<Score> | Score
 }
 
 /** Per-repetition result: the captured sample and every scorer's verdict. */
 export interface EvalRepetition {
+  requiredScorerIds?: string[]
   sample: EvalSample
   scores: Score[]
 }
@@ -335,6 +357,8 @@ export interface EvalReport {
   gradedRepetitionCount?: number
   /** Cases with fewer than the requested k returned observations. */
   incompleteCaseCount?: number
+  /** Attempts without a verdict from at least one case-mandated scorer. */
+  missingRequiredRepetitionCount?: number
   /** Attempted case clusters with a verdict; incomplete cases cannot count as all-k passes. */
   reliabilityCaseCount?: number
   /** Attempt outcomes, separate from scorer failures and output quality. */
@@ -350,15 +374,24 @@ export interface EvalReport {
   passAt1: number
   /** Fraction of attempted, verdict-bearing cases completing ALL requested repetitions successfully. */
   passHatK: number
+  targetCostUsd?: number
+  targetCostStatus?: EvalMetricAvailability["cost"]
+  judgeUsage?: EvalJudgeUsage
+  rag?: {
+    rankedCases: number
+    meanAveragePrecisionAtK?: number
+    noAnswerCases: number
+    abstentionRate?: number
+  }
   totalCostUsd: number
   avgLatencyMs: number
   createdAt: number
   /**
    * Scoring-semantics version (`SCORING_VERSION`): execution failure,
-   * partial-case reliability and metric availability are separated. A row
-   * stamped with any other version is not read back.
+   * partial-case reliability, tool expectations and judge accounting.
+   * Earlier versions are read-only.
    */
-  scoringVersion?: 3
+  scoringVersion?: 3 | 4
   /**
    * How far the run got. Written as `"running"` BEFORE the first case, then
    * overwritten when it settles.

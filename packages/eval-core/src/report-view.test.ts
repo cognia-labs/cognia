@@ -188,10 +188,10 @@ test("preserves legacy-score, ungraded, failed and errored case statuses", () =>
   expect(buildEvalReportView({ ...source, cases }).cases.map((item) => item.status)).toEqual([
     "passed",
     "failed",
-    "failed",
-    "failed",
+    "ungraded",
+    "ungraded",
     "errored",
-    "errored",
+    "scorerError",
     "errored",
   ])
 })

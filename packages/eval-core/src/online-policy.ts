@@ -63,6 +63,14 @@ export interface OnlineEvalPolicyV1 {
   selector: OnlineEvalPolicySelector
   deterministicEvaluatorVersionIds: string[]
   judgeEvaluatorVersionIds: string[]
+  /** A single explicitly enabled preview judge, priced in USD per million tokens. */
+  judge?: {
+    providerId: string
+    modelId: string
+    rubric: string
+    inputPerMillion: number
+    outputPerMillion: number
+  }
   sampling: OnlineEvalPolicySampling
   budget: OnlineEvalPolicyBudget
   escalation: OnlineEvalPolicyEscalation
@@ -131,6 +139,11 @@ export type JudgeSamplingDecision =
   | "skipped-policy-gone"
   /** Sampling chose this trace, but the rubric call is not implemented yet. */
   | "skipped-judge-unimplemented"
+  | "skipped-judge-unavailable"
+  | "skipped-missing-preview"
+  | "skipped-same-model"
+  | "skipped-no-evaluator"
+  | "skipped-interrupted-judge"
 
 export interface JudgeSamplingInput {
   policy: OnlineEvalPolicyV1
@@ -173,7 +186,19 @@ export function validateOnlineEvalPolicy(policy: OnlineEvalPolicyV1): string[] {
   if (!Number.isInteger(judgeDailyMax) || judgeDailyMax < 0) {
     problems.push("sampling.judgeDailyMax must be a non-negative integer")
   }
-  if (policy.judgeEvaluatorVersionIds.length > 0 && !(policy.budget.dailyUsdCap > 0)) {
+  if (policy.judge) {
+    const j = policy.judge
+    if (policy.judgeEvaluatorVersionIds.length !== 1 || !policy.judgeEvaluatorVersionIds[0].trim())
+      problems.push("exactly one bound judge version is required")
+    if (!j.providerId.trim() || !j.modelId.trim() || !j.rubric.trim())
+      problems.push("provider, model and rubric are required")
+    if (![j.inputPerMillion, j.outputPerMillion].every((n) => Number.isFinite(n) && n > 0))
+      problems.push("positive judge token prices required")
+  }
+  if (
+    policy.judgeEvaluatorVersionIds.length > 0 &&
+    !(Number.isFinite(policy.budget.dailyUsdCap) && policy.budget.dailyUsdCap > 0)
+  ) {
     // The one rule worth failing a save over: a judge with no cap is an
     // unbounded spend against a production trace stream.
     problems.push("a policy with LLM judges needs a positive budget.dailyUsdCap")

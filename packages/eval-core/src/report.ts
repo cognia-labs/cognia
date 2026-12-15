@@ -32,13 +32,14 @@ import type {
   EvalRepetition,
   EvalSample,
   EvalExecutionStatus,
+  EvalJudgeUsage,
   RepetitionVerdict,
   Score,
   ScorerAggregate,
 } from "./domain/eval"
 
 /** The current scoring semantics — stamped on every report this file builds. */
-export const SCORING_VERSION = 3 as const
+export const SCORING_VERSION = 4 as const
 
 /**
  * True when the run did not finish, so its rates cover only the cases that DID
@@ -95,7 +96,15 @@ export function repetitionVerdict(rep: EvalRepetition): RepetitionVerdict {
   if (sampleExecutionFailed(rep.sample)) return "fail"
   const gating = gatingScores(rep)
   if (gating.length === 0) return "ungraded"
-  return gating.every((s) => s.passed) ? "pass" : "fail"
+  if (gating.some((s) => !s.passed)) return "fail"
+  if (rep.scores.some((score) => score.insufficientEvidence)) return "ungraded"
+  return missingRequiredScore(rep) ? "ungraded" : "pass"
+}
+
+function missingRequiredScore(rep: EvalRepetition) {
+  return rep.requiredScorerIds?.some(
+    (id) => !rep.scores.some((score) => score.status === "scored" && score.scorerId === id)
+  )
 }
 
 export function buildReport(input: BuildReportInput): EvalReport {
@@ -116,13 +125,29 @@ export function buildReport(input: BuildReportInput): EvalReport {
       obs: number
     }
   >()
-  let totalCostUsd = 0
+  let targetCostUsd = 0
+  let hasPartialCost = false
+  const judgeUsage: EvalJudgeUsage = {
+    calls: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    costUsd: 0,
+    costStatus: "unavailable",
+  }
+  let measuredJudgeCalls = 0
+  let rankedCases = 0
+  let precisionSum = 0
+  let noAnswerCases = 0
+  let abstained = 0
   let latencySum = 0
   let sampleCount = 0
   let latencySampleCount = 0
   let costSampleCount = 0
   let estimatedCostCount = 0
   let gradedRepetitionCount = 0
+  let missingRequiredRepetitionCount = 0
   let executionFailureCount = 0
   const executionOutcomes: Record<EvalExecutionStatus, number> = {
     completed: 0,
@@ -135,8 +160,9 @@ export function buildReport(input: BuildReportInput): EvalReport {
 
   for (const result of results) {
     for (const rep of result.repetitions) {
-      if (Number.isFinite(rep.sample.costUsd)) totalCostUsd += rep.sample.costUsd
+      if (Number.isFinite(rep.sample.costUsd)) targetCostUsd += rep.sample.costUsd
       const availability = rep.sample.metricAvailability
+      if (availability?.cost === "partial") hasPartialCost = true
       if (
         availability?.cost !== "unavailable" &&
         availability?.cost !== "partial" &&
@@ -150,6 +176,7 @@ export function buildReport(input: BuildReportInput): EvalReport {
       }
       sampleCount += 1
       if (repetitionVerdict(rep) !== "ungraded") gradedRepetitionCount += 1
+      if (missingRequiredScore(rep)) missingRequiredRepetitionCount++
       const failed = sampleExecutionFailed(rep.sample)
       if (failed) executionFailureCount += 1
       const outcome =
@@ -158,6 +185,31 @@ export function buildReport(input: BuildReportInput): EvalReport {
           : (rep.sample.executionStatus ?? (failed ? "failed" : "completed"))
       executionOutcomes[outcome] += 1
       for (const score of rep.scores) {
+        if (score.judgeUsage) {
+          const usage = score.judgeUsage
+          if (usage.costStatus === "estimated") measuredJudgeCalls += usage.calls
+          for (const field of [
+            "calls",
+            "inputTokens",
+            "outputTokens",
+            "cacheReadTokens",
+            "cacheCreationTokens",
+            "costUsd",
+          ] as const) {
+            judgeUsage[field] += usage[field]
+          }
+        }
+        if (score.status === "scored" && score.dimension === "rag") {
+          const ap = score.metadata?.averagePrecisionAtK
+          if (typeof ap === "number") {
+            rankedCases++
+            precisionSum += ap
+          }
+          if (typeof score.metadata?.abstained === "boolean") {
+            noAnswerCases++
+            if (score.metadata.abstained) abstained++
+          }
+        }
         const slot = acc.get(score.scorerId) ?? {
           dimension: score.dimension,
           sum: 0,
@@ -233,6 +285,10 @@ export function buildReport(input: BuildReportInput): EvalReport {
     if (repetitionVerdict(first) === "pass") passAt1Count += 1
   }
 
+  if (measuredJudgeCalls) {
+    judgeUsage.costStatus = measuredJudgeCalls === judgeUsage.calls ? "estimated" : "partial"
+  }
+  const measuredCosts = costSampleCount + measuredJudgeCalls
   return {
     runId: input.runId,
     datasetId: input.datasetId,
@@ -244,17 +300,18 @@ export function buildReport(input: BuildReportInput): EvalReport {
     ungradedCaseCount: caseCount - gradedCaseCount,
     attemptedRepetitionCount: sampleCount,
     gradedRepetitionCount,
+    missingRequiredRepetitionCount,
     incompleteCaseCount,
     reliabilityCaseCount,
     executionFailureCount,
     executionOutcomes,
     metricAvailability: {
       cost:
-        costSampleCount === sampleCount && sampleCount > 0
-          ? estimatedCostCount > 0
+        measuredCosts === sampleCount + judgeUsage.calls && measuredCosts > 0
+          ? estimatedCostCount + measuredJudgeCalls > 0
             ? "estimated"
             : "known"
-          : costSampleCount > 0
+          : measuredCosts > 0 || hasPartialCost
             ? "partial"
             : "unavailable",
       latency:
@@ -267,7 +324,27 @@ export function buildReport(input: BuildReportInput): EvalReport {
     scorers,
     passAt1: gradedCaseCount > 0 ? passAt1Count / gradedCaseCount : 0,
     passHatK: reliabilityCaseCount > 0 ? passHatKCount / reliabilityCaseCount : 0,
-    totalCostUsd,
+    totalCostUsd: targetCostUsd + judgeUsage.costUsd,
+    targetCostUsd,
+    targetCostStatus:
+      costSampleCount === sampleCount && sampleCount > 0
+        ? estimatedCostCount
+          ? "estimated"
+          : "known"
+        : costSampleCount || hasPartialCost
+          ? "partial"
+          : "unavailable",
+    ...(judgeUsage.calls ? { judgeUsage } : {}),
+    ...(rankedCases || noAnswerCases
+      ? {
+          rag: {
+            rankedCases,
+            noAnswerCases,
+            ...(rankedCases ? { meanAveragePrecisionAtK: precisionSum / rankedCases } : {}),
+            ...(noAnswerCases ? { abstentionRate: abstained / noAnswerCases } : {}),
+          },
+        }
+      : {}),
     avgLatencyMs: latencySampleCount > 0 ? latencySum / latencySampleCount : 0,
     createdAt: input.createdAt,
     scoringVersion: SCORING_VERSION,

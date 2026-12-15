@@ -23,7 +23,7 @@ export interface GateThresholds {
    */
   maxUngradedRatio?: number
   /**
-   * Scorers that MUST have produced at least one verdict for the gate to mean
+   * Scorers that MUST have produced a verdict for every repetition for the gate to mean
    * anything. Naming one here that graded nothing yields `inconclusive`, not a
    * pass — distinct from {@link minScorerPassRate}, whose map form documents
    * the opposite (absent scorers are ignored), because a floor says "if this

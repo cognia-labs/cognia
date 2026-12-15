@@ -17,14 +17,15 @@
  * needed here (that matters for pairwise comparisons).
  */
 
-import type { EvalJudgeClient } from "./judge-client"
+import { buildBlindAssignments } from "../judging"
+import { runJudgedScore, type EvalJudgeClient } from "./judge-client"
 import { extractJson } from "@cognia/primitives/extract-json"
 import type { EvalCase, EvalDimension, EvalSample, Score, Scorer } from "../domain/eval"
 
 const JUDGE_SYSTEM_PROMPT =
   "You are a strict, impartial evaluator of an AI assistant's answer. You judge " +
   "exactly one criterion. Reason briefly step by step, then output ONLY a JSON " +
-  'object: {"pass": true|false, "reasoning": "<one sentence>"}. Be conservative: ' +
+  'object: {"pass": true|false, "confidence": <number 0..1>, "reasoning": "<one sentence>"}. Be conservative: ' +
   "if the criterion is not clearly satisfied, return false."
 
 export interface JudgeScorerOptions {
@@ -45,6 +46,7 @@ export interface JudgeScorerOptions {
 interface JudgePayload {
   pass?: unknown
   reasoning?: unknown
+  confidence?: unknown
 }
 
 function slug(text: string): string {
@@ -70,70 +72,126 @@ export function makeJudgeScorer(options: JudgeScorerOptions): Scorer {
     dimension,
     requiresLlm: true,
     gating: true,
-    async score(sample: EvalSample, evalCase: EvalCase): Promise<Score> {
-      const referenceBlock = evalCase.reference?.expectedOutput
-        ? `Reference (gold) answer:\n${evalCase.reference.expectedOutput}\n\n`
-        : ""
-      const prompt =
-        `Criterion: ${options.criterion}\n` +
-        `Rubric: ${options.rubric}\n\n` +
-        `${renderHistory(evalCase)}` +
-        `User request:\n${evalCase.input}\n\n` +
-        `${referenceBlock}` +
-        `Assistant answer:\n${sample.output}\n\n` +
-        `Does the answer satisfy the criterion? Reason, then output the JSON verdict.`
-
-      let raw: string
-      try {
-        raw = await options.client.complete(prompt, {
-          system: JUDGE_SYSTEM_PROMPT,
-          temperature: 0,
-          maxTokens,
-        })
-      } catch (err) {
+    async score(sample: EvalSample, evalCase: EvalCase, signal): Promise<Score> {
+      const style = id === "judge-twin-style"
+      if (
+        style &&
+        (evalCase.metadata?.twinBenchmarkKind !== "style" || !evalCase.reference?.expectedOutput)
+      ) {
         return {
           scorerId: id,
           dimension,
-          status: "errored",
-          value: 0,
+          status: "not-applicable",
           passed: false,
-          error: err instanceof Error ? err.message : String(err),
+          value: 0,
+          error: "No twin style reference",
         }
       }
+      return runJudgedScore(options.client, signal, async (client) => {
+        const referenceBlock = evalCase.reference?.expectedOutput
+          ? `Reference (gold) answer:\n${evalCase.reference.expectedOutput}\n\n`
+          : ""
+        const prompt = style
+          ? blindStylePrompt(evalCase, sample, options.rubric)
+          : `Criterion: ${options.criterion}\n` +
+            `Rubric: ${options.rubric}\n\n` +
+            `${renderHistory(evalCase)}` +
+            `User request:\n${evalCase.input}\n\n` +
+            `${referenceBlock}` +
+            `Assistant answer:\n${sample.output}\n\n` +
+            `Does the answer satisfy the criterion? Reason, then output the JSON verdict.`
 
-      let parsed: JudgePayload
-      try {
-        parsed = extractJson<JudgePayload>(raw)
-      } catch (err) {
+        let raw: string
+        try {
+          raw = await client.complete(prompt, {
+            system: JUDGE_SYSTEM_PROMPT,
+            temperature: 0,
+            maxTokens,
+          })
+        } catch (err) {
+          return {
+            scorerId: id,
+            dimension,
+            status: "errored",
+            value: 0,
+            passed: false,
+            error: err instanceof Error ? err.message : String(err),
+          }
+        }
+
+        let parsed: JudgePayload
+        try {
+          parsed = extractJson<JudgePayload>(raw)
+        } catch (err) {
+          return {
+            scorerId: id,
+            dimension,
+            status: "errored",
+            value: 0,
+            passed: false,
+            error: `judge parse error: ${err instanceof Error ? err.message : String(err)}`,
+          }
+        }
+
+        if (typeof parsed?.pass !== "boolean") {
+          return {
+            scorerId: id,
+            dimension,
+            status: "errored",
+            value: 0,
+            passed: false,
+            error: 'judge response missing or non-boolean "pass" field',
+          }
+        }
+
+        const confidence = parsed.confidence
+        if (
+          confidence !== undefined &&
+          (typeof confidence !== "number" ||
+            !Number.isFinite(confidence) ||
+            confidence < 0 ||
+            confidence > 1)
+        ) {
+          return {
+            scorerId: id,
+            dimension,
+            status: "errored",
+            value: 0,
+            passed: false,
+            error: "Judge confidence must be between 0 and 1",
+          }
+        }
         return {
           scorerId: id,
           dimension,
-          status: "errored",
-          value: 0,
-          passed: false,
-          error: `judge parse error: ${err instanceof Error ? err.message : String(err)}`,
+          ...(confidence !== undefined ? { metadata: { confidence } } : {}),
+          status: "scored",
+          value: parsed.pass ? 1 : 0,
+          passed: parsed.pass,
+          ...(typeof parsed.reasoning === "string" ? { reasoning: parsed.reasoning } : {}),
         }
-      }
-
-      if (typeof parsed.pass !== "boolean") {
-        return {
-          scorerId: id,
-          dimension,
-          status: "errored",
-          value: 0,
-          passed: false,
-          error: 'judge response missing or non-boolean "pass" field',
-        }
-      }
-
-      return {
-        scorerId: id,
-        dimension,
-        status: "scored",
-        value: parsed.pass ? 1 : 0,
-        passed: parsed.pass,
-        ...(typeof parsed.reasoning === "string" ? { reasoning: parsed.reasoning } : {}),
-      }
+      })
     },
   }
+}
+
+function blindStylePrompt(row: EvalCase, sample: EvalSample, rubric: string): string {
+  const seed = Array.from(row.id).reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), 1)
+  const {
+    publicAssignments: [pair],
+  } = buildBlindAssignments(
+    [
+      {
+        pairId: row.id,
+        first: {
+          sampleId: "reference",
+          variantId: "reference",
+          output: row.reference!.expectedOutput!,
+        },
+        second: { sampleId: "candidate", variantId: "candidate", output: sample.output },
+      },
+    ],
+    seed
+  )
+  return rubric + "\n" + JSON.stringify({ A: pair.left.output, B: pair.right.output })
 }

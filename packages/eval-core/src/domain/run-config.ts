@@ -90,7 +90,9 @@ export interface CaseSubset {
 
 export interface EvalRunConfig {
   targets: TargetSpec[]
-  /** Scorer ids to apply; empty = all available. */
+  /** Explicitly collect target responses without running scorers. */
+  collectOnly?: boolean
+  /** Scorer ids to apply; empty = all available when scoring. */
   scorerIds: string[]
   k: number
   subset?: CaseSubset
@@ -101,6 +103,8 @@ export interface EvalRunConfigSummary {
   targetKind: TargetKind
   targetId?: string
   targetVersionId?: string
+  judgeModel?: string
+  collectOnly?: boolean
   scorerIds: string[]
   k: number
   subset?: CaseSubset

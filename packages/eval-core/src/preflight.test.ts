@@ -66,6 +66,7 @@ const project = (): EvalProject => ({
     secondJudgeProviderId: "second-judge-provider",
     secondJudgeModelId: "second-judge-model",
     secondJudgePrice: { inputPerMillion: 1, outputPerMillion: 2, currency: "USD" },
+    calibrationProtocol: "anonymous-pair/v1",
     calibrated: true,
     anchorCount: 30,
     kappa: 0.7,
@@ -287,7 +288,7 @@ describe("runProjectPreflight", () => {
     )
   })
 
-  it("does not require API prices for confirmed local targets and judges", () => {
+  it("requires explicit local judge rates, including confirmed free endpoints", () => {
     const input = project()
     input.variants.forEach((variant) => {
       variant.isLocal = true
@@ -299,14 +300,47 @@ describe("runProjectPreflight", () => {
     input.judgePolicy.secondJudgePrice = undefined
 
     const result = runProjectPreflight(input, environment)
-
-    expect(result.ok).toBe(true)
-    expect(result.issues).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: "PRICE_REQUIRED" }),
-        expect.objectContaining({ code: "JUDGE_PRICE_REQUIRED" }),
-        expect.objectContaining({ code: "SECOND_JUDGE_PRICE_REQUIRED" }),
-      ])
+    expect(result.ok).toBe(false)
+    expect(result.issues.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining(["JUDGE_PRICE_REQUIRED", "SECOND_JUDGE_PRICE_REQUIRED"])
+    )
+    input.judgePolicy.price = { currency: "USD", inputPerMillion: 0, outputPerMillion: 0 }
+    input.judgePolicy.secondJudgePrice = {
+      currency: "USD",
+      inputPerMillion: 1,
+      outputPerMillion: 2,
+    }
+    expect(runProjectPreflight(input, environment).ok).toBe(true)
+    input.dataset.datasetId = "eval-lab-starter-v1"
+    expect(runProjectPreflight(input, environment).issues).toContainEqual(
+      expect.objectContaining({ code: "HOLDOUT_TOO_SMALL" })
     )
   })
+})
+
+it("rejects colliding candidate task identities before scheduling", () => {
+  const p = project()
+  p.variants[1].id = p.variants[0].id
+  const result = runProjectPreflight(p, environment)
+  expect(result.ok).toBe(false)
+  expect(result.issues).toContainEqual(expect.objectContaining({ code: "VARIANT_ID_INVALID" }))
+})
+it("cannot run a workflow as an attachment consumer even with manually supplied capabilities", () => {
+  const p = project()
+  p.dataset.requiredModalities = ["image"]
+  for (const v of p.variants) {
+    v.kind = "workflow"
+    v.capabilities = ["image"]
+  }
+  expect(runProjectPreflight(p, environment).issues).toContainEqual(
+    expect.objectContaining({ code: "VARIANT_INCOMPATIBLE" })
+  )
+})
+
+it("rejects a binary calibration even with perfect accuracy and thirty anchors", () => {
+  const p = project()
+  p.judgePolicy = { ...p.judgePolicy, kappa: 1, accuracy: 1, calibrationProtocol: undefined }
+  expect(runProjectPreflight(p, environment).issues).toContainEqual(
+    expect.objectContaining({ code: "JUDGE_CALIBRATION_FAILED" })
+  )
 })

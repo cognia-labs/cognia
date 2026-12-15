@@ -9,6 +9,7 @@ export interface ComparisonCell {
   /** scorerId → verdict for this case in this run. */
   scores: Record<string, { value: number; passed: boolean }>
   /** Did the case pass ALL applied scorers on repetition 1? */
+  verdict: "pass" | "fail" | "ungraded" | "missing"
   passAt1: boolean
   /** passAt1 (0/1) delta vs the baseline (first) run; undefined for baseline. */
   delta?: number

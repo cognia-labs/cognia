@@ -1,4 +1,7 @@
+import { LAB_JUDGE_RUBRICS } from "./scorers/index"
+import { LAB_PAIR_PROTOCOL_VERSION } from "./judging"
 import {
+  projectEvalTaskEvidence,
   buildEvalCandidateEvidence,
   buildPairedQualityComparisons,
   type EvalEvidenceInput,
@@ -45,6 +48,61 @@ function rows(): EvalEvidenceInput {
   }
 }
 
+test("charges adjudication to the experiment but compares only target cost and time", () => {
+  const samples = ["a", "b"].map((variantId, index) => ({
+    id: variantId,
+    variantId,
+    taskId: variantId,
+    caseId: "one",
+    actualCost: index ? 5 : 1,
+    judgeCost: index ? 4 : 0,
+    latencyMs: 10,
+  }))
+  const input = projectEvalTaskEvidence(
+    {},
+    {
+      samples,
+      scores: [],
+      tasks: samples.map((row) => ({
+        id: row.id,
+        variantId: row.variantId,
+        caseId: "one",
+        state: "completed",
+        attempts: [
+          {
+            attempt: 1,
+            startedAt: 0,
+            endedAt: row.id === "b" ? 901 : 11,
+            elapsedMs: row.id === "b" ? 901 : 11,
+            capturedCostUsd: row.actualCost,
+            costStatus: "known",
+            state: "completed",
+          },
+        ],
+      })),
+    }
+  )
+  const [a, b] = buildEvalCandidateEvidence(manifest, input)
+  expect(b.resourceTotals?.costUsd).toBe(5)
+  expect(b.metrics.cost).toBe(a.metrics.cost)
+  expect(b.metrics.latency).toBe(a.metrics.latency)
+  expect(buildEvalCandidateEvidence(manifest, { samples, scores: [] })[0].metrics.cost).toBe(1)
+})
+
+test("excludes partial passes with missing mandatory evidence from paired and single evidence", () => {
+  const input = rows()
+  input.samples = input.samples.map((row) => ({ ...row, requiredScorerIds: ["exact", "missing"] }))
+  // A known failure stays conclusive even when another requirement has no result.
+  expect(buildEvalCandidateEvidence(manifest, input).map((row) => row.effectiveCases)).toEqual([
+    0, 1,
+  ])
+  input.scores = input.scores.map((score) => ({ ...score, value: 1, passed: true }))
+  expect(buildEvalCandidateEvidence(manifest, input).map((row) => row.effectiveCases)).toEqual([
+    0, 0,
+  ])
+  expect(buildPairedQualityComparisons(manifest, input)[0]?.pairedCaseCount ?? 0).toBe(0)
+})
+
 test("normalizes metrics with deterministic intervals from persistence-free observations", () => {
   const evidence = buildEvalCandidateEvidence(manifest, rows())
   expect(evidence[0]).toMatchObject({
@@ -90,6 +148,8 @@ test("requires formal calibration and rejects errored judge evidence", () => {
     kappa: 0.6,
     accuracy: 0.8,
   }
+  expect(buildEvalCandidateEvidence(formal, rows())[0].calibrationPassed).toBe(false)
+  formal.judgePolicy.calibrationProtocol = LAB_PAIR_PROTOCOL_VERSION
   expect(buildEvalCandidateEvidence(formal, rows())[0].calibrationPassed).toBe(true)
   const input = rows()
   input.scores = [
@@ -98,6 +158,36 @@ test("requires formal calibration and rejects errored judge evidence", () => {
   ]
   expect(buildEvalCandidateEvidence(formal, input)[0].calibrationPassed).toBe(false)
   expect(buildEvalCandidateEvidence(formal, input)[1].calibrationPassed).toBe(true)
+})
+
+test("uses reviewed conflicts only for their own rubric and never substitutes for judge failure", () => {
+  const candidate = (scorerId: string, requiredScorerIds: string[], reviewableConflict = false) =>
+    buildEvalCandidateEvidence(manifest, {
+      samples: [{ ...rows().samples[0], reviewQuality: 1, requiredScorerIds }],
+      scores: [
+        {
+          sampleId: "a1",
+          scorerId,
+          value: 0,
+          passed: false,
+          status: "errored",
+          metadata: { reviewableConflict },
+        },
+      ],
+    })[0]
+  expect(candidate("evaluation-configuration", [])).toMatchObject({
+    effectiveCases: 0,
+    calibrationPassed: false,
+  })
+  const judge = "judge-task-completion"
+  expect(candidate(judge, [judge], true)).toMatchObject({
+    effectiveCases: 1,
+    calibrationPassed: true,
+    metrics: { quality: 1 },
+  })
+  expect(candidate(judge, [judge])).toMatchObject({ effectiveCases: 0, calibrationPassed: false })
+  expect(candidate(judge, ["judge-instruction-following"], true).effectiveCases).toBe(0)
+  expect(candidate("rag-faithfulness", [], true).calibrationPassed).toBe(false)
 })
 
 test("pairs only common cases and averages repetitions before comparison", () => {
@@ -296,4 +386,58 @@ test("keeps a terminal failed case in paired quality even without a final output
     pairedCaseCount: 2,
     result: { meanDifference: -0.5 },
   })
+})
+
+test("a rejected mandatory judge conflict fails reliability even when exact matching passed", () => {
+  const judge = LAB_JUDGE_RUBRICS[0].id
+  const [candidate] = buildEvalCandidateEvidence(manifest, {
+    samples: [{ ...rows().samples[0], reviewQuality: 0, requiredScorerIds: [judge] }],
+    scores: [
+      rows().scores[0],
+      {
+        sampleId: "a1",
+        scorerId: judge,
+        status: "errored",
+        value: 0,
+        passed: false,
+        metadata: { reviewableConflict: true },
+      },
+    ],
+  })
+  expect(candidate.metrics).toMatchObject({ reliability: 0, allRepeatReliability: 0 })
+})
+
+test("only a matching peer can resolve a disputed rubric and every conflict must pass", () => {
+  const judge = LAB_JUDGE_RUBRICS[0].id
+  const score = (peerSampleId?: string) => ({
+    sampleId: "a1",
+    scorerId: judge,
+    status: "errored" as const,
+    value: 0,
+    passed: false,
+    metadata: { reviewableConflict: true, peerSampleId },
+  })
+  const candidate = (...peers: (string | undefined)[]) =>
+    buildEvalCandidateEvidence(manifest, {
+      samples: [
+        {
+          ...rows().samples[0],
+          requiredScorerIds: [judge],
+          reviewQuality: 2 / 3,
+          reviewByPeer: new Map([
+            ["b1", 0],
+            ["c1", 1],
+            ["d1", 1],
+          ]),
+        },
+      ],
+      scores: peers.map(score),
+    })[0]
+  expect(candidate("c1")).toMatchObject({ calibrationPassed: true, metrics: { reliability: 1 } })
+  expect(candidate("b1", "c1")).toMatchObject({
+    calibrationPassed: true,
+    metrics: { reliability: 0, allRepeatReliability: 0 },
+  })
+  expect(candidate("missing")).toMatchObject({ effectiveCases: 0, calibrationPassed: false })
+  expect(candidate(undefined)).toMatchObject({ effectiveCases: 0, calibrationPassed: false })
 })

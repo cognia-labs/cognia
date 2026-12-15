@@ -268,3 +268,22 @@ describe("groupedBootstrapGate", () => {
     ).toThrow(expect.objectContaining({ code: "INVALID_COST" }))
   })
 })
+
+it("weights pass rate and accepted cost, retaining the actual bill and effective sample size", () => {
+  const observations = pairedGroups(
+    2,
+    { cost: () => 5, accepted: (g) => g === 0 },
+    { cost: () => 10, accepted: () => true }
+  )
+  observations[0].propensity = 0.5
+  observations[2].propensity = 0.25
+  const gate = groupedBootstrapGate(observations, { seed: 1 })
+  expect(gate.candidate).toMatchObject({
+    totalCostMicrousd: 10,
+    costPerAcceptedMicrousd: 15,
+    passRate: 1 / 3,
+    effectiveSampleSize: 1.8,
+  })
+  observations[0].propensity = 0
+  expect(() => groupedBootstrapGate(observations, { seed: 1 })).toThrow()
+})

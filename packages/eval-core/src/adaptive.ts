@@ -1,3 +1,4 @@
+import type { EvalCandidateEvidence, EvalDecisionPolicy } from "./types"
 export interface EvalAdaptiveCandidate {
   variantId: string
   repetitions: number
@@ -38,4 +39,29 @@ export function selectAdaptiveRepetitions(
       },
     ]
   })
+}
+
+/** Schedule one stage from the evidence available after the previous stage. */
+export function planEvalRepetition(
+  evidence: readonly EvalCandidateEvidence[],
+  policy: EvalDecisionPolicy,
+  completedRepetition: number
+) {
+  return selectAdaptiveRepetitions(
+    evidence.map((candidate) => ({
+      variantId: candidate.variantId,
+      repetitions: completedRepetition,
+      constraintMargins: policy.constraints.map((constraint) => {
+        const value = candidate.metrics[constraint.metric] ?? Number.NEGATIVE_INFINITY
+        return constraint.operator === "gte" || constraint.operator === "gt"
+          ? value - constraint.value
+          : constraint.value - value
+      }),
+      rankingInterval: [
+        candidate.intervals.quality?.low ?? candidate.metrics.quality ?? 0,
+        candidate.intervals.quality?.high ?? candidate.metrics.quality ?? 0,
+      ],
+    })),
+    { boundaryMargin: 0.03 }
+  )
 }

@@ -1,5 +1,6 @@
 import type { EvalReport, ScorerAggregate } from "./domain/eval"
 import { evaluateGate } from "./gate"
+import { SCORING_VERSION } from "./report"
 
 function agg(scorerId: string, passRate: number, scoredCount = 4): ScorerAggregate {
   return {
@@ -31,7 +32,7 @@ function report(overrides: Partial<EvalReport> = {}): EvalReport {
     totalCostUsd: 0.1,
     avgLatencyMs: 100,
     createdAt: 0,
-    scoringVersion: 3,
+    scoringVersion: SCORING_VERSION,
     ...overrides,
   }
 }
@@ -199,4 +200,32 @@ describe("evaluateGate", () => {
       expect(result.inconclusiveReasons).toHaveLength(0)
     })
   })
+})
+
+it("rejects one missing verdict on a mandatory repeated scorer but permits exploratory runs", () => {
+  const partial = report({
+    caseCount: 2,
+    k: 2,
+    attemptedRepetitionCount: 4,
+    gradedRepetitionCount: 3,
+    scorers: { judge: agg("judge", 1, 3) },
+  })
+  expect(evaluateGate(partial, { requiredScorerIds: ["judge"] }).verdict).toBe("inconclusive")
+  expect(evaluateGate(partial, { maxUngradedRatio: 0 }).verdict).toBe("fail")
+  expect(evaluateGate(partial, {}).verdict).toBe("pass")
+})
+
+it("never treats prior scoring semantics as current deployment evidence", () => {
+  for (const scoringVersion of [3, undefined] as const) {
+    expect(evaluateGate(report({ scoringVersion }), { minPassAt1: 1 })).toMatchObject({
+      passed: false,
+      verdict: "inconclusive",
+    })
+  }
+})
+
+it("cannot gate on a perfect rate that omitted mandatory per-case evidence", () => {
+  const result = evaluateGate(report({ missingRequiredRepetitionCount: 1 }), { minPassAt1: 1 })
+  expect(result.verdict).toBe("inconclusive")
+  expect(result.inconclusiveReasons.join(" ")).toMatch(/required.*repetition/i)
 })

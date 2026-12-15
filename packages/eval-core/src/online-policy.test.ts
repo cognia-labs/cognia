@@ -210,3 +210,20 @@ describe("defaults", () => {
     expect(DEFAULT_ONLINE_EVAL_ESCALATION.onNegativeFeedback).toBe(true)
   })
 })
+
+it("requires a version and explicit bounded pricing on executable judge policies", () => {
+  const judge = {
+    providerId: "x",
+    modelId: "m",
+    rubric: "Matches the request",
+    inputPerMillion: 1,
+    outputPerMillion: 2,
+  }
+  expect(validateOnlineEvalPolicy(policy({ judge }))).toEqual([])
+  expect(validateOnlineEvalPolicy(policy({ judge: { ...judge, inputPerMillion: NaN } }))).toContain(
+    "positive judge token prices required"
+  )
+  expect(validateOnlineEvalPolicy(policy({ judge, judgeEvaluatorVersionIds: [] }))).toContain(
+    "exactly one bound judge version is required"
+  )
+})

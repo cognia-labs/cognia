@@ -290,3 +290,5 @@ describe("choice-match", () => {
     expect((await choiceMatchScorer.score(sample("4"), c)).passed).toBe(true)
   })
 })
+
+it("reads the alphabet as data", () => expect(extractChoice("answer is B", "Z-A]B")).toBe("B"))

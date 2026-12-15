@@ -354,3 +354,17 @@ describe("buildReport", () => {
     expect(report.avgLatencyMs).toBe(100)
   })
 })
+
+it("counts missing required criteria separately from exploratory ungraded rows", () => {
+  const valid = rep([sc("s1", 1, true)])
+  const required = { ...valid, requiredScorerIds: ["s2"] }
+  expect(
+    build(
+      [
+        { caseId: "a", repetitions: [valid, required] },
+        { caseId: "b", repetitions: [rep([]), rep([])] },
+      ],
+      2
+    )
+  ).toMatchObject({ missingRequiredRepetitionCount: 1, gradedCaseCount: 1 })
+})

@@ -54,6 +54,25 @@ describe("runEval", () => {
     expect(results[0].repetitions[0].scores.map((s) => s.scorerId)).toEqual(["s1", "s2"])
   })
 
+  it("does not let an empty, unavailable trajectory pass a deterministic check", async () => {
+    const scorer = constScorer("tool-selection", 1, true)
+    const spy = jest.spyOn(scorer, "score")
+    const [result] = await runEval({
+      cases: [{ ...makeCase("a"), reference: { expectedTools: [] } }],
+      scorers: [scorer],
+      target: {
+        label: "workflow",
+        run: async () => makeSample({ output: "", evidenceWithheld: true }),
+      },
+    })
+    expect(spy).not.toHaveBeenCalled()
+    expect(result.repetitions[0].scores[0]).toMatchObject({
+      scorerId: "tool-selection",
+      status: "errored",
+      passed: false,
+    })
+  })
+
   it("repeats each case k times for pass^k", async () => {
     let runs = 0
     const target: EvalTarget = {
@@ -100,8 +119,26 @@ describe("runEval", () => {
     })
     expect(results[0].repetitions[0].sample.error).toContain("sidecar exploded")
     expect(results[0].repetitions[0].sample.degraded).toBe(true)
-    // scorers still ran against the errored sample
+    // Every scorer still has a recorded outcome, without grading a fabricated answer.
     expect(results[0].repetitions[0].scores).toHaveLength(1)
+  })
+
+  it("does not report zero tools when the trace reader threw", async () => {
+    const { deterministicScorers } = await import("./scorers")
+    const [result] = await runEval({
+      cases: [{ ...makeCase("negative"), reference: { expectedTools: [] } }],
+      scorers: deterministicScorers(),
+      target: {
+        label: "chat",
+        run: async () => {
+          throw new Error("trace unavailable")
+        },
+      },
+    })
+    const { sample, scores } = result.repetitions[0]
+    expect(sample).toMatchObject({ executionStatus: "failed", error: "trace unavailable" })
+    expect(scores.some((score) => score.passed)).toBe(false)
+    expect(scores.find((score) => score.scorerId === "tool-selection")?.status).not.toBe("scored")
   })
 
   it("isolates a throwing scorer into an errored Score", async () => {
@@ -230,4 +267,131 @@ describe("runEval", () => {
     const results = await runEval({ cases: [makeCase("a")], scorers: [], target, k: 0 })
     expect(results[0].repetitions).toHaveLength(1)
   })
+})
+
+it("distinguishes negative tool cases, aliases and missing argument evidence", async () => {
+  const { deterministicScorers } = await import("./scorers")
+  const { repetitionVerdict } = await import("./report")
+  const verify = async (
+    reference: EvalCase["reference"],
+    toolCalls: EvalSample["toolCalls"] = []
+  ) => {
+    const result = await runEval({
+      cases: [{ ...makeCase("task"), reference }],
+      scorers: deterministicScorers(),
+      target: { label: "actual", run: async () => makeSample({ toolCalls, output: "NYC" }) },
+    })
+    return result[0].repetitions[0]
+  }
+  const read = { name: "Read", index: 0, args: { path: "a" } }
+  const edit = { ...read, name: "Edit", index: 1 }
+  expect(repetitionVerdict(await verify({ expectedTools: [] }))).toBe("pass")
+  expect(repetitionVerdict(await verify({ expectedTools: [] }, [edit]))).toBe("fail")
+  expect(repetitionVerdict(await verify({ expectedTools: ["Read"] }, [read]))).toBe("pass")
+  expect(repetitionVerdict(await verify({ expectedTools: ["Read"] }, [read, edit]))).toBe("fail")
+  expect(
+    repetitionVerdict(
+      await verify({ expectedContains: ["NYC", "New York"], grading: { mode: "contains-any" } })
+    )
+  ).toBe("pass")
+  expect(repetitionVerdict(await verify({ expectedContains: ["NYC", "New York"] }))).toBe("fail")
+  for (const tool of [read, { ...read, args: {}, argsGroup: 1 }]) {
+    expect(repetitionVerdict(await verify({ expectedToolArgs: { Read: {} } }, [tool]))).toBe("fail")
+  }
+  const unknown = await verify({ expectedToolArgs: { Read: read.args } }, [
+    { ...read, args: {}, argsKnown: false },
+  ])
+  expect(repetitionVerdict(unknown)).toBe("ungraded")
+  const grouped = await verify({ expectedTools: ["Read"], expectedToolArgs: { Read: read.args } }, [
+    { ...read, args: {}, argsGroup: 1 },
+  ])
+  expect(repetitionVerdict(grouped)).toBe("ungraded")
+})
+
+it("does not start paid judging after a failed target or cancellation", async () => {
+  const score = jest.fn()
+  const scorer = { ...constScorer("judge", 1, true), requiresLlm: true, score }
+  for (const cancel of [true, false]) {
+    const controller = new AbortController()
+    await runEval({
+      cases: [makeCase("a")],
+      target: {
+        label: "t",
+        run: async () => {
+          if (cancel) controller.abort()
+          return makeSample(cancel ? {} : { executionStatus: "blocked" })
+        },
+      },
+      scorers: [scorer],
+      signal: controller.signal,
+    })
+  }
+  expect(score).not.toHaveBeenCalled()
+})
+
+it("accounts for concurrent judge calls and refuses a cost gate on unknown judge usage", async () => {
+  const { makeJudgeScorer, makeRagScorer } = await import("./scorers")
+  const { buildReport } = await import("./report")
+  const { evaluateGate } = await import("./gate")
+  const controller = new AbortController()
+  const judge = makeJudgeScorer({
+    criterion: "correctness",
+    rubric: "accurate",
+    client: {
+      async complete(_prompt, options) {
+        expect(options?.abortSignal).toBe(controller.signal)
+        options?.onUsage?.({
+          inputTokens: 100,
+          outputTokens: 20,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        })
+        return '{"pass":true,"confidence":0.75}'
+      },
+      priceUsage: () => 0.03,
+    },
+  })
+  const rag = makeRagScorer({ metric: "context-recall" })
+  const cases = [{ ...makeCase("no-answer"), reference: { expectedAbstentions: ["ok"] } }]
+  const execute = async (scorers: Scorer[]) => {
+    const results = await runEval({
+      cases,
+      scorers,
+      target: { label: "t", run: async () => makeSample() },
+      signal: controller.signal,
+    })
+    return buildReport({
+      runId: "r",
+      datasetId: "d",
+      datasetVersion: 1,
+      targetLabel: "t",
+      k: 1,
+      results,
+      createdAt: 0,
+    })
+  }
+  const complete = await execute([judge, { ...judge, id: "another" }, rag])
+  expect(complete.judgeUsage).toMatchObject({
+    calls: 2,
+    costStatus: "estimated",
+    inputTokens: 200,
+    costUsd: 0.06,
+  })
+  expect(complete.totalCostUsd).toBeCloseTo(0.07)
+  expect(complete.rag?.abstentionRate).toBe(1)
+  expect(evaluateGate(complete, { maxTotalCostUsd: 0.05 }).verdict).toBe("fail")
+  const unmeasured = await execute([
+    makeJudgeScorer({ criterion: "x", rubric: "x", client: { complete: async () => "{}" } }),
+  ])
+  expect(evaluateGate(unmeasured, { maxTotalCostUsd: 1 }).verdict).toBe("inconclusive")
+})
+
+it("keeps a style case ungraded if only a generic criterion scored", async () => {
+  const { repetitionVerdict } = await import("./report")
+  const [result] = await runEval({
+    cases: [{ ...makeCase("style"), reference: { requiredScorerIds: ["judge-twin-style"] } }],
+    target: { label: "test", run: async () => makeSample() },
+    scorers: [constScorer("generic", 1, true)],
+  })
+  expect(repetitionVerdict(result.repetitions[0])).toBe("ungraded")
 })

@@ -67,11 +67,11 @@ describe("makeRagScorer — faithfulness", () => {
     expect(score.passed).toBe(false)
   })
 
-  it("scores 1 when the answer has no statements to verify", async () => {
+  it("does not invent a passing score when the answer has no statements to verify", async () => {
     const s = makeRagScorer({ metric: "faithfulness", client: client('{"statements":[]}') })
     const score = await s.score(sample("", [{ text: "ctx" }]), makeCase())
-    expect(score.value).toBe(1)
-    expect(score.passed).toBe(true)
+    expect(score).toMatchObject({ status: "not-applicable", value: 0, passed: false })
+    expect(score.error).toContain("no verifiable statements")
   })
 
   it("fails open when the client throws", async () => {
@@ -214,5 +214,35 @@ describe("makeRagScorer — status separation", () => {
     })
     const score = await s.score(sample("answer"), makeCase())
     expect(score.status).toBe("not-applicable")
+  })
+})
+
+it.each([
+  ["faithfulness", "{}"],
+  ["faithfulness", '{"statements":[{"text":"x","supported":1}]}'],
+  ["context-precision", '{"verdicts":[true]}'],
+  ["context-precision", '{"verdicts":[true,4]}'],
+  ["answer-relevancy", '{"relevancy":99}'],
+] as const)("rejects malformed %s observations: %s", async (metric, raw) => {
+  const score = await makeRagScorer({ metric, client: client(raw) }).score(
+    sample("fact", [{ text: "1" }, { text: "2" }]),
+    makeCase()
+  )
+  expect(score).toMatchObject({ passed: false, status: "errored" })
+})
+
+it("retains precision and also measures ranking on the same verdicts", async () => {
+  const evaluate = async (verdicts: boolean[]) =>
+    makeRagScorer({
+      metric: "context-precision",
+      client: client(JSON.stringify({ verdicts })),
+    }).score(sample("fact", [{ text: "1" }, { text: "2" }]), makeCase())
+  expect(await evaluate([true, false])).toMatchObject({
+    value: 0.5,
+    metadata: { averagePrecisionAtK: 1 },
+  })
+  expect(await evaluate([false, true])).toMatchObject({
+    value: 0.5,
+    metadata: { averagePrecisionAtK: 0.5 },
   })
 })

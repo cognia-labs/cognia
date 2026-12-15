@@ -81,21 +81,32 @@ export interface LlmScorerOptions {
   includeRag?: boolean
 }
 
+export const LAB_JUDGE_RUBRICS = [
+  {
+    id: "judge-task-completion",
+    criterion: "task completion",
+    rubric: "Pass only if the answer fully accomplishes what the user asked for.",
+  },
+  {
+    id: "judge-instruction-following",
+    criterion: "instruction following",
+    rubric: "Pass only if the answer respects every explicit constraint in the request.",
+  },
+] as const
+
 /** The L3 judge + RAG tier for full in-app runs. Needs an LLM client. */
 export function llmScorers(options: LlmScorerOptions): Scorer[] {
   const { client } = options
-  const scorers: Scorer[] = [
+  const scorers = LAB_JUDGE_RUBRICS.map((definition) => makeJudgeScorer({ client, ...definition }))
+  scorers.push(
     makeJudgeScorer({
       client,
-      criterion: "task completion",
-      rubric: "Pass only if the answer fully accomplishes what the user asked for.",
-    }),
-    makeJudgeScorer({
-      client,
-      criterion: "instruction following",
-      rubric: "Pass only if the answer respects every explicit constraint in the request.",
-    }),
-  ]
+      id: "judge-twin-style",
+      criterion: "blind style match",
+      rubric:
+        "Are these anonymous excerpts consistent with one writing voice? Compare tone, register, syntax and pacing. Ignore topic and word overlap. Pass only on a clear match.",
+    })
+  )
   if (options.includeRag !== false) {
     scorers.push(
       makeRagScorer({ metric: "faithfulness", client }),

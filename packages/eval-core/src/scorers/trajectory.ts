@@ -16,6 +16,7 @@
  * treats a trajectory as either matching or not.
  */
 
+import { matchToolArguments } from "./tool-correctness"
 import type { EvalCase, EvalSample, Score, Scorer } from "../domain/eval"
 
 export type TrajectoryMode = "strict" | "unordered" | "superset" | "subset"
@@ -24,14 +25,6 @@ export interface TrajectoryScorerOptions {
   mode?: TrajectoryMode
   /** Also require expected tool args (when the case provides them) to match. */
   argMatch?: boolean
-}
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null"
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`
-  const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`
 }
 
 function sequenceEqual(a: string[], b: string[]): boolean {
@@ -64,7 +57,7 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
     gating: true,
     score(sample: EvalSample, evalCase: EvalCase): Score {
       const expected = evalCase.reference?.expectedTools
-      if (!expected || expected.length === 0) {
+      if (!expected) {
         return {
           scorerId: `trajectory-${mode}`,
           dimension: "tool-use",
@@ -84,7 +77,7 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
           namesMatch = sequenceEqual(calledSeq, expected)
           break
         case "superset":
-          namesMatch = isSuperset(calledSet, expectedSet)
+          namesMatch = expectedSet.size ? isSuperset(calledSet, expectedSet) : !calledSet.size
           break
         case "subset":
           namesMatch = isSubset(calledSet, expectedSet)
@@ -101,16 +94,11 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
         const expectedArgs = evalCase.reference?.expectedToolArgs ?? {}
         for (const toolName of Object.keys(expectedArgs)) {
           const want = expectedArgs[toolName]
-          const wantKeys = Object.keys(want)
-          const calls = sample.toolCalls.filter((c) => c.name === toolName)
-          // `EvalToolCall.args` is `{}` when the arguments were not recorded:
-          // unknown, not a mismatch (audit A13). Compare the recorded calls.
-          const known = calls.filter((c) => Object.keys(c.args).length > 0)
-          const ok = known.some((c) =>
-            wantKeys.every((k) => stableStringify(want[k]) === stableStringify(c.args[k]))
-          )
-          if (ok) continue
-          if (wantKeys.length > 0 && known.length < calls.length) {
+          const outcomes = sample.toolCalls
+            .filter((call) => call.name === toolName)
+            .map((call) => matchToolArguments(call, want))
+          if (outcomes.includes(true)) continue
+          if (outcomes.includes(undefined)) {
             argsUnknown = true
             continue
           }
@@ -129,6 +117,7 @@ export function makeTrajectoryScorer(options: TrajectoryScorerOptions = {}): Sco
           value: 0,
           passed: false,
           error: "not-applicable: tool arguments were not recorded",
+          insufficientEvidence: true,
           metadata: { mode, namesMatch, argsUnknown },
         }
       }

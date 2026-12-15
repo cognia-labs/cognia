@@ -98,7 +98,19 @@ describe("pinned call-site outputs", () => {
       second: { variantId: "variant-b", sampleId: `b-${index}`, output: `B ${index}` },
     }))
     const { publicAssignments, privateMapping } = buildBlindAssignments(pairs, 42)
-    expect(publicAssignments.map((assignment) => assignment.left.sampleId)).toEqual([
+    for (const [i, assignment] of publicAssignments.entries()) {
+      const mapping = privateMapping[assignment.assignmentId]
+      expect(assignment.left.sampleId).toBe(assignment.assignmentId + "-a")
+      expect(assignment.right.sampleId).toBe(assignment.assignmentId + "-b")
+      expect(assignment.left.output).toBe(
+        mapping.leftSampleId === pairs[i].first.sampleId
+          ? pairs[i].first.output
+          : pairs[i].second.output
+      )
+    }
+    expect(
+      publicAssignments.map(({ assignmentId }) => privateMapping[assignmentId].leftSampleId)
+    ).toEqual([
       "a-0",
       "a-1",
       "a-2",
@@ -112,13 +124,16 @@ describe("pinned call-site outputs", () => {
       "b-10",
       "a-11",
     ])
-    expect(privateMapping["blind-16-3"]).toEqual({
+    expect(privateMapping[publicAssignments[3].assignmentId]).toEqual({
+      leftSampleId: "b-3",
+      rightSampleId: "a-3",
       leftVariantId: "variant-b",
       rightVariantId: "variant-a",
     })
+    const second = buildBlindAssignments(pairs.slice(0, 6), 7)
     expect(
-      buildBlindAssignments(pairs.slice(0, 6), 7).publicAssignments.map(
-        (assignment) => assignment.left.sampleId
+      second.publicAssignments.map(
+        ({ assignmentId }) => second.privateMapping[assignmentId].leftSampleId
       )
     ).toEqual(["a-0", "a-1", "a-2", "a-3", "a-4", "b-5"])
   })

@@ -1,3 +1,4 @@
+import type { EvalCase } from "./domain/eval"
 import type {
   EvalEnvironmentCompatibility,
   EvalPreflightIssue,
@@ -5,7 +6,7 @@ import type {
   EvalProject,
   EvalVariant,
 } from "./types"
-import { evaluateJudgeCalibration } from "./judging"
+import { evaluateJudgeCalibration, LAB_PAIR_PROTOCOL_VERSION } from "./judging"
 
 const issue = (
   code: EvalPreflightIssue["code"],
@@ -14,9 +15,27 @@ const issue = (
   severity: EvalPreflightIssue["severity"] = "error"
 ): EvalPreflightIssue => ({ code, severity, message, ...(variantId ? { variantId } : {}) })
 
+function isPriced(price: EvalVariant["price"]) {
+  return (
+    price?.currency === "USD" &&
+    [price.inputPerMillion, price.outputPerMillion].every(
+      (rate) => Number.isFinite(rate) && rate >= 0
+    )
+  )
+}
+
 function supportsDataset(project: EvalProject, variant: EvalVariant): boolean {
-  return project.dataset.requiredModalities.every((capability) =>
-    variant.capabilities.includes(capability)
+  return project.dataset.requiredModalities.every(
+    (capability) =>
+      variant.capabilities.includes(capability) &&
+      (variant.kind !== "workflow" || !["image", "audio", "video", "document"].includes(capability))
+  )
+}
+
+export function isFormalHoldout(item: Pick<EvalCase, "metadata" | "split">) {
+  return (
+    item.metadata?.purpose !== "pipeline-smoke-test" &&
+    (item.split === "test" || item.split === "holdout")
   )
 }
 
@@ -28,7 +47,15 @@ export function runProjectPreflight(
   if (project.dataset.caseIds.length === 0) {
     issues.push(issue("DATASET_EMPTY", "Select a dataset containing at least one case"))
   }
+  const identities = new Set<string>()
   const compatibleVariants = project.variants.filter((variant) => {
+    if (!variant.id?.trim() || identities.has(variant.id)) {
+      issues.push(
+        issue("VARIANT_ID_INVALID", "Each candidate needs a unique non-empty ID", variant.id)
+      )
+      return false
+    }
+    identities.add(variant.id)
     if (!variant.available) {
       issues.push(issue("VARIANT_UNAVAILABLE", `${variant.name} is unavailable`, variant.id))
       return false
@@ -55,7 +82,7 @@ export function runProjectPreflight(
       )
       return false
     }
-    if (!variant.isLocal && !variant.price) {
+    if ((!variant.isLocal || variant.price) && !isPriced(variant.price)) {
       issues.push(issue("PRICE_REQUIRED", `${variant.name} requires a price override`, variant.id))
     }
     return true
@@ -64,7 +91,11 @@ export function runProjectPreflight(
   if (compatibleVariants.length < 2) {
     issues.push(issue("TOO_FEW_VARIANTS", "At least two compatible variants are required"))
   }
-  if (!project.budget.confirmed || project.budget.hardCap <= 0) {
+  if (
+    !project.budget.confirmed ||
+    !Number.isFinite(project.budget.hardCap) ||
+    project.budget.hardCap <= 0
+  ) {
     issues.push(
       issue("BUDGET_CONFIRMATION_REQUIRED", "Confirm a positive hard budget before dispatch")
     )
@@ -129,8 +160,12 @@ export function runProjectPreflight(
   }
   if (project.decisionPolicy.formal) {
     if (
+      project.dataset.datasetId === "eval-lab-starter-v1" ||
+      project.dataset.holdoutCaseIds.some((id) =>
+        /^(?:eval-lab-starter-v1[:/])?starter-([1-9]|[12][0-9]|30)$/.test(id)
+      ) ||
       new Set(project.dataset.holdoutCaseIds).size <
-      Math.max(30, project.decisionPolicy.minimumEffectiveCases)
+        Math.max(30, project.decisionPolicy.minimumEffectiveCases)
     ) {
       issues.push(issue("HOLDOUT_TOO_SMALL", "Formal recommendations require enough holdout cases"))
     }
@@ -141,15 +176,20 @@ export function runProjectPreflight(
     ) {
       issues.push(issue("JUDGE_REQUIRED", "Formal subjective scoring requires a judge"))
     } else {
-      if (!project.judgePolicy.isLocal && !project.judgePolicy.price) {
-        issues.push(issue("JUDGE_PRICE_REQUIRED", "Cloud judges require a price override"))
+      if (!isPriced(project.judgePolicy.price)) {
+        issues.push(
+          issue("JUDGE_PRICE_REQUIRED", "Judges require explicit pricing, including free endpoints")
+        )
       }
       if (!project.judgePolicy.secondJudgeProviderId || !project.judgePolicy.secondJudgeModelId) {
         issues.push(issue("SECOND_JUDGE_REQUIRED", "Formal judging requires a second judge"))
       } else {
-        if (!project.judgePolicy.secondJudgeIsLocal && !project.judgePolicy.secondJudgePrice) {
+        if (!isPriced(project.judgePolicy.secondJudgePrice)) {
           issues.push(
-            issue("SECOND_JUDGE_PRICE_REQUIRED", "Cloud second judges require a price override")
+            issue(
+              "SECOND_JUDGE_PRICE_REQUIRED",
+              "Second judges require explicit pricing, including free endpoints"
+            )
           )
         }
         const secondMatchesPrimary =
@@ -180,6 +220,7 @@ export function runProjectPreflight(
         )
       }
       if (
+        project.judgePolicy.calibrationProtocol !== LAB_PAIR_PROTOCOL_VERSION ||
         !project.judgePolicy.calibrated ||
         !evaluateJudgeCalibration(project.judgePolicy).passed
       ) {

@@ -8,7 +8,7 @@
 
 import type { EvalReport, ScorerAggregate } from "./domain/eval"
 import type { GateThresholds, GateResult, GateVerdict } from "./domain/gate"
-import { isPartialRun } from "./report"
+import { SCORING_VERSION, isPartialRun } from "./report"
 
 export type { GateThresholds, GateResult, GateVerdict } from "./domain/gate"
 
@@ -25,9 +25,28 @@ function graded(agg: ScorerAggregate): boolean {
   return (agg.scoredCount ?? agg.observations) > 0
 }
 
-export function evaluateGate(report: EvalReport, thresholds: GateThresholds): GateResult {
+export function evaluateGate(
+  report: EvalReport,
+  thresholds: GateThresholds,
+  missingCriteriaReason?: string
+): GateResult {
+  if (report.scoringVersion !== SCORING_VERSION) {
+    return {
+      passed: false,
+      verdict: "inconclusive",
+      failures: [],
+      inconclusiveReasons: [
+        "legacy scoring version is read-only; rerun this dataset before gating",
+      ],
+    }
+  }
   const failures: string[] = []
   const inconclusiveReasons: string[] = []
+  if (report.missingRequiredRepetitionCount)
+    inconclusiveReasons.push(
+      missingCriteriaReason ??
+        `required case criteria missing on ${report.missingRequiredRepetitionCount} repetition(s)`
+    )
   const partial = isPartialRun(report) || (report.incompleteCaseCount ?? 0) > 0
   if (partial)
     inconclusiveReasons.push("run has incomplete repetitions; reliability is not established")
@@ -59,6 +78,8 @@ export function evaluateGate(report: EvalReport, thresholds: GateThresholds): Ga
       inconclusiveReasons.push(`required scorer ${scorerId} produced no observations`)
     } else if (!graded(aggregate)) {
       inconclusiveReasons.push(`required scorer ${scorerId} graded nothing`)
+    } else if ((aggregate.scoredCount ?? 0) < report.caseCount * report.k) {
+      inconclusiveReasons.push("required scorer " + scorerId + " did not grade every repetition")
     }
   }
 
@@ -106,6 +127,22 @@ export function evaluateGate(report: EvalReport, thresholds: GateThresholds): Ga
       if (ratio > thresholds.maxUngradedRatio) {
         failures.push(`ungraded ${ratio.toFixed(3)} > ${thresholds.maxUngradedRatio}`)
       }
+    }
+  }
+
+  if (
+    thresholds.maxUngradedRatio !== undefined &&
+    report.attemptedRepetitionCount &&
+    report.gradedRepetitionCount !== undefined &&
+    report.gradedRepetitionCount < report.attemptedRepetitionCount
+  ) {
+    const ratio =
+      (report.attemptedRepetitionCount - report.gradedRepetitionCount) /
+      report.attemptedRepetitionCount
+    if (ratio > thresholds.maxUngradedRatio) {
+      failures.push(
+        "ungraded repetition ratio " + ratio.toFixed(3) + " exceeds " + thresholds.maxUngradedRatio
+      )
     }
   }
 

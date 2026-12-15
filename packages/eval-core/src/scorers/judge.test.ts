@@ -183,3 +183,22 @@ describe("makeJudgeScorer", () => {
     expect(score.reasoning).toBeUndefined()
   })
 })
+
+it("uses anonymous excerpts for the dedicated Twin style verdict only", async () => {
+  const { llmScorers } = await import("./index")
+  const capture: { prompt?: string } = {}
+  const style = llmScorers({ client: clientReturning('{"pass":true}', capture) }).find(
+    (s) => s.id === "judge-twin-style"
+  )!
+  const twin = {
+    ...makeCase(),
+    metadata: { twinBenchmarkKind: "style", twinId: "private-twin" },
+    reference: { expectedOutput: "reference example" },
+  }
+  expect((await style.score(sample("test"), makeCase())).status).toBe("not-applicable")
+  expect(capture.prompt).toBeUndefined()
+  expect((await style.score(sample("proposed response"), twin)).passed).toBe(true)
+  expect(capture.prompt).toContain("proposed response")
+  expect(capture.prompt).toContain("reference example")
+  expect(capture.prompt).not.toMatch(/private-twin|Assistant answer|Reference \(gold\)/)
+})

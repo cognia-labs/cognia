@@ -34,8 +34,25 @@ function stableStringify(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
-  return stableStringify(a) === stableStringify(b)
+/** Unknown arguments are neither a match nor evidence of a wrong call. */
+export function matchToolArguments(
+  call: EvalSample["toolCalls"][number],
+  expected: Record<string, unknown>
+): boolean | undefined {
+  if (call.argsKnown === false) return undefined
+  const empty = Object.keys(call.args).length === 0
+  if (empty && (call.argsGroup !== undefined || call.argsDigest)) {
+    return Object.keys(expected).length ? undefined : false
+  }
+  if (empty && call.argsKnown !== true) return undefined
+  const keys = Object.keys(expected)
+  return keys.length === 0
+    ? empty
+    : keys.every(
+        (key) =>
+          Object.hasOwn(call.args, key) &&
+          stableStringify(expected[key]) === stableStringify(call.args[key])
+      )
 }
 
 function uniqueOrdered(names: string[]): string[] {
@@ -68,7 +85,7 @@ export const toolSelectionScorer: Scorer = {
   gating: true,
   score(sample: EvalSample, evalCase: EvalCase): Score {
     const expected = evalCase.reference?.expectedTools
-    if (!expected || expected.length === 0) {
+    if (!expected) {
       return notApplicable(this.id, "no expectedTools reference")
     }
     const expectedSet = uniqueOrdered(expected)
@@ -78,7 +95,12 @@ export const toolSelectionScorer: Scorer = {
     const tp = calledSet.filter((n) => expectedLookup.has(n)).length
     const precision = calledSet.length > 0 ? tp / calledSet.length : 0
     const recall = expectedSet.length > 0 ? tp / expectedSet.length : 0
-    const value = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0
+    const value =
+      !expectedSet.length && !calledSet.length
+        ? 1
+        : precision + recall > 0
+          ? (2 * precision * recall) / (precision + recall)
+          : 0
     const missingTools = expectedSet.filter((n) => !calledLookup.has(n))
     const extraTools = calledSet.filter((n) => !expectedLookup.has(n))
     return {
@@ -103,37 +125,22 @@ export const toolArgsScorer: Scorer = {
       return notApplicable(this.id, "no expectedToolArgs reference")
     }
     const toolNames = Object.keys(expectedArgs)
-    let argsUnknown = false
+    let unknown = 0
     let matched = 0
     for (const toolName of toolNames) {
-      const expected = expectedArgs[toolName]
-      const callForTool = sample.toolCalls.find((t) => t.name === toolName)
-      if (!callForTool) continue // never called → fails this tool
-      const expectedKeys = Object.keys(expected)
-      const hasOpaqueEquivalence =
-        typeof callForTool.argsGroup === "number" || Boolean(callForTool.argsDigest)
-      // An opaque equivalence id is only assigned to non-empty inputs (empty
-      // inputs set `argsEmpty: true` -> `argsKnown: true` without a group id).
-      // So expecting `{}` against an opaque non-empty call is a real mismatch.
-      if (expectedKeys.length === 0 && Object.keys(callForTool.args).length === 0) {
-        if (hasOpaqueEquivalence) continue
-        if (callForTool.argsKnown === false) {
-          argsUnknown = true
-          continue
-        }
+      const outcomes = sample.toolCalls
+        .filter((call) => call.name === toolName)
+        .map((call) => matchToolArguments(call, expectedArgs[toolName]))
+      if (outcomes.includes(true)) matched++
+      else if (outcomes.includes(undefined)) unknown++
+    }
+    const argsUnknown = unknown > 0
+    if (argsUnknown && matched + unknown === toolNames.length) {
+      return {
+        ...notApplicable(this.id, "tool arguments were not recorded"),
+        insufficientEvidence: true,
+        metadata: { matched, total: toolNames.length, argsUnknown },
       }
-      // Raw actual args are unavailable (unknown or opaque-equivalence-only with
-      // content capture off), while a genuinely known-empty `{}` is a real mismatch.
-      const rawArgsUnavailable =
-        callForTool.argsKnown === false ||
-        (Object.keys(callForTool.args).length === 0 &&
-          (callForTool.argsKnown !== true || hasOpaqueEquivalence))
-      if (rawArgsUnavailable && expectedKeys.length > 0) {
-        argsUnknown = true
-        continue
-      }
-      const allMatch = expectedKeys.every((k) => deepEqual(expected[k], callForTool.args[k]))
-      if (allMatch) matched += 1
     }
     const value = toolNames.length > 0 ? matched / toolNames.length : 0
     return {
@@ -167,12 +174,12 @@ export const toolOrderScorer: Scorer = {
   gating: true,
   score(sample: EvalSample, evalCase: EvalCase): Score {
     const expected = evalCase.reference?.expectedTools
-    if (!expected || expected.length === 0) {
+    if (!expected) {
       return notApplicable(this.id, "no expectedTools reference")
     }
     const called = [...sample.toolCalls].sort((x, y) => x.index - y.index).map((t) => t.name)
     const lcs = lcsLength(called, expected)
-    const value = expected.length > 0 ? lcs / expected.length : 0
+    const value = expected.length > 0 ? lcs / expected.length : Number(!called.length)
     return {
       scorerId: this.id,
       dimension: "tool-use",

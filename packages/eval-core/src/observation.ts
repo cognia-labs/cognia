@@ -30,6 +30,7 @@ export interface ObservationScope {
   repetition?: number
   /** Set for `online` observations — the production trace that was scored. */
   traceId?: string
+  policyVersionId?: string
 }
 
 export interface EvalObservationV1 {

@@ -1,5 +1,5 @@
 import type { EvalCase, EvalSample, Score } from "./domain/eval"
-import { sampleExecutionFailed } from "./report"
+import { repetitionVerdict, sampleExecutionFailed } from "./report"
 import type {
   EvalCandidateEvidence,
   EvalExperimentManifest,
@@ -24,16 +24,20 @@ export interface EvalPersistedArtifact {
 }
 
 export type EvalReportScore = Pick<Score, "scorerId" | "value" | "passed" | "reasoning" | "error"> &
-  Partial<Pick<Score, "status" | "dimension">> & { id: string; scorerVersion: string }
+  Partial<Pick<Score, "status" | "dimension" | "insufficientEvidence">> & {
+    id: string
+    scorerVersion: string
+  }
 
 export interface EvalReportCaseInput extends EvalPersistedArtifact {
+  evidenceWithheld?: boolean
   sampleId: string
   taskId: string
   scores: EvalReportScore[]
 }
 
 export interface EvalReportCaseEvidence extends EvalReportCaseInput {
-  status: "passed" | "failed" | "errored"
+  status: "passed" | "failed" | "errored" | "scorerError" | "ungraded"
 }
 
 export interface EvalReportExperiment {
@@ -49,6 +53,7 @@ export interface EvalReportRecommendation {
   id: string
   result: EvalRecommendationResult
   evidenceDigest: string
+  evidence?: EvalCandidateEvidence[]
   pairedComparisons?: EvalPairedComparison[]
   createdAt: number
 }
@@ -57,6 +62,7 @@ export interface EvalReportView {
   experiment: EvalReportExperiment
   recommendation?: EvalReportRecommendation
   evidence: EvalCandidateEvidence[]
+  totalSamples?: number
   cases: EvalReportCaseEvidence[]
   cost: {
     /** Captured cost, not invoice reconciliation; partial totals are lower bounds. */
@@ -78,6 +84,7 @@ export interface EvalReportInput extends EvalEvidenceInput {
       }
   >
   recommendations: readonly EvalReportRecommendation[]
+  precomputedEvidence?: EvalCandidateEvidence[]
   cases: readonly EvalReportCaseInput[]
 }
 
@@ -132,7 +139,10 @@ export function buildEvalReportView(input: EvalReportInput): EvalReportView {
           createdAt: recommendation.createdAt,
         }
       : undefined,
-    evidence: buildEvalCandidateEvidence(experiment.manifest, evidenceInput),
+    evidence:
+      recommendation?.evidence ??
+      input.precomputedEvidence ??
+      buildEvalCandidateEvidence(experiment.manifest, evidenceInput),
     cases: input.cases.map((item) => {
       const reportScores: EvalReportScore[] = item.scores.map((score) => ({
         id: score.id,
@@ -141,28 +151,38 @@ export function buildEvalReportView(input: EvalReportInput): EvalReportView {
         value: score.value,
         passed: score.passed,
         status: score.status,
+        insufficientEvidence: score.insufficientEvidence,
         dimension: score.dimension,
         reasoning: score.reasoning,
         error: score.error,
       }))
-      const scored = reportScores.filter(
-        (score) => score.status === undefined || score.status === "scored"
-      )
+      const verdict = repetitionVerdict({
+        requiredScorerIds: item.case.reference?.requiredScorerIds,
+        sample: item.sample,
+        scores: reportScores.map((score) => ({
+          ...score,
+          status: score.status ?? "scored",
+          dimension: score.dimension ?? "response-quality",
+        })),
+      })
       return {
         case: item.case,
+        ...(item.evidenceWithheld ? { evidenceWithheld: true } : {}),
         sample: item.sample,
         variantId: item.variantId,
         repetition: item.repetition,
         sampleId: item.sampleId,
         taskId: item.taskId,
         scores: reportScores,
-        status:
-          sampleExecutionFailed(item.sample) ||
-          reportScores.some((score) => score.status === "errored")
-            ? "errored"
-            : scored.length > 0 && scored.every((score) => score.passed)
+        status: sampleExecutionFailed(item.sample)
+          ? "errored"
+          : reportScores.some((score) => score.status === "errored")
+            ? "scorerError"
+            : verdict === "pass"
               ? "passed"
-              : "failed",
+              : verdict === "fail"
+                ? "failed"
+                : "ungraded",
       }
     }),
     cost: {

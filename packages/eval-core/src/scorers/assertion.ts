@@ -16,18 +16,21 @@ export const assertionScorer: Scorer = {
   gating: true,
   score(sample: EvalSample, evalCase: EvalCase): Score {
     const expected = evalCase.reference?.expectedContains
-    if (!expected || expected.length === 0) {
+    if (!expected?.length || evalCase.reference?.grading?.mode === "contains-any") {
       return {
         scorerId: this.id,
         dimension: "response-quality",
         status: "not-applicable",
         value: 0,
         passed: false,
-        error: "not-applicable: no expectedContains reference",
+        error: "not-applicable: no all-required substrings",
       }
     }
-    const haystack = sample.output.toLowerCase()
-    const missing = expected.filter((needle) => !haystack.includes(needle.toLowerCase()))
+    const normalize = evalCase.reference?.containsCaseSensitive
+      ? (s: string) => s
+      : (s: string) => s.toLowerCase()
+    const haystack = normalize(sample.output)
+    const missing = expected.filter((needle) => !haystack.includes(normalize(needle)))
     const value = (expected.length - missing.length) / expected.length
     return {
       scorerId: this.id,

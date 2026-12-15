@@ -47,6 +47,7 @@ export const SCORER_CATALOG: readonly ScorerCatalogEntry[] = [
   { id: "choice-match", dimension: "response-quality", requiresLlm: false, gating: true },
   { id: "cost", dimension: "cost", requiresLlm: false, gating: false },
   { id: "rag-context-recall", dimension: "rag", requiresLlm: false, gating: true },
+  { id: "judge-twin-style", dimension: "response-quality", requiresLlm: true, gating: true },
   { id: "judge-task-completion", dimension: "response-quality", requiresLlm: true, gating: true },
   {
     id: "judge-instruction-following",
