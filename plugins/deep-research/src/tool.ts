@@ -18,7 +18,8 @@ import { runDeepResearch } from "./engine/deepresearch"
 import { classifyResearchError } from "./errors"
 import { errorText } from "./render"
 import { buildEngineDeps } from "./runtime"
-import type { DeepSearchConfig, ResearchMode } from "./types"
+import { normalizeUrl } from "./lib/url"
+import type { DeepSearchConfig, ResearchMode, EngineDeps } from "./types"
 
 export type ResearchDepth = "quick" | "standard" | "deep"
 
@@ -26,6 +27,8 @@ export interface ResearchToolArgs {
   query?: string
   mode?: ResearchMode
   depth?: ResearchDepth
+  questions?: string[]
+  sourceDomains?: string[]
 }
 
 const DEPTH_PRESETS: Record<ResearchDepth, Partial<DeepSearchConfig>> = {
@@ -66,6 +69,24 @@ export const DEEP_RESEARCH_TOOL = defineTool({
         enum: ["search", "report"],
         description: "'search' for a cited answer (default), 'report' for a multi-section report.",
       },
+      questions: {
+        type: "array",
+        items: {
+          type: "string",
+        },
+        minItems: 1,
+        description:
+          "Approved section questions for report mode, in order. Skip automatic replanning.",
+      },
+      sourceDomains: {
+        type: "array",
+        items: {
+          type: "string",
+        },
+        minItems: 1,
+        description:
+          "Restrict evidence to these domains and their subdomains. Searches still use the configured web provider.",
+      },
       depth: {
         type: "string",
         enum: ["quick", "standard", "deep"],
@@ -86,6 +107,23 @@ export function registerDeepResearchTool(ctx: PluginContext): void {
   )
 }
 
+/** Restrict the evidence entering the engine, including its initial scout. */
+function scopedSources(deps: EngineDeps, domains: string[]): EngineDeps {
+  const allowed = (url: string) => {
+    const host = URL.parse(url)?.hostname.toLowerCase()
+    return host && domains.some((domain) => host === domain || host.endsWith("." + domain))
+  }
+  return {
+    ...deps,
+    search: async (query, limit) =>
+      (await deps.search(query, limit)).filter((hit) => allowed(hit.url)),
+    read: async (url, hit) => {
+      if (!allowed(url)) throw new Error("Page outside the agreed source domains")
+      return deps.read(url, hit)
+    },
+  }
+}
+
 export async function runResearchTool(
   ctx: PluginContext,
   args: ResearchToolArgs,
@@ -94,7 +132,28 @@ export async function runResearchTool(
   const query = (args.query ?? "").trim()
   if (!query) return { ok: false as const, error: "query is required" }
 
-  const deps = buildEngineDeps(ctx, {
+  const { questions, sourceDomains } = args
+  if (
+    questions !== undefined &&
+    (args.mode !== "report" ||
+      !Array.isArray(questions) ||
+      !questions.length ||
+      questions.some((q) => typeof q !== "string" || !q.trim()))
+  )
+    return { ok: false, error: "Provide non-empty section questions in report mode." }
+  if (
+    sourceDomains !== undefined &&
+    (!Array.isArray(sourceDomains) ||
+      !sourceDomains.length ||
+      sourceDomains.some(
+        (d) =>
+          typeof d !== "string" ||
+          !d.trim() ||
+          URL.parse("https://" + d)?.hostname !== d.toLowerCase()
+      ))
+  )
+    return { ok: false, error: "Provide bare source domains, such as example.org." }
+  const engine = buildEngineDeps(ctx, {
     ...(toolCtx?.reportProgress ? { reportProgress: toolCtx.reportProgress } : {}),
     ...(toolCtx?.signal ? { signal: toolCtx.signal } : {}),
     // The tool call's own session + message — the host routes model and web
@@ -103,11 +162,22 @@ export async function runResearchTool(
     ...(toolCtx?.sessionId ? { sessionId: toolCtx.sessionId } : {}),
     ...(toolCtx?.messageId ? { messageId: toolCtx.messageId } : {}),
   })
+  const deps = sourceDomains
+    ? scopedSources(
+        engine,
+        sourceDomains.map((d) => d.toLowerCase())
+      )
+    : engine
   const config = resolveConfig(readEngineConfig(ctx), args.depth)
 
   try {
     if (args.mode === "report") {
-      const report = await runDeepResearch(query, deps, config)
+      const approved = questions && {
+        title: query,
+        sections: questions.map((q) => ({ heading: q.trim(), question: q.trim() })),
+      }
+      const report = await runDeepResearch(query, deps, config, approved)
+      const sourceIds = new Map(report.citations.map((c, i) => [normalizeUrl(c.url), i + 1]))
       // A finished report is a document: keep a versioned, exportable copy in
       // the workspace. Best-effort — a host without artifact support still
       // gets the report inline. A cancelled run produced no real document, so
@@ -129,8 +199,21 @@ export async function runResearchTool(
         plannedSections: report.outline.sections.length,
         // Which sections were forced/aborted — the caller cannot see inside
         // `report`, and "5 sections" alone hides that two are stubs.
-        sectionDetails: report.sections.map((s) => ({
+        // mapLimit starts a contiguous prefix in outline order. Preserve
+        // position even if two approved questions have identical wording.
+        unstartedSections: report.outline.sections.slice(report.sections.length).map((s, i) => ({
+          sectionId: report.sections.length + i + 1,
           heading: s.heading,
+          question: s.question,
+          reason: toolCtx?.signal?.aborted ? "cancelled" : "token-budget",
+        })),
+        sectionDetails: report.sections.map((s, i) => ({
+          sectionId: i + 1,
+          heading: s.heading,
+          question: s.question,
+          sourceIds: s.citations
+            .map((c) => sourceIds.get(normalizeUrl(c.url)))
+            .filter((id) => id !== undefined),
           gaveUp: s.gaveUp,
           steps: s.steps,
           ...(s.aborted ? { aborted: true as const } : {}),

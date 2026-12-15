@@ -64,6 +64,8 @@
         "--warning-foreground": "#171003",
         "--info": "#62D8E8",
         "--info-foreground": "#041417",
+        "--link": "#62D8E8",
+        "--mark": "#D7FF32",
         "--sidebar": "#090B0C",
         "--sidebar-foreground": "#EDF1EA",
         "--sidebar-primary": "#D7FF32",
@@ -92,6 +94,71 @@
         "--wf-status-waiting": "#62D8E8",
         "--effort-ultra": "#D7FF32",
         "--effort-ultra-muted": "#414D16"
+      }
+    },
+    {
+      "id": "new-eridu-daylight",
+      "name": "New Eridu · Daylight",
+      "isDark": false,
+      "cssVariables": {
+        "--background": "#F4F6F1",
+        "--foreground": "#121619",
+        "--card": "#FFFFFF",
+        "--card-foreground": "#121619",
+        "--popover": "#FFFFFF",
+        "--popover-foreground": "#121619",
+        "--muted": "#E4E9E1",
+        "--muted-foreground": "#435054",
+        "--border": "#BDC6C2",
+        "--input": "#D5DDD8",
+        "--ring": "#435F00",
+        "--primary": "#435F00",
+        "--primary-foreground": "#FFFFFF",
+        "--secondary": "#DCE3DD",
+        "--secondary-foreground": "#121619",
+        "--accent": "#B01748",
+        "--accent-foreground": "#FFFFFF",
+        "--brand-action": "#086878",
+        "--brand-approval": "#435F00",
+        "--brand-wash": "#E6EFE0",
+        "--destructive": "#B5202E",
+        "--destructive-foreground": "#FFFFFF",
+        "--success": "#246B1E",
+        "--success-foreground": "#FFFFFF",
+        "--warning": "#805500",
+        "--warning-foreground": "#FFFFFF",
+        "--info": "#086878",
+        "--info-foreground": "#FFFFFF",
+        "--link": "#086878",
+        "--mark": "#D7F542",
+        "--sidebar": "#E7ECE5",
+        "--sidebar-foreground": "#181E21",
+        "--sidebar-primary": "#435F00",
+        "--sidebar-primary-foreground": "#FFFFFF",
+        "--sidebar-accent": "#D2DBD4",
+        "--sidebar-accent-foreground": "#121619",
+        "--sidebar-border": "#BDC6C2",
+        "--sidebar-ring": "#435F00",
+        "--chart-1": "#435F00",
+        "--chart-2": "#B01748",
+        "--chart-3": "#086878",
+        "--chart-4": "#5842A8",
+        "--chart-5": "#805500",
+        "--wf-trigger": "#246B1E",
+        "--wf-action": "#086878",
+        "--wf-ai": "#5842A8",
+        "--wf-flow": "#435F00",
+        "--wf-data": "#B01748",
+        "--wf-io": "#086878",
+        "--wf-annotation": "#4E5A5E",
+        "--wf-status-idle": "#4E5A5E",
+        "--wf-status-running": "#805500",
+        "--wf-status-succeeded": "#246B1E",
+        "--wf-status-failed": "#B5202E",
+        "--wf-status-skipped": "#697578",
+        "--wf-status-waiting": "#086878",
+        "--effort-ultra": "#435F00",
+        "--effort-ultra-muted": "#D7E3C2"
       }
     }
   ],
@@ -164,7 +231,7 @@
     {
       "name": "proxy-console",
       "vars": {
-        "--density-spacing": "0.75rem",
+        "--density-spacing": "0.75",
         "--density-input-height": "2.25rem",
         "--density-row-padding": "0.4375rem",
         "--density-gap": "0.625rem",
@@ -246,6 +313,21 @@
         "wallpaperId": "astra-yao-rooftop-rehearsal",
         "density": "proxy-console",
         "radius": 0.75
+      }
+    },
+    {
+      "id": "hollow-signal",
+      "name": "NEW ERIDU // Hollow Signal",
+      "description": "Sharp urban charcoal gradient with volt-lime accents and compact proxy density.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDkwQjBDIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxODIyMjUiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyNzM1M0EiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xNjAgMEwyMTAgMTQwIiBzdHJva2U9IiNEN0ZGMzIiIHN0cm9rZS1vcGFjaXR5PSIuMjIiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjI2MiIgY3k9IjMxIiByPSIyOCIgZmlsbD0iI0ZGNUM4NiIgZmlsbC1vcGFjaXR5PSIuMTgiLz48L3N2Zz4=",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDkwQjBDIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxODIyMjUiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyNzM1M0EiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xNjAgMEwyMTAgMTQwIiBzdHJva2U9IiNEN0ZGMzIiIHN0cm9rZS1vcGFjaXR5PSIuMjIiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjI2MiIgY3k9IjMxIiByPSIyOCIgZmlsbD0iI0ZGNUM4NiIgZmlsbC1vcGFjaXR5PSIuMTgiLz48L3N2Zz4="
+      },
+      "applies": {
+        "themeId": "new-eridu-signal",
+        "wallpaperId": "hollow-signal",
+        "density": "proxy-console",
+        "radius": 0.25
       }
     }
   ],

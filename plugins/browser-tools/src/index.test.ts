@@ -9,7 +9,7 @@ jest.mock("@cognia/plugin-sdk/api/browser", () => {
     }),
     snapshot: jest.fn(async () => ({
       generation: 3,
-      url: "http://localhost/",
+      url: state.url,
       title: "t",
       nodes: [],
     })),
@@ -178,6 +178,7 @@ const browserTestModule = browserModule as unknown as {
   primeBrowserDomainGrants: () => Promise<string[]>
   saveBrowserAnnotation: jest.Mock
 }
+const routeEngineMock = () => browserTestModule.routeEngine as unknown as jest.Mock
 const engine = browserTestModule.__engine
 const setLiveUrl = browserTestModule.__setUrl
 const saveBrowserAnnotationMock = browserTestModule.saveBrowserAnnotation
@@ -220,6 +221,7 @@ type ToolRegistration = {
   execute: ToolExecute
 }
 
+let activationHooks: { onSessionDelete?: (id: string) => void } | undefined
 async function collectTools(): Promise<Tools> {
   const tools: Tools = {}
   const ctx = {
@@ -236,7 +238,7 @@ async function collectTools(): Promise<Tools> {
       context: { registerProvider: jest.fn() },
     },
   }
-  await definition.activate!(ctx as never)
+  activationHooks = (await definition.activate!(ctx as never)) as typeof activationHooks
   return tools
 }
 
@@ -1029,8 +1031,6 @@ describe("browser-tools plugin", () => {
 })
 
 describe("browser-tools ADR-0201 surface", () => {
-  const routeEngineMock = () => browserTestModule.routeEngine as unknown as jest.Mock
-
   it("browser_open records the chat's backend, shows the pane and routes later calls there", async () => {
     const tools = await collectTools()
     const opened = (await tools.browser_open(
@@ -1069,11 +1069,13 @@ describe("browser-tools ADR-0201 surface", () => {
       { backend: "remote-chromium", url: "https://example.com/" },
       { sessionId: "chat-c" }
     )) as { navigated: string; paneShown: boolean }
-    expect(browserApi.openPane).toHaveBeenLastCalledWith("https://example.com/", {
+    // A remote preview must not race the tool's navigation on first mount.
+    expect(browserApi.openPane).toHaveBeenLastCalledWith("", {
       backend: "remote",
       chatSessionId: "chat-c",
     })
     expect(res.navigated).toBe("https://example.com/")
+    expect(engine.navigate).toHaveBeenCalledTimes(1)
     expect(engine.navigate).toHaveBeenCalledWith("https://example.com/")
     await tools.browser_open({ backend: "auto" }, { sessionId: "chat-c" })
     setLiveUrl("http://localhost/")
@@ -1166,6 +1168,25 @@ describe("browser-tools ADR-0201 surface", () => {
     setLiveUrl("http://localhost/")
   })
 
+  it.each(["extension", "remote-chromium"])(
+    "refuses public annotation before switching %s",
+    async (backend) => {
+      const ctx = { sessionId: "public-" + backend }
+      const tools = await collectTools()
+      await tools.browser_open({ backend }, ctx)
+      setLiveUrl("https://example.org/page")
+      await expect(
+        tools.browser_annotate(
+          { ref: "e1", comment: "layout", intent: "change", severity: "suggestion" },
+          ctx
+        )
+      ).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/public origins/) })
+      expect(showConfirmDialog).not.toHaveBeenCalled()
+      await tools.browser_snapshot({}, ctx)
+      expect(routeEngineMock().mock.calls.at(-1)?.[1].backendPreference).toBe(backend)
+    }
+  )
+
   it("browser_annotate moves a cloud-browser page to the lightweight preview first", async () => {
     const tools = await collectTools()
     await tools.browser_open({ backend: "remote-chromium" }, { sessionId: "chat-r" })
@@ -1184,6 +1205,10 @@ describe("browser-tools ADR-0201 surface", () => {
       chatSessionId: "chat-r",
     })
     expect(saveBrowserAnnotationMock).not.toHaveBeenCalled()
+    expect(showConfirmDialog).toHaveBeenCalled()
+    expect(engine.waitForLoad).toHaveBeenCalledWith(
+      expect.objectContaining({ targetUrl: "http://localhost:5173/app" })
+    )
     expect(showToast).toHaveBeenCalledWith("annotate.switchedToLightweight", "info")
     await tools.browser_snapshot({}, { sessionId: "chat-r" })
     expect(routeEngineMock().mock.calls.at(-1)?.[1]).toMatchObject({
@@ -1726,4 +1751,108 @@ describe("browser-tools ADR-0201 surface", () => {
     await tools.browser_act_at({ x: 120, y: 240, action: "click", modifiers: ["shift"] })
     expect(engine.actAt).toHaveBeenCalledWith(120, 240, "click", { modifiers: ["shift"] })
   })
+})
+
+it.each(["browser_click", "browser_navigate"] as const)(
+  "reports a delivered but unsettled %s separately",
+  async (name) => {
+    const tools = await collectTools()
+    engine.waitForLoad.mockResolvedValueOnce({ ok: false, timedOut: true })
+    const outcome = await tools[name]({ ref: "e1", url: "http://localhost/a" })
+    expect(outcome).toMatchObject({
+      ok: false,
+      actionSent: true,
+      settled: false,
+      timedOut: true,
+      retryable: false,
+    })
+    expect(engine.snapshot).not.toHaveBeenCalled()
+    expect(engine.navigate.mock.calls.length + engine.act.mock.calls.length).toBe(1)
+  }
+)
+it("uses the action engine and the resulting snapshot even when wrappers are recreated", async () => {
+  const tools = await collectTools()
+  const route = routeEngineMock()
+  const previous = route.getMockImplementation()!
+  route.mockImplementation((...args: unknown[]) => {
+    const result = previous(...args)
+    return { ...result, engine: { ...result.engine } }
+  })
+  try {
+    const outcome = await tools.browser_navigate({ url: "http://localhost/next" })
+    expect(outcome).toMatchObject({ navigated: "http://localhost/next" })
+    expect(engine.getPage).toHaveBeenCalledTimes(1)
+    expect(engine.waitForLoad).toHaveBeenCalledTimes(1)
+    expect(engine.snapshot).toHaveBeenCalledTimes(1)
+  } finally {
+    route.mockImplementation(previous)
+  }
+})
+it("exposes truncation when returning YAML and bounds opt-in history", async () => {
+  const tools = await collectTools()
+  const ctx = { sessionId: "diff-cache" }
+  engine.snapshot.mockResolvedValueOnce({
+    url: "http://localhost/",
+    generation: 1,
+    title: "home",
+    nodes: [],
+    truncated: true,
+  })
+  expect(await tools.browser_snapshot({ format: "yaml" }, ctx)).toMatchObject({ truncated: true })
+  for (let i = 0; i < 9; i++)
+    await tools.browser_snapshot({ format: "yaml" }, { sessionId: "other-" + i })
+  expect(await tools.browser_snapshot({ diff: true }, ctx)).not.toHaveProperty("diff")
+  await tools.browser_snapshot({}, ctx)
+  expect(await tools.browser_snapshot({ diff: true }, ctx)).not.toHaveProperty("diff")
+  await tools.browser_open({ backend: "remote-chromium" }, ctx)
+  await tools.browser_snapshot({ format: "yaml" }, ctx)
+  activationHooks?.onSessionDelete?.(ctx.sessionId)
+  expect(await tools.browser_snapshot({ diff: true }, ctx)).not.toHaveProperty("diff")
+  expect(routeEngineMock().mock.calls.at(-1)?.[1]).not.toHaveProperty("backendPreference")
+})
+it.each(["declined", "no-pane", "timeout"] as const)(
+  "does not move an annotation route when %s",
+  async (reason) => {
+    const tools = await collectTools()
+    const ctx = { sessionId: "annotation-" + reason }
+    const backend = reason === "declined" ? "extension" : "remote-chromium"
+    await tools.browser_open({ backend }, ctx)
+    browserApi.openPane.mockClear()
+    if (reason === "declined") showConfirmDialog.mockResolvedValueOnce(false)
+    if (reason === "no-pane") browserApi.openPane.mockReturnValueOnce(false)
+    if (reason === "timeout")
+      engine.waitForLoad.mockResolvedValueOnce({ ok: false, timedOut: true })
+    const result = await tools.browser_annotate(
+      { ref: "r", comment: "text", intent: "change", severity: "suggestion" },
+      ctx
+    )
+    expect(result).toMatchObject({ ok: false, backend })
+    expect(result).not.toMatchObject({ code: "browser_engine_switched" })
+    if (reason === "declined") expect(browserApi.openPane).not.toHaveBeenCalled()
+    await tools.browser_snapshot({}, ctx)
+    expect(routeEngineMock().mock.calls.at(-1)?.[1]).toMatchObject({ backendPreference: backend })
+  }
+)
+it("propagates a remote cold start refusal", async () => {
+  const tools = await collectTools()
+  engine.getPage.mockRejectedValueOnce(
+    Object.assign(new Error("no approval"), { code: "approval_denied" })
+  )
+  expect(
+    await tools.browser_open({ backend: "remote-chromium" }, { sessionId: "remote-refusal" })
+  ).toMatchObject({ ok: false, code: "approval_denied" })
+})
+
+it("keeps a cold remote approval refusal from being retried by navigation", async () => {
+  const tools = await collectTools()
+  engine.getPage.mockRejectedValueOnce(
+    Object.assign(new Error("no approval"), { code: "approval_denied" })
+  )
+  const result = await tools.browser_open(
+    { backend: "remote-chromium", url: "https://example.org/page" },
+    { sessionId: "approval-with-url" }
+  )
+  expect(result).toMatchObject({ ok: false, code: "approval_denied" })
+  expect(engine.getPage).toHaveBeenCalledTimes(1)
+  expect(engine.navigate).not.toHaveBeenCalled()
 })

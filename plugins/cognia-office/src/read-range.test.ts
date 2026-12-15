@@ -1,5 +1,11 @@
 import { applyWorkbookOperations, createWorkbook } from "./model"
-import { cellValue, formatWorkbookRead, MAX_READ_CELLS, readWorkbook } from "./read-range"
+import {
+  cellValue,
+  formatWorkbookRead,
+  formatWorkbookText,
+  MAX_READ_CELLS,
+  readWorkbook,
+} from "./read-range"
 
 function sample() {
   return applyWorkbookOperations(createWorkbook("Read", "Data"), [
@@ -96,6 +102,28 @@ it.each([
   [{ sheet: "Data", range: "A1:XFE1" }, "invalid range"],
 ])("rejects %j", (options, message) => {
   expect(() => readWorkbook(sample(), options)).toThrow(message)
+})
+
+it("reports only fully visible cells in a review slice across sheets and partial rows", () => {
+  const book = applyWorkbookOperations(sample(), [
+    { op: "setCell", sheet: "Notes", cell: "A1", value: { type: "string", value: "n" } },
+  ])
+  const read = readWorkbook(book)
+  const text = formatWorkbookRead(read)
+  const window = { start: text.indexOf("Qty"), end: text.indexOf("#DIV") + 1 }
+  const result = formatWorkbookText(read, window)
+  expect(result.text).toBe(text)
+  expect(result.sheets).toMatchObject([
+    {
+      readRange: "A1:C3",
+      range: "A2:C2",
+      visibleRanges: ["B1:C1", "A2:C2", "A3:B3"],
+      unreadRanges: ["A1", "C3"],
+      truncated: true,
+    },
+    { readRange: "A1", visibleRanges: [], unreadRanges: ["A1"], truncated: true },
+  ])
+  expect(result.sheets[1].range).toBeUndefined()
 })
 
 it("renders a read as tab-separated text per sheet", () => {

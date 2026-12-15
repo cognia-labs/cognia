@@ -1,6 +1,7 @@
 {
   "id": "cognia-remote-desktop-rustdesk",
   "name": "RustDesk Launcher",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "0.1.0",
   "description": "Opens a machine's RustDesk ID in the RustDesk app installed on this device, from the devices console on desktop, Web and phone. Self-hosted ID servers and their public keys are supported. Cognia passes the ID only: RustDesk asks for the password, and Cognia cannot tell whether the connection succeeded.",

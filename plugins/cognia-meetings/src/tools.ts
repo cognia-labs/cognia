@@ -120,7 +120,30 @@ export const MEETING_TOOLS_MANIFEST = [
   },
 ] as const
 
-export function registerMeetingToolsAndCommands(
+export async function handleMeetingCommand(ctx: PluginContext, command: string, args: string[]) {
+  if (command !== "meeting") return false
+  const trimmed = args.join(" ").trim()
+  if (trimmed) {
+    try {
+      const parsed = parseMeetingInputOrInvitation(trimmed).link
+      const capabilities = getProviderCapabilities(parsed.provider)
+      await ctx.ui.openViewContainer("meetings")
+      return {
+        handled: true,
+        message: `${parsed.provider} (${parsed.meetingNumber ?? parsed.host}) — bot: ${capabilities.joinParticipant}, personal: ${capabilities.personalEntry}`,
+      }
+    } catch (err) {
+      return {
+        handled: true,
+        message: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+  await ctx.ui.openViewContainer("meetings")
+  return { handled: true }
+}
+
+export function registerMeetingToolsAndActions(
   ctx: PluginContext,
   runtime: MeetingRuntime
 ): () => void {
@@ -381,37 +404,6 @@ export function registerMeetingToolsAndCommands(
       },
     })
   )
-
-  if (ctx.commands?.registerSlashCommand) {
-    disposers.push(
-      ctx.commands.registerSlashCommand({
-        id: "meeting",
-        name: "meeting",
-        description: "Open the Meetings panel or validate a meeting link.",
-        handler: async (args) => {
-          const trimmed = args.trim()
-          if (trimmed) {
-            try {
-              const parsed = parseMeetingInputOrInvitation(trimmed).link
-              const capabilities = getProviderCapabilities(parsed.provider)
-              await ctx.ui.openViewContainer("meetings")
-              return {
-                handled: true,
-                message: `${parsed.provider} (${parsed.meetingNumber ?? parsed.host}) — bot: ${capabilities.joinParticipant}, personal: ${capabilities.personalEntry}`,
-              }
-            } catch (err) {
-              return {
-                handled: true,
-                message: err instanceof Error ? err.message : String(err),
-              }
-            }
-          }
-          await ctx.ui.openViewContainer("meetings")
-          return { handled: true }
-        },
-      })
-    )
-  }
 
   if (ctx.quickActions?.registerMany) {
     disposers.push(

@@ -11,7 +11,7 @@ import type {
   UpdateDeliverableInput,
   WorkPluginContext,
 } from "./runtime"
-import { createWorkRuntime } from "./runtime"
+import { createWorkRuntime, DraftVersionConflict } from "./runtime"
 
 const SPECIALIST_ROLES = ["researcher", "analyst", "deliverable-reviewer"]
 
@@ -50,11 +50,12 @@ export function createWorkTools(
       name: CREATE_DELIVERABLE_TOOL,
       definition: {
         name: CREATE_DELIVERABLE_TOOL,
+        preferredModes: ["work"],
         description:
           "Create and open a finished knowledge-work artifact. document/report: Markdown by " +
           'default, or format "docx" for a native Word document (cognia-documents; comments, ' +
           "tracked changes, DOCX export) built from the same Markdown. spreadsheet: pass CSV and " +
-          "cognia-office writes a native workbook. presentation/site: sandboxed HTML.",
+          "cognia-office writes a native workbook. presentation/site: sandboxed HTML. For PowerPoint choose pptx and supply a text outline, one title and body per slide, separated by --- lines.",
         timeoutMs: WORK_TOOL_TIMEOUTS_MS.create,
         parametersSchema: {
           type: "object",
@@ -64,62 +65,113 @@ export function createWorkTools(
               type: "string",
               enum: [...ALL_DELIVERABLE_FORMATS],
               description:
-                "document/report: markdown (default) or docx; spreadsheet: xlsx; presentation/site: html.",
+                "document/report: markdown (default) or docx; spreadsheet: xlsx; presentation: html or pptx; site: html.",
+            },
+            goal: {
+              type: "string",
+              minLength: 1,
+              description: "Delivery goal for a new plan, if no specialist checkpoint.",
+            },
+            sources: {
+              type: "array",
+              items: { type: "string", minLength: 1 },
+              description: "Evidence links or source references for this version.",
+            },
+            checkpointId: {
+              type: "string",
+              minLength: 1,
+              description: "Work plan id from work_parallelize.",
+            },
+            columnTypes: {
+              type: "array",
+              items: { type: "string", enum: ["auto", "text", "number"] },
+              description: "Spreadsheet column types in order. Use text for literal identifiers.",
             },
             title: { type: "string", minLength: 1 },
             content: {
               type: "string",
               minLength: 1,
-              description: "Markdown, CSV (spreadsheet), or HTML (presentation/site).",
+              description: "Markdown, CSV, a PPTX slide outline, or HTML.",
             },
           },
           required: ["kind", "title", "content"],
           additionalProperties: false,
         },
       },
-      execute: (args, toolCtx) =>
-        runtime.createDeliverable({
-          ...(args as unknown as CreateDeliverableInput),
-          ...(toolCtx.sessionId ? { sessionId: toolCtx.sessionId } : {}),
-          ...(toolCtx.messageId ? { messageId: toolCtx.messageId } : {}),
-        }),
+      execute: async (args, toolCtx) => {
+        const combined = combineAbortSignals(toolCtx.signal, lifecycleSignal)
+        try {
+          return await runtime.createDeliverable({
+            ...(args as unknown as CreateDeliverableInput),
+            sessionId: toolCtx.sessionId,
+            messageId: toolCtx.messageId,
+            executionRunId: toolCtx.executionRunId,
+            signal: combined?.signal,
+          })
+        } finally {
+          combined?.cleanup()
+        }
+      },
     }),
     definePluginTool({
       name: UPDATE_DELIVERABLE_TOOL,
       definition: {
         name: UPDATE_DELIVERABLE_TOOL,
+        preferredModes: ["work"],
         description:
           "Apply a complete revised title and/or content to an existing Markdown or HTML Work " +
-          "artifact, then open it for review. Native workbooks and DOCX documents are edited " +
+          "artifact using its draft expectedVersion from artifact_read. On version-conflict, show the comparison, ask which edits to keep and read the current draft before reconciling. Respect staged review. Native workbooks, PPTX decks and DOCX documents are edited " +
           "with their own plugin's operations; this tool names them when refused.",
         parametersSchema: {
           type: "object",
           properties: {
             artifactId: { type: "string", minLength: 1 },
+            expectedVersion: { type: "integer", minimum: 1 },
             title: { type: "string", minLength: 1 },
             content: { type: "string", minLength: 1 },
           },
-          required: ["artifactId"],
+          required: ["artifactId", "expectedVersion"],
           anyOf: [{ required: ["title"] }, { required: ["content"] }],
           additionalProperties: false,
         },
       },
-      execute: async (args) => runtime.updateDeliverable(args as unknown as UpdateDeliverableInput),
+      execute: async (args) => {
+        try {
+          return runtime.updateDeliverable(args as unknown as UpdateDeliverableInput)
+        } catch (error) {
+          if (error instanceof DraftVersionConflict) return error.comparison
+          throw error
+        }
+      },
     }),
     definePluginTool({
       name: REVIEW_DELIVERABLE_TOOL,
       definition: {
         name: REVIEW_DELIVERABLE_TOOL,
+        preferredModes: ["work"],
         description:
           "Run an independent reviewer subagent against explicit criteria and create a linked " +
           "review artifact. Native workbooks and documents are reviewed as their text. Returns " +
           "status (pass | pass-with-caveats | revise | unknown) with the verdict; very large " +
-          "deliverables are reviewed from their start only (the result says `truncated`).",
+          "deliverables require continuation by startOffset or sheet and range (`truncated`).",
         timeoutMs: WORK_TOOL_TIMEOUTS_MS.review,
         parametersSchema: {
           type: "object",
           properties: {
             artifactId: { type: "string", minLength: 1 },
+            checkpointId: { type: "string", minLength: 1 },
+            startOffset: {
+              type: "integer",
+              minimum: 0,
+              description: "Continue at the preceding scope.end, within the same version.",
+            },
+            expectedVersion: { type: "integer", minimum: 1 },
+            sheet: { type: "string", minLength: 1 },
+            range: { type: "string", minLength: 1, description: "A1 range on the named sheet." },
+            verifyExport: {
+              type: "boolean",
+              description: "Generate and validate a native package in memory; no save dialog.",
+            },
             criteria: {
               type: "array",
               minItems: 1,
@@ -137,8 +189,9 @@ export function createWorkTools(
           return await runtime.reviewDeliverable(
             {
               ...(args as unknown as ReviewDeliverableInput),
-              ...(toolCtx.sessionId ? { sessionId: toolCtx.sessionId } : {}),
-              ...(toolCtx.messageId ? { messageId: toolCtx.messageId } : {}),
+              sessionId: toolCtx.sessionId,
+              messageId: toolCtx.messageId,
+              executionRunId: toolCtx.executionRunId,
             },
             { signal: combined?.signal }
           )
@@ -151,12 +204,15 @@ export function createWorkTools(
       name: PARALLELIZE_TOOL,
       definition: {
         name: PARALLELIZE_TOOL,
+        preferredModes: ["work"],
         description:
-          "Run 1–4 independent research, analysis, or review tasks concurrently. Do not use for simultaneous writes to one mutable source.",
+          "Run 1–4 independent research, analysis, or review tasks concurrently. Save the goal and steps in a session plan. Pass checkpointId alone to start unattempted steps and retry recoverable failures. Waiting runs keep their original runId. Use the id on create and review. Do not use for simultaneous writes to one mutable source.",
         timeoutMs: WORK_TOOL_TIMEOUTS_MS.parallelize,
         parametersSchema: {
           type: "object",
           properties: {
+            goal: { type: "string", minLength: 1 },
+            checkpointId: { type: "string", minLength: 1 },
             tasks: {
               type: "array",
               minItems: 1,
@@ -173,7 +229,7 @@ export function createWorkTools(
             },
             cwd: { type: "string", minLength: 1 },
           },
-          required: ["tasks"],
+          oneOf: [{ required: ["tasks"] }, { required: ["checkpointId"] }],
           additionalProperties: false,
         },
       },
@@ -181,6 +237,9 @@ export function createWorkTools(
         const combined = combineAbortSignals(toolCtx.signal, lifecycleSignal)
         try {
           return await runtime.runParallel(args as unknown as ParallelWorkInput, {
+            sessionId: toolCtx.sessionId,
+            messageId: toolCtx.messageId,
+            executionRunId: toolCtx.executionRunId,
             reportProgress: toolCtx.reportProgress,
             signal: combined?.signal,
           })

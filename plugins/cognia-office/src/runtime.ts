@@ -13,8 +13,9 @@ import {
   type WorkbookDocument,
   type WorkbookOperation,
 } from "./model"
-import { formatWorkbookRead, readWorkbook, type ReadWorkbookOptions } from "./read-range"
+import { formatWorkbookText, readWorkbook, type ReadWorkbookOptions } from "./read-range"
 import {
+  type DelimitedColumnType,
   exportWorkbookXlsx,
   importDelimitedWorkbook,
   importWorkbookXlsx,
@@ -91,13 +92,20 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
       sheetTitle?: string
       operations?: WorkbookOperation[]
       content?: string
+      columnTypes?: DelimitedColumnType[]
       sessionId?: string
       messageId?: string
       signal?: AbortSignal
     }) => {
+      input.signal?.throwIfAborted()
       const workbook = applyWorkbookOperations(
         input.content?.trim()
-          ? await importDelimitedWorkbook(input.content, input.title, ctx.i18n.t("import.untitled"))
+          ? await importDelimitedWorkbook(
+              input.content,
+              input.title,
+              ctx.i18n.t("import.untitled"),
+              input.columnTypes
+            )
           : createWorkbook(input.title, input.sheetTitle),
         input.operations ?? []
       )
@@ -157,11 +165,23 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
 
     readRange: (
       artifactId: string,
-      options: ReadWorkbookOptions & { format?: "grid" | "text" } = {}
+      options: ReadWorkbookOptions & {
+        format?: "grid" | "text"
+        textWindow?: { start: number; end: number }
+      } = {}
     ) => {
       const { artifact, workbook } = readArtifact(artifactId)
-      const { format = "grid", ...readOptions } = options
+      const { format = "grid", textWindow, ...readOptions } = options
       if (format !== "grid" && format !== "text") throw new Error(`invalid format: ${format}`)
+      if (
+        textWindow &&
+        (format !== "text" ||
+          !Number.isSafeInteger(textWindow.start) ||
+          !Number.isSafeInteger(textWindow.end) ||
+          textWindow.start < 0 ||
+          textWindow.end <= textWindow.start)
+      )
+        throw new Error("textWindow requires text format and an increasing nonnegative range")
       const read = readWorkbook(workbook, readOptions)
       return {
         ok: true as const,
@@ -170,12 +190,7 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
         title: workbook.title,
         truncated: read.truncated,
         cellsReturned: read.cellsReturned,
-        ...(format === "text"
-          ? {
-              text: formatWorkbookRead(read),
-              sheets: read.sheets.map(({ rows: _rows, formulas: _formulas, ...sheet }) => sheet),
-            }
-          : { sheets: read.sheets }),
+        ...(format === "text" ? formatWorkbookText(read, textWindow) : { sheets: read.sheets }),
       }
     },
 
@@ -249,6 +264,31 @@ export function createOfficeRuntime(ctx: OfficePluginContext) {
       }
     },
 
+    validatePackage: async (artifactId: string, signal?: AbortSignal) => {
+      const { workbook } = readArtifact(artifactId)
+      const findings = validateWorkbook(workbook)
+      signal?.throwIfAborted()
+      const recalculation = await recalculate(workbook)
+      signal?.throwIfAborted()
+      const bytes = await exportWorkbookXlsx(workbook)
+      signal?.throwIfAborted()
+      const roundTrip = await importWorkbookXlsx(bytes, workbook.title)
+      const reopened =
+        roundTrip.sheets.length === workbook.sheets.length &&
+        roundTrip.sheets.every((sheet, index) => sheet.title === workbook.sheets[index].title)
+      return {
+        ok:
+          reopened &&
+          !findings.some((f) => f.severity === "error") &&
+          recalculation.status === "complete" &&
+          !recalculation.errorCount &&
+          !recalculation.issueCount,
+        artifactId,
+        findings,
+        recalculation,
+        reopened,
+      }
+    },
     validate: (artifactId: string) => {
       const { workbook } = readArtifact(artifactId)
       const findings = validateWorkbook(workbook)

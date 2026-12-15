@@ -363,7 +363,7 @@
     {
       "name": "rhodes-command",
       "vars": {
-        "--density-spacing": "0.75rem",
+        "--density-spacing": "0.75",
         "--density-input-height": "2.25rem",
         "--density-row-padding": "0.45rem",
         "--density-gap": "0.625rem",
@@ -373,7 +373,7 @@
     {
       "name": "rhodes-field",
       "vars": {
-        "--density-spacing": "1rem",
+        "--density-spacing": "1",
         "--density-input-height": "2.5rem",
         "--density-row-padding": "0.625rem",
         "--density-gap": "0.875rem",
@@ -428,6 +428,156 @@
       }
     },
     {
+      "id": "reed-field-clinic",
+      "name": "REED // Rain-Night Clinic",
+      "description": "Warm hearth embers against rain-dark glass with a calm, spacious reading cadence.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/reed-flame-shadow-field-clinic.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/reed-flame-shadow-field-clinic.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "reed-flame-shadow-field-clinic",
+        "density": "rhodes-field",
+        "radius": 0.5
+      }
+    },
+    {
+      "id": "necrass-moonlit-water",
+      "name": "NECRASS // Moonlit Still Water",
+      "description": "Still violet-silver moonlight and measured spacing for quiet nocturnal work.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/necrass-moonlit-memorial.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/necrass-moonlit-memorial.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "necrass-moonlit-memorial",
+        "density": "rhodes-field",
+        "radius": 0.5
+      }
+    },
+    {
+      "id": "exusiai-dawn-platform",
+      "name": "EXUSIAI // Dawn Platform",
+      "description": "Crisp morning transit light paired with clinical daylight surfaces and tactical command density.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/exusiai-new-covenant-dawn-platform.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/exusiai-new-covenant-dawn-platform.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-light",
+        "wallpaperId": "exusiai-new-covenant-dawn-platform",
+        "density": "rhodes-command",
+        "radius": 0.375
+      }
+    },
+    {
+      "id": "leizi-gathering-storm",
+      "name": "LEIZI // Gathering Storm",
+      "description": "Stormlit slate architecture, amber signal cues, and a tight command layout.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/leizi-thunderbringer-storm-pavilion.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/leizi-thunderbringer-storm-pavilion.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "leizi-thunderbringer-storm-pavilion",
+        "density": "rhodes-command",
+        "radius": 0.25
+      }
+    },
+    {
+      "id": "wisadel-londinium-after-rain",
+      "name": "WIŠ'ADEL // Londinium After Rain",
+      "description": "Wet industrial steel, sharp tactical corners, and compact high-contrast controls.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/wisadel-londinium-rooftop.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/wisadel-londinium-rooftop.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "wisadel-londinium-rooftop",
+        "density": "rhodes-command",
+        "radius": 0.25
+      }
+    },
+    {
+      "id": "lappland-moonlit-opera",
+      "name": "LAPPLAND // Moonlit Opera",
+      "description": "Silver Siracusan theatre light over restrained graphite surfaces and open field spacing.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/lappland-decadenza-opera.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/lappland-decadenza-opera.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "lappland-decadenza-opera",
+        "density": "rhodes-field",
+        "radius": 0.5
+      }
+    },
+    {
+      "id": "kaltsit-containment-hangar",
+      "name": "KAL'TSIT // Containment Hangar",
+      "description": "Clinical daylight briefing surfaces and disciplined command geometry.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/kaltsit-esperanta-containment-hangar.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/kaltsit-esperanta-containment-hangar.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-light",
+        "wallpaperId": "kaltsit-esperanta-containment-hangar",
+        "density": "rhodes-command",
+        "radius": 0.25
+      }
+    },
+    {
+      "id": "hoshiguma-night-stall",
+      "name": "HOSHIGUMA // Lungmen Night Stall",
+      "description": "Warm lantern reflections over dark graphite panels with comfortable field spacing.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/hoshiguma-breacher-night-stall.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/hoshiguma-breacher-night-stall.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "hoshiguma-breacher-night-stall",
+        "density": "rhodes-field",
+        "radius": 0.375
+      }
+    },
+    {
+      "id": "yu-hearth-embers",
+      "name": "YU // Hearth Embers",
+      "description": "Courtyard hearth warmth paired with a relaxed, softly rounded reading workspace.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/yu-courtyard-kitchen.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/yu-courtyard-kitchen.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-dark",
+        "wallpaperId": "yu-courtyard-kitchen",
+        "density": "rhodes-field",
+        "radius": 0.625
+      }
+    },
+    {
+      "id": "blaze-dawn-maintenance",
+      "name": "BLAZE // Dawn Maintenance",
+      "description": "Bright workshop morning light with clinical Rhodes daylight panels and crisp command spacing.",
+      "preview": {
+        "light": "/plugins/cognia-arknights-theme/assets/operators/blaze-igniting-spark-maintenance.webp",
+        "dark": "/plugins/cognia-arknights-theme/assets/operators/blaze-igniting-spark-maintenance.webp"
+      },
+      "applies": {
+        "themeId": "rhodes-operations-light",
+        "wallpaperId": "blaze-igniting-spark-maintenance",
+        "density": "rhodes-command",
+        "radius": 0.375
+      }
+    },
+    {
       "id": "night-watch",
       "name": "RHODES // Night Watch",
       "description": "Graphite command surfaces, amber signals, generated night operations wallpaper, and compact tactical density.",
@@ -461,6 +611,10 @@
       "id": "contingency",
       "name": "CONTINGENCY // Black",
       "description": "A zero-radius command profile with the dark grid wallpaper and full tactical color ramp.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDkwQjBEIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxNjFCMjAiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyMDI3MkMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xMzUgMEwxODUgMTQwIiBzdHJva2U9IiNGNUE1MjQiIHN0cm9rZS1vcGFjaXR5PSIuMjIiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjI2MiIgY3k9IjI1IiByPSIyMiIgZmlsbD0iI0Y1QTUyNCIgZmlsbC1vcGFjaXR5PSIuMTQiLz48L3N2Zz4=",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDkwQjBEIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxNjFCMjAiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyMDI3MkMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xMzUgMEwxODUgMTQwIiBzdHJva2U9IiNGNUE1MjQiIHN0cm9rZS1vcGFjaXR5PSIuMjIiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjI2MiIgY3k9IjI1IiByPSIyMiIgZmlsbD0iI0Y1QTUyNCIgZmlsbC1vcGFjaXR5PSIuMTQiLz48L3N2Zz4="
+      },
       "applies": {
         "themeId": "rhodes-operations-dark",
         "wallpaperId": "contingency-grid",
@@ -472,6 +626,10 @@
       "id": "medical",
       "name": "MEDICAL // Quiet Shift",
       "description": "Soft light surfaces with a calm briefing gradient and roomy field density.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjRkFGOUY0Ii8+PHN0b3Agb2Zmc2V0PSI2MCUiIHN0b3AtY29sb3I9IiNFN0VCRUEiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNEN0UwRTIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xOTUgMEwyNDUgMTQwIiBzdHJva2U9IiMwODZEN0EiIHN0cm9rZS1vcGFjaXR5PSIuMiIgc3Ryb2tlLXdpZHRoPSIyIi8+PGNpcmNsZSBjeD0iNTgiIGN5PSIzMSIgcj0iMjgiIGZpbGw9IiNGNUE1MjQiIGZpbGwtb3BhY2l0eT0iLjE4Ii8+PC9zdmc+",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjRkFGOUY0Ii8+PHN0b3Agb2Zmc2V0PSI2MCUiIHN0b3AtY29sb3I9IiNFN0VCRUEiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNEN0UwRTIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0xOTUgMEwyNDUgMTQwIiBzdHJva2U9IiMwODZEN0EiIHN0cm9rZS1vcGFjaXR5PSIuMiIgc3Ryb2tlLXdpZHRoPSIyIi8+PGNpcmNsZSBjeD0iNTgiIGN5PSIzMSIgcj0iMjgiIGZpbGw9IiNGNUE1MjQiIGZpbGwtb3BhY2l0eT0iLjE4Ii8+PC9zdmc+"
+      },
       "applies": {
         "themeId": "rhodes-operations-light",
         "wallpaperId": "medical-briefing",

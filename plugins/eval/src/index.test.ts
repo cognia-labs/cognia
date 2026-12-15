@@ -205,3 +205,15 @@ describe("argument parsing", () => {
     )
   })
 })
+
+it("accepts workflow version and judge options in the tool request", () => {
+  const args = {
+    datasetId: "d",
+    workflowId: "wf",
+    targetKind: "workflow",
+    versionId: "v1",
+    judgeModel: "u",
+    forceDeterministic: true,
+  }
+  expect(parseRunDatasetArgs(args)).toEqual(args)
+})

@@ -108,7 +108,8 @@ function framedPage<T extends { title?: unknown }>(page: T): T {
  * `public` / untrusted, which is the safe direction.
  */
 const lastUrls = new Map<string, string>()
-/** Previous raw snapshot per conversation, used for `browser_snapshot({ diff: true })`. */
+/** Keep only the most recent YAML baselines. JSON lookups do not opt in. */
+const MAX_DIFF_SESSIONS = 8
 const lastSnapshots = new Map<string, BrowserSnapshot>()
 let browser: PluginContext["browser"] | undefined
 let ui: PluginContext["ui"] | undefined
@@ -252,6 +253,19 @@ function parseSelectionForRef(value: unknown): SelectionForRefResult {
   }
 }
 
+function unsettled(timedOut: boolean) {
+  return {
+    ok: false,
+    code: "browser_page_unsettled",
+    actionSent: true,
+    settled: false,
+    timedOut,
+    retryable: false,
+    error:
+      "Action sent, but the document did not settle. Inspect the page before taking any further action. Do not repeat the action automatically.",
+  }
+}
+
 async function withSnapshot(
   engine: Engine,
   result: Record<string, unknown>,
@@ -265,8 +279,9 @@ async function withSnapshot(
   // before the readyState check can pass on the OLD document. Callers that
   // already awaited `waitForLoad` (e.g. `navigate`) or ran non-navigating
   // actions (`hover`/`focus`) pass `skipWait = true` to avoid a redundant RPC.
-  if (!skipWait) {
-    await engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
+  if (!skipWait && result.ok !== false) {
+    const wait = await engine.waitForLoad({ timeoutMs: 3000, initialDelayMs })
+    if (!wait.ok) return { ...result, ...unsettled(wait.timedOut) }
   }
   const snapshot = framedSnapshot(await engine.snapshot())
   return { ...result, snapshot }
@@ -394,28 +409,34 @@ const definition = definePlugin({
 
     const navigate = async (url: string, callCtx: ToolCallContext) => {
       // Route on the TARGET URL: the page being left may be on another engine.
-      const { engine } = engineFor(callCtx, url)
-      const pre = await engine.getPage().catch(() => null)
-      rememberUrl(callCtx, url)
+      const { engine, backend } = engineFor(callCtx, url)
+      // fromUrl distinguishes a redirect from an old document still loading.
+      // A cold remote read also asks for permission to start. A refusal ends
+      // this call before a second RPC could request the same session again.
+      const pre =
+        backend === "remote-chromium"
+          ? await engine.getPage()
+          : await engine.getPage().catch(() => null)
       const navigation = await engine.navigate(url)
+      rememberUrl(callCtx, url)
+      lastSnapshots.delete(callSessionId(callCtx) ?? "")
       if (isDialogPending(navigation)) return pendingDialogResponse(navigation)
-      // Wait for the new document (URL change + readyState complete) so the
-      // returned snapshot is of the target page, not the one we left.
-      await engine.waitForLoad({ targetUrl: url, fromUrl: pre?.url, timeoutMs: 8000 })
-      // Trust follows where the page actually landed (redirects included).
-      const landed = await currentRoute(callCtx)
+      const wait = await engine.waitForLoad({ targetUrl: url, fromUrl: pre?.url, timeoutMs: 8000 })
+      if (!wait.ok) return { ...unsettled(wait.timedOut), requestedUrl: url, backend }
+      // Snapshot the engine that actually navigated. Its response contains the
+      // landed URL, including redirects, without an extra page read or wait.
+      const snapshot = await engine.snapshot()
+      const actualUrl = snapshot.url || url
+      rememberUrl(callCtx, actualUrl)
+      const { untrusted } = engineFor(callCtx, actualUrl)
       const base = {
-        ...(await withSnapshot(
-          landed.engine,
-          { navigated: url },
-          undefined,
-          landed.engine === engine
-        )),
-        untrusted: landed.untrusted,
-        ...(landed.backend ? { backend: landed.backend } : {}),
+        navigated: url,
+        snapshot: framedSnapshot(snapshot),
+        untrusted,
+        ...(backend ? { backend } : {}),
       }
       // The embedded preview is best-effort off-localhost; say how to do better.
-      return landed.untrusted && (landed.backend ?? "embedded") === "embedded"
+      return untrusted && (backend ?? "embedded") === "embedded"
         ? {
             ...base,
             hint: 'Public URL in the embedded preview: best-effort only (no cross-origin iframes, untrusted events, no response bodies). Install local Chromium in Settings → Browser and call browser_open with backend "local-chromium" for reliable automation.',
@@ -444,12 +465,21 @@ const definition = definePlugin({
         }
         // Resolve now so an unservable choice fails here, not on the next call.
         const route = engineFor(callCtx, url)
-        const paneShown = await browserApi().openPane(url ?? "", {
-          ...(paneBackend(choice) ? { backend: paneBackend(choice) } : {}),
-          ...(sessionId ? { chatSessionId: sessionId } : {}),
-        })
+        // A remote pane joins the same session. Supplying its initial URL
+        // here would cause two independent navigations on first mount.
+        const remote = route.backend === "remote-chromium"
+        const pane = remote ? "remote" : paneBackend(choice)
+        const paneShown =
+          route.backend !== "extension" &&
+          (await browserApi().openPane(remote ? "" : (url ?? ""), {
+            ...(pane ? { backend: pane } : {}),
+            ...(sessionId ? { chatSessionId: sessionId } : {}),
+          }))
         if (url) return { ...(await navigate(url, callCtx)), backend: route.backend, paneShown }
-        const page = await route.engine.getPage().catch(() => null)
+        const page =
+          route.backend === "remote-chromium"
+            ? await route.engine.getPage()
+            : await route.engine.getPage().catch(() => null)
         return { ok: true, backend: route.backend ?? "embedded", paneShown, page }
       } catch (err) {
         // Put the previous choice back: the chat keeps a backend that works.
@@ -474,8 +504,11 @@ const definition = definePlugin({
       const snapshot = await engineFor(callCtx).engine.snapshot(snapOpts)
       const sessionKey = callSessionId(callCtx) ?? ""
       const previous = lastSnapshots.get(sessionKey)
-      lastSnapshots.set(sessionKey, snapshot)
+      lastSnapshots.delete(sessionKey)
       if (format === "yaml" || diff) {
+        lastSnapshots.set(sessionKey, snapshot)
+        if (lastSnapshots.size > MAX_DIFF_SESSIONS)
+          lastSnapshots.delete(lastSnapshots.keys().next().value!)
         const diffed = diff && previous ? diffSnapshotYaml(previous, snapshot) : null
         const yaml = diffed ? diffed.yaml : formatSnapshotYaml(snapshot)
         return framedSnapshot({
@@ -489,6 +522,7 @@ const definition = definePlugin({
                 changed: diffed.changed,
               }
             : {}),
+          ...("truncated" in snapshot && snapshot.truncated === true ? { truncated: true } : {}),
           ...(snapshot.clipped ? { clipped: snapshot.clipped } : {}),
           ...(snapshot.blockedDomains?.length ? { blockedDomains: snapshot.blockedDomains } : {}),
           yaml,
@@ -515,18 +549,51 @@ const definition = definePlugin({
 
       const route = await currentRoute(callCtx)
       const backend = route.backend ?? "embedded"
-      // Local Chromium and the user's Chrome read a ref's element through a
-      // runtime op (ADR-0214). Only the cloud browser has no way to, so its
-      // page moves to the lightweight preview and the model takes a fresh
-      // snapshot rather than having its ref silently re-mapped.
+      const { engine, untrusted } = route
+      if (untrusted) {
+        return { ok: false, error: "browser_annotate is disabled on public origins" }
+      }
+      // A different backend cannot reuse these refs. The user must choose
+      // to move, and a claimed reveal alone does not mean the pane is ready.
       if (backend !== "embedded" && !LOCAL_ANNOTATE_BACKENDS.has(backend)) {
-        const page = await route.engine.getPage().catch(() => null)
-        const pageUrl = page?.url || lastUrlFor(callCtx) || ""
-        backendChoices.set(sessionId, "embedded")
+        const pageUrl = lastUrlFor(callCtx)
+        const unsupported = {
+          ok: false,
+          backend,
+          code: "browser_feature_unsupported",
+          error:
+            "Annotations require a live desktop preview. The original browser remains selected.",
+        }
+        if (!pageUrl || !ui || !browserApi().isSurfaceVisible()) return unsupported
+        if (
+          !(await ui.showConfirmDialog({
+            title: t("annotate.confirmTitle"),
+            message: t("annotate.confirmMessage"),
+            confirmLabel: t("annotate.confirmSwitch"),
+            cancelLabel: t("annotate.keepBrowser"),
+          }))
+        ) {
+          return { ...unsupported, code: "approval_denied" }
+        }
         const paneShown = await browserApi().openPane(pageUrl, {
           backend: "embedded",
           chatSessionId: sessionId,
         })
+        if (!paneShown) return { ...unsupported, paneShown }
+        const embedded = browserApi().routeEngine(pageUrl, {
+          ...routingContext(pageUrl, callCtx),
+          backendPreference: "embedded",
+        })
+        const ready = await embedded.engine.waitForLoad({ targetUrl: pageUrl, timeoutMs: 8000 })
+        if (!ready.ok)
+          return {
+            ...unsupported,
+            paneShown,
+            code: "browser_page_unsettled",
+            timedOut: ready.timedOut,
+          }
+        backendChoices.set(sessionId, "embedded")
+        lastSnapshots.delete(sessionId)
         ui?.showToast(t("annotate.switchedToLightweight"), "info")
         return {
           ok: false,
@@ -534,12 +601,8 @@ const definition = definePlugin({
           backend: "embedded",
           paneShown,
           error:
-            "browser_annotate cannot read elements in the cloud browser, so this page is now open in the lightweight preview: call browser_snapshot for fresh refs, then call browser_annotate again.",
+            "The page is open in the lightweight preview. Call browser_snapshot for fresh refs, then call browser_annotate again.",
         }
-      }
-      const { engine, untrusted } = route
-      if (untrusted) {
-        return { ok: false, error: "browser_annotate is disabled on public origins" }
       }
       let resolved: SelectionForRefResult
       if (backend === "embedded") {
@@ -1194,6 +1257,13 @@ const definition = definePlugin({
       const result = await engineFor(callCtx).engine.finalizeTabs()
       return { ok: true, ...result }
     })
+    return {
+      onSessionDelete: (id: string) => {
+        lastSnapshots.delete(id)
+        lastUrls.delete(id)
+        backendChoices.delete(id)
+      },
+    }
   },
   deactivate: async () => {
     // Tools are unregistered automatically by the runtime. Drop the captured

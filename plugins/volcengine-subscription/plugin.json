@@ -1,0 +1,979 @@
+{
+  "id": "cognia-volcengine-subscription",
+  "name": "Volcengine Ark / BytePlus Plan",
+  "nameKey": "manifest.name",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "Volcengine Ark Agent Plan (Personal & Enterprise), Coding Plan, and BytePlus ModelArk Coding Plan subscription accounts, separate from pay-as-you-go /api/v3 billing.",
+  "descriptionKey": "manifest.description",
+  "type": "frontend",
+  "capabilities": ["subscription-provider"],
+  "permissions": [],
+  "main": "dist/index.js",
+  "author": {
+    "name": "cognia-next"
+  },
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "activationEvents": ["startup"],
+  "bundle_include": ["README.md", "README.zh-CN.md", "assets/icon.png", "assets/byteplus.svg"],
+  "runtimeCompatibility": {
+    "browser": {
+      "availability": "blocked",
+      "reason": "Subscription accounts require Cognia's desktop credential vault."
+    },
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "mobile": {
+      "availability": "blocked",
+      "reason": "Subscription accounts require Cognia's desktop credential vault."
+    }
+  },
+  "subscriptionProviders": [
+    {
+      "id": "volcengine-ark-family",
+      "name": "Volcengine Ark Plans",
+      "nameKey": "providers.volc.name",
+      "description": "Volcengine Ark Agent Plan (Personal & Enterprise) and Coding Plan endpoints, separate from pay-as-you-go /api/v3 billing.",
+      "descriptionKey": "providers.volc.description",
+      "icon": "assets/icon.png",
+      "brandColor": "#3370ff",
+      "billingMode": "subscription",
+      "brandId": "volcengine",
+      "relatedProviderIds": ["volcengine", "doubao"],
+      "credentials": {
+        "title": "Volcengine OpenAPI usage credentials (optional)",
+        "titleKey": "credentials.volc.title",
+        "hint": "Signed with Volcengine SigV4 exclusively for OpenAPI quota queries; never sent on inference requests.",
+        "hintKey": "credentials.volc.hint",
+        "missingHint": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries.",
+        "missingHintKey": "credentials.volc.missingHint",
+        "extra": [
+          {
+            "id": "accessKeyId",
+            "kind": "secret",
+            "scope": "usage",
+            "label": "IAM AccessKey ID",
+            "labelKey": "credentials.volc.ak"
+          },
+          {
+            "id": "secretAccessKey",
+            "kind": "secret",
+            "scope": "usage",
+            "label": "IAM SecretAccessKey",
+            "labelKey": "credentials.volc.sk"
+          }
+        ]
+      },
+      "models": [
+        {
+          "id": "ark-code-latest",
+          "name": "Ark Code Latest (Console / Auto)",
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "doubao-seed-evolving",
+          "name": "Doubao Seed Evolving",
+          "contextLength": 1048576,
+          "maxOutputTokens": 262144,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "doubao-seed-2.1-pro",
+          "name": "Doubao Seed 2.1 Pro",
+          "contextLength": 1048576,
+          "maxOutputTokens": 262144,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "doubao-seed-2.1-lite",
+          "name": "Doubao Seed 2.1 Lite",
+          "contextLength": 1048576,
+          "maxOutputTokens": 262144,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "doubao-seed-2.0-mini",
+          "name": "Doubao Seed 2.0 Mini",
+          "contextLength": 262144,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "glm-5.3",
+          "name": "GLM-5.3",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM-5.3 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4.1-flash-economy",
+          "name": "DeepSeek V4.1 Flash Economy",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "contextLength": 1048576,
+          "maxOutputTokens": 1048576,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "kimi-k2.8-preview",
+          "name": "Kimi K2.8 Preview",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "contextLength": 1048576,
+          "maxOutputTokens": 262144,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        }
+      ],
+      "variants": [
+        {
+          "id": "ark-agent-plan",
+          "name": "Volcengine Ark Agent Plan",
+          "nameKey": "providers.volc.variants.agentPlanOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/openManagement?LLM=%7B%7D&advancedActiveKey=agentPlan",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview",
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "agent-plan"
+          }
+        },
+        {
+          "id": "ark-agent-plan-anthropic",
+          "name": "Volcengine Ark Agent Plan (Anthropic)",
+          "nameKey": "providers.volc.variants.agentPlanAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/plan",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/openManagement?LLM=%7B%7D&advancedActiveKey=agentPlan",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview",
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "agent-plan"
+          }
+        },
+        {
+          "id": "ark-coding-plan",
+          "name": "Volcengine Ark Coding Plan",
+          "nameKey": "providers.volc.variants.codingPlanOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/apikey",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/openManagement?LLM=%7B%7D&advancedActiveKey=subscribe",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview",
+          "models": [
+            {
+              "id": "ark-code-latest",
+              "name": "Ark Code Latest (Console / Auto)",
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-evolving",
+              "name": "Doubao Seed Evolving",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.1-pro",
+              "name": "Doubao Seed 2.1 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.1-lite",
+              "name": "Doubao Seed 2.1 Lite",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.0-mini",
+              "name": "Doubao Seed 2.0 Mini",
+              "contextLength": 262144,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.4",
+              "name": "GLM-5.4",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.3",
+              "name": "GLM-5.3",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.3-flash",
+              "name": "GLM-5.3 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4.1-flash",
+              "name": "DeepSeek V4.1 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4.1-flash-economy",
+              "name": "DeepSeek V4.1 Flash Economy",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4-pro",
+              "name": "DeepSeek V4 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4-flash",
+              "name": "DeepSeek V4 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "kimi-k3.1-pro",
+              "name": "Kimi K3.1 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 1048576,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "kimi-k2.8-preview",
+              "name": "Kimi K2.8 Preview",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            }
+          ],
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "coding-plan"
+          }
+        },
+        {
+          "id": "ark-coding-plan-anthropic",
+          "name": "Volcengine Ark Coding Plan (Anthropic)",
+          "nameKey": "providers.volc.variants.codingPlanAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/coding",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/apikey",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/openManagement?LLM=%7B%7D&advancedActiveKey=subscribe",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview",
+          "models": [
+            {
+              "id": "ark-code-latest",
+              "name": "Ark Code Latest (Console / Auto)",
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-evolving",
+              "name": "Doubao Seed Evolving",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.1-pro",
+              "name": "Doubao Seed 2.1 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.1-lite",
+              "name": "Doubao Seed 2.1 Lite",
+              "contextLength": 1048576,
+              "maxOutputTokens": 262144,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "doubao-seed-2.0-mini",
+              "name": "Doubao Seed 2.0 Mini",
+              "contextLength": 262144,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.4",
+              "name": "GLM-5.4",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.3",
+              "name": "GLM-5.3",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "glm-5.3-flash",
+              "name": "GLM-5.3 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4.1-flash",
+              "name": "DeepSeek V4.1 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4.1-flash-economy",
+              "name": "DeepSeek V4.1 Flash Economy",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4-pro",
+              "name": "DeepSeek V4 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "deepseek-v4-flash",
+              "name": "DeepSeek V4 Flash",
+              "contextLength": 1048576,
+              "maxOutputTokens": 393216,
+              "supportsTools": true,
+              "supportsVision": false,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "kimi-k3.1-pro",
+              "name": "Kimi K3.1 Pro",
+              "contextLength": 1048576,
+              "maxOutputTokens": 1048576,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            },
+            {
+              "id": "kimi-k2.8-preview",
+              "name": "Kimi K2.8 Preview",
+              "contextLength": 1048576,
+              "maxOutputTokens": 131072,
+              "supportsTools": true,
+              "supportsVision": true,
+              "supportsVideo": false,
+              "supportsAudio": false,
+              "supportsReasoning": true,
+              "supportsStreaming": true
+            }
+          ],
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "coding-plan"
+          }
+        },
+        {
+          "id": "ark-agent-plan-team",
+          "name": "Volcengine Ark Agent Plan Enterprise",
+          "nameKey": "providers.volc.variants.agentPlanTeamOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan-enterprise/mine",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan-enterprise/mine",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-enterprise-other-tools",
+          "credentials": {
+            "title": "Volcengine Enterprise usage credentials (optional)",
+            "titleKey": "credentials.volc.teamTitle",
+            "hint": "Signed with Volcengine SigV4 exclusively for enterprise seat quota queries; never sent on inference requests.",
+            "hintKey": "credentials.volc.hint",
+            "missingHint": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries.",
+            "missingHintKey": "credentials.volc.missingHint",
+            "extra": [
+              {
+                "id": "accessKeyId",
+                "kind": "secret",
+                "scope": "usage",
+                "label": "IAM AccessKey ID",
+                "labelKey": "credentials.volc.ak"
+              },
+              {
+                "id": "secretAccessKey",
+                "kind": "secret",
+                "scope": "usage",
+                "label": "IAM SecretAccessKey",
+                "labelKey": "credentials.volc.sk"
+              },
+              {
+                "id": "seatId",
+                "kind": "text",
+                "scope": "usage",
+                "label": "Enterprise seat ID (optional)",
+                "labelKey": "credentials.volc.seatId",
+                "placeholder": "Auto-detected from caller seat when blank",
+                "placeholderKey": "credentials.volc.seatIdPlaceholder"
+              }
+            ]
+          },
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "agent-plan-team"
+          }
+        },
+        {
+          "id": "ark-agent-plan-team-anthropic",
+          "name": "Volcengine Ark Agent Plan Enterprise (Anthropic)",
+          "nameKey": "providers.volc.variants.agentPlanTeamAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/plan",
+          "apiKeyUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan-enterprise/mine",
+          "usageUrl": "https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan-enterprise/mine",
+          "docsUrl": "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-enterprise-other-tools",
+          "credentials": {
+            "title": "Volcengine Enterprise usage credentials (optional)",
+            "titleKey": "credentials.volc.teamTitle",
+            "hint": "Signed with Volcengine SigV4 exclusively for enterprise seat quota queries; never sent on inference requests.",
+            "hintKey": "credentials.volc.hint",
+            "missingHint": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries.",
+            "missingHintKey": "credentials.volc.missingHint",
+            "extra": [
+              {
+                "id": "accessKeyId",
+                "kind": "secret",
+                "scope": "usage",
+                "label": "IAM AccessKey ID",
+                "labelKey": "credentials.volc.ak"
+              },
+              {
+                "id": "secretAccessKey",
+                "kind": "secret",
+                "scope": "usage",
+                "label": "IAM SecretAccessKey",
+                "labelKey": "credentials.volc.sk"
+              },
+              {
+                "id": "seatId",
+                "kind": "text",
+                "scope": "usage",
+                "label": "Enterprise seat ID (optional)",
+                "labelKey": "credentials.volc.seatId",
+                "placeholder": "Auto-detected from caller seat when blank",
+                "placeholderKey": "credentials.volc.seatIdPlaceholder"
+              }
+            ]
+          },
+          "usage": {
+            "adapter": "volcengine-ark",
+            "product": "agent-plan-team"
+          }
+        }
+      ]
+    },
+    {
+      "id": "byteplus-modelark-family",
+      "name": "BytePlus ModelArk Coding Plan",
+      "nameKey": "providers.byteplus.name",
+      "description": "BytePlus ModelArk Coding Plan endpoint (/api/coding). Standard /api/v3 endpoints charge pay-as-you-go balance.",
+      "descriptionKey": "providers.byteplus.description",
+      "icon": "assets/byteplus.svg",
+      "brandColor": "#1664ff",
+      "billingMode": "subscription",
+      "relatedProviderIds": ["volcengine", "doubao"],
+      "apiKeyUrl": "https://ai.byteplus.com/ark/region:ap-southeast-1/apikey",
+      "usageUrl": "https://ai.byteplus.com/ark/region:ap-southeast-1/openManagement?LLM=%7B%7D&advancedActiveKey=subscribe",
+      "docsUrl": "https://ai.byteplus.com/ark/region:ap-southeast-1/docs/coding-plan-personal-get-started",
+      "credentials": {
+        "title": "BytePlus OpenAPI usage credentials (optional)",
+        "titleKey": "credentials.byteplus.title",
+        "hint": "Signed with BytePlus SigV4 exclusively for ModelArk quota queries; never sent on inference requests.",
+        "hintKey": "credentials.byteplus.hint",
+        "missingHint": "No BytePlus IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries.",
+        "missingHintKey": "credentials.byteplus.missingHint",
+        "extra": [
+          {
+            "id": "accessKeyId",
+            "kind": "secret",
+            "scope": "usage",
+            "label": "IAM AccessKey ID",
+            "labelKey": "credentials.volc.ak"
+          },
+          {
+            "id": "secretAccessKey",
+            "kind": "secret",
+            "scope": "usage",
+            "label": "IAM SecretAccessKey",
+            "labelKey": "credentials.volc.sk"
+          }
+        ]
+      },
+      "models": [
+        {
+          "id": "ark-code-latest",
+          "name": "Ark Code Latest (Console / Auto)",
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "dola-seed-2.0-pro",
+          "name": "Dola Seed 2.0 Pro",
+          "contextLength": 262144,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "dola-seed-2.0-lite",
+          "name": "Dola Seed 2.0 Lite",
+          "contextLength": 262144,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "dola-seed-2.0-code",
+          "name": "Dola Seed 2.0 Code",
+          "contextLength": 262144,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "glm-5.3-flash",
+          "name": "GLM-5.3 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "glm-5.2",
+          "name": "GLM-5.2",
+          "contextLength": 262144,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "name": "DeepSeek V4 Pro",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 393216,
+          "supportsTools": true,
+          "supportsVision": false,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        }
+      ],
+      "usage": {
+        "adapter": "volcengine-ark",
+        "product": "coding-plan"
+      },
+      "variants": [
+        {
+          "id": "byteplus-coding-plan",
+          "name": "BytePlus ModelArk Coding Plan",
+          "nameKey": "providers.byteplus.variants.openai",
+          "region": "intl",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding/v3"
+        },
+        {
+          "id": "byteplus-coding-plan-anthropic",
+          "name": "BytePlus ModelArk Coding Plan (Anthropic)",
+          "nameKey": "providers.byteplus.variants.anthropic",
+          "region": "intl",
+          "protocol": "anthropic",
+          "baseUrl": "https://ark.ap-southeast.bytepluses.com/api/coding"
+        }
+      ]
+    }
+  ],
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "Volcengine Ark / BytePlus Plan",
+        "manifest.description": "Volcengine Ark Agent Plan (Personal & Enterprise), Coding Plan, and BytePlus ModelArk Coding Plan subscription accounts, separate from pay-as-you-go /api/v3 billing.",
+        "providers.volc.name": "Volcengine Ark Plans",
+        "providers.volc.description": "Volcengine Ark Agent Plan (Personal & Enterprise) and Coding Plan endpoints, separate from pay-as-you-go /api/v3 billing.",
+        "providers.volc.variants.agentPlanOpenai": "Volcengine Ark Agent Plan (OpenAI)",
+        "providers.volc.variants.agentPlanAnthropic": "Volcengine Ark Agent Plan (Anthropic)",
+        "providers.volc.variants.codingPlanOpenai": "Volcengine Ark Coding Plan (OpenAI)",
+        "providers.volc.variants.codingPlanAnthropic": "Volcengine Ark Coding Plan (Anthropic)",
+        "providers.volc.variants.agentPlanTeamOpenai": "Volcengine Ark Agent Plan Enterprise (OpenAI)",
+        "providers.volc.variants.agentPlanTeamAnthropic": "Volcengine Ark Agent Plan Enterprise (Anthropic)",
+        "providers.byteplus.name": "BytePlus ModelArk Coding Plan",
+        "providers.byteplus.description": "BytePlus ModelArk Coding Plan endpoint (/api/coding). Standard /api/v3 endpoints charge pay-as-you-go balance.",
+        "providers.byteplus.variants.openai": "BytePlus ModelArk Coding Plan (OpenAI)",
+        "providers.byteplus.variants.anthropic": "BytePlus ModelArk Coding Plan (Anthropic)",
+        "credentials.volc.title": "Volcengine OpenAPI usage credentials (optional)",
+        "credentials.volc.teamTitle": "Volcengine Enterprise usage credentials (optional)",
+        "credentials.volc.hint": "Signed with Volcengine SigV4 exclusively for OpenAPI quota queries; never sent on inference requests.",
+        "credentials.volc.missingHint": "No Volcengine IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries.",
+        "credentials.volc.ak": "IAM AccessKey ID",
+        "credentials.volc.sk": "IAM SecretAccessKey",
+        "credentials.volc.seatId": "Enterprise seat ID (optional)",
+        "credentials.volc.seatIdPlaceholder": "Auto-detected from caller seat when blank",
+        "credentials.byteplus.title": "BytePlus OpenAPI usage credentials (optional)",
+        "credentials.byteplus.hint": "Signed with BytePlus SigV4 exclusively for ModelArk quota queries; never sent on inference requests.",
+        "credentials.byteplus.missingHint": "No BytePlus IAM AccessKey ID / SecretAccessKey is saved on the active account yet. Update this account in Account Management to enable automatic quota queries."
+      },
+      "zh-CN": {
+        "manifest.name": "火山方舟 / BytePlus 订阅套餐",
+        "manifest.description": "管理火山方舟 Agent Plan（个人版与企业版）、Coding Plan 及 BytePlus ModelArk Coding Plan 订阅账户，与按量 /api/v3 计费独立。",
+        "providers.volc.name": "火山方舟套餐",
+        "providers.volc.description": "火山方舟 Agent Plan（个人版与企业版）与 Coding Plan 专用端点，与按量 /api/v3 计费独立。",
+        "providers.volc.variants.agentPlanOpenai": "火山方舟 Agent Plan（OpenAI）",
+        "providers.volc.variants.agentPlanAnthropic": "火山方舟 Agent Plan（Anthropic）",
+        "providers.volc.variants.codingPlanOpenai": "火山方舟 Coding Plan（OpenAI）",
+        "providers.volc.variants.codingPlanAnthropic": "火山方舟 Coding Plan（Anthropic）",
+        "providers.volc.variants.agentPlanTeamOpenai": "火山方舟 Agent Plan 企业版（OpenAI）",
+        "providers.volc.variants.agentPlanTeamAnthropic": "火山方舟 Agent Plan 企业版（Anthropic）",
+        "providers.byteplus.name": "BytePlus ModelArk 编程套餐",
+        "providers.byteplus.description": "BytePlus ModelArk Coding Plan 专用端点（/api/coding），标准 /api/v3 端点按量扣费。",
+        "providers.byteplus.variants.openai": "BytePlus ModelArk 编程套餐（OpenAI）",
+        "providers.byteplus.variants.anthropic": "BytePlus ModelArk 编程套餐（Anthropic）",
+        "credentials.volc.title": "火山 OpenAPI 额度查询凭证（可选）",
+        "credentials.volc.teamTitle": "火山企业版额度查询凭证（可选）",
+        "credentials.volc.hint": "仅用于火山 OpenAPI SigV4 签名查询额度，绝不会随推理请求发送。",
+        "credentials.volc.missingHint": "当前激活账号尚未配置火山 IAM AccessKey ID / SecretAccessKey，请在账户管理中更新以启用自动额度查询。",
+        "credentials.volc.ak": "IAM AccessKey ID",
+        "credentials.volc.sk": "IAM SecretAccessKey",
+        "credentials.volc.seatId": "企业座席 ID（可选）",
+        "credentials.volc.seatIdPlaceholder": "留空时自动识别调用方座席",
+        "credentials.byteplus.title": "BytePlus OpenAPI 额度查询凭证（可选）",
+        "credentials.byteplus.hint": "仅用于 BytePlus ModelArk SigV4 签名查询额度，绝不会随推理请求发送。",
+        "credentials.byteplus.missingHint": "当前激活账号尚未配置 BytePlus IAM AccessKey ID / SecretAccessKey，请在账户管理中更新以启用自动额度查询。"
+      }
+    }
+  }
+}

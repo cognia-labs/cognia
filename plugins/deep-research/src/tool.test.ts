@@ -38,7 +38,7 @@ function scriptedDeps(): EngineDeps {
 }
 
 /** Report-capable deps: outline → per-section loop → coherence. */
-function reportDeps(): EngineDeps {
+function reportDeps(totalTokens = 2): EngineDeps {
   let n = 0
   const ai: AiBridge = {
     chat: async function* (messages) {
@@ -59,7 +59,7 @@ function reportDeps(): EngineDeps {
               : '{"action":"answer"}'
       } else if (sys.includes("research analyst")) text = "Answer [1]."
       else if (sys.includes("answer evaluator")) text = '{"pass":true,"reasons":[]}'
-      yield { content: text, usage: { totalTokens: 2 } }
+      yield { content: text, usage: { totalTokens } }
     },
     embed: async (t) => t.map((_, i) => [i + 1, 0]),
   }
@@ -295,4 +295,60 @@ describe("registerDeepResearchTool", () => {
     const out = (await tool.execute({ query: "q" }, undefined)) as { ok: boolean }
     expect(out.ok).toBe(true)
   })
+})
+
+it("returns every unstarted question with its position and budget reason", async () => {
+  mockBuild.mockReturnValue(reportDeps(1100))
+  const questions = Array.from({ length: 6 }, (_, i) => "Question" + i)
+  const result = await runResearchTool(ctx({ tokenBudget: 7000 }), {
+    query: "demo",
+    mode: "report",
+    questions,
+  })
+  expect(result).toMatchObject({
+    plannedSections: 6,
+    sections: 3,
+    gaveUp: true,
+    sectionDetails: questions.slice(0, 3).map((question, i) => ({ sectionId: i + 1, question })),
+    unstartedSections: questions.slice(3).map((question, i) => ({
+      sectionId: i + 4,
+      heading: question,
+      question,
+      reason: "token-budget",
+    })),
+  })
+})
+
+it("executes approved questions against selected sources and links each section to its evidence", async () => {
+  const deps = reportDeps()
+  deps.search = jest.fn(async () => [
+    hit("https://example.org.other.test/path"),
+    hit("https://docs.example.org/guide"),
+  ])
+  deps.read = jest.fn(async () => "primary evidence")
+  mockBuild.mockReturnValue(deps)
+  const out = await runResearchTool(ctx(), {
+    query: "topic",
+    mode: "report",
+    questions: ["What changed?"],
+    sourceDomains: ["Example.org"],
+  })
+  expect(out).toMatchObject({
+    ok: true,
+    plannedSections: 1,
+    sectionDetails: [{ question: "What changed?", sourceIds: [1] }],
+    citations: [{ url: "https://docs.example.org/guide" }],
+  })
+  expect(jest.mocked(deps.read).mock.calls.map(([url]) => url)).toEqual([
+    "https://docs.example.org/guide",
+  ])
+})
+it("does not broaden an empty or malformed source scope into a web-wide report", async () => {
+  mockBuild.mockClear()
+  const out = await runResearchTool(ctx(), { query: "topic", sourceDomains: [] })
+  expect(out).toMatchObject({ ok: false })
+  expect(mockBuild).not.toHaveBeenCalled()
+  expect(
+    await runResearchTool(ctx(), { query: "topic", questions: [""], mode: "report" })
+  ).toMatchObject({ ok: false })
 })

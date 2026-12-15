@@ -145,6 +145,37 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     await runtime.dispose()
   })
 
+  it("never dispatches a join if stopped while reading the PIN", async () => {
+    const host = createFakeMeetingHost()
+    const runtime = new MeetingRuntime(host.ctx)
+    const prepared = await runtime.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+      password: "4321",
+    })
+    host.requestMock.mockClear()
+    host.requestMock.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: { code: 0, data: { meeting: { id: "7453201511283036888" } } },
+    })
+    jest.mocked(host.ctx.secrets.get).mockImplementationOnce(async (key) => {
+      const pin = host.secrets.get(key)
+      await runtime.stopSession(prepared.id)
+      return pin ?? null
+    })
+
+    const result = await runtime.joinSession(prepared.id, { requestId: "join-pin" })
+    expect(host.requestMock).not.toHaveBeenCalled()
+    expect(result.session).toMatchObject({ attendance: "cancelled", joinDispatched: false })
+    expect(result.operation).toMatchObject({ status: "failed", remoteOutcome: "no-effect" })
+    expect(await runtime.store.findOperationByRequestId(prepared.id, "join-pin")).toEqual(
+      result.operation
+    )
+    expect(host.secrets.size).toBe(0)
+    await runtime.dispose()
+  })
+
   it("persists late-arriving meeting.id when stop races with in-flight join and immediately leaves", async () => {
     const host = createFakeMeetingHost()
     let resolveJoin!: (value: unknown) => void
@@ -396,6 +427,68 @@ describe("MeetingRuntime: full lifecycle, PIN sealing, stop/recovery, polling, p
     expect(started.session.mode).toBe("personal-entry")
     expect(started.session.notes).toBe("Review mobile layout")
 
+    await runtime.dispose()
+  })
+
+  async function waitWithoutInstance() {
+    const host = createFakeMeetingHost()
+    const runtime = new MeetingRuntime(host.ctx, {
+      setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+      clearTimer: () => {},
+    })
+    const { id } = await runtime.createBotSession({
+      target: "123456789",
+      connectionRef: "conn_feishu_bot_1",
+      readbackUserOpenId: "ou_user_1",
+    })
+    host.requestMock.mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: { code: 0, data: { status: "waiting" } },
+    })
+    const { session } = await runtime.joinSession(id)
+    expect(session.attendance).toBe("waiting")
+    expect(session.ref.instanceId).toBeUndefined()
+    host.requestMock.mockClear()
+    return { runtime, host, id }
+  }
+
+  it("requires one exact meeting number match before admitting a waiting bot", async () => {
+    const { runtime, host, id } = await waitWithoutInstance()
+    const other = { meeting_id: "7453201511283036999", meeting_no: "987654321" }
+    const target = { meeting_id: "7453201511283036888", meeting_no: "123456789" }
+    const pollWith = async (items: (typeof target)[]) => {
+      host.requestMock.mockResolvedValueOnce({
+        status: 200,
+        headers: {},
+        data: { code: 0, data: { items } },
+      })
+      await runtime.pollSessionOnce(id)
+      return runtime.store.getSession(id)
+    }
+    const mismatch = await pollWith([other])
+    expect(mismatch?.attendance).toBe("waiting")
+    expect(mismatch?.ref.instanceId).toBeUndefined()
+    const ambiguous = await pollWith([target, { ...other, meeting_no: target.meeting_no }])
+    expect(ambiguous?.attendance).toBe("waiting")
+    expect(await pollWith([other, target])).toMatchObject({
+      attendance: "joined",
+      ref: { instanceId: target.meeting_id },
+    })
+    await runtime.dispose()
+  })
+
+  it("keeps a stopped lobby without an instance recoverable until external absence is confirmed", async () => {
+    const { runtime, host, id } = await waitWithoutInstance()
+    const stopped = await runtime.stopSession(id)
+    expect(stopped.session.attendance).toBe("needs_operator")
+    expect(stopped.remoteOutcome).toBe("unknown")
+    expect(stopped.operation).toMatchObject({ status: "unknown", remoteOutcome: "unknown" })
+    expect((await runtime.stopSession(id)).session.attendance).toBe("needs_operator")
+    expect(runtime.hasActivePoller(id)).toBe(false)
+    expect(host.requestMock).not.toHaveBeenCalled()
+    const resolved = await runtime.reconcileSession({ sessionId: id, confirmExternalAbsence: true })
+    expect(resolved.session.attendance).toBe("left")
     await runtime.dispose()
   })
 

@@ -5,6 +5,7 @@ const mockRuntime = {
   importXlsx: jest.fn(async () => ({ ok: true, artifactId: "a1" })),
   inspect: jest.fn(() => ({ ok: true, artifactId: "a1" })),
   applyOperations: jest.fn(() => ({ ok: true, artifactId: "a1", version: 2 })),
+  validatePackage: jest.fn(async () => ({ ok: true })),
   validate: jest.fn(() => ({ ok: true, artifactId: "a1", findings: [] })),
   exportXlsx: jest.fn(async () => ({ ok: true, artifactId: "a1" })),
   syncLark: jest.fn(async () => ({ ok: true, artifactId: "a1" })),
@@ -93,6 +94,8 @@ it("executes every namespaced Office tool through the runtime", async () => {
 
   await tools[4].execute({ artifactId: "a1" }, execution)
   expect(mockRuntime.validate).toHaveBeenCalledWith("a1")
+  await tools[4].execute({ artifactId: "a1", checkPackage: true }, execution)
+  expect(mockRuntime.validatePackage).toHaveBeenCalledWith("a1", execution.signal)
 
   await tools[5].execute({ artifactId: "a1" }, execution)
   expect(ctx.artifact.openArtifact).toHaveBeenCalledWith("a1")
@@ -110,14 +113,25 @@ it("executes every namespaced Office tool through the runtime", async () => {
   })
 
   await tools[8].execute(
-    { artifactId: "a1", sheet: "Data", range: "A1:B2", maxCells: 50, format: "text" },
+    {
+      artifactId: "a1",
+      sheet: "Data",
+      range: "A1:B2",
+      maxCells: 50,
+      format: "text",
+      textWindow: { start: 0, end: 42 },
+    },
     execution
   )
+  expect(tools[8].definition.parametersSchema).toMatchObject({
+    properties: { textWindow: { required: ["start", "end"] } },
+  })
   expect(mockRuntime.readRange).toHaveBeenCalledWith("a1", {
     sheet: "Data",
     range: "A1:B2",
     maxCells: 50,
     format: "text",
+    textWindow: { start: 0, end: 42 },
   })
 
   await tools[9].execute({ artifactId: "a1" }, execution)

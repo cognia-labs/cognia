@@ -1,6 +1,7 @@
 {
   "id": "cognia-example-auth-provider",
   "name": "Example Tracker Authentication",
+  "icon": "assets/icon.png",
   "description": "Host-managed OAuth PKCE provider for the fictional Example Tracker service.",
   "version": "0.1.0",
   "type": "frontend",

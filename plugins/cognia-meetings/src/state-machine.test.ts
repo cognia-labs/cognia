@@ -20,6 +20,8 @@ describe("state-machine: complete transitions and race guards", () => {
   it("supports all recovered operational edges (lobby reject/end, leave retry, join_unknown absence)", () => {
     expect(canTransitionAttendance("waiting", "failed")).toBe(true)
     expect(canTransitionAttendance("waiting", "left")).toBe(true)
+    expect(canTransitionAttendance("waiting", "needs_operator")).toBe(true)
+    expect(canTransitionAttendance("joined", "needs_operator")).toBe(true)
     expect(canTransitionAttendance("leave_unconfirmed", "stopping")).toBe(true)
     expect(canTransitionAttendance("needs_operator", "stopping")).toBe(true)
     expect(canTransitionAttendance("join_unknown", "left")).toBe(true)

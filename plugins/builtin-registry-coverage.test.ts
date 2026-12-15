@@ -63,6 +63,10 @@ const INTENTIONALLY_UNBUNDLED: Readonly<Record<string, string>> = Object.freeze(
     "Installable desktop GLM Coding Plan plugin — distributed as a local ZIP and enabled explicitly, separately from pay-as-you-go providers.",
   "cognia-minimax-subscription":
     "Installable desktop M Plan plugin — distributed as a local ZIP and enabled explicitly, separately from pay-as-you-go providers.",
+  "cognia-mimo-subscription":
+    "Installable desktop Xiaomi MiMo Token Plan plugin — distributed as a local ZIP and enabled explicitly, separately from pay-as-you-go providers.",
+  "cognia-volcengine-subscription":
+    "Installable desktop Volcengine Ark / BytePlus plan plugin — distributed as a local ZIP and enabled explicitly, separately from pay-as-you-go providers.",
   "cognia-test-lsp-contribution":
     "Phase-B LSP fixture — exercised by its own co-located suite (which drives the bundled echo-lsp server over real stdio framing), not shipped to end users.",
   "cognia-external-agent-preset-example":
@@ -80,6 +84,8 @@ const INTENTIONALLY_UNBUNDLED: Readonly<Record<string, string>> = Object.freeze(
     "Installable delivery plugin (ADR-0264) — slice one ships it as a packed ZIP installed on the desktop, which is what its acceptance proves; it is bundled only once it has run on an always-on Host.",
   "cognia-bugfix-review":
     "Installable desktop skill + subagent bundle — the local-bundle skill resolves through the desktop filesystem bridge, so it is blocked in browser/mobile shells and deliberately not bundled.",
+  "cognia-meetings":
+    "Installable standalone meeting attendance & transcript plugin — distributed as a standalone ZIP archive (cognia-meetings-1.0.0.zip) and installed explicitly rather than bundled into the default browser builtin registry.",
   // Present in `browserBuiltins` but filtered out of the effective registry by
   // `isBrowserBuiltinAvailable` unless NEXT_PUBLIC_E2E=1 — so it is out of the
   // DEFAULT registry, which is what this list curates. Do not "wire it up".

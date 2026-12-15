@@ -159,20 +159,94 @@ export function cellValue(cell: WorkbookCell | undefined): ReadCellValue {
  * block per sheet, headed by its title and range.
  */
 export function formatWorkbookRead(read: WorkbookRead): string {
-  return read.sheets
-    .map((sheet) => {
-      const heading = `## ${sheet.title}${sheet.range ? ` (${sheet.range})` : ""}`
-      const body = sheet.rows.length
-        ? sheet.rows
-            .map((row) => row.map((value) => (value === null ? "" : String(value))).join("\t"))
-            .join("\n")
-        : "(empty)"
-      const formulas = sheet.formulas
-        ? `\n\nFormulas:\n${Object.entries(sheet.formulas)
-            .map(([ref, formula]) => `${ref}: ${formula}`)
-            .join("\n")}`
-        : ""
-      return `${heading}\n${body}${formulas}${sheet.truncated ? "\n(truncated)" : ""}`
-    })
-    .join("\n\n")
+  return formatWorkbookText(read).text
+}
+
+/** Convert a row-major slice into a leading partial row, whole rows and a
+ * trailing partial row. A clipped cell belongs to the unread portion. */
+function cellRanges(range: RangeAddress, from: number, to: number) {
+  const width = range.e.c - range.s.c + 1
+  const address = (i: number) => ({
+    r: range.s.r + Math.floor(i / width),
+    c: range.s.c + (i % width),
+  })
+  const spans: string[] = []
+  let wholeRows: string | undefined
+  if (from % width && from < to) {
+    const stop = Math.min(to, from + width - (from % width))
+    spans.push(encodeRange({ s: address(from), e: address(stop - 1) }))
+    from = stop
+  }
+  const end = to - (to % width)
+  if (from < end) {
+    wholeRows = encodeRange({ s: address(from), e: address(end - 1) })
+    spans.push(wholeRows)
+    from = end
+  }
+  if (from < to) spans.push(encodeRange({ s: address(from), e: address(to - 1) }))
+  return { spans, wholeRows }
+}
+
+/** Derive the window at render time so in-cell tabs and newlines cannot be
+ * mistaken for boundaries. Never materialize a separate per-cell offset map. */
+export function formatWorkbookText(read: WorkbookRead, window?: { start: number; end: number }) {
+  let text = ""
+  const sheets = read.sheets.map(({ rows, formulas, ...sheet }, index) => {
+    if (index) text += "\n\n"
+    const start = text.length
+    text += `## ${sheet.title}${sheet.range ? ` (${sheet.range})` : ""}`
+    let count = 0
+    let first = -1
+    let after = 0
+    if (!rows.length) text += "\n(empty)"
+    for (const row of rows) {
+      for (const [column, value] of row.entries()) {
+        text += column ? "\t" : "\n"
+        const cellStart = text.length
+        if (value !== null) text += String(value)
+        if (
+          window &&
+          cellStart >= window.start &&
+          cellStart < window.end &&
+          text.length <= window.end
+        ) {
+          if (first < 0) first = count
+          after = count + 1
+        }
+        count++
+      }
+    }
+    if (formulas) {
+      text +=
+        "\n\nFormulas:\n" +
+        Object.entries(formulas)
+          .map(([ref, formula]) => `${ref}: ${formula}`)
+          .join("\n")
+    }
+    if (sheet.truncated) text += "\n(truncated)"
+    if (!window || (start >= window.start && text.length <= window.end)) return sheet
+    if (!sheet.range || first < 0)
+      return {
+        ...sheet,
+        readRange: sheet.range,
+        range: undefined,
+        visibleRanges: [],
+        unreadRanges: sheet.range ? [sheet.range] : [],
+        truncated: true,
+      }
+    const range = decodeRange(sheet.range)
+    const visible = cellRanges(range, first, after)
+    return {
+      ...sheet,
+      readRange: sheet.range,
+      range: visible.wholeRows,
+      visibleRanges: visible.spans,
+      unreadRanges: [
+        ...cellRanges(range, 0, first).spans,
+        ...cellRanges(range, after, count).spans,
+      ],
+      truncated: true,
+    }
+  })
+  return { text, sheets }
 }

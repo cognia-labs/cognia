@@ -64,6 +64,8 @@
         "--warning-foreground": "#181204",
         "--info": "#83C9FF",
         "--info-foreground": "#06131D",
+        "--link": "#7DD9E8",
+        "--mark": "#E4C675",
         "--sidebar": "#0B0913",
         "--sidebar-foreground": "#EEE9F8",
         "--sidebar-primary": "#C9A4FF",
@@ -92,6 +94,71 @@
         "--wf-status-waiting": "#83C9FF",
         "--effort-ultra": "#C9A4FF",
         "--effort-ultra-muted": "#453360"
+      }
+    },
+    {
+      "id": "seven-nations-daybreak",
+      "name": "Seven Nations · Daybreak",
+      "isDark": false,
+      "cssVariables": {
+        "--background": "#F7F4FC",
+        "--foreground": "#1D1630",
+        "--card": "#FFFFFF",
+        "--card-foreground": "#1D1630",
+        "--popover": "#FFFFFF",
+        "--popover-foreground": "#1D1630",
+        "--muted": "#EAE3F5",
+        "--muted-foreground": "#4D426B",
+        "--border": "#CDC2E0",
+        "--input": "#DFD7EE",
+        "--ring": "#5B35B0",
+        "--primary": "#5B35B0",
+        "--primary-foreground": "#FFFFFF",
+        "--secondary": "#E2DAF0",
+        "--secondary-foreground": "#1D1630",
+        "--accent": "#0B6878",
+        "--accent-foreground": "#FFFFFF",
+        "--brand-action": "#0B6878",
+        "--brand-approval": "#80590A",
+        "--brand-wash": "#EDE7F8",
+        "--destructive": "#B5243A",
+        "--destructive-foreground": "#FFFFFF",
+        "--success": "#1C6E42",
+        "--success-foreground": "#FFFFFF",
+        "--warning": "#80590A",
+        "--warning-foreground": "#FFFFFF",
+        "--info": "#155F9C",
+        "--info-foreground": "#FFFFFF",
+        "--link": "#5B35B0",
+        "--mark": "#E8CA6E",
+        "--sidebar": "#ECE6F6",
+        "--sidebar-foreground": "#221A38",
+        "--sidebar-primary": "#5B35B0",
+        "--sidebar-primary-foreground": "#FFFFFF",
+        "--sidebar-accent": "#DDD4EE",
+        "--sidebar-accent-foreground": "#1D1630",
+        "--sidebar-border": "#CDC2E0",
+        "--sidebar-ring": "#5B35B0",
+        "--chart-1": "#5B35B0",
+        "--chart-2": "#0B6878",
+        "--chart-3": "#80590A",
+        "--chart-4": "#1C6E42",
+        "--chart-5": "#B5243A",
+        "--wf-trigger": "#1C6E42",
+        "--wf-action": "#155F9C",
+        "--wf-ai": "#5B35B0",
+        "--wf-flow": "#80590A",
+        "--wf-data": "#B5243A",
+        "--wf-io": "#0B6878",
+        "--wf-annotation": "#584E73",
+        "--wf-status-idle": "#584E73",
+        "--wf-status-running": "#80590A",
+        "--wf-status-succeeded": "#1C6E42",
+        "--wf-status-failed": "#B5243A",
+        "--wf-status-skipped": "#72688C",
+        "--wf-status-waiting": "#155F9C",
+        "--effort-ultra": "#5B35B0",
+        "--effort-ultra-muted": "#DFD3F5"
       }
     }
   ],
@@ -164,7 +231,7 @@
     {
       "name": "adventurer-journal",
       "vars": {
-        "--density-spacing": "0.9375rem",
+        "--density-spacing": "0.9375",
         "--density-input-height": "2.5rem",
         "--density-row-padding": "0.5625rem",
         "--density-gap": "0.8125rem",
@@ -246,6 +313,21 @@
         "wallpaperId": "yae-miko-rain-shrine-study",
         "density": "adventurer-journal",
         "radius": 0.625
+      }
+    },
+    {
+      "id": "elemental-night",
+      "name": "TEYVAT // Elemental Night",
+      "description": "Starlit violet-and-hydro gradient backdrop with spacious adventurer journal spacing.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMEIwOTEzIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxRDE4MzAiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMzMDI1NEIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjI0MyIgY3k9IjI1IiByPSIzNiIgZmlsbD0iI0M5QTRGRiIgZmlsbC1vcGFjaXR5PSIuMjIiLz48Y2lyY2xlIGN4PSI1OCIgY3k9IjEwOSIgcj0iMzAiIGZpbGw9IiM3REQ5RTgiIGZpbGwtb3BhY2l0eT0iLjE0Ii8+PC9zdmc+",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMEIwOTEzIi8+PHN0b3Agb2Zmc2V0PSI1OCUiIHN0b3AtY29sb3I9IiMxRDE4MzAiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMzMDI1NEIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjI0MyIgY3k9IjI1IiByPSIzNiIgZmlsbD0iI0M5QTRGRiIgZmlsbC1vcGFjaXR5PSIuMjIiLz48Y2lyY2xlIGN4PSI1OCIgY3k9IjEwOSIgcj0iMzAiIGZpbGw9IiM3REQ5RTgiIGZpbGwtb3BhY2l0eT0iLjE0Ii8+PC9zdmc+"
+      },
+      "applies": {
+        "themeId": "seven-nations-twilight",
+        "wallpaperId": "elemental-night",
+        "density": "adventurer-journal",
+        "radius": 0.5
       }
     }
   ],

@@ -64,6 +64,8 @@
         "--warning-foreground": "#181204",
         "--info": "#72C6FF",
         "--info-foreground": "#06131D",
+        "--link": "#72D4E8",
+        "--mark": "#E8C36A",
         "--sidebar": "#080A14",
         "--sidebar-foreground": "#EEEAF5",
         "--sidebar-primary": "#E8C36A",
@@ -92,6 +94,71 @@
         "--wf-status-waiting": "#72C6FF",
         "--effort-ultra": "#E8C36A",
         "--effort-ultra-muted": "#514520"
+      }
+    },
+    {
+      "id": "astral-journey-daylight",
+      "name": "Astral Journey · Daylight",
+      "isDark": false,
+      "cssVariables": {
+        "--background": "#F5F4F0",
+        "--foreground": "#151A2E",
+        "--card": "#FFFFFF",
+        "--card-foreground": "#151A2E",
+        "--popover": "#FFFFFF",
+        "--popover-foreground": "#151A2E",
+        "--muted": "#E7E6E4",
+        "--muted-foreground": "#474E6B",
+        "--border": "#C5C8D4",
+        "--input": "#DCDDE6",
+        "--ring": "#7B5408",
+        "--primary": "#7B5408",
+        "--primary-foreground": "#FFFFFF",
+        "--secondary": "#DFDFE8",
+        "--secondary-foreground": "#151A2E",
+        "--accent": "#4E38A6",
+        "--accent-foreground": "#FFFFFF",
+        "--brand-action": "#0A667A",
+        "--brand-approval": "#7B5408",
+        "--brand-wash": "#EAEAF2",
+        "--destructive": "#B32445",
+        "--destructive-foreground": "#FFFFFF",
+        "--success": "#176E44",
+        "--success-foreground": "#FFFFFF",
+        "--warning": "#7B5408",
+        "--warning-foreground": "#FFFFFF",
+        "--info": "#115F9C",
+        "--info-foreground": "#FFFFFF",
+        "--link": "#4E38A6",
+        "--mark": "#ECC663",
+        "--sidebar": "#EAE9E6",
+        "--sidebar-foreground": "#1B2138",
+        "--sidebar-primary": "#7B5408",
+        "--sidebar-primary-foreground": "#FFFFFF",
+        "--sidebar-accent": "#D8DAE6",
+        "--sidebar-accent-foreground": "#151A2E",
+        "--sidebar-border": "#C5C8D4",
+        "--sidebar-ring": "#7B5408",
+        "--chart-1": "#7B5408",
+        "--chart-2": "#4E38A6",
+        "--chart-3": "#0A667A",
+        "--chart-4": "#176E44",
+        "--chart-5": "#B32445",
+        "--wf-trigger": "#176E44",
+        "--wf-action": "#115F9C",
+        "--wf-ai": "#4E38A6",
+        "--wf-flow": "#7B5408",
+        "--wf-data": "#B32445",
+        "--wf-io": "#0A667A",
+        "--wf-annotation": "#525A75",
+        "--wf-status-idle": "#525A75",
+        "--wf-status-running": "#7B5408",
+        "--wf-status-succeeded": "#176E44",
+        "--wf-status-failed": "#B32445",
+        "--wf-status-skipped": "#6C738B",
+        "--wf-status-waiting": "#115F9C",
+        "--effort-ultra": "#7B5408",
+        "--effort-ultra-muted": "#E8DEC5"
       }
     }
   ],
@@ -164,7 +231,7 @@
     {
       "name": "astral-console",
       "vars": {
-        "--density-spacing": "0.8125rem",
+        "--density-spacing": "0.8125",
         "--density-input-height": "2.375rem",
         "--density-row-padding": "0.5rem",
         "--density-gap": "0.75rem",
@@ -246,6 +313,21 @@
         "wallpaperId": "robin-penacony-rehearsal",
         "density": "astral-console",
         "radius": 0.75
+      }
+    },
+    {
+      "id": "astral-window",
+      "name": "EXPRESS // Astral Window",
+      "description": "Deep starfield gradient and brass accents with crisp astral-console spacing.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDgwQTE0Ii8+PHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMxNzFCMzEiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyQTI4NTAiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjI1NiIgY3k9IjI4IiByPSIzNCIgZmlsbD0iI0E5ODdGRiIgZmlsbC1vcGFjaXR5PSIuMjIiLz48Y2lyY2xlIGN4PSI1OCIgY3k9IjEwNCIgcj0iMzAiIGZpbGw9IiNFOEMzNkEiIGZpbGwtb3BhY2l0eT0iLjE0Ii8+PC9zdmc+",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDgwQTE0Ii8+PHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMxNzFCMzEiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMyQTI4NTAiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjI1NiIgY3k9IjI4IiByPSIzNCIgZmlsbD0iI0E5ODdGRiIgZmlsbC1vcGFjaXR5PSIuMjIiLz48Y2lyY2xlIGN4PSI1OCIgY3k9IjEwNCIgcj0iMzAiIGZpbGw9IiNFOEMzNkEiIGZpbGwtb3BhY2l0eT0iLjE0Ii8+PC9zdmc+"
+      },
+      "applies": {
+        "themeId": "astral-journey-night",
+        "wallpaperId": "astral-window",
+        "density": "astral-console",
+        "radius": 0.5
       }
     }
   ],

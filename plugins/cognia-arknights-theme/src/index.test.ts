@@ -38,6 +38,9 @@ describe("cognia-arknights-theme", () => {
       ["--popover-foreground", "--popover"],
       ["--muted-foreground", "--muted"],
       ["--sidebar-foreground", "--sidebar"],
+      ["--secondary-foreground", "--secondary"],
+      ["--link", "--background"],
+      ["--link", "--card"],
     ] as const) {
       expect(wcagContrast(vars[foreground], vars[background])).toBeGreaterThanOrEqual(4.5)
     }
@@ -61,6 +64,15 @@ describe("cognia-arknights-theme", () => {
       expect(densityNames.has(pack.applies.density)).toBe(true)
       expect(pack.applies.radius).toBeGreaterThanOrEqual(0)
       expect(pack.applies.radius).toBeLessThanOrEqual(1.5)
+      expect(pack.preview?.light).toBeTruthy()
+      expect(pack.preview?.dark).toBeTruthy()
+    }
+    const coveredWallpapers = new Set(manifest.themePacks.map((pack) => pack.applies.wallpaperId))
+    for (const wallpaperId of wallpaperIds) {
+      expect(coveredWallpapers.has(wallpaperId)).toBe(true)
+    }
+    for (const density of manifest.densityPresets) {
+      expect(density.vars["--density-spacing"]).toMatch(/^\d+(?:\.\d+)?$/)
     }
   })
 

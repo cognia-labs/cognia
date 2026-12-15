@@ -54,7 +54,14 @@ function makeContext(locale: Locale = "en") {
           content: input.content,
           type: input.type === "text" ? "document" : (input.type ?? "code"),
           language: input.language,
-          metadata: input.metadata,
+          metadata: {
+            ...input.metadata,
+            plugin: {
+              kind: "cognia-work-mode/" + (input.kind ?? "artifact"),
+              ownerPluginId: "cognia-work-mode",
+              schemaVersion: 1,
+            },
+          },
         })
       )
       return id
@@ -112,7 +119,7 @@ describe("WorkRuntime", () => {
       messageId: "message-1",
     })
 
-    expect(result).toEqual({ ok: true, artifactId: "artifact-1", kind, format })
+    expect(result).toEqual({ ok: true, artifactId: "artifact-1", kind, format, version: 1 })
     expect(createArtifact).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Outcome",
@@ -170,7 +177,7 @@ describe("WorkRuntime", () => {
       metadata: { derivedFromArtifactId: "source-1", sourceOrigin: "tool" },
     })
     expect(result.truncated).toBe(false)
-    expect(openArtifact).toHaveBeenLastCalledWith("artifact-2")
+    expect(openArtifact).toHaveBeenLastCalledWith("source-1")
   })
 
   it("names the review artifact in the user's language", async () => {
@@ -230,15 +237,17 @@ describe("WorkRuntime", () => {
 
     const result = createWorkRuntime(ctx).updateDeliverable({
       artifactId: "source-1",
+      expectedVersion: 1,
       title: "Revised quarterly brief",
       content: "Revised evidence-backed draft.",
     })
 
-    expect(result).toEqual({ ok: true, artifactId: "source-1" })
+    expect(result).toEqual({ ok: true, artifactId: "source-1", version: 1, staged: "applied" })
     expect(updateArtifact).toHaveBeenCalledWith("source-1", {
       title: "Revised quarterly brief",
       content: "Revised evidence-backed draft.",
       expectedVersion: 1,
+      agentAuthored: true,
       changeDescription: "Updated by Work Mode",
     })
     expect(artifacts.get("source-1")?.metadata).toEqual({ sourceOrigin: "tool", wordCount: 3 })
@@ -541,7 +550,12 @@ describe("WorkRuntime", () => {
     expect(invokeDependencyTool).toHaveBeenCalledWith(
       "cognia-office",
       "office_read_range",
-      { artifactId: "office-1", format: "text", maxCells: 20_000 },
+      {
+        artifactId: "office-1",
+        format: "text",
+        maxCells: 20_000,
+        textWindow: { start: 0, end: 60000 },
+      },
       { signal }
     )
     const prompt = dispatchSubagent.mock.calls[0][1]
@@ -612,4 +626,446 @@ describe("parseReviewStatus", () => {
   ] as const)("reads %j as %s", (text, status) => {
     expect(parseReviewStatus(text)).toBe(status)
   })
+})
+
+describe("Work delivery evidence", () => {
+  const tasks = ["A", "B", "C"].map((prompt) => ({ role: "analyst" as const, prompt }))
+  const success = { text: "PASS", channel: "text" as const, toolsAvailable: false, runId: "run-1" }
+  it.each([
+    "No PASS can be issued. Missing evidence.",
+    "> PASS",
+    "I cannot approve this document. Here is the original:\n\n    PASS",
+    "A code example:\n\tFinal: PASS",
+    "Unclosed example\n```text\nPASS",
+    "Quoted PASS.",
+    "~~~\nPASS\n~~~",
+    "REVISE → PASS is still pending.",
+  ])("does not approve %s", (text) => {
+    expect(parseReviewStatus(text)).toBe("unknown")
+  })
+  it.each(["error", "error_max_turns", "waiting", "cancelled", "length", "rejected"])(
+    "rejects %s reviews before committing evidence",
+    async (finishReason) => {
+      const { artifacts, ctx, dispatchSubagent, createArtifact } = makeContext()
+      artifacts.set("draft", makeArtifact({ id: "draft" }))
+      dispatchSubagent.mockResolvedValueOnce({ ...success, finishReason })
+      await expect(
+        createWorkRuntime(ctx).reviewDeliverable({ artifactId: "draft" })
+      ).rejects.toThrow(finishReason)
+      expect(createArtifact).not.toHaveBeenCalled()
+    }
+  )
+  it("marks a changed source stale and binds the review to the read revision", async () => {
+    const { artifacts, ctx, dispatchSubagent, openArtifact } = makeContext()
+    artifacts.set("draft", makeArtifact({ id: "draft" }))
+    dispatchSubagent.mockImplementationOnce(async () => {
+      artifacts.set("draft", makeArtifact({ id: "draft", version: 2, content: "changed" }))
+      return success
+    })
+    const result = await createWorkRuntime(ctx).reviewDeliverable({
+      artifactId: "draft",
+      criteria: ["Check totals"],
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      stale: true,
+      status: "unknown",
+      version: 1,
+      runId: "run-1",
+    })
+    const review = artifacts.get(result.reviewArtifactId)!
+    expect(review.metadata).toMatchObject({ derivedFromVersionId: 1, userInitiated: false })
+    expect(review.content).toContain("Check totals")
+    expect(review.content).toContain("run-1")
+    expect(openArtifact).toHaveBeenLastCalledWith("draft")
+  })
+  it("rejects an oversized criteria list and supports a bounded continuation", async () => {
+    const { artifacts, ctx, dispatchSubagent } = makeContext()
+    artifacts.set("draft", makeArtifact({ id: "draft", content: "x".repeat(60000) + "END" }))
+    const runtime = createWorkRuntime(ctx)
+    await expect(
+      runtime.reviewDeliverable({ artifactId: "draft", criteria: ["x".repeat(120000)] })
+    ).rejects.toThrow(/budget/)
+    expect(dispatchSubagent).not.toHaveBeenCalled()
+    const result = await runtime.reviewDeliverable({ artifactId: "draft", startOffset: 60000 })
+    expect(result).toMatchObject({ scope: { start: 60000, end: 60003 }, truncated: true })
+    expect(dispatchSubagent.mock.calls[0][1]).toContain("END")
+    expect(dispatchSubagent.mock.calls[0][1]).not.toContain("x".repeat(100))
+  })
+  it("keeps worksheet coverage and native package validation separate from text review", async () => {
+    const { artifacts, ctx, invokeDependencyTool, dispatchSubagent } = makeContext()
+    artifacts.set(
+      "book",
+      makeArtifact({
+        id: "book",
+        metadata: {
+          plugin: {
+            ownerPluginId: "cognia-office",
+            kind: "cognia-office/workbook",
+            schemaVersion: 1,
+          },
+        },
+      })
+    )
+    invokeDependencyTool.mockResolvedValueOnce({
+      ok: true,
+      version: 1,
+      text: "Rows",
+      sheets: [{ title: "Orders", range: "A2:B5" }],
+    } as never)
+    invokeDependencyTool.mockResolvedValueOnce({
+      ok: false,
+      findings: [{ severity: "error" }],
+    } as never)
+    dispatchSubagent.mockResolvedValueOnce(success)
+    const result = await createWorkRuntime(ctx).reviewDeliverable({
+      artifactId: "book",
+      sheet: "Orders",
+      range: "A2:B5",
+      verifyExport: true,
+    })
+    expect(invokeDependencyTool).toHaveBeenNthCalledWith(
+      1,
+      "cognia-office",
+      "office_read_range",
+      expect.objectContaining({ sheet: "Orders", range: "A2:B5" }),
+      expect.anything()
+    )
+    expect(result).toMatchObject({
+      status: "revise",
+      scope: { sheets: [{ title: "Orders", range: "A2:B5" }] },
+      validation: { ok: false },
+    })
+  })
+  it("reports formula errors separately from creation", async () => {
+    const { ctx, invokeDependencyTool } = makeContext()
+    const recalculation = {
+      status: "complete",
+      errorCount: 1,
+      errorCells: [{ cell: "A2", error: "#DIV/0!" }],
+    }
+    invokeDependencyTool.mockResolvedValueOnce({
+      ok: true,
+      artifactId: "a",
+      recalculation,
+      findings: [],
+    } as never)
+    await expect(
+      createWorkRuntime(ctx).createDeliverable({
+        kind: "spreadsheet",
+        title: "Data",
+        content: "A\n=1/0",
+      })
+    ).resolves.toMatchObject({ ok: true, validation: { ok: false, recalculation } })
+  })
+  it("requires a draft version before applying a replacement", () => {
+    const { ctx, artifacts } = makeContext()
+    artifacts.set("draft", makeArtifact({ id: "draft", version: 3 }))
+    ctx.artifact.updateArtifact = jest.fn()
+    expect(() =>
+      createWorkRuntime(ctx).updateDeliverable({ artifactId: "draft", content: "stale" })
+    ).toThrow("expectedVersion")
+    expect(() =>
+      createWorkRuntime(ctx).updateDeliverable({
+        artifactId: "draft",
+        expectedVersion: 1,
+        content: "stale",
+      })
+    ).toThrow("version conflict")
+    expect(ctx.artifact.updateArtifact).not.toHaveBeenCalled()
+  })
+  it.each([
+    [0, "failed"],
+    [1, "partial"],
+    [3, "completed"],
+  ] as const)("summarizes %i completed tasks", async (count, status) => {
+    const { ctx, dispatchSubagent } = makeContext()
+    tasks.forEach((_, i) =>
+      dispatchSubagent.mockResolvedValueOnce({
+        ...success,
+        finishReason: i < count ? "stop" : "error",
+      })
+    )
+    const batch = await createWorkRuntime(ctx).runParallel({ tasks })
+    expect(batch).toMatchObject({ ok: count === 3, status })
+    expect(batch.results[0]).toMatchObject({
+      taskId: "task-1",
+      toolsAvailable: false,
+      runId: "run-1",
+    })
+    expect(batch.results[0]).not.toHaveProperty("prompt")
+  })
+  it.each(["cancelled", "waiting"] as const)("preserves %s as a non-success", async (status) => {
+    const { ctx, dispatchSubagent } = makeContext()
+    dispatchSubagent.mockResolvedValueOnce({
+      ...success,
+      finishReason: status,
+      degradedReason: "offline",
+    })
+    const batch = await createWorkRuntime(ctx).runParallel({ tasks: tasks.slice(0, 1) })
+    expect(batch).toMatchObject({
+      ok: false,
+      status,
+      results: [{ finishReason: status, degradedReason: "offline" }],
+    })
+  })
+})
+
+function planContext() {
+  const env = makeContext()
+  const { ctx, artifacts } = env
+  ctx.artifact.updateArtifact = jest.fn((id, patch) => {
+    const previous = artifacts.get(id)!
+    expect(patch.expectedVersion).toBe(previous.version)
+    const next = { ...previous, ...patch, version: previous.version + 1 }
+    artifacts.set(id, next)
+    return next
+  })
+  return {
+    ...env,
+    runtime: createWorkRuntime(ctx),
+    session: { sessionId: "session-1", executionRunId: "turn-1" },
+  }
+}
+
+it.each(["waiting", "backgrounded", "cancelled", "non-retryable"])(
+  "does not relaunch a %s run on repeated resume",
+  async (state) => {
+    const { runtime, session, dispatchSubagent } = planContext()
+    dispatchSubagent.mockResolvedValue({
+      text: "",
+      runId: "original",
+      channel: "external",
+      toolsAvailable: false,
+      finishReason: state === "non-retryable" ? "error" : state,
+      ...(state === "backgrounded" ? { backgrounded: true } : {}),
+      ...(state === "non-retryable"
+        ? { errorEnvelope: { code: "unknown" as const, retryable: false, message: "no retry" } }
+        : {}),
+    })
+    const signal = new AbortController().signal
+    const first = await runtime.runParallel(
+      { tasks: [{ role: "analyst", prompt: "Inspect" }] },
+      { ...session, signal }
+    )
+    expect(dispatchSubagent).toHaveBeenCalledWith(
+      "cognia-work-mode:analyst",
+      "Inspect",
+      expect.objectContaining({ abortSignal: signal })
+    )
+    for (let i = 0; i < 2; i++) {
+      const resumed = await runtime.runParallel({ checkpointId: first.checkpointId }, session)
+      expect(resumed.results).toMatchObject([{ runId: "original", status: first.status }])
+    }
+    expect(dispatchSubagent).toHaveBeenCalledTimes(1)
+  }
+)
+
+it("writes immutable task inputs only once across all four results and resumes", async () => {
+  const { runtime, session, dispatchSubagent, ctx, createArtifact } = planContext()
+  const tasks = Array.from({ length: 4 }, (_, i) => ({
+    role: "analyst" as const,
+    prompt: i + "x".repeat(59999),
+  }))
+  const first = await runtime.runParallel({ tasks }, session)
+  const updates = jest
+    .mocked(ctx.artifact.updateArtifact)
+    .mock.calls.map(([, patch]) => patch.content!)
+  const submissions = [...createArtifact.mock.calls.map(([input]) => input.content), ...updates]
+  expect(updates).toHaveLength(4)
+  expect(submissions.reduce((sum, content) => sum + content.length, 0)).toBeLessThan(250000)
+  expect(updates.every((content) => !content.includes("x".repeat(500)))).toBe(true)
+  const resumed = await createWorkRuntime(ctx).runParallel(
+    { checkpointId: first.checkpointId },
+    session
+  )
+  expect(resumed.results).toEqual(first.results)
+  expect(dispatchSubagent).toHaveBeenCalledTimes(4)
+})
+
+it.each(["complete", "gap", "criteria", "version", "caveat", "quoted"])(
+  "combines only matching, independent, complete review windows (%s)",
+  async (scenario) => {
+    const { runtime, session, dispatchSubagent, artifacts } = planContext()
+    const draft = await runtime.createDeliverable({
+      ...session,
+      title: "Long",
+      kind: "report",
+      content: "x".repeat(60014),
+    })
+    const input = { ...session, ...draft, criteria: ["accurate"] }
+    const pass = { channel: "text" as const, text: "Final: PASS", toolsAvailable: false }
+    dispatchSubagent
+      .mockResolvedValueOnce({
+        ...pass,
+        text:
+          scenario === "caveat"
+            ? "Final: PASS WITH CAVEATS"
+            : scenario === "quoted"
+              ? "Cannot approve\n\n    PASS"
+              : pass.text,
+      })
+      .mockResolvedValueOnce(pass)
+    const first = await runtime.reviewDeliverable(input)
+    expect(first.truncated).toBe(true)
+    const read = () => runtime.runParallel({ checkpointId: draft.checkpointId }, session)
+    expect((await read()).delivery?.status).toBe("needs-review")
+    if (scenario === "version") {
+      artifacts.set(draft.artifactId, { ...artifacts.get(draft.artifactId)!, version: 2 })
+    }
+    const second = await runtime.reviewDeliverable({
+      ...input,
+      startOffset: scenario === "gap" ? 60001 : 60000,
+      criteria: scenario === "criteria" ? ["other"] : input.criteria,
+    })
+    const summary = (await read()).delivery
+    expect(summary?.status).toBe(scenario === "complete" ? "accepted" : "needs-review")
+    if (scenario === "complete")
+      expect(summary).toMatchObject({
+        reviewArtifactIds: [first.reviewArtifactId, second.reviewArtifactId],
+      })
+  }
+)
+
+it("resumes only unfinished session tasks and attaches the deliverable and review receipt", async () => {
+  const { ctx, artifacts, dispatchSubagent } = planContext()
+  dispatchSubagent
+    .mockResolvedValueOnce({
+      text: "https://example.org/evidence",
+      channel: "text",
+      toolsAvailable: false,
+      runId: "a",
+    })
+    .mockRejectedValueOnce(new Error("not ready"))
+  const session = { sessionId: "session-1", messageId: "m1", executionRunId: "turn-1" }
+  const runtime = createWorkRuntime(ctx)
+  const first = await runtime.runParallel(
+    {
+      goal: "Report",
+      tasks: [
+        { role: "analyst", prompt: "First" },
+        { role: "analyst", prompt: "Second" },
+      ],
+    },
+    session
+  )
+  const checkpointId = first.checkpointId!
+  expect(checkpointId).toBeTruthy()
+  expect(first.status).toBe("partial")
+  const resumed = await createWorkRuntime(ctx).runParallel({ checkpointId }, session)
+  expect(resumed.status).toBe("completed")
+  expect(dispatchSubagent.mock.calls.map(([, prompt]) => prompt)).toEqual([
+    "First",
+    "Second",
+    "Second",
+  ])
+  const created = await runtime.createDeliverable({
+    ...session,
+    kind: "report",
+    title: "Memo",
+    content: "Done",
+    checkpointId,
+  })
+  dispatchSubagent.mockResolvedValueOnce({
+    text: "PASS",
+    channel: "text",
+    toolsAvailable: false,
+    runId: "qa",
+  })
+  const review = await runtime.reviewDeliverable({
+    ...session,
+    artifactId: created.artifactId,
+    checkpointId,
+  })
+  expect(JSON.parse(artifacts.get(checkpointId)!.content)).toMatchObject({
+    goal: "Report",
+    artifactId: created.artifactId,
+    reviewArtifactId: review.reviewArtifactId,
+    status: "accepted",
+  })
+  const draft = artifacts.get(created.artifactId)!
+  artifacts.set(created.artifactId, { ...draft, version: 2, content: "New draft" })
+  const latest = await runtime.runParallel({ checkpointId }, session)
+  expect(latest.delivery).toMatchObject({
+    artifactId: created.artifactId,
+    version: 2,
+    status: "needs-review",
+  })
+  expect(latest.delivery?.reviewArtifactId).toBeUndefined()
+  expect(latest.delivery).toMatchObject({
+    supersededReview: { version: 1, reviewArtifactId: review.reviewArtifactId },
+  })
+  await expect(runtime.runParallel({ checkpointId }, { sessionId: "other" })).rejects.toThrow(
+    "checkpoint"
+  )
+})
+
+it("returns a bounded comparison to the caller without modifying a changed draft", async () => {
+  const { createWorkTools } = await import("./tools")
+  const { ctx, artifacts } = planContext()
+  const prefix = "x".repeat(5000)
+  artifacts.set(
+    "draft",
+    makeArtifact({ id: "draft", title: "New", version: 2, content: prefix + "User edit" })
+  )
+  const [, edit] = createWorkTools(ctx)
+  const proposal = await edit.execute(
+    {
+      artifactId: "draft",
+      title: "Proposal",
+      expectedVersion: 1,
+      content: prefix + "Agent edit",
+    },
+    { config: {} }
+  )
+  expect(proposal).toMatchObject({
+    ok: false,
+    reason: "version-conflict",
+    artifactId: "draft",
+    expectedVersion: 1,
+    currentVersion: 2,
+    title: { current: "New", proposed: "Proposal" },
+    content: { firstDifference: 5000, current: "User edit", proposed: "Agent edit" },
+  })
+  expect(JSON.stringify(proposal).length).toBeLessThan(1000)
+  expect(ctx.artifact.updateArtifact).not.toHaveBeenCalled()
+})
+
+it("keeps large task inputs out of the result", async () => {
+  const { ctx, dispatchSubagent } = makeContext()
+  dispatchSubagent.mockResolvedValue({
+    text: "PASS",
+    channel: "text",
+    toolsAvailable: false,
+    runId: "run-id",
+  })
+  const batch = await createWorkRuntime(ctx).runParallel({
+    tasks: Array.from({ length: 4 }, () => ({
+      role: "analyst" as const,
+      prompt: "x".repeat(60000),
+    })),
+  })
+  expect(JSON.stringify(batch).length).toBeLessThan(1500)
+})
+
+it("resumes the current draft even for a single-writer plan", async () => {
+  const { ctx, dispatchSubagent } = makeContext()
+  const runtime = createWorkRuntime(ctx)
+  const session = { sessionId: "s", executionRunId: "run" }
+  const draft = await runtime.createDeliverable({
+    ...session,
+    goal: "Publish report",
+    sources: ["Local data"],
+    kind: "report",
+    title: "Report",
+    content: "Contents",
+  })
+  expect(draft.checkpointId).toBeTruthy()
+  const result = await runtime.runParallel({ checkpointId: draft.checkpointId }, session)
+  expect(result).toMatchObject({
+    goal: "Publish report",
+    sources: ["Local data"],
+    delivery: { status: "draft", artifactId: draft.artifactId, version: 1 },
+  })
+  expect(dispatchSubagent).not.toHaveBeenCalled()
 })

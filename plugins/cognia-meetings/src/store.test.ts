@@ -53,6 +53,43 @@ function sampleOp(sessionId = "mtg_1"): MeetingOperation {
 }
 
 describe("MeetingStore: transactional page commit, stop race fence, caps, retention", () => {
+  it("replays the original join request but rejects a competing join without a revision", async () => {
+    const store = new MeetingStore(createFakeMeetingHost().ctx.dexie!)
+    await store.createSession(sampleSession({ attendance: "prepared" }), sampleOp())
+    const args = { sessionId: "mtg_1", requestId: "join", operationId: "op_join" }
+    const first = await store.commitJoinIntent(args)
+    const replay = await store.commitJoinIntent({ ...args, operationId: "op_replay" })
+    expect(replay.duplicate).toBe(true)
+    expect(replay.operation).toEqual(first.operation)
+    await expect(
+      store.commitJoinIntent({ ...args, requestId: "other", operationId: "op_other" })
+    ).rejects.toMatchObject({ code: "revision-conflict" })
+    expect(await store.listOperations(args.sessionId)).toHaveLength(2)
+  })
+
+  it("allows only the matching pending join to dispatch once at the reserved generation", async () => {
+    const store = new MeetingStore(createFakeMeetingHost().ctx.dexie!)
+    await store.createSession(sampleSession({ attendance: "prepared" }), sampleOp())
+    const { session, operation } = await store.commitJoinIntent({
+      sessionId: "mtg_1",
+      requestId: "join",
+      operationId: "op_join",
+    })
+    await expect(
+      store.markJoinDispatched(session.id, "op_1", session.generation)
+    ).rejects.toMatchObject({
+      code: "revision-conflict",
+    })
+    await expect(
+      store.markJoinDispatched(session.id, operation.operationId, session.generation + 1)
+    ).rejects.toMatchObject({ code: "revision-conflict" })
+    expect((await store.getSession(session.id))?.joinDispatched).toBe(false)
+    const dispatch = () =>
+      store.markJoinDispatched(session.id, operation.operationId, session.generation)
+    await expect(dispatch()).resolves.toMatchObject({ dispatched: true })
+    await expect(dispatch()).resolves.toMatchObject({ dispatched: false })
+  })
+
   it("fences late page commits when generation was bumped by stop (stop vs page-commit race)", async () => {
     const host = createFakeMeetingHost()
     const store = new MeetingStore(host.ctx.dexie!, () => 2_000)

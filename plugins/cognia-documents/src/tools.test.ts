@@ -1,6 +1,15 @@
 import { DOCUMENT_OPERATION_NAMES } from "./model"
 import { createDocumentTools, DOCUMENT_TOOL_NAMES } from "./tools"
 
+it("carries the caller's cancellation into documents_create", async () => {
+  const artifact = { createArtifact: jest.fn(), openArtifact: jest.fn() }
+  const [create] = createDocumentTools({ pluginId: "cognia-documents", artifact } as never)
+  await expect(
+    create.execute({ title: "Stopped" }, { signal: AbortSignal.abort() } as never)
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(artifact.createArtifact).not.toHaveBeenCalled()
+})
+
 it("exposes closed schemas for the complete Documents tool contract", () => {
   const tools = createDocumentTools({ pluginId: "cognia-documents" } as never)
   expect(tools.map((tool) => tool.name)).toEqual(DOCUMENT_TOOL_NAMES)

@@ -1,0 +1,194 @@
+{
+  "id": "cognia-mimo-subscription",
+  "name": "Xiaomi MiMo Token Plan",
+  "nameKey": "manifest.name",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "Xiaomi MiMo Token Plan subscription accounts (Personal & Team) across China, Singapore, and Europe clusters, separate from pay-as-you-go API.",
+  "descriptionKey": "manifest.description",
+  "type": "frontend",
+  "capabilities": ["subscription-provider"],
+  "permissions": [],
+  "main": "dist/index.js",
+  "author": {
+    "name": "cognia-next"
+  },
+  "license": "MIT",
+  "minAppVersion": "0.1.0",
+  "engines": {
+    "cognia": ">=0.1.0"
+  },
+  "activationEvents": ["startup"],
+  "bundle_include": ["README.md", "README.zh-CN.md", "assets/icon.png"],
+  "runtimeCompatibility": {
+    "browser": {
+      "availability": "blocked",
+      "reason": "Subscription accounts require Cognia's desktop credential vault."
+    },
+    "tauri": {
+      "availability": "supported",
+      "entrypoint": "dist/index.js"
+    },
+    "mobile": {
+      "availability": "blocked",
+      "reason": "Subscription accounts require Cognia's desktop credential vault."
+    }
+  },
+  "subscriptionProviders": [
+    {
+      "id": "mimo-token-plan-family",
+      "name": "Xiaomi MiMo Token Plan",
+      "nameKey": "providers.family.name",
+      "description": "Use a Token Plan key (tp- personal or ttp- team). Standard sk- API keys charge pay-as-you-go balance.",
+      "descriptionKey": "providers.family.description",
+      "icon": "assets/icon.png",
+      "brandColor": "#ff6900",
+      "billingMode": "subscription",
+      "brandId": "xiaomi-mimo",
+      "relatedProviderIds": ["xiaomi-mimo", "xiaomi-mimo-anthropic"],
+      "apiKeyUrl": "https://mimo.mi.com/platform/console/plan-manage",
+      "usageUrl": "https://mimo.mi.com/platform/console/plan-manage",
+      "docsUrl": "https://mimo.mi.com/docs/zh-CN/tokenplan/Token%20Plan/quick-access",
+      "models": [
+        {
+          "id": "mimo-v2.6-pro",
+          "name": "MiMo V2.6 Pro",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "mimo-v2.6-flash",
+          "name": "MiMo V2.6 Flash",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        },
+        {
+          "id": "mimo-v2.6-pro-ultraspeed",
+          "name": "MiMo V2.6 Pro UltraSpeed",
+          "contextLength": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsTools": true,
+          "supportsVision": true,
+          "supportsVideo": false,
+          "supportsAudio": false,
+          "supportsReasoning": true,
+          "supportsStreaming": true
+        }
+      ],
+      "usage": {
+        "request": {
+          "useBaseUrlOrigin": true,
+          "path": "/v1/platform/token_plan",
+          "method": "GET"
+        },
+        "extract": {
+          "kind": "window",
+          "windows": [
+            {
+              "id": "plan",
+              "labelKey": "subscription.limits.meter.plan",
+              "usedPath": "quota.used_credits",
+              "remainingPath": "quota.remaining_credits",
+              "totalPath": "quota.total_credits",
+              "resetAtPath": "period.end_at",
+              "resetUnit": "iso"
+            }
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "mimo-token-plan-cn",
+          "name": "Xiaomi MiMo Token Plan (China)",
+          "nameKey": "providers.variants.cnOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1"
+        },
+        {
+          "id": "mimo-token-plan-cn-anthropic",
+          "name": "Xiaomi MiMo Token Plan (China, Anthropic)",
+          "nameKey": "providers.variants.cnAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://token-plan-cn.xiaomimimo.com/anthropic"
+        },
+        {
+          "id": "mimo-token-plan-sgp",
+          "name": "Xiaomi MiMo Token Plan (Singapore)",
+          "nameKey": "providers.variants.sgpOpenai",
+          "region": "sgp",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1"
+        },
+        {
+          "id": "mimo-token-plan-sgp-anthropic",
+          "name": "Xiaomi MiMo Token Plan (Singapore, Anthropic)",
+          "nameKey": "providers.variants.sgpAnthropic",
+          "region": "sgp",
+          "protocol": "anthropic",
+          "baseUrl": "https://token-plan-sgp.xiaomimimo.com/anthropic"
+        },
+        {
+          "id": "mimo-token-plan-ams",
+          "name": "Xiaomi MiMo Token Plan (Europe)",
+          "nameKey": "providers.variants.euOpenai",
+          "region": "eu",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://token-plan-ams.xiaomimimo.com/v1"
+        },
+        {
+          "id": "mimo-token-plan-ams-anthropic",
+          "name": "Xiaomi MiMo Token Plan (Europe, Anthropic)",
+          "nameKey": "providers.variants.euAnthropic",
+          "region": "eu",
+          "protocol": "anthropic",
+          "baseUrl": "https://token-plan-ams.xiaomimimo.com/anthropic"
+        }
+      ]
+    }
+  ],
+  "i18n": {
+    "locales": {
+      "en": {
+        "manifest.name": "Xiaomi MiMo Token Plan",
+        "manifest.description": "Xiaomi MiMo Token Plan subscription accounts (Personal & Team) across China, Singapore, and Europe clusters, separate from pay-as-you-go API.",
+        "providers.family.name": "Xiaomi MiMo Token Plan",
+        "providers.family.description": "Use a Token Plan key (tp- personal or ttp- team). Standard sk- API keys charge pay-as-you-go balance.",
+        "providers.variants.cnOpenai": "Xiaomi MiMo Token Plan (China · OpenAI)",
+        "providers.variants.cnAnthropic": "Xiaomi MiMo Token Plan (China · Anthropic)",
+        "providers.variants.sgpOpenai": "Xiaomi MiMo Token Plan (Singapore · OpenAI)",
+        "providers.variants.sgpAnthropic": "Xiaomi MiMo Token Plan (Singapore · Anthropic)",
+        "providers.variants.euOpenai": "Xiaomi MiMo Token Plan (Europe · OpenAI)",
+        "providers.variants.euAnthropic": "Xiaomi MiMo Token Plan (Europe · Anthropic)"
+      },
+      "zh-CN": {
+        "manifest.name": "小米 MiMo Token Plan 订阅",
+        "manifest.description": "管理小米 MiMo Token Plan 订阅账户（个人版与团队版，覆盖中国、新加坡、欧洲集群），与按量付费 API 独立。",
+        "providers.family.name": "小米 MiMo Token Plan",
+        "providers.family.description": "请使用 Token Plan 密钥（个人版 tp- 或团队版 ttp-），标准 sk- 密钥将按量计费。",
+        "providers.variants.cnOpenai": "小米 MiMo Token Plan（中国 · OpenAI）",
+        "providers.variants.cnAnthropic": "小米 MiMo Token Plan（中国 · Anthropic）",
+        "providers.variants.sgpOpenai": "小米 MiMo Token Plan（新加坡 · OpenAI）",
+        "providers.variants.sgpAnthropic": "小米 MiMo Token Plan（新加坡 · Anthropic）",
+        "providers.variants.euOpenai": "小米 MiMo Token Plan（欧洲 · OpenAI）",
+        "providers.variants.euAnthropic": "小米 MiMo Token Plan（欧洲 · Anthropic）"
+      }
+    }
+  }
+}

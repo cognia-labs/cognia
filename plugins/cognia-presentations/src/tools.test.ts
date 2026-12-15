@@ -63,3 +63,23 @@ it("describes closed multi-series chart data in the existing element schema", ()
     },
   })
 })
+
+it("scopes Work's native authoring and validation to artifact permissions", () => {
+  for (const [index, required] of [
+    [0, ["artifact:read", "artifact:write"]],
+    [2, ["artifact:read"]],
+    [4, ["artifact:read"]],
+  ] as const)
+    expect(tools[index].definition.requiredPermissions).toEqual(required)
+})
+
+it("does not commit a deck on an already cancelled tool call", async () => {
+  const createArtifact = jest.fn()
+  const [create] = createPresentationTools({ artifact: { createArtifact } } as never)
+  const ac = new AbortController()
+  ac.abort()
+  await expect(
+    create.execute({ title: "Briefing" }, { config: {}, signal: ac.signal })
+  ).rejects.toMatchObject({ name: "AbortError" })
+  expect(createArtifact).not.toHaveBeenCalled()
+})

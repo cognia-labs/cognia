@@ -1,6 +1,7 @@
 {
   "id": "cognia-remote-desktop-web-console",
   "name": "Remote Desktop Web Consoles",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "0.1.0",
   "description": "Opens machines through your own Apache Guacamole or MeshCentral server from the devices console. You paste the console's page for a machine; the desktop app shows it in a separate browser view, and phones and the Web open it in a browser. Cognia stores no console password: the console signs you in and decides what you may do.",

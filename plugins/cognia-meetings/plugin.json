@@ -1,6 +1,7 @@
 {
   "id": "cognia-meetings",
   "name": "Meetings",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "1.0.0",
   "description": "Governed Feishu AI bot text attendance, private transcript summaries, and multi-platform personal meeting entry.",
@@ -73,7 +74,6 @@
     "secrets:read",
     "secrets:write",
     "ai:chat",
-    "commands:write",
     "extension:ui",
     "artifact:write"
   ],

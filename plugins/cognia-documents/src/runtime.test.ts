@@ -150,6 +150,20 @@ it("creates, edits, validates, and exports a document artifact", async () => {
   expect(save).toHaveBeenCalled()
 })
 
+it("never commits a cancelled creation and keeps a committed document on later cancellation", async () => {
+  const { ctx, artifacts } = makeCtx()
+  const runtime = createDocumentsRuntime(ctx)
+  await expect(runtime.create({ title: "No", signal: AbortSignal.abort() })).rejects.toMatchObject({
+    name: "AbortError",
+  })
+  expect(artifacts.size).toBe(0)
+  const controller = new AbortController()
+  const pending = runtime.create({ title: "Yes", signal: controller.signal })
+  controller.abort()
+  expect(await pending).toMatchObject({ ok: true, artifactId: "d1" })
+  expect(artifacts.get("d1")?.title).toBe("Yes")
+})
+
 it("marks tool-created artifacts as not user-initiated", async () => {
   const { ctx } = makeCtx()
   const runtime = createDocumentsRuntime(ctx)

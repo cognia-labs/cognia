@@ -1,6 +1,7 @@
 {
   "id": "cognia-example-docs-provider",
   "name": "Example Tracker Documents",
+  "icon": "assets/icon.png",
   "description": "Credential-free document reads through a granted Host connection.",
   "version": "0.1.0",
   "type": "frontend",

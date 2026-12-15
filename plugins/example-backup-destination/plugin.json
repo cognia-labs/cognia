@@ -1,6 +1,7 @@
 {
   "id": "cognia-example-backup-destination",
   "name": "Example Tracker Backup",
+  "icon": "assets/icon.png",
   "description": "Ciphertext upload, listing and download through a granted Host connection.",
   "version": "0.1.0",
   "type": "frontend",

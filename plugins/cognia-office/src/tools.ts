@@ -46,6 +46,12 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           properties: {
             title: { type: "string", minLength: 1 },
             sheetTitle: { type: "string", minLength: 1 },
+            columnTypes: {
+              type: "array",
+              items: { type: "string", enum: ["auto", "text", "number"] },
+              description:
+                "CSV column types in order. auto preserves leading zeros, dates and long identifiers. text also keeps formulas literal. number accepts decimal points, optional comma thousands groups, percentages and a text header.",
+            },
             content: {
               type: "string",
               minLength: 1,
@@ -151,9 +157,22 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
         requiredPermissions: ["artifact:read"],
         description:
           "Validate a workbook before export and return actionable error/warning findings.",
-        parametersSchema: artifactOnlySchema,
+        parametersSchema: {
+          ...artifactOnlySchema,
+          properties: {
+            ...artifactOnlySchema.properties,
+            checkPackage: {
+              type: "boolean",
+              description: "Generate and reopen the XLSX package in memory.",
+            },
+          },
+        },
+        timeoutMs: 60_000,
       },
-      execute: async (args) => runtime.validate((args as { artifactId: string }).artifactId),
+      execute: async (args, tc) =>
+        args.checkPackage === true
+          ? runtime.validatePackage(args.artifactId as string, tc.signal)
+          : runtime.validate((args as { artifactId: string }).artifactId),
     }),
     definePluginTool({
       name: OFFICE_TOOL_NAMES[5],
@@ -281,6 +300,17 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
               description: "Include formula text keyed by cell (default true).",
             },
             format: { enum: ["grid", "text"] },
+            textWindow: {
+              type: "object",
+              description:
+                "For text reads, report the cells fully visible between these character offsets (end exclusive). The full read text is still returned.",
+              properties: {
+                start: { type: "integer", minimum: 0 },
+                end: { type: "integer", minimum: 1 },
+              },
+              required: ["start", "end"],
+              additionalProperties: false,
+            },
           },
           required: ["artifactId"],
           additionalProperties: false,
@@ -294,6 +324,7 @@ export function createOfficeTools(ctx: OfficePluginContext): PluginToolRegistrat
           maxCells?: number
           includeFormulas?: boolean
           format?: "grid" | "text"
+          textWindow?: { start: number; end: number }
         }
         return runtime.readRange(artifactId, options)
       },

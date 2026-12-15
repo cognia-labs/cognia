@@ -360,6 +360,7 @@ export function createDocumentTools(ctx: DocumentsPluginContext): PluginToolRegi
           }),
           sessionId: tc.sessionId,
           messageId: tc.messageId,
+          signal: tc.signal,
         }),
     }),
     definePluginTool({

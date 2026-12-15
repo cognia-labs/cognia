@@ -489,3 +489,50 @@ describe("cell formatting (F13)", () => {
     expect(imported.unsupportedFeatures).not.toContain(UNSUPPORTED_FEATURES.cellFormatting)
   })
 })
+
+it("distinguishes grouped decimals from identifiers and diagnoses invalid explicit numbers", async () => {
+  const doc = await importDelimitedWorkbook(
+    'ID,Amount,Tax,Rate,Label\n00123,"1,234.56",$25,12%,"1,234.56"\n"1,23",2,3,4,5',
+    "Sales",
+    "Workbook",
+    ["auto", "number", "number", "number", "text"]
+  )
+  expect(doc.sheets[0].cells).toMatchObject({
+    A2: { value: "00123" },
+    A3: { value: "1,23" },
+    B2: { value: 1234.56 },
+    C2: { value: 25 },
+    D2: { value: 0.12 },
+    E2: { value: "1,234.56" },
+  })
+  await expect(
+    importDelimitedWorkbook('ID,Price\n1,"1,23"', "Sales", "Workbook", ["text", "number"])
+  ).rejects.toThrow("B2")
+})
+
+it("round-trips CSV identifiers, dates, formulas and explicit text columns without coercion", async () => {
+  const doc = await importDelimitedWorkbook(
+    'SKU,Code,Date,Qty,Label,Calc\n000123,9007199254740993,2026-01-02,12.5,123,=D2*2\n"000456",1234567890123456,1-2,10,=A2,=D3+1',
+    "Products",
+    "Workbook",
+    ["auto", "auto", "auto", "auto", "text"]
+  )
+  expect(doc.sheets[0].cells).toMatchObject({
+    A2: { value: "000123" },
+    A3: { value: "000456" },
+    B2: { value: "9007199254740993" },
+    C2: { value: "2026-01-02" },
+    C3: { value: "1-2" },
+    D2: { value: 12.5 },
+    E2: { value: "123" },
+    E3: { value: "=A2" },
+    F2: { formula: "D2*2" },
+  })
+  const reopened = await importWorkbookXlsx(await exportWorkbookXlsx(doc), "Products")
+  expect(reopened.sheets[0].cells).toMatchObject({
+    A3: { value: "000456" },
+    B2: { value: "9007199254740993" },
+    D2: { value: 12.5 },
+    E2: { value: "123" },
+  })
+})

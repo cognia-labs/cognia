@@ -58,6 +58,8 @@
         "--warning-foreground": "oklch(0.16 0.02 275)",
         "--info": "oklch(0.76 0.12 235)",
         "--info-foreground": "oklch(0.16 0.02 275)",
+        "--link": "oklch(0.76 0.16 205)",
+        "--mark": "oklch(0.82 0.15 85)",
         "--sidebar": "oklch(0.13 0.02 275)",
         "--sidebar-foreground": "oklch(0.93 0.01 275)",
         "--sidebar-primary": "oklch(0.72 0.19 305)",
@@ -103,7 +105,7 @@
     {
       "name": "demo-airy",
       "vars": {
-        "--density-spacing": "1.25rem",
+        "--density-spacing": "1.25",
         "--density-input-height": "2.75rem",
         "--density-row-padding": "0.75rem",
         "--density-gap": "1rem",
@@ -116,6 +118,10 @@
       "id": "aurora-comfort",
       "name": "Aurora Comfort",
       "description": "Ocean accent + the Demo Aurora wallpaper + an airy density and soft corners.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMWUzYThhIi8+PHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM3YzNhZWQiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNkYjI3NzciLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjwvc3ZnPg==",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMWUzYThhIi8+PHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM3YzNhZWQiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNkYjI3NzciLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjwvc3ZnPg=="
+      },
       "applies": {
         "themeId": "ocean",
         "wallpaperId": "demo-aurora",

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { validatePluginManifest } from "@cognia/plugin-sdk/manifest"
-import type { PluginManifest } from "@cognia/plugin-sdk"
+import { expandPluginSubscriptionProviders, type PluginManifest } from "@cognia/plugin-sdk"
 
 const readManifest = () =>
   JSON.parse(readFileSync(join(__dirname, "../plugin.json"), "utf8")) as PluginManifest
@@ -13,14 +13,23 @@ test("the installable manifest validates and isolates subscription accounts", ()
   expect(result.warnings).toEqual([])
   expect(manifest.capabilities).toEqual(["subscription-provider"])
   expect(manifest.permissions).toEqual([])
-  expect(manifest.subscriptionProviders).toHaveLength(4)
-  expect(new Set(manifest.subscriptionProviders?.map((provider) => provider.id)).size).toBe(4)
-  for (const provider of manifest.subscriptionProviders ?? []) {
+  expect(manifest.subscriptionProviders).toHaveLength(1)
+
+  const expanded = manifest.subscriptionProviders!.flatMap((entry) =>
+    expandPluginSubscriptionProviders(entry)
+  )
+  expect(expanded).toHaveLength(4)
+  expect(new Set(expanded.map((provider) => provider.id)).size).toBe(4)
+  for (const provider of expanded) {
     expect(provider.billingMode).toBe("subscription")
     expect(provider.brandId).toBe("minimax")
+    expect(provider.icon).toBe("assets/icon.png")
+    expect(provider.brandColor).toBe("#0f766e")
     expect(provider.relatedProviderIds).toEqual(["minimax"])
-    expect(provider.usage?.request.method).toBe("GET")
-    expect(provider.usage?.request.path).not.toMatch(/\{\{|https?:|\?/)
+    expect(provider.usage).toMatchObject({
+      request: { method: "GET", path: expect.not.stringMatching(/\{\{|https?:|\?/) },
+      parser: { entry: "dist/usage-parser.js", export: "parseUsage" },
+    })
     expect(provider).not.toHaveProperty("apiKey")
     expect(provider).not.toHaveProperty("headers")
   }
@@ -37,7 +46,9 @@ test("the module exactly matches the install manifest and delegates lifecycle to
 })
 
 test("published endpoints and fallback models stay isolated from standard API entries", () => {
-  const providers = readManifest().subscriptionProviders!
+  const providers = readManifest().subscriptionProviders!.flatMap((entry) =>
+    expandPluginSubscriptionProviders(entry)
+  )
   expect(providers.map((provider) => provider.baseUrl)).toEqual([
     "https://api.minimax.cn/v1",
     "https://api.minimax.cn/anthropic",

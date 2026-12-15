@@ -340,6 +340,20 @@ it("returns a fail-closed Lark result and serializes formulas and sparse columns
   expect(options).toEqual({ sessionId: "s1", signal: undefined })
 })
 
+it("separates the workbook read extent from the supplied review text window", async () => {
+  const runtime = createOfficeRuntime(context().ctx)
+  const { artifactId } = await runtime.create({
+    title: "Book",
+    content: "Key,Amount\n001,12\n002,34",
+  })
+  const end = "## Sheet1 (A1:B3)\nKey\tAmount\n001\t12".length
+  const result = runtime.readRange(artifactId, { format: "text", textWindow: { start: 0, end } })
+  expect(result).toMatchObject({
+    truncated: false,
+    sheets: [{ range: "A1:B2", readRange: "A1:B3", truncated: true, unreadRanges: ["A3:B3"] }],
+  })
+})
+
 it("reads cells as a grid or as text for prompts", async () => {
   const { ctx } = context()
   const runtime = createOfficeRuntime(ctx)
@@ -558,5 +572,52 @@ describe("a call the host gave up on (timeout or cancel) commits nothing afterwa
       })
     ).rejects.toMatchObject({ name: "TimeoutError" })
     expect(updateArtifact).not.toHaveBeenCalled()
+  })
+})
+
+it("reopens a workbook in memory without a save dialog", async () => {
+  const { ctx, save } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const { artifactId } = await runtime.create({
+    title: "Test",
+    content: "ID,Count\n123,1",
+    columnTypes: ["text"],
+  })
+  expect(runtime.readRange(artifactId).sheets[0]).toMatchObject({
+    rows: [
+      ["ID", "Count"],
+      ["123", 1],
+    ],
+  })
+  expect(await runtime.validatePackage(artifactId)).toMatchObject({ ok: true, reopened: true })
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each(["auto", "number"] as const)("sums grouped decimals in %s columns", async (mode) => {
+  const { ctx } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const created = await runtime.create({
+    title: "Sales",
+    content: 'Price,Total\n"1,234.56",=SUM(A2:A3)\n25,',
+    columnTypes: [mode],
+  })
+  expect(runtime.readRange(created.artifactId).sheets[0]).toMatchObject({
+    rows: [
+      ["Price", "Total"],
+      [1234.56, 1259.56],
+      [25, null],
+    ],
+  })
+  expect(created.recalculation).toMatchObject({ status: "complete", errorCount: 0 })
+})
+
+it("keeps package integrity separate from formula validity", async () => {
+  const { ctx } = context()
+  const runtime = createOfficeRuntime(ctx)
+  const broken = await runtime.create({ title: "Errors", content: "Name,Value\nRatio,=1/0" })
+  expect(await runtime.validatePackage(broken.artifactId)).toMatchObject({
+    ok: false,
+    reopened: true,
+    recalculation: { errorCount: 1 },
   })
 })

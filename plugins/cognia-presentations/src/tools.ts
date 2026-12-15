@@ -128,6 +128,7 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
       name: PRESENTATION_TOOL_NAMES[0],
       definition: {
         name: PRESENTATION_TOOL_NAMES[0],
+        requiredPermissions: ["artifact:read", "artifact:write"],
         description: "Create a structured native PPTX-ready presentation artifact.",
         parametersSchema: {
           type: "object",
@@ -136,12 +137,15 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
           additionalProperties: false,
         },
       },
-      execute: async (args, tc) =>
-        runtime.create({
+      execute: async (args, tc) => {
+        // Native creation is synchronous up to its first artifact commit.
+        tc.signal?.throwIfAborted()
+        return runtime.create({
           ...(args as { title: string; operations?: PresentationOperation[] }),
           sessionId: tc.sessionId,
           messageId: tc.messageId,
-        }),
+        })
+      },
     }),
     definePluginTool({
       name: PRESENTATION_TOOL_NAMES[1],
@@ -170,6 +174,7 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
       name: PRESENTATION_TOOL_NAMES[2],
       definition: {
         name: PRESENTATION_TOOL_NAMES[2],
+        requiredPermissions: ["artifact:read"],
         description:
           "Inspect slides, elements, speaker notes, sources, and compatibility findings.",
         parametersSchema: artifactOnly,
@@ -208,6 +213,7 @@ export function createPresentationTools(ctx: PresentationsPluginContext): Plugin
       name: PRESENTATION_TOOL_NAMES[4],
       definition: {
         name: PRESENTATION_TOOL_NAMES[4],
+        requiredPermissions: ["artifact:read"],
         description:
           "Validate slide bounds, readability, accessibility, and native PPTX round-trip integrity.",
         parametersSchema: artifactOnly,

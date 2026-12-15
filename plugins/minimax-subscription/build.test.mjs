@@ -21,6 +21,7 @@ test("the install ZIP contains a standalone executable entry and its declared fi
       "README.zh-CN.md",
       "assets/icon.png",
       "dist/index.js",
+      "dist/usage-parser.js",
       "plugin.json",
     ])
     const manifest = JSON.parse(await archive.file("plugin.json").async("string"))

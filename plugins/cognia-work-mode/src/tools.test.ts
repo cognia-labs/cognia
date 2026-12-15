@@ -35,6 +35,7 @@ describe("createWorkTools", () => {
     expect(tools.every((tool) => tool.definition.parametersSchema.type === "object")).toBe(true)
     // The host assigns ownership; a tool must not claim a pluginId itself.
     expect(tools.every((tool) => !Object.hasOwn(tool, "pluginId"))).toBe(true)
+    expect(tools[1].definition.description).toContain("version-conflict")
   })
 
   it("offers every deliverable kind and format, and forwards the chosen format", async () => {
@@ -50,7 +51,7 @@ describe("createWorkTools", () => {
       "presentation",
       "site",
     ])
-    expect(schema.properties.format.enum).toEqual(["markdown", "docx", "xlsx", "html"])
+    expect(schema.properties.format.enum).toEqual(["markdown", "docx", "xlsx", "html", "pptx"])
     expect(schema.required).toEqual(["kind", "title", "content"])
     await tools[0].execute(
       { kind: "report", format: "docx", title: "Memo", content: "# Memo" },
@@ -148,4 +149,25 @@ describe("createWorkTools", () => {
       signal: undefined,
     })
   })
+})
+
+it("combines activation and turn cancellation for native creates", async () => {
+  const life = new AbortController()
+  const turn = new AbortController()
+  const tools = createWorkTools({} as WorkPluginContext, life.signal)
+  let finish!: () => void
+  mockRuntime.createDeliverable.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+  )
+  const run = tools[0].execute(
+    { kind: "spreadsheet", title: "T", content: "id" },
+    { config: {}, signal: turn.signal }
+  )
+  life.abort()
+  expect(mockRuntime.createDeliverable.mock.calls.at(-1)[0].signal.aborted).toBe(true)
+  finish()
+  await run
 })

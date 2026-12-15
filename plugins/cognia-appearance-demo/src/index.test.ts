@@ -37,6 +37,8 @@ describe("cognia-appearance-demo", () => {
       ["--muted-foreground", "--muted"],
       ["--sidebar-foreground", "--sidebar"],
       ["--sidebar-accent-foreground", "--sidebar-accent"],
+      ["--link", "--background"],
+      ["--link", "--card"],
     ]) {
       expect(wcagContrast(vars[foreground], vars[background])).toBeGreaterThanOrEqual(4.5)
     }
@@ -66,6 +68,10 @@ describe("cognia-appearance-demo", () => {
     expect(pack.applies.radius).toBeLessThanOrEqual(1.5)
     // Motion speed is the user's accessibility preference, not part of a look.
     expect(pack.applies).not.toHaveProperty("motionSpeed")
+    // `--density-spacing` is consumed as a unitless multiplier inside CSS calc().
+    for (const preset of manifestJson.densityPresets) {
+      expect(preset.vars["--density-spacing"]).toMatch(/^\d+(?:\.\d+)?$/)
+    }
   })
 
   it("stays off until the user enables it", () => {

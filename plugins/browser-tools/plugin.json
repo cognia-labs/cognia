@@ -48,6 +48,10 @@
         "evaluate.confirm": "A saved password was filled on this browser session. The agent wants to run this expression on {origin}, which could read it back:\n\n{expression}",
         "evaluate.confirmAllow": "Run once",
         "evaluate.confirmDeny": "Deny",
+        "annotate.confirmTitle": "Open the lightweight preview?",
+        "annotate.confirmMessage": "This browser cannot add annotations. Open this page in the desktop preview and use it for the next browser actions in this chat?",
+        "annotate.confirmSwitch": "Open preview",
+        "annotate.keepBrowser": "Stay here",
         "annotate.switchedToLightweight": "Switched this page to the lightweight preview so the agent can annotate it."
       },
       "zh-CN": {
@@ -63,6 +67,10 @@
         "evaluate.confirm": "此浏览器会话中已填入一个保存的密码。Agent 想在 {origin} 上执行下面的表达式，它可能读回该密码：\n\n{expression}",
         "evaluate.confirmAllow": "仅执行本次",
         "evaluate.confirmDeny": "拒绝",
+        "annotate.confirmTitle": "打开轻量预览？",
+        "annotate.confirmMessage": "当前浏览器不支持添加批注。要在桌面轻量预览中打开此页面，并在此对话的后续操作中使用它吗？",
+        "annotate.confirmSwitch": "打开预览",
+        "annotate.keepBrowser": "保留当前浏览器",
         "annotate.switchedToLightweight": "已将此页面切换到轻量预览，以便 Agent 添加批注。"
       }
     }

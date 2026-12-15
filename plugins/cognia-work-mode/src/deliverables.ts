@@ -15,7 +15,7 @@
 import type { Artifact, ArtifactLanguage } from "@cognia/plugin-sdk"
 
 export type WorkDeliverableKind = "document" | "report" | "spreadsheet" | "presentation" | "site"
-export type WorkDeliverableFormat = "markdown" | "docx" | "xlsx" | "html"
+export type WorkDeliverableFormat = "markdown" | "docx" | "xlsx" | "html" | "pptx"
 
 export const DELIVERABLE_KINDS: readonly WorkDeliverableKind[] = [
   "document",
@@ -30,7 +30,7 @@ export const DELIVERABLE_FORMATS: Record<WorkDeliverableKind, readonly WorkDeliv
   document: ["markdown", "docx"],
   report: ["markdown", "docx"],
   spreadsheet: ["xlsx"],
-  presentation: ["html"],
+  presentation: ["html", "pptx"],
   site: ["html"],
 }
 
@@ -39,6 +39,7 @@ export const ALL_DELIVERABLE_FORMATS: readonly WorkDeliverableFormat[] = [
   "docx",
   "xlsx",
   "html",
+  "pptx",
 ]
 
 /**
@@ -68,6 +69,8 @@ export interface NativeDeliverableWriter {
     tool: string
     args: (input: { title: string; content: string }) => Record<string, unknown>
   }
+  /** Validate the native package in memory without opening a save dialog. */
+  validateTool: string
   /** How a review reads the artifact as text. */
   read: {
     tool: string
@@ -91,6 +94,7 @@ const isString = (value: unknown): value is string => typeof value === "string"
 export const OFFICE_WORKBOOK_WRITER: NativeDeliverableWriter = {
   writer: "native",
   artifactKind: "cognia-office/workbook",
+  validateTool: "office_validate_workbook",
   pluginId: "cognia-office",
   label: "workbook",
   create: {
@@ -112,6 +116,7 @@ export const OFFICE_WORKBOOK_WRITER: NativeDeliverableWriter = {
 export const DOCUMENTS_DOCX_WRITER: NativeDeliverableWriter = {
   writer: "native",
   artifactKind: "cognia-documents/document",
+  validateTool: "documents_validate",
   pluginId: "cognia-documents",
   label: "document",
   create: {
@@ -126,9 +131,93 @@ export const DOCUMENTS_DOCX_WRITER: NativeDeliverableWriter = {
   editTools: ["documents_apply_operations", "documents_read_markdown"],
 }
 
+/** Build a simple editable deck from a slide outline. Rich visual elements
+ * remain native presentation operations, and never travel back as image data. */
+export const PRESENTATIONS_WRITER: NativeDeliverableWriter = {
+  writer: "native",
+  pluginId: "cognia-presentations",
+  artifactKind: "cognia-presentations/deck",
+  label: "presentation",
+  validateTool: "presentations_validate",
+  create: {
+    tool: "presentations_create",
+    args: ({ title, content }) => {
+      const slides = content
+        .split(/^\s*---\s*$/m)
+        .map((slide) => slide.trim())
+        .filter(Boolean)
+      if (!slides.length || slides.length > 200)
+        throw new Error("Expected 1–200 slides separated by ---")
+      return {
+        title,
+        operations: slides.map((slide, index) => {
+          const [heading, ...body] = slide.split(/\r?\n/)
+          const name = heading.replace(/^#+\s+/, "")
+          const paragraph = body.join("\n").trim()
+          return {
+            op: "addSlide",
+            title: name,
+            elements: [
+              {
+                id: "heading-" + index,
+                type: "text",
+                text: name,
+                x: 0.7,
+                y: 0.55,
+                width: 11.9,
+                height: 1,
+                fontSize: 32,
+                bold: true,
+                color: "1E3A5F",
+              },
+              ...(paragraph
+                ? [
+                    {
+                      id: "body-" + index,
+                      type: "text",
+                      text: paragraph,
+                      x: 0.7,
+                      y: 1.8,
+                      width: 11.9,
+                      height: 5.1,
+                      fontSize: 22,
+                      color: "0F172A",
+                    },
+                  ]
+                : []),
+            ],
+          }
+        }),
+      }
+    },
+  },
+  read: {
+    tool: "presentations_inspect",
+    args: (artifactId) => ({ artifactId }),
+    text: (result) => {
+      const slides = (result as { deck?: { slides?: unknown[] } })?.deck?.slides
+      if (!Array.isArray(slides)) throw new Error("dependency read returned no slides")
+      return {
+        text: slides
+          .map(
+            (slide, index) =>
+              "## Slide " +
+              (index + 1) +
+              "\n" +
+              JSON.stringify(slide, (key, value) => (key === "dataBase64" ? undefined : value))
+          )
+          .join("\n\n"),
+        truncated: false,
+      }
+    },
+  },
+  editTools: ["presentations_apply_operations", "presentations_inspect"],
+}
+
 export const NATIVE_DELIVERABLE_WRITERS: readonly NativeDeliverableWriter[] = [
   OFFICE_WORKBOOK_WRITER,
   DOCUMENTS_DOCX_WRITER,
+  PRESENTATIONS_WRITER,
 ]
 
 const MARKDOWN: HostArtifactTarget = {
@@ -149,6 +238,7 @@ const TARGETS: Record<WorkDeliverableFormat, DeliverableTarget> = {
   html: HTML,
   xlsx: OFFICE_WORKBOOK_WRITER,
   docx: DOCUMENTS_DOCX_WRITER,
+  pptx: PRESENTATIONS_WRITER,
 }
 
 /** The format a kind is written in (its default when omitted) and its writer. */

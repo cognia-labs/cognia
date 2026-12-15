@@ -16,6 +16,12 @@ describe("cognia-work-mode contributions", () => {
     expect(WORK_MODE.systemPrompt).toContain("work_create_deliverable")
     // Native deliverables are edited and read with their owner's tools.
     for (const tool of [
+      "checkpointId",
+      "expectedVersion",
+      "verifyExport",
+      "presentations_apply_operations",
+      "presentations_inspect",
+      "presentations_export_pptx",
       "office_apply_operations",
       "office_read_range",
       "documents_apply_operations",
@@ -32,6 +38,8 @@ describe("cognia-work-mode contributions", () => {
     expect(markdown("document-deliverable")).toContain('format "docx"')
     expect(markdown("document-deliverable")).toContain("documents_apply_operations")
     expect(markdown("document-deliverable")).toContain("documents_export_docx")
+    expect(markdown("presentation-deliverable")).toContain('format "pptx"')
+    expect(markdown("spreadsheet-deliverable")).toContain("columnTypes")
     expect(markdown("spreadsheet-deliverable")).toContain("office_apply_operations")
     expect(markdown("spreadsheet-deliverable")).toContain("office_read_range")
     expect(markdown("spreadsheet-deliverable")).toContain("office_export_xlsx")

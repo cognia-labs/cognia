@@ -60,7 +60,7 @@ const SPREADSHEET_DELIVERABLE = inlineSkill(
 - Never hide assumptions inside formulas; label units, currencies, dates, and scenarios.
 - Check totals, denominator choices, missing values, duplicates, outliers, and sign conventions.
 - Use formulas that are explainable and stable when rows are added.
-- Deliver it with work_create_deliverable (kind "spreadsheet"): pass clean CSV content, and cognia-office turns it into a native workbook artifact. Use an HTML table only when the user asked for an interactive page.
+- Deliver it with work_create_deliverable (kind "spreadsheet"): set columnTypes to text for identifiers, pass clean CSV content, and cognia-office turns it into a native workbook artifact. Use an HTML table only when the user asked for an interactive page.
 - Add formulas, formatting, frozen headers, and further sheets with office_apply_operations; inserting or deleting rows, columns, or sheets keeps formulas pointing at the same data. Check the result with office_read_range before handing it over, and save it with office_export_xlsx when the user wants the file.
 - Include a compact data dictionary and validation notes with the delivery.`
 )
@@ -74,6 +74,7 @@ const PRESENTATION_DELIVERABLE = inlineSkill(
 - One main idea per slide or section; titles should state the takeaway, not the topic.
 - Prefer visual evidence and short labels over paragraphs.
 - Keep typography, spacing, color, and source treatment consistent.
+- For editable PowerPoint use work_create_deliverable with format "pptx" and one title and body per slide separated by --- lines. Use presentations_inspect and presentations_apply_operations to refine the deck, then presentations_export_pptx on request.
 - Make the artifact responsive and accessible when delivering HTML.
 - Include speaker notes or an appendix for detail that would overload the main view.
 - Review the complete sequence at presentation size, checking overflow, contrast, data labels, source links, and the final call to action.`
@@ -90,7 +91,7 @@ const DELIVERABLE_QA = inlineSkill(
 3. Check completeness: every requested section/output and every acceptance criterion.
 4. Check usability: structure, scanability, accessibility, file format, and whether the next action is obvious.
 5. Classify findings as blocking, important, or optional. Give a concrete fix for each.
-6. End with PASS, PASS WITH CAVEATS, or REVISE. Never approve solely because the artifact rendered successfully.`
+6. On its own final line write PASS, PASS WITH CAVEATS, or REVISE. Never approve solely because the artifact rendered successfully.`
 )
 
 export const WORK_SKILLS: PluginSkillDef[] = [

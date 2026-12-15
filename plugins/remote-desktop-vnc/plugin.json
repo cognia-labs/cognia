@@ -1,6 +1,7 @@
 {
   "id": "cognia-remote-desktop-vnc",
   "name": "VNC Remote Desktop",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "0.1.0",
   "description": "Opens VNC servers (TigerVNC, x11vnc, macOS Screen Sharing, RealVNC with VNC password) from the devices console on desktop, Web and phone. The Host connects and authenticates; the viewer only ever sees an authenticated stream.",

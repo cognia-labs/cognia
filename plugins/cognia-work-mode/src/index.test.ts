@@ -101,9 +101,10 @@ describe("cognia-work-mode plugin", () => {
     await run
   })
 
-  it("declares both native writer plugins as dependencies", () => {
+  it("declares all native writer plugins as dependencies", () => {
     expect(manifest.dependencies).toEqual({
       "cognia-office": "^0.1.0",
+      "cognia-presentations": "^0.1.0",
       "cognia-documents": "^0.1.0",
     })
   })

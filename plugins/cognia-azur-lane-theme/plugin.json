@@ -64,6 +64,8 @@
         "--warning-foreground": "#181005",
         "--info": "#79BFFF",
         "--info-foreground": "#04111D",
+        "--link": "#61D5FF",
+        "--mark": "#F1C56A",
         "--sidebar": "#050E18",
         "--sidebar-foreground": "#EAF3F9",
         "--sidebar-primary": "#61D5FF",
@@ -92,6 +94,71 @@
         "--wf-status-waiting": "#79BFFF",
         "--effort-ultra": "#61D5FF",
         "--effort-ultra-muted": "#17485D"
+      }
+    },
+    {
+      "id": "azure-anchorage-day",
+      "name": "Azure Anchorage · Day",
+      "isDark": false,
+      "cssVariables": {
+        "--background": "#F2F7FB",
+        "--foreground": "#0E2033",
+        "--card": "#FFFFFF",
+        "--card-foreground": "#0E2033",
+        "--popover": "#FFFFFF",
+        "--popover-foreground": "#0E2033",
+        "--muted": "#E2ECF5",
+        "--muted-foreground": "#3B556E",
+        "--border": "#BACDDD",
+        "--input": "#D4E2EE",
+        "--ring": "#005E91",
+        "--primary": "#005E91",
+        "--primary-foreground": "#FFFFFF",
+        "--secondary": "#D8E6F2",
+        "--secondary-foreground": "#0E2033",
+        "--accent": "#7A580C",
+        "--accent-foreground": "#FFFFFF",
+        "--brand-action": "#005E91",
+        "--brand-approval": "#7A580C",
+        "--brand-wash": "#E4EFF8",
+        "--destructive": "#B3243A",
+        "--destructive-foreground": "#FFFFFF",
+        "--success": "#176E45",
+        "--success-foreground": "#FFFFFF",
+        "--warning": "#7F5600",
+        "--warning-foreground": "#FFFFFF",
+        "--info": "#0B5E9E",
+        "--info-foreground": "#FFFFFF",
+        "--link": "#005E91",
+        "--mark": "#F1C56A",
+        "--sidebar": "#E5EFF7",
+        "--sidebar-foreground": "#11263B",
+        "--sidebar-primary": "#005E91",
+        "--sidebar-primary-foreground": "#FFFFFF",
+        "--sidebar-accent": "#D0E1EF",
+        "--sidebar-accent-foreground": "#0E2033",
+        "--sidebar-border": "#BACDDD",
+        "--sidebar-ring": "#005E91",
+        "--chart-1": "#005E91",
+        "--chart-2": "#7A580C",
+        "--chart-3": "#2C5E9E",
+        "--chart-4": "#176E45",
+        "--chart-5": "#B3243A",
+        "--wf-trigger": "#176E45",
+        "--wf-action": "#0B5E9E",
+        "--wf-ai": "#5C47A3",
+        "--wf-flow": "#7A580C",
+        "--wf-data": "#B3243A",
+        "--wf-io": "#006980",
+        "--wf-annotation": "#496176",
+        "--wf-status-idle": "#496176",
+        "--wf-status-running": "#7F5600",
+        "--wf-status-succeeded": "#176E45",
+        "--wf-status-failed": "#B3243A",
+        "--wf-status-skipped": "#60778B",
+        "--wf-status-waiting": "#0B5E9E",
+        "--effort-ultra": "#005E91",
+        "--effort-ultra-muted": "#CBE1F0"
       }
     }
   ],
@@ -164,7 +231,7 @@
     {
       "name": "anchorage-bridge",
       "vars": {
-        "--density-spacing": "0.875rem",
+        "--density-spacing": "0.875",
         "--density-input-height": "2.375rem",
         "--density-row-padding": "0.5rem",
         "--density-gap": "0.75rem",
@@ -246,6 +313,21 @@
         "wallpaperId": "agir-rain-drydock",
         "density": "anchorage-bridge",
         "radius": 0.25
+      }
+    },
+    {
+      "id": "deep-sea-chart",
+      "name": "ANCHORAGE // Deep Sea Chart",
+      "description": "Calm naval-blue chart gradient paired with balanced bridge spacing.",
+      "preview": {
+        "light": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDUwRTE4Ii8+PHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMwRDI1MzgiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxNzNFNTIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjU4IiBjeT0iMzEiIHI9IjMyIiBmaWxsPSIjNjFENUZGIiBmaWxsLW9wYWNpdHk9Ii4yIi8+PC9zdmc+",
+        "dark": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMjAgMTQwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDUwRTE4Ii8+PHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMwRDI1MzgiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxNzNFNTIiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMzIwIiBoZWlnaHQ9IjE0MCIgZmlsbD0idXJsKCNnKSIvPjxjaXJjbGUgY3g9IjU4IiBjeT0iMzEiIHI9IjMyIiBmaWxsPSIjNjFENUZGIiBmaWxsLW9wYWNpdHk9Ii4yIi8+PC9zdmc+"
+      },
+      "applies": {
+        "themeId": "azure-anchorage-night",
+        "wallpaperId": "deep-sea-chart",
+        "density": "anchorage-bridge",
+        "radius": 0.375
       }
     }
   ],

@@ -18,8 +18,8 @@ export const ALLOWED_ATTENDANCE_TRANSITIONS: Readonly<
 > = {
   prepared: ["joining", "cancelled", "failed"],
   joining: ["waiting", "joined", "join_unknown", "cancelled", "failed"],
-  waiting: ["joined", "stopping", "failed", "left"],
-  joined: ["stopping"],
+  waiting: ["joined", "stopping", "needs_operator", "failed", "left"],
+  joined: ["stopping", "needs_operator"],
   join_unknown: ["stopping", "needs_operator", "left", "failed"],
   stopping: ["left", "leave_unconfirmed", "needs_operator"],
   leave_unconfirmed: ["stopping", "left", "needs_operator"],

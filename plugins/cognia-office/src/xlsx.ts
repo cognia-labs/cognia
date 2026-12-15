@@ -1,7 +1,7 @@
 import type * as ExcelJS from "exceljs"
 import type JSZipType from "jszip"
 import type { CellObject, WorkBook, WorkSheet } from "xlsx"
-import { encodeColumn, encodeRange } from "./a1"
+import { decodeCell, encodeColumn, encodeRange } from "./a1"
 import type {
   WorkbookBorderEdge,
   WorkbookBorderSide,
@@ -276,13 +276,74 @@ function importExcelJsStyle(
   return { ...(Object.keys(style).length ? { style } : {}), lost }
 }
 
+export type DelimitedColumnType = "auto" | "text" | "number"
+
+/** Infer only unambiguous numbers. SheetJS's non-raw CSV reader also converts
+ * identifiers, dates and long integers before a column's type can be chosen. */
+function delimitedCell(value: string, mode: DelimitedColumnType): CellObject {
+  if (mode !== "text") {
+    if (value.startsWith("=") && value.slice(1).trim()) return { t: "n", f: value.slice(1) }
+    if (value === "TRUE" || value === "FALSE") return { t: "b", v: value === "TRUE" }
+    // Decimal point and optional three-digit thousands groups. Do not strip
+    // arbitrary punctuation from dates, identifiers or ambiguous decimals.
+    const numeric =
+      /^([+-]?)[$€£¥]?((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?(%?)$/.exec(value)
+    if (numeric) {
+      const [, sign, mantissa, exponent, percent] = numeric
+      const decimal = mantissa.replaceAll(",", "")
+      const n = Number(sign + decimal + (exponent ?? "")) / (percent ? 100 : 1)
+      const digits = decimal.replace(".", "").replace(/^0+/, "")
+      const ambiguous =
+        /^0\d/.test(decimal) ||
+        digits.length > 15 ||
+        (Number.isInteger(n) && !Number.isSafeInteger(n))
+      if (
+        Number.isFinite(n) &&
+        (mode === "number" || !ambiguous) &&
+        !(n === 0 && /[1-9]/.test(digits))
+      )
+        return { t: "n", v: n }
+    }
+  }
+  return { t: "s", v: value }
+}
+
 export async function importDelimitedWorkbook(
   content: string,
   title: string,
-  fallbackTitle = "Workbook"
+  fallbackTitle = "Workbook",
+  columnTypes: DelimitedColumnType[] = []
 ): Promise<WorkbookDocument> {
+  if (
+    !Array.isArray(columnTypes) ||
+    columnTypes.some((type) => !["auto", "text", "number"].includes(type))
+  )
+    throw new Error("Invalid columnTypes: use auto, text or number")
   const XLSX = await loadSheetJs()
-  const binary = XLSX.read(content, { type: "string", raw: false, cellFormula: true })
+  const binary = XLSX.read(content, { type: "string", raw: true, cellFormula: true })
+  for (const sheet of Object.values(binary.Sheets)) {
+    for (const ref of Object.keys(sheet)) {
+      if (ref.startsWith("!") || typeof sheet[ref]?.v !== "string") continue
+      const { r, c } = decodeCell(ref)
+      const mode = columnTypes[c] ?? "auto"
+      const value = sheet[ref].v
+      const cell = delimitedCell(value, mode)
+      // A number column may have a text heading in the first row.
+      if (
+        mode === "number" &&
+        cell.t !== "n" &&
+        value.trim() &&
+        !(r === 0 && /^\p{L}/u.test(value.trim()))
+      ) {
+        throw new Error(
+          "Invalid number at " +
+            ref +
+            ". Use a decimal point and optional three-digit thousands groups."
+        )
+      }
+      sheet[ref] = cell
+    }
+  }
   return {
     schemaVersion: WORKBOOK_SCHEMA_VERSION,
     title: title.trim() || fallbackTitle,

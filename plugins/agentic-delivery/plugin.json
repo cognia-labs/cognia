@@ -1,6 +1,7 @@
 {
   "id": "agentic-delivery",
   "name": "Agentic Delivery",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "0.1.0",
   "type": "frontend",
@@ -13,7 +14,7 @@
     "cognia": ">=0.1.0"
   },
   "main": "dist/index.js",
-  "capabilities": ["bot", "view-container", "tree-view"],
+  "capabilities": ["bot", "components", "view-container", "tree-view"],
   "permissions": [
     "issue:read",
     "issue:write",

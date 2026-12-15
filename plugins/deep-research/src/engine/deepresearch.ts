@@ -42,7 +42,8 @@ const SECTION_CONFIG: Partial<DeepSearchConfig> = {
 export async function runDeepResearch(
   topic: string,
   deps: EngineDeps,
-  configOverride: Partial<DeepSearchConfig> = {}
+  configOverride: Partial<DeepSearchConfig> = {},
+  approvedOutline?: ResearchOutline
 ): Promise<DeepResearchResult> {
   let tokens = 0
   reportEngineProgress(deps, 0.02, "progress.scoping")
@@ -50,16 +51,16 @@ export async function runDeepResearch(
     title: topic,
     sections: [{ heading: topic, question: topic }],
   }
-  if (deps.signal?.aborted) return cancelledReport(topic, emptyOutline, tokens, deps)
+  if (deps.signal?.aborted)
+    return cancelledReport(topic, approvedOutline ?? emptyOutline, tokens, deps)
 
-  const landscape = await scout(topic, deps, configOverride.searchResultsPerQuery)
-  const { outline, tokens: outlineTokens } = await architect(
-    topic,
-    landscape,
-    deps,
-    configOverride.locale
-  )
-  tokens += outlineTokens
+  let outline = approvedOutline
+  if (!outline) {
+    const landscape = await scout(topic, deps, configOverride.searchResultsPerQuery)
+    const planned = await architect(topic, landscape, deps, configOverride.locale)
+    outline = planned.outline
+    tokens += planned.tokens
+  }
   if (deps.signal?.aborted) return cancelledReport(topic, outline, tokens, deps)
 
   // Sections must not report their own progress — the outer loop owns the bar.

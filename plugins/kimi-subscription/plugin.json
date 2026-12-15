@@ -36,11 +36,23 @@
   },
   "subscriptionProviders": [
     {
-      "id": "kimi-code",
+      "id": "kimi-code-family",
       "name": "Kimi Code",
+      "nameKey": "providers.family.name",
       "description": "Kimi Code membership API. Additional models require eligible membership tiers.",
-      "protocol": "openai",
-      "baseUrl": "https://api.kimi.com/coding/v1",
+      "descriptionKey": "providers.family.description",
+      "icon": "assets/icon.png",
+      "brandColor": "#1783ff",
+      "billingMode": "subscription",
+      "brandId": "kimi",
+      "relatedProviderIds": ["moonshot"],
+      "apiKeyUrl": "https://www.kimi.com/code/console",
+      "usageUrl": "https://www.kimi.com/code/console",
+      "docsUrl": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+      "modelApi": {
+        "list": true,
+        "retrieve": false
+      },
       "models": [
         {
           "id": "kimi-for-coding",
@@ -87,22 +99,15 @@
           "supportsStreaming": true
         }
       ],
-      "apiKeyUrl": "https://www.kimi.com/code/console",
-      "usageUrl": "https://www.kimi.com/code/console",
-      "docsUrl": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-      "apiFlavor": "chat",
-      "modelApi": {
-        "list": true,
-        "retrieve": false
-      },
-      "billingMode": "subscription",
-      "brandId": "kimi",
-      "relatedProviderIds": ["moonshot"],
       "usage": {
         "request": {
           "useBaseUrlOrigin": true,
           "path": "/coding/v1/usages",
           "method": "GET"
+        },
+        "parser": {
+          "entry": "dist/usage-parser.js",
+          "export": "parseUsage"
         },
         "extract": {
           "kind": "window",
@@ -118,271 +123,66 @@
             }
           ]
         }
-      }
-    },
-    {
-      "id": "kimi-code-anthropic",
-      "name": "Kimi Code (Anthropic)",
-      "description": "Kimi Code membership API. Additional models require eligible membership tiers.",
-      "protocol": "anthropic",
-      "baseUrl": "https://api.kimi.com/coding/",
-      "models": [
-        {
-          "id": "kimi-for-coding",
-          "name": "Kimi for Coding",
-          "contextLength": 1048576,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3-256k",
-          "name": "K3 256K",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3",
-          "name": "K3",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "kimi-for-coding-highspeed",
-          "name": "Kimi for Coding HighSpeed",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        }
-      ],
-      "apiKeyUrl": "https://www.kimi.com/code/console",
-      "usageUrl": "https://www.kimi.com/code/console",
-      "docsUrl": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-      "modelApi": {
-        "list": true,
-        "retrieve": false
       },
-      "billingMode": "subscription",
-      "brandId": "kimi",
-      "relatedProviderIds": ["moonshot"],
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/coding/v1/usages",
-          "method": "GET"
+      "variants": [
+        {
+          "id": "kimi-code",
+          "name": "Kimi Code",
+          "nameKey": "providers.variants.cnOpenai",
+          "region": "cn",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://api.kimi.com/coding/v1"
         },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "plan",
-              "labelKey": "subscription.limits.meter.plan",
-              "usedPath": "usage.used",
-              "remainingPath": "usage.remaining",
-              "totalPath": "usage.limit",
-              "resetAtPath": "usage.resetTime",
-              "resetUnit": "iso"
-            }
-          ]
+        {
+          "id": "kimi-code-anthropic",
+          "name": "Kimi Code (Anthropic)",
+          "nameKey": "providers.variants.cnAnthropic",
+          "region": "cn",
+          "protocol": "anthropic",
+          "baseUrl": "https://api.kimi.com/coding/"
+        },
+        {
+          "id": "kimi-code-intl",
+          "name": "Kimi Code (International)",
+          "nameKey": "providers.variants.intlOpenai",
+          "region": "intl",
+          "protocol": "openai",
+          "apiFlavor": "chat",
+          "baseUrl": "https://api.kimi.ai/coding/v1"
+        },
+        {
+          "id": "kimi-code-anthropic-intl",
+          "name": "Kimi Code (Anthropic) (International)",
+          "nameKey": "providers.variants.intlAnthropic",
+          "region": "intl",
+          "protocol": "anthropic",
+          "baseUrl": "https://api.kimi.ai/coding/"
         }
-      }
-    },
-    {
-      "id": "kimi-code-intl",
-      "name": "Kimi Code (International)",
-      "description": "Kimi Code membership API. Additional models require eligible membership tiers.",
-      "protocol": "openai",
-      "baseUrl": "https://api.kimi.ai/coding/v1",
-      "models": [
-        {
-          "id": "kimi-for-coding",
-          "name": "Kimi for Coding",
-          "contextLength": 1048576,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3-256k",
-          "name": "K3 256K",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3",
-          "name": "K3",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "kimi-for-coding-highspeed",
-          "name": "Kimi for Coding HighSpeed",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        }
-      ],
-      "apiKeyUrl": "https://www.kimi.com/code/console",
-      "usageUrl": "https://www.kimi.com/code/console",
-      "docsUrl": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-      "apiFlavor": "chat",
-      "modelApi": {
-        "list": true,
-        "retrieve": false
-      },
-      "billingMode": "subscription",
-      "brandId": "kimi",
-      "relatedProviderIds": ["moonshot"],
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/coding/v1/usages",
-          "method": "GET"
-        },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "plan",
-              "labelKey": "subscription.limits.meter.plan",
-              "usedPath": "usage.used",
-              "remainingPath": "usage.remaining",
-              "totalPath": "usage.limit",
-              "resetAtPath": "usage.resetTime",
-              "resetUnit": "iso"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "kimi-code-anthropic-intl",
-      "name": "Kimi Code (Anthropic) (International)",
-      "description": "Kimi Code membership API. Additional models require eligible membership tiers.",
-      "protocol": "anthropic",
-      "baseUrl": "https://api.kimi.ai/coding/",
-      "models": [
-        {
-          "id": "kimi-for-coding",
-          "name": "Kimi for Coding",
-          "contextLength": 1048576,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3-256k",
-          "name": "K3 256K",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "k3",
-          "name": "K3",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        },
-        {
-          "id": "kimi-for-coding-highspeed",
-          "name": "Kimi for Coding HighSpeed",
-          "contextLength": 262144,
-          "supportsTools": true,
-          "supportsVision": true,
-          "supportsVideo": false,
-          "supportsAudio": false,
-          "supportsReasoning": true,
-          "supportsStreaming": true
-        }
-      ],
-      "apiKeyUrl": "https://www.kimi.com/code/console",
-      "usageUrl": "https://www.kimi.com/code/console",
-      "docsUrl": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-      "modelApi": {
-        "list": true,
-        "retrieve": false
-      },
-      "billingMode": "subscription",
-      "brandId": "kimi",
-      "relatedProviderIds": ["moonshot"],
-      "usage": {
-        "request": {
-          "useBaseUrlOrigin": true,
-          "path": "/coding/v1/usages",
-          "method": "GET"
-        },
-        "extract": {
-          "kind": "window",
-          "windows": [
-            {
-              "id": "plan",
-              "labelKey": "subscription.limits.meter.plan",
-              "usedPath": "usage.used",
-              "remainingPath": "usage.remaining",
-              "totalPath": "usage.limit",
-              "resetAtPath": "usage.resetTime",
-              "resetUnit": "iso"
-            }
-          ]
-        }
-      }
+      ]
     }
   ],
   "i18n": {
     "locales": {
       "en": {
         "manifest.name": "Kimi Code Subscription",
-        "manifest.description": "Kimi Code membership accounts, models, and plan usage. Separate from Moonshot pay-as-you-go API."
+        "manifest.description": "Kimi Code membership accounts, models, and plan usage. Separate from Moonshot pay-as-you-go API.",
+        "providers.family.name": "Kimi Code",
+        "providers.family.description": "Kimi Code membership API. Additional models require eligible membership tiers.",
+        "providers.variants.cnOpenai": "Kimi Code (China · OpenAI)",
+        "providers.variants.cnAnthropic": "Kimi Code (China · Anthropic)",
+        "providers.variants.intlOpenai": "Kimi Code (International · OpenAI)",
+        "providers.variants.intlAnthropic": "Kimi Code (International · Anthropic)"
       },
       "zh-CN": {
         "manifest.name": "Kimi Code 订阅",
-        "manifest.description": "管理 Kimi Code 会员账户、模型与套餐用量，与 Moonshot 按量 API 独立。"
+        "manifest.description": "管理 Kimi Code 会员账户、模型与套餐用量，与 Moonshot 按量 API 独立。",
+        "providers.family.name": "Kimi Code",
+        "providers.family.description": "Kimi Code 会员 API；部分模型需要对应会员档位。",
+        "providers.variants.cnOpenai": "Kimi Code（中国 · OpenAI）",
+        "providers.variants.cnAnthropic": "Kimi Code（中国 · Anthropic）",
+        "providers.variants.intlOpenai": "Kimi Code（国际 · OpenAI）",
+        "providers.variants.intlAnthropic": "Kimi Code（国际 · Anthropic）"
       }
     }
   }

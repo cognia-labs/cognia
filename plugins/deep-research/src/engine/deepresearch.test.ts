@@ -174,6 +174,15 @@ describe("mapLimit", () => {
 })
 
 describe("runDeepResearch", () => {
+  it("skips scouting and replanning when a user already approved the sections", async () => {
+    const engine = deps('{"title":"Replaced","sections":[{"question":"Other"}]}')
+    const search = jest.spyOn(engine, "search")
+    const outline = { title: "Topic", sections: [{ heading: "First", question: "What changed?" }] }
+    const report = await runDeepResearch("Topic", engine, {}, outline)
+    expect(report.outline).toEqual(outline)
+    expect(search.mock.calls.map(([q]) => q)).not.toContain("Topic")
+    expect(report.sections[0].question).toBe("What changed?")
+  })
   it("scouts, outlines, runs sections and weaves a cited report", async () => {
     const progress: number[] = []
     const outline = JSON.stringify({

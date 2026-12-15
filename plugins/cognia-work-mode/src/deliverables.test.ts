@@ -7,6 +7,7 @@ import {
   NATIVE_DELIVERABLE_WRITERS,
   nativeWriterFor,
   OFFICE_WORKBOOK_WRITER,
+  PRESENTATIONS_WRITER,
   resolveDeliverable,
 } from "./deliverables"
 
@@ -73,6 +74,17 @@ describe("native writers", () => {
       truncated: false,
     })
     expect(() => OFFICE_WORKBOOK_WRITER.read.text(null)).toThrow("returned no text")
+  })
+
+  it("reads editable slide text and alt text without embedding images in a review", () => {
+    expect(resolveDeliverable("presentation", "pptx").target).toBe(PRESENTATIONS_WRITER)
+    const result = PRESENTATIONS_WRITER.read.text({
+      deck: {
+        slides: [{ elements: [{ type: "image", dataBase64: "large-image", alt: "Q1 trend" }] }],
+      },
+    })
+    expect(result.text).toContain("Q1 trend")
+    expect(result.text).not.toContain("large-image")
   })
 
   it("finds the writer that owns an artifact by its plugin kind", () => {

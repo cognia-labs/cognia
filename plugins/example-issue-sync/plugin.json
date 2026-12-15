@@ -1,6 +1,7 @@
 {
   "id": "cognia-example-issue-sync",
   "name": "Example Tracker Issues",
+  "icon": "assets/icon.png",
   "description": "Schema-versioned issue pull with portable status mapping.",
   "version": "0.1.0",
   "type": "frontend",

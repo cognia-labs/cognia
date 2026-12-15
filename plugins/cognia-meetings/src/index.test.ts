@@ -5,7 +5,7 @@ import { createFakeMeetingHost } from "./meeting.test-helpers"
 describe("cognia-meetings plugin lifecycle, integration handlers, tools, and slash command", () => {
   it("activates runtime, registers read-only agent tools, /meeting command, and maintenance scheduler", async () => {
     const host = createFakeMeetingHost()
-    await plugin.activate(host.ctx)
+    const hooks = await plugin.activate(host.ctx)
 
     expect(manifest.id).toBe("cognia-meetings")
     expect(getActiveMeetingState().runtime).not.toBeNull()
@@ -24,7 +24,10 @@ describe("cognia-meetings plugin lifecycle, integration handlers, tools, and sla
     expect(manifest.viewsContainers?.[0]?.hideHeader).toBe(true)
     expect(host.ctx.auth.connections.onDidChange).toHaveBeenCalledTimes(1)
     expect(host.registeredQuickActions.some((a) => a.id === "open-meetings")).toBe(true)
-    expect(host.registeredCommands.has("meeting")).toBe(true)
+    expect(manifest.commands).toContainEqual(
+      expect.objectContaining({ id: "meeting", name: "/meeting" })
+    )
+    expect(host.registeredCommands.size).toBe(0)
     expect(host.registeredSchedulers.has("maintainMeetings")).toBe(true)
 
     // Tool: parse link without joining.
@@ -44,7 +47,17 @@ describe("cognia-meetings plugin lifecycle, integration handlers, tools, and sla
     })
 
     // Slash command opens the Meetings view container.
-    await host.registeredCommands.get("meeting")!.handler("")
+    const onCommand = hooks && hooks.onCommand
+    if (!onCommand) throw new Error("Missing meeting command handler")
+    await expect(onCommand("other", [])).resolves.toBe(false)
+    expect(host.openViewContainerMock).not.toHaveBeenCalled()
+    await expect(onCommand("meeting", [])).resolves.toEqual({ handled: true })
+    await expect(onCommand("meeting", ["https://vc.feishu.cn/j/123456789"])).resolves.toMatchObject(
+      {
+        handled: true,
+        message: expect.stringContaining("feishu (123456789)"),
+      }
+    )
     expect(host.openViewContainerMock).toHaveBeenCalledWith("meetings")
 
     // Maintenance scheduler runs cleanly.

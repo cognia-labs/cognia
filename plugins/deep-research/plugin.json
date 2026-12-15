@@ -58,6 +58,22 @@
             "enum": ["search", "report"],
             "description": "'search' for a cited answer (default), 'report' for a multi-section report."
           },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Approved section questions for report mode, in order. Skip automatic replanning."
+          },
+          "sourceDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Restrict evidence to these domains and their subdomains. Searches still use the configured web provider."
+          },
           "depth": {
             "type": "string",
             "enum": ["quick", "standard", "deep"],

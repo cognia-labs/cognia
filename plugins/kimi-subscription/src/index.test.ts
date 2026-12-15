@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { validatePluginManifest } from "@cognia/plugin-sdk/manifest"
-import type { PluginManifest } from "@cognia/plugin-sdk"
+import { expandPluginSubscriptionProviders, type PluginManifest } from "@cognia/plugin-sdk"
 
 const readManifest = () =>
   JSON.parse(readFileSync(join(__dirname, "../plugin.json"), "utf8")) as PluginManifest
@@ -16,33 +16,39 @@ test("the shipped manifest passes the installer validator without warnings", () 
   expect(result.valid).toBe(true)
 })
 
-test("the example uses the subscription endpoint, stable default, and no secret permissions", () => {
+test("the example uses a multi-variant subscription family, stable defaults, and no secret permissions", () => {
   const manifest = readManifest()
   expect(manifest.capabilities).toEqual(["subscription-provider"])
   expect(manifest.permissions).toEqual([])
-  expect(manifest.subscriptionProviders).toHaveLength(4)
-  expect(manifest.subscriptionProviders?.[0]).toMatchObject({
+  expect(manifest.subscriptionProviders).toHaveLength(1)
+
+  const expanded = manifest.subscriptionProviders!.flatMap((entry) =>
+    expandPluginSubscriptionProviders(entry)
+  )
+  expect(expanded).toHaveLength(4)
+  expect(expanded[0]).toMatchObject({
     id: "kimi-code",
+    groupLocalId: "kimi-code-family",
     protocol: "openai",
     apiFlavor: "chat",
+    icon: "assets/icon.png",
+    brandColor: "#1783ff",
     modelApi: { list: true, retrieve: false },
     baseUrl: "https://api.kimi.com/coding/v1",
     apiKeyUrl: "https://www.kimi.com/code/console",
     usageUrl: "https://www.kimi.com/code/console",
   })
-  expect(
-    manifest.subscriptionProviders?.[0].models.map((model) =>
-      typeof model === "string" ? model : model.id
-    )
-  ).toEqual(["kimi-for-coding", "k3-256k", "k3", "kimi-for-coding-highspeed"])
-  expect(manifest.subscriptionProviders?.[0]).not.toHaveProperty("headers")
-  expect(manifest.subscriptionProviders?.[0]).not.toHaveProperty("apiKey")
-  expect(manifest.subscriptionProviders?.[1]).toMatchObject({
+  expect(expanded[0].models.map((model) => (typeof model === "string" ? model : model.id))).toEqual(
+    ["kimi-for-coding", "k3-256k", "k3", "kimi-for-coding-highspeed"]
+  )
+  expect(expanded[0]).not.toHaveProperty("headers")
+  expect(expanded[0]).not.toHaveProperty("apiKey")
+  expect(expanded[1]).toMatchObject({
     id: "kimi-code-anthropic",
     protocol: "anthropic",
     baseUrl: "https://api.kimi.com/coding/",
     modelApi: { list: true, retrieve: false },
-    models: manifest.subscriptionProviders?.[0].models,
+    models: expanded[0].models,
   })
 })
 
@@ -53,12 +59,18 @@ test("the module and installed JSON have identical contributions", async () => {
   await expect(Promise.resolve(pluginModule.default.activate({} as never))).resolves.toBeUndefined()
 })
 
-test("Kimi entries identify subscription billing and keep region-specific usage hosts", () => {
-  for (const provider of readManifest().subscriptionProviders ?? []) {
+test("Kimi entries identify subscription billing and declare pure usage parser with region-specific hosts", () => {
+  const expanded = (readManifest().subscriptionProviders ?? []).flatMap((entry) =>
+    expandPluginSubscriptionProviders(entry)
+  )
+  for (const provider of expanded) {
     expect(provider.billingMode).toBe("subscription")
     expect(provider.brandId).toBe("kimi")
+    expect(provider.icon).toBe("assets/icon.png")
     expect(provider.relatedProviderIds).toEqual(["moonshot"])
-    expect(provider.usage?.request.path).toBe("/coding/v1/usages")
-    expect(provider.usage?.request.useBaseUrlOrigin).toBe(true)
+    expect(provider.usage).toMatchObject({
+      request: { path: "/coding/v1/usages", useBaseUrlOrigin: true },
+      parser: { entry: "dist/usage-parser.js", export: "parseUsage" },
+    })
   }
 })

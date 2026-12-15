@@ -105,6 +105,10 @@ export function parseRunDatasetArgs(args: Record<string, unknown>): PluginRunDat
   const characterId = optionalString(args.characterId)
   const teamId = optionalString(args.teamId)
   const workflowId = optionalString(args.workflowId)
+  const versionId = optionalString(args.versionId)
+  const judgeModel = optionalString(args.judgeModel)
+  if (args.forceDeterministic !== undefined && typeof args.forceDeterministic !== "boolean")
+    return failure("eval_run_dataset: forceDeterministic must be boolean")
   const split = optionalString(args.split)
   return {
     datasetId,
@@ -113,6 +117,9 @@ export function parseRunDatasetArgs(args: Record<string, unknown>): PluginRunDat
     ...(characterId ? { characterId } : {}),
     ...(teamId ? { teamId } : {}),
     ...(workflowId ? { workflowId } : {}),
+    ...(versionId ? { versionId } : {}),
+    ...(judgeModel ? { judgeModel } : {}),
+    ...(args.forceDeterministic ? { forceDeterministic: true } : {}),
     ...(scorerIds ? { scorerIds } : {}),
     ...(k !== undefined ? { k } : {}),
     ...(split ? { split } : {}),
@@ -186,6 +193,18 @@ const RUN_DATASET_SCHEMA = {
     characterId: { type: "string", description: "Optional character for a chat target." },
     teamId: { type: "string", description: "Required for targetKind=team." },
     workflowId: { type: "string", description: "Required for targetKind=workflow." },
+    versionId: {
+      type: "string",
+      description: "Immutable workflow version for deployment evidence. Omit to test the draft.",
+    },
+    judgeModel: {
+      type: "string",
+      description: "Optional judge model. Defaults to evaluation settings.",
+    },
+    forceDeterministic: {
+      type: "boolean",
+      description: "Skip all judge calls. Saved deterministic-only mode always takes precedence.",
+    },
     scorerIds: {
       type: "array",
       items: { type: "string" },

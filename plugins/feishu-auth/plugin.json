@@ -1,6 +1,7 @@
 {
   "id": "feishu-auth",
   "name": "Feishu Authentication",
+  "icon": "assets/icon.png",
   "nameKey": "manifest.name",
   "version": "1.0.0",
   "type": "frontend",

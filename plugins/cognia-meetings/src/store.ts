@@ -242,6 +242,9 @@ export class MeetingStore {
           "Only participant-bot sessions can execute remote bot join."
         )
       }
+      if (session.attendance !== "prepared") {
+        throw new MeetingError("revision-conflict", "Only prepared sessions can start a new join.")
+      }
       if (session.connectionRef) {
         const all = await this.sessionsTable().toArray()
         const conflict = all.find(
@@ -259,7 +262,6 @@ export class MeetingStore {
         }
       }
 
-      assertAttendanceTransition(session.attendance, "joining")
       const at = this.now()
       const nextSession: MeetingSession = {
         ...session,
@@ -288,18 +290,42 @@ export class MeetingStore {
   }
 
   /** Mark that outbound POST /bots/join is about to be sent (crosses point-of-no-return). */
-  async markJoinDispatched(sessionId: string, operationId: string): Promise<void> {
+  async markJoinDispatched(
+    sessionId: string,
+    operationId: string,
+    expectedGeneration: number
+  ): Promise<
+    | { dispatched: true }
+    | { dispatched: false; session: MeetingSession; operation: MeetingOperation }
+  > {
     const db = this.dexie.rawDb()
-    await db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
+    return db.transaction("rw", [this.sessionsTable(), this.operationsTable()], async () => {
       const session = await this.sessionsTable().get(sessionId)
       const op = await this.operationsTable().get(operationId)
+      if (
+        !session ||
+        !op ||
+        op.sessionId !== sessionId ||
+        op.kind !== "join" ||
+        op.generation !== expectedGeneration
+      ) {
+        throw new MeetingError(
+          "revision-conflict",
+          "The reserved join operation no longer matches."
+        )
+      }
+      if (
+        session.attendance !== "joining" ||
+        session.generation !== expectedGeneration ||
+        session.joinDispatched ||
+        op.status !== "pending"
+      ) {
+        return { dispatched: false, session, operation: op }
+      }
       const at = this.now()
-      if (session) {
-        await this.sessionsTable().put({ ...session, joinDispatched: true, updatedAt: at })
-      }
-      if (op) {
-        await this.operationsTable().put({ ...op, status: "dispatched", updatedAt: at })
-      }
+      await this.sessionsTable().put({ ...session, joinDispatched: true, updatedAt: at })
+      await this.operationsTable().put({ ...op, status: "dispatched", updatedAt: at })
+      return { dispatched: true }
     })
   }
 
@@ -466,6 +492,19 @@ export class MeetingStore {
       } else if (session.attendance === "joining" && !session.joinDispatched) {
         nextAttendance = "cancelled"
         remoteOutcome = "confirmed"
+        const pendingJoin = ops.find(
+          (op) =>
+            op.kind === "join" && op.generation === session.generation && op.status === "pending"
+        )
+        if (pendingJoin) {
+          await this.operationsTable().put({
+            ...pendingJoin,
+            status: "failed",
+            remoteOutcome: "no-effect",
+            detail: "Cancelled before dispatch.",
+            updatedAt: at,
+          })
+        }
       } else if (
         session.attendance === "joining" &&
         session.joinDispatched &&
@@ -474,12 +513,13 @@ export class MeetingStore {
         // Stop arrived while remote POST is in flight with unknown instanceId.
         nextAttendance = "join_unknown"
         remoteOutcome = "unknown"
-      } else if (session.attendance === "join_unknown" && !session.ref.instanceId) {
+      } else if (!session.ref.instanceId) {
+        // A lobby can be confirmed without a usable leave target. Keep reconciliation available.
         nextAttendance = "needs_operator"
         remoteOutcome = "unknown"
       } else {
         nextAttendance = "stopping"
-        needsRemoteLeave = Boolean(session.ref.instanceId)
+        needsRemoteLeave = true
       }
 
       assertAttendanceTransition(session.attendance, nextAttendance, {

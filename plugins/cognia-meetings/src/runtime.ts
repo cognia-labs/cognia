@@ -468,7 +468,14 @@ export class MeetingRuntime {
       }
 
       // Cross the point of no return durably BEFORE sending POST /bots/join.
-      await this.store.markJoinDispatched(sessionId, operationId)
+      const dispatch = await this.store.markJoinDispatched(
+        sessionId,
+        operationId,
+        expectedGeneration
+      )
+      if (!dispatch.dispatched) {
+        return { session: dispatch.session, operation: dispatch.operation }
+      }
 
       const client = this.clientFactory(this.ctx, accountId, connection.issuer)
       const joined = await client.joinBot({
@@ -942,8 +949,7 @@ export class MeetingRuntime {
         const matching = session.ref.number
           ? active.filter((m) => m.meetingNumber === session.ref.number)
           : active
-        const admitted =
-          matching.length === 1 ? matching[0] : active.length === 1 ? active[0] : undefined
+        const admitted = matching.length === 1 ? matching[0] : undefined
         if (admitted) {
           await verifyBoundBotConnection(this.ctx, {
             connectionRef: session.ref.connectionRef,

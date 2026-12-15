@@ -100,6 +100,7 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       operations?: DocumentOperation[]
       sessionId?: string
       messageId?: string
+      signal?: AbortSignal
     }) => {
       const operations: DocumentOperation[] = [
         ...(input.markdown?.trim()
@@ -109,6 +110,7 @@ export function createDocumentsRuntime(ctx: DocumentsPluginContext) {
       ]
       const model = applyDocumentOperations(createDocument(input.title, input.text), operations)
       const conversionNotes = conversionNotesFor(operations)
+      assertActive(input.signal)
       return {
         ok: true as const,
         artifactId: await createArtifact(model, input),

@@ -16,7 +16,7 @@ import {
   sendText,
 } from "./integration"
 import { MeetingRuntime } from "./runtime"
-import { registerMeetingToolsAndCommands } from "./tools"
+import { handleMeetingCommand, registerMeetingToolsAndActions } from "./tools"
 
 export {
   checkMeetingHealth,
@@ -40,7 +40,7 @@ export default definePlugin({
     const runtime = new MeetingRuntime(context)
     setActiveMeetingState(context, runtime)
 
-    const disposeTools = registerMeetingToolsAndCommands(context, runtime)
+    const disposeTools = registerMeetingToolsAndActions(context, runtime)
     context.lifecycle.onDispose(disposeTools, "cognia-meetings:tools")
 
     if (context.auth?.connections?.onDidChange) {
@@ -67,6 +67,9 @@ export default definePlugin({
     }, "cognia-meetings:runtime")
 
     await runtime.recoverOnStart()
+    return {
+      onCommand: (command, args) => handleMeetingCommand(context, command, args),
+    }
   },
   deactivate: async () => {
     setActiveMeetingState(null, null)
