@@ -58,7 +58,8 @@ export interface DelegatingSdkOptions {
 export function enforceAnthropicPermissionChannel(
   options: DelegatingSdkOptions,
   sendOptions: PermissionSendOptions = {},
-  aliases?: ReadonlyMap<string, string> | null
+  aliases?: ReadonlyMap<string, string> | null,
+  nativeRegistry: readonly string[] = []
 ): DelegatingSdkOptions {
   const promptTool = options.permissionPromptToolName
   if (!promptTool) return options
@@ -75,7 +76,7 @@ export function enforceAnthropicPermissionChannel(
     updatedInput: unknown = input.tool_input
   ): HookOutput | undefined => {
     const toolName = restorePluginToolName(aliases, PLUGIN_TOOLS_SERVER_NAME, input.tool_name)
-    const reason = anthropicToolDenial(sendOptions, toolName, updatedInput, signal)
+    const reason = anthropicToolDenial(sendOptions, toolName, updatedInput, signal, nativeRegistry)
     return reason
       ? {
           hookSpecificOutput: {

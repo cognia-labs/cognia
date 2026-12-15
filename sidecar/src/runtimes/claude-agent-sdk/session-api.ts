@@ -1,3 +1,4 @@
+import type { StoreSendOptions } from "./session-store.ts"
 import type { SessionStore } from "@anthropic-ai/claude-agent-sdk"
 // Top-level Claude Agent SDK session functions (ADR-0090 plan Stage 4).
 //
@@ -81,6 +82,18 @@ const str = (v: unknown) => typeof v === "string" && v.length > 0
  */
 export function sessionApiParamError(method: unknown, params?: Record<string, unknown> | null) {
   const p = params ?? {}
+  if (p.dir !== undefined && !str(p.dir)) return "invalid_dir"
+  if (p.cwd !== undefined && !str(p.cwd)) return "invalid_cwd"
+  if (p.limit !== undefined && (!Number.isSafeInteger(p.limit) || Number(p.limit) <= 0))
+    return "invalid_limit"
+  if (p.offset !== undefined && (!Number.isSafeInteger(p.offset) || Number(p.offset) < 0))
+    return "invalid_offset"
+  if (p.includeSystemMessages !== undefined && typeof p.includeSystemMessages !== "boolean")
+    return "invalid_include_system_messages"
+  if (method === "forkSession") {
+    if (p.title !== undefined && !str(p.title)) return "invalid_title"
+    if (p.upToMessageId !== undefined && !str(p.upToMessageId)) return "invalid_message_id"
+  }
   switch (method) {
     case "listSessions":
     case "resolveSettings":
@@ -126,10 +139,12 @@ export interface SessionApiCall {
   params?: Record<string, unknown> | null
   store?: SessionStore | null
   api?: SessionApi
+  sendOptions?: StoreSendOptions
 }
 export async function callSessionApi({
   method,
   params,
+  sendOptions,
   store,
   api = DEFAULT_SESSION_API,
 }: SessionApiCall) {
@@ -143,29 +158,53 @@ export async function callSessionApi({
     title: string
     tag: string | null
     dir?: string
+    cwd?: string
+    limit?: number
+    offset?: number
+    includeSystemMessages?: boolean
+    upToMessageId?: string
   }
-  const spec = SESSION_API_METHODS[method]
-  // `dir` scopes a filesystem search to one project. Passed through verbatim;
-  // it is the SDK's own option and means nothing to a store-backed call.
+  if (method === "resolveSettings") {
+    const cwd = p.cwd ?? sendOptions?.cwd
+    return api.resolveSettings(cwd ? { cwd } : {})
+  }
+  // The SDK derives projectKey from dir for both files and external stores.
+  // A request for a specific backend must never mutate a different copy.
+  const descriptor = sendOptions?.claudeAgentSdk?.sessionStore
+  if (descriptor && !store) throw new Error("no_session_store")
+  const scope = descriptor?.workspace === undefined ? sendOptions?.cwd : descriptor.workspace
+  if (store && scope !== undefined && p.dir && p.dir !== scope)
+    throw new Error("session_scope_mismatch")
+  const dir = p.dir ?? scope
   const options = {
-    ...(p.dir ? { dir: p.dir } : {}),
-    ...(spec.store && store ? { sessionStore: store } : {}),
+    ...(dir ? { dir } : {}),
+    ...(store ? { sessionStore: store } : {}),
+  }
+  const page = {
+    ...(p.limit !== undefined ? { limit: p.limit } : {}),
+    ...(p.offset !== undefined ? { offset: p.offset } : {}),
   }
 
   switch (method) {
     case "listSessions":
-      return api.listSessions(options)
+      return api.listSessions({ ...options, ...page })
     case "getSessionInfo":
       return api.getSessionInfo(p.sessionId, options)
     case "getSessionMessages":
       // The SDK returns the COMPACTED chain here. Callers that need the raw
       // history read the store directly — noted so nobody "fixes" a short
       // result by re-reading through this path.
-      return api.getSessionMessages(p.sessionId, options)
+      return api.getSessionMessages(p.sessionId, {
+        ...options,
+        ...page,
+        ...(p.includeSystemMessages !== undefined
+          ? { includeSystemMessages: p.includeSystemMessages }
+          : {}),
+      })
     case "listSubagents":
       return api.listSubagents(p.sessionId, options)
     case "getSubagentMessages":
-      return api.getSubagentMessages(p.sessionId, p.agentId, options)
+      return api.getSubagentMessages(p.sessionId, p.agentId, { ...options, ...page })
     case "renameSession":
       return api.renameSession(p.sessionId, p.title, options)
     case "tagSession":
@@ -173,15 +212,17 @@ export async function callSessionApi({
     case "deleteSession":
       return api.deleteSession(p.sessionId, options)
     case "forkSession":
-      return api.forkSession(p.sessionId, options)
+      return api.forkSession(p.sessionId, {
+        ...options,
+        ...(p.title ? { title: p.title } : {}),
+        ...(p.upToMessageId ? { upToMessageId: p.upToMessageId } : {}),
+      })
     case "importSessionToStore": {
       // The one method that REQUIRES a store: without one there is nothing to
       // import into, and the SDK would throw further away from the caller.
       if (!store) throw new Error("no_session_store")
-      return api.importSessionToStore(p.sessionId, store, options)
+      return api.importSessionToStore(p.sessionId, store, dir ? { dir } : {})
     }
-    case "resolveSettings":
-      return api.resolveSettings(options as Parameters<typeof resolveSettings>[0])
     default:
       throw new Error("unknown_method")
   }
@@ -197,7 +238,12 @@ export { buildSessionApiResponse }
  */
 export async function handleSessionApi(
   msg:
-    | { requestId?: unknown; method?: unknown; params?: Record<string, unknown> | null }
+    | {
+        requestId?: unknown
+        method?: unknown
+        params?: Record<string, unknown> | null
+        sendOptions?: StoreSendOptions
+      }
     | null
     | undefined,
   {
@@ -210,9 +256,9 @@ export async function handleSessionApi(
     api?: SessionApi
   }
 ) {
-  const { requestId, method, params } = msg ?? {}
+  const { requestId, method, params, sendOptions } = msg ?? {}
   try {
-    const result = await callSessionApi({ method, params, store, api })
+    const result = await callSessionApi({ method, params, store, api, sendOptions })
     emit(buildSessionApiResponse({ requestId, method, ok: true, result }))
   } catch (err) {
     emit(

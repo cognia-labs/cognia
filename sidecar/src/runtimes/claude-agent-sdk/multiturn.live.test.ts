@@ -12,12 +12,7 @@
 // already abandoned) makes turn 2 hang forever — invisible to the pure unit
 // tests of `restartReason`, which never cross a real turn boundary.
 //
-// NOTE on context retention: against a MOCK upstream the claude-code CLI's
-// `resume` does not replay prior transcript into the request `messages[]`
-// (that round-trips through the real backend's session store), so this test
-// deliberately does NOT assert "turn 1 content appears in turn 2" — that would
-// be asserting mock behaviour, not product behaviour.
-
+// The CLI persists a local transcript even with a mocked Messages API.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
@@ -70,14 +65,14 @@ test("anthropic dispatch handles two sequential turns on one session without sta
     // count as "the turn hit the mock".
     assert.ok(mock.messagesCalls.some(isTurn1), "turn 1 hit the mock with its own prompt")
 
-    // ── Turn 2 (same session, threading `resume` exactly like the renderer) ──
+    await sidecar.waitFor((m) => m.type === "session_ended", { label: "turn #1 retired" })
     // Cursor so the turn-2 waits don't re-match turn 1's frames.
     const since = sidecar.mark()
     sidecar.send({
       type: "send",
       sessionId: "mt-1",
       prompt: "Second question.",
-      options: { resume: sid.sdkSessionId },
+      options: { resumeSessionId: sid.sdkSessionId },
     })
     const assistant2 = await sidecar.waitFor(
       (m) => m.type === "event" && m.event?.type === "assistant",
@@ -92,10 +87,22 @@ test("anthropic dispatch handles two sequential turns on one session without sta
     assert.match(assistantText(assistant2), /second-reply/)
     assert.equal((result2.event as Record<string, unknown>).subtype, "success")
     assert.equal((result2.event as Record<string, unknown>).is_error, false)
-    assert.ok(
-      mock.messagesCalls.some(isTurn2),
-      "turn 2 must make its own upstream request (didn't stall or short-circuit)"
+    assert.ok(sid.sdkSessionId)
+    const next = await sidecar.waitFor((m) => m.type === "sdk_session_id", { sinceIndex: since })
+    assert.equal(next.sdkSessionId, sid.sdkSessionId)
+    assert.equal((result2.event as Record<string, unknown>).session_id, sid.sdkSessionId)
+    const resumed = mock.messagesCalls.find(isTurn2)
+    assert.ok(resumed, "turn 2 must make its own upstream request")
+    const messages = (resumed.messages as Array<{ role: string; content: unknown }>).filter(
+      ({ role }) => role === "assistant" || role === "user"
     )
+    assert.deepEqual(
+      messages.slice(-3).map(({ role }) => role),
+      ["user", "assistant", "user"]
+    )
+    assert.match(JSON.stringify(messages.at(-3)?.content), /First question\./)
+    assert.match(JSON.stringify(messages.at(-2)?.content), /first-reply/)
+    assert.match(JSON.stringify(messages.at(-1)?.content), /Second question\./)
   } finally {
     await sidecar.close()
     await mock.close()

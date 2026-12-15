@@ -229,6 +229,18 @@ test("a failed startup gives the slot back", async () => {
   assert.equal(await p.prewarm(send(), {}), null)
 })
 
+test("a parked process that exits before the claim cannot be handed to a session", async () => {
+  const exit = Promise.withResolvers<void>()
+  const child = fakeWarm()
+  const p = createWarmPool({ startup: async () => ({ ...child.warm, exited: exit.promise }) })
+  assert.equal(await p.prewarm(send()), null)
+  exit.resolve()
+  await exit.promise
+  assert.equal(p.claim(send()), null)
+  assert.equal(p.size, 0)
+  assert.equal(child.state.closed, true)
+})
+
 test("an expired subprocess is CLOSED, not just forgotten", async () => {
   // Dropping the reference leaves a real process running for the app's
   // lifetime — the pool's most expensive possible bug.
@@ -434,6 +446,7 @@ test("actual text-only dispatcher options prewarm and claim safely across sessio
   let cold = 0,
     claims = 0,
     warmed = 0
+  const resumes: string[] = []
   const events: Record<string, unknown>[] = []
   const query: NonNullable<RuntimeDeps["query"]> = ({ prompt }) => ({
     async *[Symbol.asyncIterator]() {
@@ -447,9 +460,18 @@ test("actual text-only dispatcher options prewarm and claim safely across sessio
   })
   const p = createWarmPool({
     startup: async ({ options }) => {
-      warmed++
+      if (options.resume) resumes.push(options.resume)
+      else warmed++
       assert.deepEqual(options.mcpServers, {})
-      assert.equal(options.hooks, undefined)
+      assert.deepEqual(Object.keys(options.hooks ?? {}), [
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+      ])
+      const parked = await options.hooks!.PreToolUse![0]!.hooks[0]!({} as never, "id", {
+        signal: new AbortController().signal,
+      })
+      assert.equal("continue" in parked && parked.continue, false)
       return {
         query(prompt: string | AsyncIterable<SDKUserMessage>) {
           claims++
@@ -491,6 +513,7 @@ test("actual text-only dispatcher options prewarm and claim safely across sessio
     assert.equal(cold, 1)
     assert.equal(claims, 1)
     assert.equal(warmed, 2)
+    assert.deepEqual(resumes, ["first"])
     assert.equal(
       events.some(
         (event) =>

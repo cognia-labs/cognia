@@ -213,6 +213,62 @@ test("tolerates unparseable data payloads and missing finish reason", async () =
   assert.equal(events.at(-1)?.finishReason, "stop") // default
 })
 
+test("an in-band error or truncated SSE marks partial text failed without losing known usage", async () => {
+  const adapter = makeOpenAiCompatVariantAdapter(SPEC)
+  for (const [tail, expected] of [
+    [
+      ['data: {"error":{"message":"upstream exhausted","code":503}}', "data: [DONE]"],
+      /upstream exhausted/,
+    ],
+    [[], /before a finish reason or \[DONE\]/],
+  ] as const) {
+    const result = await adapter.start(
+      REQ(
+        fakeFetch([
+          'data: {"choices":[{"delta":{"content":"partial"}}],"usage":{"prompt_tokens":8}}',
+          ...tail,
+        ])
+      )
+    )
+    const events = await collect(result.fullStream)
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["text-delta", "error"]
+    )
+    const error = events[1]!.error
+    assert.ok(error instanceof Error)
+    assert.match(error.message, expected)
+    if (tail.length) assert.equal((error as Error & { statusCode: number }).statusCode, 503)
+    assert.deepEqual(await result.usage, { promptTokens: 8 })
+  }
+})
+
+test("a named SSE error retains usage carried by the failing frame", async () => {
+  const result = await makeOpenAiCompatVariantAdapter(SPEC).start(
+    REQ(
+      fakeFetch([
+        "event: error",
+        'data: {"message":"quota","usage":{"prompt_tokens":7}}',
+        "data: [DONE]",
+      ])
+    )
+  )
+  const events = await collect(result.fullStream)
+  assert.equal(events.length, 1)
+  assert.equal(events[0]?.type, "error")
+  assert.match(String(events[0]?.error), /quota/)
+  assert.deepEqual(await result.usage, { promptTokens: 7 })
+})
+
+test("an explicit finish reason is sufficient without a DONE sentinel", async () => {
+  const result = await makeOpenAiCompatVariantAdapter(SPEC).start(
+    REQ(fakeFetch(['data: {"choices":[{"finish_reason":"length"}]}']))
+  )
+  assert.deepEqual(await collect(result.fullStream), [
+    { type: "finish", finishReason: "length", usage: {} },
+  ])
+})
+
 test("non-2xx responses throw with status + retry-after + body excerpt", async () => {
   const fetchFn = fakeFetch(["rate limited, slow down"], {
     status: 429,

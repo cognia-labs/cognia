@@ -76,7 +76,7 @@ export async function runJob(job: RunnerJob): Promise<RunnerEnvelope> {
           sourceUrl: result.sourceUrl,
           timestamp: result.timestamp,
           mode: "convert",
-          output: job.options.output,
+          output: result.componentOutputDir,
           stats: result.stats,
           assets: summarizeAssets(result.assets),
         },

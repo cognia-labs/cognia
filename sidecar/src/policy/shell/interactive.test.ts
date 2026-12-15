@@ -158,7 +158,8 @@ test("wrapper unwrapping", () => {
   interactive("sudo vim /etc/hosts", "vim")
   interactive("sudo nohup psql mydb", "psql")
   interactive("env FOO=bar python", "python")
-  nonInteractive("sudo apt-get update")
+  interactive("sudo apt-get update", "sudo")
+  nonInteractive("sudo -n apt-get update")
   nonInteractive("sudo -k")
 })
 

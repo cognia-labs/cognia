@@ -20,6 +20,11 @@ test("createCoreTools emits tools in the fixed CORE_TOOL_NAMES order", () => {
   )
 })
 
+test("createCoreTools passes the run's bash policy to the actual definition", () => {
+  const tools = createCoreTools({ bashPolicy: { maxTimeoutMs: 41_000 } })
+  assert.match(tools.find((tool) => tool.name === "bash")!.description, /41000 ms/)
+})
+
 test("every core tool def is well-shaped (name/description/inputSchema/handler)", () => {
   const tools = createCoreTools({ cwd: ".", readTracker: createReadTracker() })
   for (const t of tools) {
@@ -128,4 +133,12 @@ test("TodoWrite handler summarizes progress", async () => {
   const text = res.content.map((b) => (b as { text?: string }).text).join("\n")
   assert.match(text, /1\/3 completed/)
   assert.match(text, /Working on b/)
+})
+
+test("core tools keep the conversation delivery contract", () => {
+  const defs = createCoreTools({ delivery: { sessionId: "chat" } })
+  assert.match(
+    defs.find((d) => d.name === "Monitor")!.description,
+    /delivered into this conversation/
+  )
 })

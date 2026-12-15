@@ -2,9 +2,9 @@
 
 import { z } from "zod"
 
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
-import { runGit } from "../../../platform/process/git.ts"
+import { gitRunner } from "../../../platform/process/git.ts"
 import { assertRepo, trimTail } from "./run.ts"
 
 const gitDiffShape = {
@@ -17,13 +17,14 @@ const gitDiffShape = {
   context: z.number().int().min(0).max(20).default(3).describe("Context lines."),
 }
 
-async function execGitDiff(args: ToolArgs<typeof gitDiffShape>) {
+async function execGitDiff(args: ToolArgs<typeof gitDiffShape>, extra?: ToolHandlerExtra) {
   try {
-    await assertRepo(args.cwd)
+    const git = gitRunner(extra?.signal)
+    await assertRepo(args.cwd, git)
     const argv = ["diff", `-U${args.context}`]
     if (args.staged) argv.push("--cached")
     if (args.pathspec?.length) argv.push("--", ...args.pathspec)
-    const { stdout } = await runGit(argv, args.cwd)
+    const { stdout } = await git(argv, args.cwd)
     const { text, truncated } = trimTail(stdout || "(no changes)")
     const guidance = truncated
       ? "\n(diff truncated — narrow it with the `pathspec` argument or a smaller `context`.)"

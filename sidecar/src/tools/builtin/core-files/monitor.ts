@@ -17,7 +17,8 @@
 
 import { z } from "zod"
 
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
+import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
 import { resolveShellInvocation } from "./bash.ts"
 import { HOST_RPC_TIMEOUT_MARGIN_MS } from "../../../platform/host-rpc.ts"
@@ -59,7 +60,12 @@ export const monitorShape = {
     .describe(
       "Predicate command line, for the shell condition. It is re-run on an interval until it exits 0; keep it cheap and side-effect free."
     ),
-  cwd: z.string().optional().describe("Working directory for the shell predicate."),
+  cwd: z
+    .string()
+    .optional()
+    .describe(
+      "Working directory for the shell predicate, relative to the session workspace by default."
+    ),
   interval_ms: z
     .number()
     .int()
@@ -120,7 +126,9 @@ export function buildCondition(
   args: Omit<MonitorArgs, "timeout_ms" | "label">,
   {
     resolveShell = resolveShellInvocation,
+    cwd,
   }: {
+    cwd?: string | undefined
     resolveShell?: (command: string) => {
       shell: string
       shellArgs: string[]
@@ -156,7 +164,7 @@ export function buildCondition(
           command: args.command,
           program: shell,
           args: shellArgs,
-          cwd: args.cwd ?? process.cwd(),
+          cwd: resolveToolPath(cwd, args.cwd ?? "."),
           env: { ...env },
           ...(args.interval_ms ? { intervalMs: args.interval_ms } : {}),
         },
@@ -192,15 +200,26 @@ export function describeOutcome(record: Pick<MonitorRecord, "status" | "detail">
 export function createMonitorTool({
   hostRpc,
   sessionId,
+  cwd,
+  processSignal,
   delivery,
   blockingThresholdMs = BLOCKING_THRESHOLD_MS,
   waitChunkMs = WAIT_CHUNK_MS,
 }: CoreFileToolContext & { blockingThresholdMs?: number; waitChunkMs?: number }) {
-  async function execMonitor(args: MonitorArgs) {
+  async function execMonitor(args: MonitorArgs, extra?: ToolHandlerExtra) {
     if (!hostRpc) {
       return toolError("monitors are not available in this session")
     }
-    const built = buildCondition(args)
+    const signal =
+      processSignal && extra?.signal
+        ? AbortSignal.any([processSignal, extra.signal])
+        : (processSignal ?? extra?.signal)
+    if (signal?.aborted)
+      return toolError("Monitor interrupted before registration", "Monitor", {
+        kind: "aborted",
+        effects: "none",
+      })
+    const built = buildCondition(args, { cwd })
     if (!built.ok) return toolError(built.error)
 
     const budget = Math.min(args.timeout_ms ?? BLOCKING_THRESHOLD_MS, MAX_TIMEOUT_MS)
@@ -231,23 +250,53 @@ export function createMonitorTool({
       return toolError(errorText(err), "Monitor")
     }
 
+    // Until we have returned the handle the caller owns an inline watch.
+    // Cancelling it also wakes the host's outstanding wait. Once handed off,
+    // a durable watch is independent of the original call's abort signal.
+    let interrupt!: () => void
+    const interrupted = new Promise<null>((resolve) => {
+      interrupt = () => resolve(null)
+    })
     const deadline = Date.now() + willBlock
-    while (Date.now() < deadline) {
-      const remaining = Math.min(waitChunkMs, deadline - Date.now())
+    signal?.addEventListener("abort", interrupt, { once: true })
+    try {
+      while (!signal?.aborted && Date.now() < deadline) {
+        const remaining = Math.max(0, Math.min(waitChunkMs, deadline - Date.now()))
+        const next = await Promise.race([
+          hostRpc.call(
+            "monitors.wait",
+            { monitorId: record.id, waitMs: remaining, inline: true },
+            { timeoutMs: remaining + HOST_RPC_TIMEOUT_MARGIN_MS }
+          ) as Promise<MonitorRecord>,
+          interrupted,
+        ])
+        if (!next) break
+        record = next
+        if (!signal?.aborted && record.status !== "waiting") {
+          return toolText(`${describeOutcome(record)} (monitor ${record.id})`)
+        }
+      }
+    } catch (err) {
+      if (!signal?.aborted) return toolError(errorText(err), "Monitor")
+    } finally {
+      signal?.removeEventListener("abort", interrupt)
+    }
+    if (signal?.aborted) {
+      let outcome: string
       try {
-        record = (await hostRpc.call(
-          "monitors.wait",
-          // `inline`: what this wait returns settled is this call's result,
-          // so the host marks it and nothing delivers it again.
-          { monitorId: record.id, waitMs: remaining, inline: true },
-          { timeoutMs: remaining + HOST_RPC_TIMEOUT_MARGIN_MS }
+        const stopped = (await hostRpc.call(
+          "monitors.cancel",
+          { monitorId: record.id, requester: owner },
+          { timeoutMs: HOST_RPC_TIMEOUT_MARGIN_MS }
         )) as MonitorRecord
+        outcome = describeOutcome(stopped)
       } catch (err) {
-        return toolError(errorText(err), "Monitor")
+        outcome = `stop unconfirmed: ${errorText(err)}. Check monitor_list.`
       }
-      if (record.status !== "waiting") {
-        return toolText(`${describeOutcome(record)} (monitor ${record.id})`)
-      }
+      return toolError(`Wait interrupted (monitor ${record.id}): ${outcome}`, "Monitor", {
+        kind: "aborted",
+        effects: "unknown",
+      })
     }
 
     // Degraded to an async watch. Say so explicitly, and name the escape hatch

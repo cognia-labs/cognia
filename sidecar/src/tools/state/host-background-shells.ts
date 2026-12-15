@@ -21,7 +21,7 @@
 
 import { HOST_RPC_TIMEOUT_MARGIN_MS } from "../../platform/host-rpc.ts"
 import type { HostRpcClient } from "../../platform/host-rpc.ts"
-import { createBgShellRegistry } from "./background-shells.ts"
+import { createBgShellRegistry, createOutputScanner } from "./background-shells.ts"
 import type {
   BackgroundDelivery,
   BackgroundJobSettlement,
@@ -41,6 +41,7 @@ export type JobOwner = { kind: "session"; sessionId: string } | { kind: "app" }
 /** A byte range of a job's output, as `jobs.read` / `jobs.wait` return it. */
 export interface HostJobSlice {
   data: string
+  fromOffset?: number
   nextOffset: number
   status: string
   exitCode?: number | null
@@ -85,6 +86,7 @@ export type HostReadResult =
       exitCode: number | null
       nextOffset: number
       hasMore: boolean
+      truncated?: boolean
     }
   | { ok: false; reason: string }
 
@@ -96,6 +98,7 @@ export type HostKillByPidResult =
   | { matched: true; ok: false; reason: string }
 
 export interface HostBgShellRow {
+  pid?: number | null | undefined
   id: string
   command: string | undefined
   status: "running" | "exited"
@@ -139,17 +142,7 @@ const errorText = (err: unknown) => String((err as { message?: unknown } | null)
  * rather than failing the read — same tolerance the previous implementation had.
  */
 export function applyLineFilter(text: string, filter: string | undefined): string {
-  if (!filter || !text) return text
-  let re: RegExp
-  try {
-    re = new RegExp(filter)
-  } catch {
-    return text
-  }
-  return text
-    .split("\n")
-    .filter((line) => re.test(line))
-    .join("\n")
+  return createOutputScanner({ filter, maxChars: Math.max(1, text.length) }).scan(text).data
 }
 
 export function createHostBgShellRegistry({
@@ -228,85 +221,94 @@ export function createHostBgShellRegistry({
     return record
   }
 
-  /** One non-blocking read from the caller's cursor (or an explicit offset). */
-  async function read(
-    id: string,
-    { filter, maxChars, fromOffset }: HostReadOptions = {}
-  ): Promise<HostReadResult> {
-    const lookBack = fromOffset !== undefined && Number.isFinite(fromOffset)
-    const start = lookBack ? Number(fromOffset) : (cursors.get(id) ?? 0)
-    let slice: HostJobSlice
-    try {
-      slice = (await hostRpc.call("jobs.read", {
-        jobId: id,
-        fromOffset: start,
-        maxBytes: clampChunk(maxChars),
-      })) as HostJobSlice
-    } catch (err) {
-      return { ok: false, reason: errorText(err) }
-    }
-    // Only advance the shared cursor for a cursor-relative read; an explicit
-    // `fromOffset` is a look-back and must not disturb the caller's position.
-    if (!lookBack) cursors.set(id, slice.nextOffset)
-    return toResult(slice, filter)
+  function read(id: string, opts: HostReadOptions = {}): Promise<HostReadResult> {
+    return readOutput(id, opts)
   }
 
-  /**
-   * Long-poll until `filter` matches, the job exits, or the budget runs out.
-   *
-   * With no filter this returns on the first bytes, exactly like before. WITH a
-   * filter it keeps waiting for a match instead of returning an empty result —
-   * the old implementation advanced its cursor past non-matching bytes and lost
-   * them, so a filtered wait could never actually wait for a pattern.
-   */
-  async function waitForOutput(
+  function waitForOutput(
     id: string,
-    {
-      filter,
-      maxChars,
-      waitMs = 0,
-    }: { filter?: string | undefined; maxChars?: number | undefined; waitMs?: number } = {}
+    opts: HostReadOptions & { waitMs?: number } = {}
   ): Promise<HostReadResult> {
-    const budget = Math.min(Math.max(0, Math.floor(waitMs)), MAX_WAIT_MS)
-    const deadline = Date.now() + budget
-    const cap = clampChunk(maxChars)
-    let cursor = cursors.get(id) ?? 0
-    let accumulated = ""
+    return readOutput(id, opts, opts.waitMs ?? 0)
+  }
 
+  /** Terminal jobs can still have unread log pages. Drain those just like
+   * live pages, stopping on a match, exhausted scan budget, or timeout. */
+  async function readOutput(
+    id: string,
+    { filter, maxChars, fromOffset }: HostReadOptions,
+    waitMs?: number
+  ): Promise<HostReadResult> {
+    const lookBack = fromOffset !== undefined && Number.isFinite(fromOffset)
+    const wait = !lookBack && waitMs !== undefined
+    const deadline = Date.now() + Math.min(Math.max(0, Math.floor(waitMs ?? 0)), MAX_WAIT_MS)
+    const scanner = createOutputScanner({ filter, maxChars: maxChars ?? READ_CHUNK_BYTES })
+    let cursor = lookBack ? fromOffset : (cursors.get(id) ?? 0)
     for (;;) {
       const remaining = Math.max(0, deadline - Date.now())
+      const params = {
+        jobId: id,
+        fromOffset: cursor,
+        maxBytes: Math.min(READ_CHUNK_BYTES, scanner.maxBytes),
+      }
       let slice: HostJobSlice
       try {
-        slice = (await hostRpc.call(
-          "jobs.wait",
-          { jobId: id, fromOffset: cursor, maxBytes: cap, waitMs: remaining },
-          // Outlast the host's own wait, or we would time out on a healthy poll.
-          { timeoutMs: remaining + HOST_RPC_TIMEOUT_MARGIN_MS }
-        )) as HostJobSlice
+        slice = (await (wait
+          ? hostRpc.call(
+              "jobs.wait",
+              { ...params, waitMs: remaining },
+              { timeoutMs: remaining + HOST_RPC_TIMEOUT_MARGIN_MS }
+            )
+          : hostRpc.call("jobs.read", params))) as HostJobSlice
       } catch (err) {
         return { ok: false, reason: errorText(err) }
       }
-      cursor = slice.nextOffset
-      accumulated += slice.data
-      cursors.set(id, cursor)
-
-      const matched = applyLineFilter(accumulated, filter)
-      const done =
-        matched.length > 0 ||
-        slice.status !== "running" ||
-        Date.now() >= deadline ||
-        // No filter and no new bytes with budget exhausted — nothing to wait for.
-        (!filter && remaining === 0)
-      if (done) {
-        return {
-          ok: true,
-          data: matched,
-          status: slice.status,
-          exitCode: slice.exitCode ?? null,
-          nextOffset: cursor,
-          hasMore: Boolean(slice.hasMore),
+      const { data, consumed, truncated } = scanner.scan(slice.data, slice.hasMore)
+      // A full page always carries the authoritative raw byte count. Modern
+      // hosts isolate malformed sequences so a partial page is valid UTF-8.
+      // For older mixed pages, count only the side free of replacement chars.
+      let nextOffset = slice.nextOffset
+      if (consumed < slice.data.length) {
+        const prefix = slice.data.slice(0, consumed)
+        const suffix = slice.data.slice(consumed)
+        if (!suffix.includes("\uFFFD")) {
+          nextOffset -= Buffer.byteLength(suffix)
+        } else if (!prefix.includes("\uFFFD")) {
+          nextOffset = (slice.fromOffset ?? cursor) + Buffer.byteLength(prefix)
+        } else if (
+          Buffer.byteLength(slice.data) ===
+          slice.nextOffset - (slice.fromOffset ?? cursor)
+        ) {
+          nextOffset -= Buffer.byteLength(suffix)
+        } else {
+          return {
+            ok: false,
+            reason:
+              "Cannot page mixed malformed UTF-8 from this host. Retry without a character limit.",
+          }
         }
       }
+      if (!lookBack) cursors.set(id, nextOffset)
+      const hasMore = Boolean(slice.hasMore) || consumed < slice.data.length
+      if (
+        data ||
+        scanner.exhausted ||
+        nextOffset <= cursor ||
+        !slice.data ||
+        (wait && waitMs > 0 && Date.now() >= deadline) ||
+        (!hasMore && (!wait || slice.status !== "running" || !waitMs))
+      ) {
+        return {
+          ok: true,
+          data,
+          status: slice.status,
+          exitCode: slice.exitCode ?? null,
+          nextOffset,
+          hasMore,
+          truncated,
+        }
+      }
+      cursor = nextOffset
     }
   }
 
@@ -430,30 +432,12 @@ export function createHostBgShellRegistry({
   }
 }
 
-function clampChunk(maxChars: number | undefined): number {
-  const n =
-    maxChars !== undefined && Number.isFinite(maxChars)
-      ? Math.floor(Number(maxChars))
-      : READ_CHUNK_BYTES
-  return Math.min(Math.max(1, n), READ_CHUNK_BYTES)
-}
-
-function toResult(slice: HostJobSlice, filter: string | undefined): HostReadResult {
-  return {
-    ok: true,
-    data: applyLineFilter(slice.data, filter),
-    status: slice.status,
-    exitCode: slice.exitCode ?? null,
-    nextOffset: slice.nextOffset,
-    hasMore: Boolean(slice.hasMore),
-  }
-}
-
 /** Shape a host record like the old `list()` rows so callers are unchanged. */
 function toListRow(job: HostJobRecord): HostBgShellRow {
   const endedAt = job.endedAtMs ?? null
   return {
     id: job.id,
+    ...(job.pid != null ? { pid: job.pid } : {}),
     command: job.command,
     status: job.status === "running" ? "running" : "exited",
     exitCode: job.exitCode ?? null,

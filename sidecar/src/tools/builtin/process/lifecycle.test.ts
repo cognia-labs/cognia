@@ -2,7 +2,6 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { execStartProcess, execTerminateProcess } from "./lifecycle.ts"
-import { trackedPids } from "./inventory.ts"
 import { firstText, firstJson } from "../../../../test-support/tool-result.ts"
 import type { SessionBgShellRegistry } from "../../state/host-background-shells.ts"
 
@@ -28,7 +27,6 @@ interface SupervisorCall {
 }
 
 test("terminate_process refuses untracked pids by default", async () => {
-  trackedPids.clear()
   const r = await execTerminateProcess({
     pid: 0x7fffffff,
     force: false,
@@ -156,7 +154,6 @@ test("terminate_process kills a supervised job by process group", async () => {
 test("terminate_process falls back to a raw signal for an unmatched pid", async () => {
   // "not one of our jobs" must not become "refuse to act".
   const { bgShells } = fakeSupervisor({ killByPid: async () => ({ matched: false }) })
-  trackedPids.clear()
   const r = await execTerminateProcess(
     { pid: 0x7fffffff, force: false, allowUntracked: false },
     { bgShells }
@@ -254,4 +251,29 @@ test("start_process fails before its supervisor when host lease resolution fails
   assert.equal(result.isError, true)
   assert.match(firstText(result), /lease exhausted/)
   assert.equal(calls.length, 0)
+})
+
+test("session start_process waits for cancellation, closes stdin and preserves timeout output", async () => {
+  const { createStartProcessTool } = await import("./lifecycle.ts")
+  const tool = createStartProcessTool({ cwd: process.cwd() })
+  const base = { program: "node", detached: false, timeoutSecs: 1 }
+  const eof = await tool.handler({
+    ...base,
+    args: ["-e", "process.stdin.on('end',()=>console.log('eof')).resume()"],
+  })
+  assert.match(firstText(eof), /eof/)
+  assert.equal(firstJson<StartPayload>(eof).exitCode, 0)
+  const hold = {
+    ...base,
+    args: ["-e", "console.log('waiting');setTimeout(()=>console.log('finished'),2500)"],
+  }
+  const stopped = await tool.handler(hold, { signal: AbortSignal.timeout(200) })
+  assert.equal(stopped.isError, true)
+  assert.equal(stopped._meta?.["cognia/failure"]?.kind, "aborted")
+  const timedOut = firstJson<{ timedOut: boolean; stdout: string; exitCode: null }>(
+    await tool.handler(hold)
+  )
+  assert.equal(timedOut.timedOut, true)
+  assert.equal(timedOut.exitCode, null)
+  assert.match(timedOut.stdout, /waiting/)
 })

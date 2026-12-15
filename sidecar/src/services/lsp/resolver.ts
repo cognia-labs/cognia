@@ -87,9 +87,15 @@ export interface PublishDiagnosticsParams {
   diagnostics?: unknown[]
 }
 
+export interface DiagnosticsOptions {
+  text?: string
+  waitMs?: number
+  onPending?: (servers: string[]) => void
+}
+
 export interface LspResolver {
   touchFile(absPath: string, text?: string): Promise<string[]>
-  getDiagnostics(absPath: string, opts?: { text?: string; waitMs?: number }): Promise<unknown[]>
+  getDiagnostics(absPath: string, opts?: DiagnosticsOptions): Promise<unknown[]>
   request(absPath: string, method: string, payload?: Record<string, unknown>): Promise<unknown>
   ingestDiagnostics(params: PublishDiagnosticsParams | null | undefined): void
   forgetDiagnostics?(serverId: string): void
@@ -349,7 +355,7 @@ export function createLspResolver(args: LspResolverOptions): LspResolver {
    */
   async function getDiagnostics(
     absPath: string,
-    opts: { text?: string; waitMs?: number } = {}
+    opts: DiagnosticsOptions = {}
   ): Promise<unknown[]> {
     const touched = await touchFile(absPath, opts.text)
     if (touched.length === 0) throw new Error(`lsp: no language server available for ${absPath}`)
@@ -357,7 +363,9 @@ export function createLspResolver(args: LspResolverOptions): LspResolver {
     const keys = touched.map((id) => docKey(id, uri))
     if (keys.some((key) => !diagnostics.has(key))) await delay(opts.waitMs ?? diagnosticsWaitMs)
     const current = keys.flatMap((key) => diagnostics.get(key) ?? [])
-    if (current.length === 0 && keys.some((key) => !diagnostics.has(key))) {
+    const pending = touched.filter((id) => !diagnostics.has(docKey(id, uri)))
+    if (pending.length) opts.onPending?.(pending)
+    if (current.length === 0 && pending.length) {
       throw new Error(`lsp: diagnostics not yet available for ${absPath}`)
     }
     return current

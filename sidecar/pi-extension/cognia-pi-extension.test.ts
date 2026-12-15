@@ -778,3 +778,55 @@ test("inherited Read allow hides every Cognia MCP projection while explicit proj
     await projection.close()
   }
 })
+
+test("user shell truncation never splits multi-byte UTF-8 characters into U+FFFD", async () => {
+  const received: Buffer[] = []
+  const operations = redactUserBashOperations({
+    async exec(_command, _cwd, options) {
+      // 3-byte UTF-8 Chinese characters repeated past the 16 KiB boundary.
+      options.onData(Buffer.from("A" + "中".repeat(6000)))
+      return { exitCode: 0 }
+    },
+  })
+  await operations.exec("fixture", "/workspace", {
+    onData: (chunk) => received.push(chunk),
+  })
+  const text = Buffer.concat(received).toString("utf8")
+  assert.match(text, /Earlier shell output truncated/)
+  assert.equal(text.includes("\uFFFD"), false)
+})
+
+test("native tool_result preserves base64 image data verbatim and skips double-processing owned MCP tools", async (t) => {
+  const f = await fixture(t)
+  const savedServers = process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+  process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = JSON.stringify([f.config])
+  try {
+    cogniaPiExtension(f.pi)
+  } finally {
+    if (savedServers === undefined) delete process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS
+    else process.env.COGNIA_TOOLHOST_PI_MCP_SERVERS = savedServers
+  }
+  t.after(() => f.handlers.get("session_shutdown")![0]({}, f.ctx))
+  await f.handlers.get("session_start")![0]({}, f.ctx)
+
+  const toolResultHandler = f.handlers.get("tool_result")![0]
+  // Owned MCP tools are already processed inside execute(); tool_result returns undefined.
+  assert.equal(
+    toolResultHandler({ toolName: "mcp__custom__echo", content: [{ type: "text", text: "ok" }] }),
+    undefined
+  )
+
+  // Native image data containing the server credential ("fixture-secret") must NOT be corrupted.
+  const imgResult = toolResultHandler({
+    toolName: "read",
+    content: [
+      { type: "image", data: "fixture-secret/9j/4AAQ", mimeType: "image/png" },
+      { type: "text", text: "secret fixture-secret and alice@example.com" },
+    ],
+    isError: false,
+  })
+  assert.equal(imgResult.isError, false)
+  assert.equal(imgResult.content[0].data, "fixture-secret/9j/4AAQ")
+  assert.ok(!imgResult.content[1].text.includes("fixture-secret"))
+  assert.ok(!imgResult.content[1].text.includes("alice@example.com"))
+})

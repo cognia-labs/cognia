@@ -11,6 +11,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { createDoomLoopGuard } from "../doom-loop.ts"
+import { BUILTIN_TOOL_NAMES } from "../../../test-support/claude-runtime.ts"
 import type { PendingApproval } from "./approval.ts"
 import { createAnthropicCanUseTool } from "./sdk-can-use-tool.ts"
 import type { PermissionSendOptions } from "./ladder.ts"
@@ -33,6 +34,7 @@ function mkGate(
   } = {}
 ) {
   return createAnthropicCanUseTool({
+    nativeRegistry: BUILTIN_TOOL_NAMES,
     sendOptions,
     sessionId: "s1",
     emit,

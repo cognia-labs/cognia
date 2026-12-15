@@ -4,6 +4,28 @@ import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { makeInputStream } from "../../shared/input-stream.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { createAnthropicSession } from "./session.ts"
+import { captureClaudeRuntime } from "../../../test-support/claude-runtime.ts"
+
+test("a prompt cancelled during SDK initialization never reaches the query", async () => {
+  const initializing = Promise.withResolvers<void>()
+  const received: string[] = []
+  const { session, events } = captureClaudeRuntime({}, ({ prompt }) => ({
+    initializationResult: () => initializing.promise,
+    async *[Symbol.asyncIterator]() {
+      for await (const message of prompt) {
+        received.push(String(message.message.content))
+        yield { type: "result", subtype: "success" }
+      }
+    },
+    interrupt() {},
+  }))
+  await new Promise((resolve) => setImmediate(resolve))
+  session.drainPending("interrupted")
+  initializing.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(received, [])
+  assert.equal(events.find((frame) => frame.type === "session_ended")?.interrupted, true)
+})
 
 function makeSession() {
   const inputStream = makeInputStream<SDKUserMessage>()
@@ -29,12 +51,16 @@ test("only accepted user input earns a result and compaction keeps its focus", a
   const { session, state, inputStream } = makeSession()
   assert.equal(session.pushUserMessage("first", "now"), true)
   session.requestCompact("  preserve decisions  ")
-  assert.equal(state.outstandingPrompts, 2)
+  assert.equal(state.pendingPromptIds.size, 2)
   session.closeInput()
   assert.equal(session.pushUserMessage("too late"), false)
-  assert.equal(state.outstandingPrompts, 2)
+  assert.equal(state.pendingPromptIds.size, 2)
   const messages = []
   for await (const message of inputStream.iterable) messages.push(message)
+  assert.deepEqual(
+    [...state.pendingPromptIds],
+    messages.map((message) => message.uuid)
+  )
   assert.equal(messages[0]!.priority, "now")
   assert.equal(messages[1]!.message.content, "/compact preserve decisions")
 })

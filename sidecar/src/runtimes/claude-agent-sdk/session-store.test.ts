@@ -191,7 +191,7 @@ test("store list and delete operations preserve scoped keys and normalize absent
     hostRpc: {
       call: async (method, params) => {
         calls.push({ method, params: params as Record<string, unknown> })
-        return { sessions }
+        return method === "sessionStore.delete" ? { removed: 1 } : { sessions }
       },
     },
     scope: { tenant: "tenant", workspace: "workspace" },
@@ -369,4 +369,69 @@ test("the dispatcher actually builds the store and hands it to query()", async (
   // `sessionStoreFlush` is what makes `flush: "eager"` mean anything; without
   // it the descriptor's field is silently inert.
   assert.match(source, /options\.sessionStoreFlush = flush/)
+})
+
+test("a cold resume and later writes use the original SDK project key even after cwd changes", async () => {
+  const { listSessions } = await import("@anthropic-ai/claude-agent-sdk")
+  for (const workspace of ["/original.project", "/long/" + "w".repeat(210), null]) {
+    const host = fakeHost()
+    const descriptor = { backend: "host-sqlite", workspace }
+    const original = sessionStoreFromSendOptions(
+      { cwd: workspace ?? undefined, claudeAgentSdk: { sessionStore: descriptor } },
+      { hostRpc: host }
+    )!
+    await listSessions({ dir: workspace ?? undefined, sessionStore: original })
+    const projectKey = host.calls[0]!.params.projectKey
+    const resumed = sessionStoreFromSendOptions(
+      { cwd: "/changed", claudeAgentSdk: { sessionStore: descriptor } },
+      { hostRpc: host }
+    )!
+    const key = { projectKey: "-changed", sessionId: "s1" }
+    await resumed.load(key)
+    await resumed.append(key, [ENTRY])
+    await resumed.listSubkeys(key)
+    await resumed.load({ ...key, subpath: "subagents/a" })
+    await resumed.delete(key)
+    for (const { params } of host.calls) {
+      assert.equal(((params.key ?? params) as SessionKey).projectKey, projectKey)
+      assert.deepEqual(params.scope, { tenant: "default", workspace: workspace ?? "default" })
+    }
+  }
+})
+
+test("an absent delete receipt or zero removed entries cannot confirm deletion", async () => {
+  for (const receipt of [{ removed: 0 }, {}]) {
+    await assert.rejects(
+      store({ call: async () => receipt }).delete(KEY),
+      /session_not_found|delete_unconfirmed/
+    )
+  }
+})
+
+test("a summary outage after commit never replays the batch, including across store instances", async () => {
+  const host = fakeHost()
+  const call = host.call.bind(host)
+  const records: SessionStoreEntry[] = []
+  const warnings: string[] = []
+  let inflight = 0
+  let peak = 0
+  host.call = async (method, params) => {
+    if (method === "sessionStore.append") {
+      peak = Math.max(peak, ++inflight)
+      await Promise.resolve()
+      records.push(...(params.entries as SessionStoreEntry[]))
+      inflight--
+    }
+    if (method === "sessionStore.readSummary") throw new Error("summary unavailable")
+    if (method === "sessionStore.load") return { entries: records }
+    return call(method, params)
+  }
+  const deps: Partial<SessionStoreDeps> = { log: (_level, msg) => warnings.push(msg) }
+  const one = store(host, deps)
+  const two = store(host, deps)
+  const second = { ...ENTRY, uuid: "b" }
+  await Promise.all([one.append(KEY, [ENTRY]), two.append(KEY, [second])])
+  assert.deepEqual(await one.load(KEY), [ENTRY, second])
+  assert.equal(peak, 1)
+  assert.equal(warnings.length, 2)
 })

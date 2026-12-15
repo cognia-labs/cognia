@@ -743,3 +743,61 @@ test("partial recoveries enforce session ownership, prune restored files on retr
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })
+
+test("preflight and commit reject invalid old content and existing directories before writing", async (t) => {
+  const dir = await tmp()
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const tracker = createReadTracker()
+  const tool = asCallable(createApplyPatchTool({ cwd: dir, readTracker: tracker }))
+  const abs = path.join(dir, "old")
+  const original = "start\nvalue +20\nend\n"
+  await fsp.writeFile(abs, original)
+  tracker.record(abs, await fsp.stat(abs))
+  await fsp.mkdir(path.join(dir, "folder"))
+  const first = "--- /dev/null\n+++ first\n@@ -0,0 +1 @@\n+new\n"
+  for (const bad of [
+    "--- old\n+++ /dev/null\n@@ -1 +0,0 @@\n-start\n",
+    "--- old\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-start\n-wrong\n-end\n",
+    "--- old\n+++ /dev/null\n@@ -1,4 +0,0 @@\n-start\n-value +20\n-end\n-extra\n",
+    createPatch("old", "start\nvalue +10\nend\n", "new\n"),
+    "--- old\n+++ old\n@@ -2 +2 @@\n-value +2\n+new\n",
+    "--- /dev/null\n+++ folder\n@@ -0,0 +1 @@\n+new\n",
+  ]) {
+    for (const dry_run of [true, false]) {
+      const result = await tool.handler({ patch: first + bad, dry_run }, {})
+      assert.equal(result.isError, true, bad)
+      assert.equal(await fsp.readFile(abs, "utf8"), original)
+      await assert.rejects(fsp.stat(path.join(dir, "first")), { code: "ENOENT" })
+    }
+  }
+})
+
+test("patch diagnostics run concurrently after commit with bounded fanout", async (t) => {
+  const dir = await tmp()
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  let active = 0,
+    max = 0,
+    calls = 0
+  const tool = asCallable(
+    createApplyPatchTool({
+      cwd: dir,
+      lspResolver: {
+        async getDiagnostics() {
+          calls++
+          max = Math.max(max, ++active)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          active--
+          return []
+        },
+      },
+    })
+  )
+  const patch = Array.from(
+    { length: 8 },
+    (_, i) => "--- /dev/null\n+++ f" + i + "\n@@ -0,0 +1 @@\n+x\n"
+  ).join("")
+  const result = await tool.handler({ patch }, {})
+  assert.ok(!result.isError, textOf(result))
+  assert.equal(calls, 8)
+  assert.ok(max > 1 && max <= 4)
+})

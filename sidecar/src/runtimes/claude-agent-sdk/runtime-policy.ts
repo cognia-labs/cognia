@@ -180,7 +180,7 @@ export function createProtectedClaudeQuery({
   create(controller: AbortController): RuntimeQuery | Promise<RuntimeQuery>
   beforeStart?(signal: AbortSignal): Promise<void>
   maxWaitMs?: number
-  onAbort?(reason: string): void
+  onAbort?(reason: string, code?: "deadline_exceeded"): void
   abortOnInterrupt?: boolean
 }) {
   const controller = new AbortController()
@@ -204,14 +204,14 @@ export function createProtectedClaudeQuery({
   })
   // A close can precede iterator consumption; keep its rejection observed.
   void aborted.catch(() => {})
-  const stop = (reason: string) => {
+  const stop = (reason: string, code?: "deadline_exceeded") => {
     if (controller.signal.aborted || finished) return
     const error = new Error(reason)
     controller.abort(error)
     if (timer) clearTimeout(timer)
     timer = undefined
     try {
-      onAbort?.(reason)
+      onAbort?.(reason, code)
     } catch {
       /* renderer cleanup cannot block local cancellation */
     }
@@ -225,7 +225,11 @@ export function createProtectedClaudeQuery({
       if (controller.signal.aborted) throw controller.signal.reason
       if (maxWaitMs !== undefined) {
         timer = setTimeout(
-          () => stop(`unattended retry total invocation deadline exceeded (${maxWaitMs} ms)`),
+          () =>
+            stop(
+              `unattended retry total invocation deadline exceeded (${maxWaitMs} ms)`,
+              "deadline_exceeded"
+            ),
           maxWaitMs
         )
         timer.unref?.()

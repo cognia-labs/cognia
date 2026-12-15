@@ -1,4 +1,5 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { randomUUID } from "node:crypto"
 
 import type { AnthropicTurnState, SessionContext } from "./runtime-types.ts"
 
@@ -23,12 +24,9 @@ export function createAnthropicSession({
     steerCloseTimer = undefined
     inputStream.close()
   }
-  // Prompts pushed into this query that the SDK has not answered with a
-  // `result` frame yet. The stream loop ends the turn when this reaches zero,
-  // which is what lets a STEER extend the turn: `routeSteer` pushes a second
-  // user message into the live query, and ending on the first `result` would
-  // close the input before the steered leg ever ran.
-  const state: AnthropicTurnState = { outstandingPrompts: 0 }
+  // A single result can answer a batch of prompts or consume a steer between
+  // tool rounds. Track the SDK's join keys, never a predicted result count.
+  const state: AnthropicTurnState = { pendingPromptIds: new Set() }
   const session = {
     _ended: false,
     q,
@@ -42,16 +40,16 @@ export function createAnthropicSession({
       // crosses the threshold on the 3rd TURN of a multi-turn session and
       // forces approval prompts forever after.
       doomGuard.reset()
+      const uuid = randomUUID()
       const accepted = inputStream.push({
         type: "user",
+        uuid,
         message: { role: "user", content },
         parent_tool_use_id: null,
         session_id: sessionId,
         ...(priority ? { priority } : {}),
       })
-      // Only an ACCEPTED push earns a `result`; a rejected one (closed input)
-      // would leave the counter permanently above zero and hang the turn.
-      if (accepted !== false) state.outstandingPrompts += 1
+      if (accepted !== false) state.pendingPromptIds.add(uuid)
       return accepted
     },
     // Manual compaction: the Agent SDK owns compaction and intercepts a

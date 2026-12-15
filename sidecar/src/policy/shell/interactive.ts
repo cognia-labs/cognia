@@ -285,8 +285,39 @@ const EDITORS: ReadonlySet<string> = new Set([
   "pico",
   "ed",
   "micro",
+  "hx",
+  "helix",
 ])
-const PAGERS: ReadonlySet<string> = new Set(["top", "htop", "less", "more", "man"])
+const PAGERS: ReadonlySet<string> = new Set([
+  "top",
+  "htop",
+  "btop",
+  "glances",
+  "less",
+  "more",
+  "man",
+  "lazygit",
+  "tig",
+  "fzf",
+  "tmux",
+  "screen",
+  "ncdu",
+  "ranger",
+  "lf",
+  "yazi",
+  "k9s",
+  "mc",
+])
+const SHELLS: ReadonlySet<string> = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "ksh",
+  "tcsh",
+  "csh",
+  "dash",
+])
 const REPLS: ReadonlySet<string> = new Set([
   "python",
   "python3",
@@ -509,6 +540,17 @@ function classifySegment(head: string, args: string[]): InteractiveVerdict | nul
   if (PAGERS.has(head)) {
     return { interactive: true, head, reason: `${head} is a pager / full-screen program` }
   }
+  if (SHELLS.has(head)) {
+    const disqualified = positionalArgs(args).length > 0 || hasAnyFlag(args, REPL_ACTION_FLAGS)
+    if (!disqualified) {
+      return {
+        interactive: true,
+        head,
+        reason: `${head} with no script or -c starts an interactive shell`,
+      }
+    }
+    return null
+  }
   if (REPLS.has(head)) {
     const disqualified = positionalArgs(args).length > 0 || hasAnyFlag(args, REPL_ACTION_FLAGS)
     if (!disqualified) {
@@ -536,6 +578,91 @@ function classifySegment(head: string, args: string[]): InteractiveVerdict | nul
   return classifyPassphrase(head, args)
 }
 
+function classifyPrivilegeEscalation(
+  rawHead: string,
+  rawArgs: string[]
+): InteractiveVerdict | null {
+  const SUDO_VALUE_FLAGS = new Set(["u", "g", "p", "C", "T", "r", "t", "h", "U", "D", "R"])
+  const DOAS_VALUE_FLAGS = new Set(["u", "C"])
+  const OUTER_WRAPPERS = new Set(["env", "time", "nohup", "nice", "command", "builtin"])
+
+  let head = rawHead
+  let args = rawArgs
+  for (let depth = 0; depth < 6 && OUTER_WRAPPERS.has(head); depth++) {
+    let i = 0
+    while (i < args.length) {
+      const tok = args[i] ?? ""
+      if (tok === "--") {
+        i++
+        break
+      }
+      if (head === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        i++
+        continue
+      }
+      if (tok.startsWith("-")) {
+        if (
+          ((head === "env" && tok === "-u") || (head === "nice" && tok === "-n")) &&
+          i + 1 < args.length
+        ) {
+          i += 2
+          continue
+        }
+        i++
+        continue
+      }
+      break
+    }
+    if (i >= args.length) return null
+    head = args[i]!
+    args = args.slice(i + 1)
+  }
+
+  if (head !== "sudo" && head !== "doas") return null
+  const valueFlags = head === "sudo" ? SUDO_VALUE_FLAGS : DOAS_VALUE_FLAGS
+  const ownFlags: string[] = []
+  let idx = 0
+  while (idx < args.length) {
+    const tok = args[idx] ?? ""
+    if (tok === "--") {
+      idx++
+      break
+    }
+    if (!tok.startsWith("-") || tok === "-") break
+    ownFlags.push(tok)
+    if (
+      !tok.startsWith("--") &&
+      tok.length >= 2 &&
+      valueFlags.has(tok[tok.length - 1]!) &&
+      idx + 1 < args.length
+    ) {
+      idx += 2
+      continue
+    }
+    idx++
+  }
+
+  const nonInteractive = hasAnyFlag(ownFlags, [{ short: "n" }, { long: "non-interactive" }])
+  const interactiveShell =
+    head === "sudo" &&
+    hasAnyFlag(ownFlags, [{ short: "i" }, { long: "login" }, { short: "s" }, { long: "shell" }])
+  if (interactiveShell) {
+    return {
+      interactive: true,
+      head,
+      reason: "sudo -i/-s launches an interactive root shell on a TTY",
+    }
+  }
+  if (idx < args.length && !nonInteractive) {
+    return {
+      interactive: true,
+      head,
+      reason: `${head} without -n may prompt for a password on a TTY`,
+    }
+  }
+  return null
+}
+
 /**
  * Decide whether a command line would block on a TTY. Any single interactive
  * segment makes the whole line interactive.
@@ -545,6 +672,8 @@ export function detectInteractiveCommand(command: string): InteractiveVerdict {
     const { head, args } = peelWrappers(seg.head, seg.args)
     const verdict = classifySegment(head, args)
     if (verdict?.interactive) return verdict
+    const priv = classifyPrivilegeEscalation(seg.head, seg.args)
+    if (priv?.interactive) return priv
   }
   return { interactive: false, reason: "no interactive command detected" }
 }

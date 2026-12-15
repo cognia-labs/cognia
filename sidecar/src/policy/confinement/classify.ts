@@ -23,6 +23,7 @@
 //
 // Pure: no I/O beyond path canonicalisation (mirrors `src/platform/fs/paths.ts`).
 
+import { parsePatch, type StructuredPatch } from "diff"
 import { assertPathInside, canonicalisePartial, resolveToolPath } from "../../platform/fs/paths.ts"
 import { isSecretPath } from "../../platform/fs/secret-paths.ts"
 
@@ -216,7 +217,7 @@ export function barePluginToolName(toolName: unknown): string | null {
 
 /**
  * Names the host's sandboxed-tools plugin occupies under the plugin-tools
- * server. Their class is hardcoded in `sandboxAliases` below — a manifest
+ * server. Their class is hardcoded in `confinementToolName` below — a manifest
  * `access` declaration must not re-classify (let alone downgrade) them.
  */
 const RESERVED_PLUGIN_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -225,6 +226,24 @@ const RESERVED_PLUGIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   "sandbox_text_editor",
   "sandbox_bash",
 ])
+
+/** Keep the permission and execution layers on the same reserved names. */
+export function confinementToolName(toolName: string, input: unknown) {
+  const reserved = barePluginToolName(toolName)
+  if (!reserved || !RESERVED_PLUGIN_TOOL_NAMES.has(reserved)) return bareToolName(toolName)
+  if (reserved === "sandbox_text_editor")
+    return (input as { command?: unknown } | null)?.command === "view" ? "read" : "edit"
+  return reserved.slice("sandbox_".length)
+}
+
+/** Resolve the exact destination used by apply_patch, including deletes. */
+export function patchTarget(fp: StructuredPatch) {
+  const deletion = !fp.newFileName || fp.newFileName === "/dev/null"
+  const creation = !fp.oldFileName || fp.oldFileName === "/dev/null"
+  const rel = (deletion ? fp.oldFileName : fp.newFileName)?.replace(/^[ab]\//, "")
+  if (!rel || rel === "/dev/null") throw new Error("patch is missing a target file path")
+  return { rel, creation, deletion }
+}
 
 /**
  * Build the per-dispatch plugin-tools metadata map consumed by the
@@ -289,6 +308,14 @@ export function collectPathTargets(
     return wd ? [wd] : []
   }
   const out: string[] = []
+  if (bare === "apply_patch" && typeof obj.patch === "string") {
+    try {
+      for (const file of parsePatch(obj.patch)) out.push(patchTarget(file).rel)
+    } catch {
+      // The tool uses the same parser and refuses malformed input before I/O.
+      return []
+    }
+  }
   const keys = extraKeys?.length ? [...PATH_KEYS, ...extraKeys] : PATH_KEYS
   for (const key of keys) {
     const v = obj[key]
@@ -348,7 +375,7 @@ export function classifyToolCallConfinement(
     ? (policy.roots as unknown[]).filter((root): root is string => Boolean(root))
     : []
   if (roots.length === 0) return null
-  const bare = bareToolName(toolName)
+  const bare = confinementToolName(toolName, input)
   let isWrite = WRITE_TOOLS.has(bare) || BASH_TOOLS.has(bare)
   let isRead = READ_TOOLS.has(bare)
   let pluginPathKeys: string[] | undefined

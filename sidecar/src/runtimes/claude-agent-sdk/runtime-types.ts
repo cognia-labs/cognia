@@ -21,6 +21,7 @@ export interface RuntimeEvent {
   [key: string]: unknown
 }
 export interface RuntimeQuery extends AsyncIterable<RuntimeEvent> {
+  initializationResult?(): Promise<unknown>
   interrupt(): unknown
   close?(): void
   waitForProcessExit?(): Promise<void>
@@ -31,6 +32,7 @@ export interface RuntimeQuery extends AsyncIterable<RuntimeEvent> {
 }
 export interface BaseContext {
   sessionId: string
+  waitForOutput?(): Promise<void> | undefined
   sendOptions: SendOptions
   emit: Emit
   log: Log
@@ -75,7 +77,7 @@ export type TurnStopCause =
 
 /** Per-query turn state shared by the session, the runtime and the pump. */
 export interface AnthropicTurnState {
-  outstandingPrompts: number
+  pendingPromptIds: Set<string>
   stopCause?: TurnStopCause
 }
 

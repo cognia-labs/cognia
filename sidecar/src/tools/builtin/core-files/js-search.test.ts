@@ -146,3 +146,17 @@ test("hasBinaryExtension flags known-binary file types", () => {
   assert.equal(hasBinaryExtension("src/index.ts"), false)
   assert.equal(hasBinaryExtension("README"), false)
 })
+
+test("jsGrep distinguishes incomplete scans from clean empty results", async (t) => {
+  const root = await makeFixture()
+  t.after(() => fsp.rm(root, { recursive: true, force: true }))
+  await fsp.writeFile(path.join(root, "big.txt"), "x".repeat(4 * 1024 * 1024 + 1))
+  const result = await jsGrep({ root, pattern: "absent", glob: "*.txt" })
+  assert.equal(result.truncated, true)
+  assert.match(result.note ?? "", /4 MiB/)
+  await assert.rejects(jsGrep({ root, pattern: "x", signal: AbortSignal.abort() }), /abort/i)
+})
+
+test("regex search rejects unbounded pattern size before traversing files", async () => {
+  await assert.rejects(jsGrep({ pattern: "x".repeat(8193), root: "/missing" }), /pattern too long/)
+})

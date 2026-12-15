@@ -7,9 +7,9 @@
 
 import { z } from "zod"
 
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
-import { runGit } from "../../../platform/process/git.ts"
+import { gitRunner } from "../../../platform/process/git.ts"
 import { assertRepo } from "./run.ts"
 
 // ---- git_stage (WRITE) ----------------------------------------------------
@@ -22,17 +22,21 @@ const gitStageShape = {
     .describe("Repo-relative paths to stage (git add). Use '.' to stage all."),
 }
 
-async function execGitStage(args: ToolArgs<typeof gitStageShape>) {
+async function execGitStage(args: ToolArgs<typeof gitStageShape>, extra?: ToolHandlerExtra) {
   try {
-    await assertRepo(args.cwd)
-    await runGit(["add", "--", ...args.paths], args.cwd)
-    const { stdout } = await runGit(["status", "--porcelain"], args.cwd)
+    const git = gitRunner(extra?.signal)
+    const root = (await git(["rev-parse", "--show-toplevel"], args.cwd)).stdout.replace(
+      /\r?\n$/,
+      ""
+    )
+    await git(["--literal-pathspecs", "add", "--", ...args.paths], root)
+    const { stdout } = await git(["status", "--porcelain"], root)
     // `git add` exits 0 having staged nothing when every path matched only
     // ignored or unchanged files. Echoing `args.paths` as `staged` therefore
     // asserted something git never confirmed. Report what the index actually
     // holds; `requested` keeps the model's own input visible for comparison.
-    const { stdout: stagedOut } = await runGit(["diff", "--cached", "--name-only"], args.cwd)
-    const staged = stagedOut.split(/\r?\n/).filter(Boolean)
+    const { stdout: stagedOut } = await git(["diff", "--cached", "--name-only", "-z"], root)
+    const staged = stagedOut.split("\0").filter(Boolean)
     return toolText({
       requested: args.paths,
       staged,
@@ -64,13 +68,14 @@ const gitCommitShape = {
   signoff: z.boolean().default(false).describe("Append a Signed-off-by trailer."),
 }
 
-async function execGitCommit(args: ToolArgs<typeof gitCommitShape>) {
+async function execGitCommit(args: ToolArgs<typeof gitCommitShape>, extra?: ToolHandlerExtra) {
   try {
-    await assertRepo(args.cwd)
+    const git = gitRunner(extra?.signal)
+    await assertRepo(args.cwd, git)
     const argv = ["commit", "-m", args.message]
     if (args.signoff) argv.push("--signoff")
-    await runGit(argv, args.cwd)
-    const { stdout: hash } = await runGit(["rev-parse", "HEAD"], args.cwd)
+    await git(argv, args.cwd)
+    const { stdout: hash } = await git(["rev-parse", "HEAD"], args.cwd)
     return toolText({ committed: true, hash: hash.trim() })
   } catch (err) {
     return toolError(err, "git_commit")

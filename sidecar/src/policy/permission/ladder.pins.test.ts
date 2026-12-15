@@ -21,6 +21,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { createDoomLoopGuard } from "../doom-loop.ts"
+import { BUILTIN_TOOL_NAMES } from "../../../test-support/claude-runtime.ts"
 import { createToolPermissionGate } from "./ai-sdk-gate.ts"
 import type { PendingApproval } from "./approval.ts"
 import { enforceAnthropicPermissionChannel } from "./delegated-approval.ts"
@@ -211,6 +212,7 @@ async function observe(call: Call): Promise<Observation> {
   let syncError: unknown = MISSING
   if (call.rail === "sdk") {
     const canUseTool = createAnthropicCanUseTool({
+      nativeRegistry: BUILTIN_TOOL_NAMES,
       sendOptions: call.sendOptions,
       sessionId: "s1",
       emit,

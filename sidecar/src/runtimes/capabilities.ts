@@ -13,8 +13,7 @@ export const ADAPTER_CAPABILITIES = {
     "permissions.interrupt-resume",
     "permissions.set-mode",
     "subagents.native",
-    // Steering is implemented for this rail and this rail only — `routeSteer()`
-    // in agent-host.mjs rejects every non-anthropic provider.
+    // Steering uses this rail's streaming input across all supported providers.
     "steer",
     "set-model",
     "compaction",

@@ -183,3 +183,16 @@ test("formatLocations preserves end line and column for multi-line target ranges
   })
   assert.match(out, /big\.ts:20:1-45:2$/)
 })
+
+test("partial diagnostics retain errors and identify pending servers", async () => {
+  const tools = createLspTools({
+    ...fakeResolver(),
+    async getDiagnostics(_file, opts) {
+      opts?.onPending?.(["lint"])
+      return [{ severity: 1, message: "boom", range: { start: { line: 0, character: 0 } } }]
+    },
+  })
+  const output = firstText(await find(tools, "lsp_diagnostics").handler({ file: "/p/a.ts" }))
+  assert.match(output, /boom/)
+  assert.match(output, /pending.*lint/i)
+})

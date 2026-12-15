@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { HookEnvelope, PluginHookFrame } from "./kernel/types.ts"
@@ -303,11 +303,14 @@ test("hook output carrying PII is refused before it reaches the model", async ()
 
 test("workspaceSnapshot injects a budgeted startup/resume summary via SessionStart even without user hooks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ai-sdk-snap-"))
+  mkdirSync(join(dir, ".git"))
   writeFileSync(join(dir, "package.json"), "{}")
   const hooks = createAiSdkSettingsHooks(
     undefined,
     session({
       cwd: dir,
+      projectContentAllowed: async () => true,
+      personalEgressFenced: () => false,
       workspaceSnapshot: {
         enabled: true,
         maxChars: 500,
@@ -323,4 +326,87 @@ test("workspaceSnapshot injects a budgeted startup/resume summary via SessionSta
   assert.match(startup.additionalContext ?? "", /branch=main head=1234567 dirty=0/)
   const resumed = await hooks!.sessionStart("resume")
   assert.match(resumed.additionalContext ?? "", /Workspace startup snapshot \(resume:/)
+})
+
+test("a startup snapshot requires fresh trust, open egress and PII-free metadata", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ai-sdk-snap-"))
+  mkdirSync(join(dir, ".git"))
+  writeFileSync(join(dir, "package.json"), "{}")
+  let reads = 0
+  const workspaceSnapshot = {
+    enabled: true,
+    runGit: async () => {
+      reads++
+      return "card 4111 1111 1111 1111"
+    },
+  }
+  const start = async (trusted?: boolean, fenced = false) => {
+    const hooks = createAiSdkSettingsHooks(
+      undefined,
+      session({
+        cwd: dir,
+        workspaceSnapshot,
+        projectContentAllowed: trusted === undefined ? undefined : async () => trusted,
+        personalEgressFenced: () => fenced,
+      })
+    )!
+    return hooks.sessionStart("startup")
+  }
+  assert.deepEqual(await start(), {})
+  assert.deepEqual(await start(false), {})
+  assert.deepEqual(await start(true, true), {})
+  assert.equal(reads, 0)
+  assert.deepEqual(await start(true), {})
+  assert.ok(reads > 0)
+})
+
+test("a slow Host cannot hold startup open or trigger a scan after the budget", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ai-sdk-snap-"))
+  mkdirSync(join(dir, ".git"))
+  writeFileSync(join(dir, "package.json"), "{}")
+  let reads = 0
+  const hooks = createAiSdkSettingsHooks(
+    undefined,
+    session({
+      cwd: dir,
+      personalEgressFenced: () => false,
+      projectContentAllowed: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        return true
+      },
+      workspaceSnapshot: {
+        enabled: true,
+        timeoutMs: 20,
+        runGit: async () => {
+          reads++
+          return ""
+        },
+      },
+    })
+  )!
+  assert.deepEqual(await hooks.sessionStart("startup"), {})
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  assert.equal(reads, 0)
+})
+
+test("an unsupported defer cannot displace an ask on the AI SDK", async () => {
+  const audits: HookEnvelope[] = []
+  const hooks = createAiSdkSettingsHooks(
+    {
+      PreToolUse: [
+        {
+          hooks: [
+            printing({ permissionDecision: "ask" }),
+            printing({ permissionDecision: "defer" }),
+          ],
+        },
+      ],
+    },
+    session({ emitAudit: (frame: HookEnvelope) => audits.push(frame) })
+  )
+  assert.deepEqual(await hooks!.preToolUse({ toolName: "Read", input: {} }), { permission: "ask" })
+  assert.deepEqual(
+    audits.map((a) => a.event.effect),
+    ["applied", "observed"]
+  )
 })

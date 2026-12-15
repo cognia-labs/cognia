@@ -29,6 +29,7 @@ function resultUsage(result: NativeHookResult | undefined): StepUsage | undefine
     : undefined
 }
 export interface NativeHookQuery extends AsyncIterable<NativeHookResult> {
+  close?(): void
   interrupt?(): Promise<unknown>
 }
 export type NativeHookQueryInput = {
@@ -327,7 +328,14 @@ export function createNativeHookExecutor({
       timedOut ? hookFailure.timeout(timeoutMs) : hookFailure.aborted()
     try {
       if (handler.type === "mcp_tool") return await runMcpTool(handler, controller.signal, stopped)
-      return await runModelHook(handler, payloadJson, controller.signal, deadlineAt, stopped)
+      return await runModelHook(
+        handler,
+        payloadJson,
+        controller.signal,
+        deadlineAt,
+        stopped,
+        context.timings
+      )
     } finally {
       clearTimeout(timer)
       context.signal?.removeEventListener?.("abort", onOuterAbort)
@@ -370,7 +378,8 @@ export function createNativeHookExecutor({
     payloadJson: string,
     signal: AbortSignal,
     deadlineAt: number,
-    stopped: () => HookOutcome
+    stopped: () => HookOutcome,
+    timings: NativeHookContext["timings"]
   ): Promise<HookOutcome> {
     const isPrompt = handler.type === "prompt"
     const surface = isPrompt ? undefined : parentToolSurface?.()
@@ -381,10 +390,20 @@ export function createNativeHookExecutor({
     }
 
     // Reserve before the query: the dollar cap, then the turn's hold.
-    const dollars = await budget.reserve({ signal, deadlineAt })
-    if (dollars === "exhausted") return { block: HOOK_BUDGET_EXHAUSTED }
-    if (typeof dollars !== "object") return stopped()
-    const tokens = turnBudget ? await turnBudget.reserve(signal) : undefined
+    const start = timings && performance.now()
+    let dollars: PoolHold | PoolRefusal | undefined
+    let tokens: PoolHold | PoolRefusal | undefined
+    try {
+      dollars = await budget.reserve({ signal, deadlineAt })
+      if (dollars === "exhausted") return { block: HOOK_BUDGET_EXHAUSTED }
+      if (typeof dollars !== "object") return stopped()
+      tokens = await turnBudget?.reserve(signal)
+    } catch (error) {
+      if (typeof dollars === "object") budget.settle(dollars, 0)
+      throw error
+    } finally {
+      if (timings && start !== undefined) timings.budgetWaitMs = performance.now() - start
+    }
     if (tokens !== undefined && typeof tokens !== "object") {
       budget.settle(dollars, 0)
       if (tokens === "exhausted") return { block: TURN_BUDGET_EXHAUSTED }
@@ -528,29 +547,46 @@ export function createNativeHookExecutor({
       return { failure: String(errorMessage(error)) }
     }
 
+    // The SDK's close terminates its subprocess. An interrupt-only adapter can
+    // still hang in next(), so the caller must not wait for it to acknowledge.
+    const cancelled = Promise.withResolvers<void>()
     const onAbort = () => {
-      void q.interrupt?.()
+      cancelled.resolve()
+      if (q.close) q.close()
+      else void q.interrupt?.().catch(() => {})
     }
-    if (signal.aborted) onAbort()
-    else signal.addEventListener("abort", onAbort, { once: true })
-
+    if (signal.aborted) {
+      onAbort()
+      return {}
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
     let result: NativeHookResult | undefined
     // The turn's hold caps the tokens this query may spend; past it, stop.
     // The SDK repeats a message's usage on each of its content blocks, so the
     // latest report per message replaces the earlier.
     let spentTokens = 0
     const byMessage = new Map<string, number>()
-    try {
+    const consume = async () => {
       for await (const event of q) {
+        if (signal.aborted) return
         if (event?.type === "result") result = event
         const message = (event as { message?: { id?: string; usage?: StepUsage } })?.message
         if (tokens && Number.isFinite(tokens.amount) && message?.usage) {
           const reported = usageTokens(message.usage)
           spentTokens += message.id ? reported - (byMessage.get(message.id) ?? 0) : reported
           if (message.id) byMessage.set(message.id, reported)
-          if (spentTokens >= tokens.amount) onAbort()
+          if (spentTokens >= tokens.amount) {
+            onAbort()
+            return
+          }
         }
       }
+    }
+    try {
+      await Promise.race([consume(), cancelled.promise])
+      // An unconfirmed stop consumes the entire reservation. Late reports
+      // cannot refund it or influence the decision.
+      if (signal.aborted) return {}
     } catch (error) {
       return { ...(result ? { result } : {}), failure: String(errorMessage(error)) }
     } finally {

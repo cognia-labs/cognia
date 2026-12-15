@@ -473,3 +473,11 @@ for (const [runtime, executable] of [
     }
   )
 }
+
+test("runEngine waits for child exit when cancelled", async () => {
+  const ac = new AbortController()
+  const child = fakeSpawn({ hang: true })
+  const result = runEngine(bareJob(), { ...injected(child, { timeoutMs: 200 }), signal: ac.signal })
+  setTimeout(() => ac.abort(), 10)
+  await assert.rejects(result, /abort/i)
+})

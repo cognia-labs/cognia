@@ -56,9 +56,11 @@ test("relays JSON-RPC and applies the negotiated protocol version", async () => 
     createGuard: () => guard,
     createTransport: () => remote,
   })
+  input.write("malformed\n")
   input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`)
   await running
 
+  assert.equal(JSON.parse(rendered.split("\n")[0]!).error.code, -32700)
   assert.equal(rendered.includes('"protocolVersion":"2025-11-25"'), true)
   assert.deepEqual(calls, [
     "start",

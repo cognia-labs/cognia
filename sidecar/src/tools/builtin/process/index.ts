@@ -15,15 +15,12 @@ import {
 } from "./query.ts"
 import {
   checkProgramAllowedTool,
-  getProcessManagerStatusTool,
-  getTrackedProcessesTool,
+  createProcessManagerTools,
   execCheckProgramAllowed,
   execGetProcessManagerStatus,
   execGetTrackedProcesses,
 } from "./manager.ts"
 import {
-  startProcessTool,
-  terminateProcessTool,
   createStartProcessTool,
   createTerminateProcessTool,
   execStartProcess,
@@ -36,7 +33,6 @@ import {
   parseCsvRow,
   isProgramAllowed,
   formatProcess,
-  trackedPids,
   pickField,
   compareBy,
 } from "./inventory.ts"
@@ -54,39 +50,15 @@ export const PROCESS_TOOL_NAMES = Object.freeze([
   "terminate_process",
 ])
 
-export const processTools = [
-  listProcessesTool,
-  getProcessTool,
-  searchProcessesTool,
-  topMemoryProcessesTool,
-  checkProgramAllowedTool,
-  getProcessManagerStatusTool,
-  getTrackedProcessesTool,
-  startProcessTool,
-  terminateProcessTool,
-]
-
-/**
- * Build the process category bound to a session's background-job supervisor.
- *
- * Only the two WRITE tools care: `start_process` spawns through the supervisor
- * so a `detached` start is reapable and captured rather than an orphan daemon,
- * and `terminate_process` kills the whole process group of a supervised job.
- * The seven read-only tools are shared verbatim, so a missing supervisor
- * degrades the category rather than removing it.
- *
- * Emission order is identical to `processTools` — see PROCESS_TOOL_NAMES.
- */
+/** Inventory, process starts and stops share one executor's supervisor. */
 export function createProcessTools(ctx: ProcessToolContext = {}) {
-  if (!ctx.bgShells && !ctx.builtinProcessSandbox) return processTools
   return assertOrder([
     listProcessesTool,
     getProcessTool,
     searchProcessesTool,
     topMemoryProcessesTool,
     checkProgramAllowedTool,
-    getProcessManagerStatusTool,
-    getTrackedProcessesTool,
+    ...createProcessManagerTools(ctx.bgShells),
     createStartProcessTool(ctx),
     createTerminateProcessTool(ctx),
   ])
@@ -104,7 +76,7 @@ function assertOrder<T extends { name: string }>(tools: T[]): T[] {
   return tools
 }
 
-assertOrder(processTools)
+export const processTools = createProcessTools()
 
 export const __testExports = {
   execListProcesses,
@@ -121,7 +93,6 @@ export const __testExports = {
   parseCsvRow,
   isProgramAllowed,
   formatProcess,
-  trackedPids,
   pickField,
   compareBy,
 }

@@ -535,3 +535,22 @@ test("a turn without an engine mode keeps every Cognia tool", () => {
     session.closeInput()
   }
 })
+
+test("Claude plan tools wait for the saved Host plan id", async () => {
+  const { session, registered, events } = codeRuntime()
+  try {
+    const promise = registered.create_plan!.handler(
+      { title: "plan", steps: [{ title: "a" }] },
+      { toolCallId: "create-one" }
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    const frame = events.find((event) => event.type === "plugin_tool_exec")
+    assert.equal(frame?.name, "create_plan")
+    session.pendingPluginToolCalls
+      .get(String(frame?.toolUseId))
+      ?.resolve({ result: { persisted: true, planId: "saved" } })
+    assert.equal(firstJson<{ planId: string }>(await promise).planId, "saved")
+  } finally {
+    session.closeInput()
+  }
+})

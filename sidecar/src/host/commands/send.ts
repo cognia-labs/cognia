@@ -69,6 +69,8 @@ export function providerVisibleSendPayloadIsSafe({
     prompt,
     ...(options?.initialConversation ? { initialConversation: options.initialConversation } : {}),
     systemPrompt: options?.systemPrompt,
+    dynamicSystemPrompt: options?.dynamicSystemPrompt,
+    dynamicTurnContext: options?.dynamicTurnContext,
     appendSystemPrompt: options?.appendSystemPrompt,
     ...(options?.agents ? { agents: options.agents } : {}),
     ...(options?.pluginTools ? { pluginTools: options.pluginTools } : {}),
@@ -77,6 +79,7 @@ export function providerVisibleSendPayloadIsSafe({
     ...(sdk
       ? {
           claudeAgentSdk: {
+            systemPrompt: sdk.systemPrompt,
             outputFormat: sdk.outputFormat,
             permissionPromptToolName: sdk.permissionPromptToolName,
             planModeInstructions: sdk.planModeInstructions,

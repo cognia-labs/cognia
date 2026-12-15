@@ -1,3 +1,4 @@
+import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import { buildProvider } from "./provider.ts"
 import { buildTransport, isUnauthorized, loadSdk } from "./transport.ts"
@@ -149,7 +150,7 @@ async function runHeadlessStage(
     const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
     const provider = buildProvider(authState, {
       redirectUrl: parsedRedirect.href,
-      scope: server.config?.scope,
+      scope: mcpOAuthScopes(server.config).join(" ") || undefined,
       state: csrf,
       onRedirect: async (url) => {
         authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork).href

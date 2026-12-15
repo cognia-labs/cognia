@@ -2,10 +2,15 @@ import type { MCPClientConfig, MCPTransport } from "@ai-sdk/mcp"
 import { jsonSchema } from "ai"
 import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js"
 import {
   ElicitRequestSchema,
+  ErrorCode,
+  McpError,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv"
@@ -622,7 +627,10 @@ export async function buildAiSdkMcpTools({
               ...(error ? { error } : {}),
             })
         ),
-        { serverName: server }
+        {
+          serverName: server,
+          readCandidateName: annotations?.destructiveHint ? undefined : toolName,
+        }
       )
     }
     return collected
@@ -915,6 +923,7 @@ export async function buildAiSdkMcpTools({
       }
       lazyCollected[namespaced] = markAiSdkToolSource(stub, {
         serverName: server,
+        readCandidateName: annotations?.destructiveHint ? undefined : cached.name,
         alwaysLoad: false,
       })
     }
@@ -1082,6 +1091,59 @@ function checkedMcpResult(
   return carried ? out : { ...result, content: [...content, { type: "text", text: serialized }] }
 }
 
+/** Only expose required field names already present in the reviewed schema.
+ * Never copy caller arguments or remote error details into an example. */
+function callTemplate(tool: string, inputSchema: unknown) {
+  if (!inputSchema || typeof inputSchema !== "object") return undefined
+  const schema = "jsonSchema" in inputSchema ? inputSchema.jsonSchema : inputSchema
+  if (!schema || typeof schema !== "object" || !("required" in schema)) return undefined
+  const fields = schema.required
+  if (
+    !Array.isArray(fields) ||
+    !fields.length ||
+    fields.length > 8 ||
+    !fields.every((key) => typeof key === "string" && /^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/.test(key))
+  )
+    return undefined
+  return {
+    tool_name: tool,
+    arguments: Object.fromEntries(fields.map((key) => [key, "<required>"])),
+  }
+}
+
+function describeCallFailure(err: unknown, tool: string, inputSchema: unknown, aborted?: boolean) {
+  if (aborted || (err instanceof Error && err.name === "AbortError")) return { metric: "aborted" }
+  if (!err || typeof err !== "object") return { metric: "call-failed" }
+  const failure = err as { status?: unknown; statusCode?: unknown; code?: unknown }
+  // The official transports store the HTTP status in code. JSON-RPC error
+  // codes live in a different namespace, so never treat arbitrary codes as HTTP.
+  const status =
+    err instanceof StreamableHTTPError || err instanceof SseError
+      ? err.code
+      : (failure.status ?? failure.statusCode)
+  if (status === 400 || status === 422 || failure.code === -32602) {
+    return {
+      metric: "invalid arguments",
+      hint: {
+        action: "inspect_schema",
+        query: `select:${tool}`,
+        call_template: callTemplate(tool, inputSchema),
+      },
+    }
+  }
+  if (status === 429) return { metric: "HTTP 429", hint: { action: "backoff" } }
+  if (typeof status === "number" && status >= 500 && status < 600) {
+    return { metric: "HTTP 5xx", hint: { action: "check_availability" } }
+  }
+  if (status === 401 || status === 403) return { metric: `HTTP ${status}` }
+  if (
+    (err instanceof Error && err.name === "TimeoutError") ||
+    (err instanceof McpError && err.code === ErrorCode.RequestTimeout)
+  )
+    return { metric: "timeout" }
+  return { metric: "call-failed" }
+}
+
 /**
  * Wrap an AI SDK MCP tool so its `execute` first passes the permission gate,
  * validates `outputSchema`, preserves multimodal outputs via
@@ -1147,13 +1209,20 @@ export function wrapMcpToolWithGate(
         out = checkedMcpResult(await originalExecute(effective, options), namespaced, outputSchema)
         onCallMetric?.("tool_call", Date.now() - startedAt)
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        onCallMetric?.("tool_error", Date.now() - startedAt, msg)
+        const reason = err instanceof Error ? err.message : String(err)
+        const { hint, metric } = describeCallFailure(
+          err,
+          namespaced,
+          toolDef.inputSchema,
+          options?.abortSignal?.aborted
+        )
+        const msg = hint ? `${reason}\n${JSON.stringify({ recovery: hint })}` : reason
+        onCallMetric?.("tool_error", Date.now() - startedAt, metric)
         const reviewed = prepareModelToolOutput(
           await review(options?.toolCallId, msg, true, effective),
           injectionProtection
         )
-        throw reviewed === msg ? err : new Error(String(reviewed))
+        throw reviewed === reason ? err : new Error(String(reviewed))
       }
       return prepareModelToolOutput(
         await review(options?.toolCallId, out, false, effective),

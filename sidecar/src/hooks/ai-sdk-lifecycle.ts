@@ -22,6 +22,8 @@
  */
 
 import { postToolHookFeedback } from "@cognia/hooks-kernel"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { raceDeadline } from "../shared/deadline.ts"
 import type {
   PostToolHookResult,
   PreToolHookVerdict,
@@ -32,6 +34,7 @@ import type { HookDecision, HookDeps, HookInput, HooksConfig } from "./kernel/ty
 import { groupsForEvent } from "./run-groups.ts"
 import {
   buildWorkspaceStartupSnapshot,
+  DEFAULT_SNAPSHOT_TIMEOUT_MS,
   type WorkspaceSnapshotOptions,
 } from "../shared/workspace-snapshot.ts"
 
@@ -123,7 +126,13 @@ export function createAiSdkSettingsHooks(
     }
     // Already through the PII gate: `runSettingsHookEvent` applies it before
     // anything sees the decision.
-    return runSettingsHookEvent(event, hooksConfig, session, input, signal)
+    return runSettingsHookEvent(
+      event,
+      hooksConfig,
+      { ...session, supportsDefer: false },
+      input,
+      signal
+    )
   }
 
   /** Observational events: a failure never reaches the turn. */
@@ -184,15 +193,34 @@ export function createAiSdkSettingsHooks(
 
     async sessionStart(source, signal) {
       const parts: string[] = []
-      if (snapshotEnabled) {
-        const snap = await buildWorkspaceStartupSnapshot(session.cwd, {
-          source,
-          maxChars: session.workspaceSnapshot?.maxChars,
-          timeoutMs: session.workspaceSnapshot?.timeoutMs,
-          runGit: session.workspaceSnapshot?.runGit,
-          signal,
-        })
-        if (snap?.text) parts.push(snap.text)
+      if (snapshotEnabled && !signal?.aborted && session.personalEgressFenced?.() === false) {
+        // Include the fresh Host check in the budget. A late trust reply must
+        // never kick off a directory scan after the turn has moved on.
+        const timeoutMs = session.workspaceSnapshot?.timeoutMs ?? DEFAULT_SNAPSHOT_TIMEOUT_MS
+        const deadline = new AbortController()
+        const scanSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+        const collect = async () => {
+          if (!(await session.projectContentAllowed?.()) || session.personalEgressFenced?.())
+            return null
+          return buildWorkspaceStartupSnapshot(session.cwd, {
+            source,
+            maxChars: session.workspaceSnapshot?.maxChars,
+            timeoutMs,
+            runGit: session.workspaceSnapshot?.runGit,
+            signal: scanSignal,
+          })
+        }
+        const snap = await raceDeadline(
+          collect(),
+          timeoutMs,
+          () => {
+            deadline.abort()
+            return null
+          },
+          { ref: true }
+        )
+        if (snap?.text && !session.personalEgressFenced() && hasNoLeakingPiiDeep(snap.text))
+          parts.push(snap.text)
       }
       const decision = await fire("SessionStart", { source }, signal)
       const hookContext = textOf(decision?.additionalContext)

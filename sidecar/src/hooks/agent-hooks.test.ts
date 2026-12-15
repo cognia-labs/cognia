@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { hookEntryIds } from "@cognia/hooks-kernel"
 import {
   HOOK_PII_BLOCK_REASON,
   SUPPORTED_EVENTS,
@@ -33,6 +34,32 @@ test("model hook matchers delegate canonical target matching to the SDK", async 
   // The SDK calls this callback after matching its canonicalized target name.
   await hooks!.PreModelSwitch![0]!.hooks[0]!({ to_model: "us.anthropic.claude-opus-5-v1:0[1m]" })
   assert.deepEqual(seen, ["opus"])
+})
+
+test("SDK model callbacks keep event-wide audit IDs regardless of invocation order", async () => {
+  for (const event of ["PreModelSwitch", "PostModelSwitch"] as const) {
+    const group = {
+      source: "plugin" as const,
+      origin: "review",
+      matcher: ".*sonnet.*",
+      hooks: [{ type: "prompt", prompt: "review" }],
+    }
+    const groups = [group, { ...group }]
+    const records: unknown[] = []
+    const hooks = buildAgentHooks(
+      { [event]: groups },
+      {
+        executeNativeHandler: async () => ({}),
+        emitAudit: (frame) => records.push(frame.event.entryId),
+      }
+    )
+    const [first, second] = hookEntryIds(event, groups).flat()
+    assert.equal(second, first + "~2")
+    for (const index of [1, 0, 1]) {
+      await hooks![event]![index]!.hooks[0]!({ to_model: "sonnet" })
+    }
+    assert.deepEqual(records, [second, first, second])
+  }
 })
 
 test("a PreModelSwitch hook timeout refuses the switch", async () => {

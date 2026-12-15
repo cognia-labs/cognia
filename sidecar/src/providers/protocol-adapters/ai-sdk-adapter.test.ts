@@ -1375,3 +1375,45 @@ test("the retry veto leaves an ordinary rate limit and other errors untouched", 
   }
   assert.equal(plain.isRetryable, true)
 })
+
+test("reports prepared tools without passing the model request to local diagnostics", async () => {
+  const calls: unknown[] = []
+  await makeAiSdkAdapter("openai").start({
+    model: "test",
+    messages: [],
+    credentials: { apiKey: "test-key" },
+    observeTools: (tools) => calls.push(tools),
+    streamTextFn(args) {
+      const notify = args.onStepStart as (input: unknown) => void
+      assert.equal(args.onLanguageModelCallStart, undefined)
+      notify({ stepTools: [{ name: "only_selected" }], tools: { all: {} }, prompt: "private" })
+      notify({ stepTools: [], prompt: "private" })
+      return { stream: (async function* () {})() }
+    },
+  })
+  assert.deepEqual(calls, [[{ name: "only_selected" }], []])
+})
+
+test("completed step messages remain available after a later stream failure", async () => {
+  const messages = [{ role: "tool", content: [] }]
+  const result = await makeAiSdkAdapter("openai").start({
+    model: "gpt-x",
+    messages: [],
+    credentials: { apiKey: "k" },
+    tools: { demo: {} },
+    streamTextFn(args) {
+      return {
+        stream: (async function* () {
+          const record = args.onStepEnd as (step: unknown) => void
+          record({ response: { messages } })
+          yield { type: "finish-step" }
+          throw new Error("lost next step")
+        })(),
+      }
+    },
+  })
+  await assert.rejects(async () => {
+    for await (const event of result.fullStream) assert.ok(event)
+  }, /lost next step/)
+  assert.deepEqual(result.completedMessages, messages)
+})

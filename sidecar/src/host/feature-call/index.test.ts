@@ -173,6 +173,116 @@ test("streams declarative adapter chunks through the LanguageModelV3 contract", 
   assert.deepEqual(events.at(-1), { type: "feature_call_stream_end", requestId: "variant-1" })
 })
 
+test("non-streaming generation uses the configured protocol and returns V3 ordered content", async () => {
+  const events: FixtureEvent[] = []
+  const spec = { kind: "openai-compatible-variant" }
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    buildModel: async () => assert.fail("custom adapter bypassed"),
+    resolveProtocolAdapter: (protocol, selectedSpec) => {
+      assert.equal(protocol, "plugin:variant")
+      assert.equal(spec, selectedSpec)
+      return {
+        id: "fixture",
+        async start(request) {
+          assert.equal(request.modelParams?.maxOutputTokens, 12)
+          return {
+            fullStream: (async function* () {
+              yield { type: "reasoning-delta", text: "thinking" }
+              yield { type: "text-delta", text: "hel" }
+              yield { type: "text-delta", text: "lo" }
+              yield { type: "finish", finishReason: "length", usage: { completionTokens: 12 } }
+            })(),
+          }
+        },
+      }
+    },
+  })
+  await handler.call({
+    requestId: "variant-generate",
+    operation: "language-generate",
+    model: "variant",
+    credentials: { protocol: "plugin:variant" },
+    protocolAdapterSpec: spec,
+    options: { prompt: [], maxOutputTokens: 12 },
+  })
+  assert.equal(events.length, 1)
+  assert.equal(events[0]?.type, "feature_call_result")
+  assert.deepEqual(events[0]?.result, {
+    content: [
+      { type: "reasoning", text: "thinking" },
+      { type: "text", text: "hello" },
+    ],
+    finishReason: { raw: "length", unified: "length" },
+    usage: {
+      inputTokens: {
+        total: undefined,
+        noCache: undefined,
+        cacheRead: undefined,
+        cacheWrite: undefined,
+      },
+      outputTokens: { total: 12, text: 12, reasoning: undefined },
+    },
+    warnings: [],
+  })
+})
+
+test("aborting a pending read cancels the provider stream even when it ignores the signal", async () => {
+  const events: FixtureEvent[] = []
+  let cancellations = 0
+  const stream = new ReadableStream({
+    cancel() {
+      cancellations++
+    },
+  })
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    buildModel: async () => ({ doStream: async () => ({ stream }) }),
+  })
+  const pending = handler.call({ requestId: "idle", operation: "language-stream", model: "m" })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(stream.locked, true)
+  handler.abort("idle")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(cancellations, 1)
+  await pending
+  assert.equal(stream.locked, false)
+  assert.equal(handler.activeCount(), 0)
+  assert.deepEqual(events, [{ type: "feature_call_aborted", requestId: "idle" }])
+})
+
+test("a provider returning a stream after abort cannot emit stale data", async () => {
+  const events: FixtureEvent[] = []
+  const ready = deferred()
+  let cancellations = 0
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    buildModel: async () => ({
+      async doStream() {
+        await ready.promise
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-delta", delta: "late" })
+            },
+            cancel() {
+              cancellations++
+            },
+          }),
+        }
+      },
+    }),
+  })
+  const pending = handler.call({ requestId: "late", operation: "language-stream", model: "m" })
+  await new Promise((resolve) => setImmediate(resolve))
+  handler.abort("late")
+  ready.resolve(undefined)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(cancellations, 1)
+  await pending
+  assert.deepEqual(events, [{ type: "feature_call_aborted", requestId: "late" }])
+})
+
 test("reads cache/reasoning counts from the canonical AI SDK token-detail objects", async () => {
   // AI SDK 7 removes the deprecated top-level `cachedInputTokens` /
   // `cacheCreationInputTokens` / `reasoningTokens` mirrors; only the
@@ -756,7 +866,12 @@ test("remote tool host results and failures retain their originating device", as
 
 test("a tool-host lease runs the Host's settings hooks as the agent's session (D12)", async () => {
   const factory = toolHostSettingsHooks(undefined)
-  const sendOptions = { cwd: tmpdir(), permissionMode: "acceptEdits" }
+  const sendOptions = {
+    cwd: tmpdir(),
+    permissionMode: "acceptEdits",
+    pluginTools: [{ name: "lookup", pluginId: "fixture", manifestPath: "/fixture/manifest.json" }],
+  }
+  const audits: Record<string, unknown>[] = []
   assert.equal(factory({ hooks: undefined, sessionId: "chat-owner", sendOptions }), null)
   assert.equal(factory({ hooks: { PreToolUse: [] }, sessionId: "chat-owner", sendOptions }), null)
 
@@ -782,6 +897,7 @@ test("a tool-host lease runs the Host's settings hooks as the agent's session (D
       sessionId: "chat-owner",
       cwd: sendOptions.cwd,
       sendOptions,
+      emitAudit: (audit) => audits.push(audit),
     })
     assert.ok(hooks)
     assert.equal(hooks.has("PreToolUse"), true)
@@ -799,7 +915,70 @@ test("a tool-host lease runs the Host's settings hooks as the agent's session (D
     assert.equal(payload.permission_mode, "acceptEdits")
     assert.equal(payload.tool_name, "mcp__cognia-tools__read")
     assert.deepEqual(payload.tool_input, { file_path: "/etc/hosts" })
+    await hooks.preToolUse({ toolName: "mcp__cognia-plugin-tools__lookup", input: {} })
+    const pluginPayload = JSON.parse(await readFile(file, "utf8"))
+    assert.deepEqual(pluginPayload.tool_provenance, {
+      kind: "plugin",
+      source: "fixture",
+      declared_by: "/fixture/manifest.json",
+    })
+    assert.equal(audits.length, 2)
+    assert.equal(audits[0]?.provider, "tool-host")
+    assert.equal(audits[0]?.result, "blocked")
+    assert.equal(audits[0]?.hookEvent, "PreToolUse")
+    assert.equal(typeof audits[0]?.spawnMs, "number")
+    assert.equal(audits[0]?.hookId, audits[1]?.hookId)
+    assert.doesNotMatch(JSON.stringify(audits), /manifest.json|etc\/hosts/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("model feature calls check payload before creating models or protocol adapters", async () => {
+  const events: FixtureEvent[] = []
+  let built = 0
+  const reject = (): never => {
+    built++
+    throw Error("unexpected model creation")
+  }
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    buildModel: reject,
+    buildEmbeddingModel: reject,
+    resolveProtocolAdapter: reject,
+  })
+  for (const operation of ["embedding", "language-stream", "language-generate"]) {
+    const text = "contact alice@example.com"
+    await handler.call({
+      requestId: operation,
+      operation,
+      ...(operation === "language-stream" ? { protocolAdapterSpec: {} } : {}),
+      options:
+        operation === "embedding"
+          ? { values: [text] }
+          : { prompt: [{ role: "system", content: text }] },
+    })
+    assert.equal(events.at(-1)?.type, "feature_call_error")
+    assert.match(String(events.at(-1)?.error), /PII/)
+  }
+  assert.equal(built, 0)
+})
+
+test("feature call errors hide custom headers and URL credentials", async () => {
+  const events: FixtureEvent[] = []
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    buildModel: async () => {
+      throw Error("user-id user-secret header-token")
+    },
+  })
+  await handler.call({
+    requestId: "headers",
+    operation: "language-generate",
+    credentials: {
+      baseURL: "https://user-id:user-secret@example.test",
+      headers: { Authorization: "Bearer header-token" },
+    },
+  })
+  assert.equal(events[0]?.error, "[REDACTED] [REDACTED] [REDACTED]")
 })

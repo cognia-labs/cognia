@@ -25,7 +25,7 @@ import { z } from "zod"
 import { performance } from "node:perf_hooks"
 import { tool } from "../../kernel/define.ts"
 import { toolText, type ToolResult } from "../../kernel/result.ts"
-import { createBashTool, bashShape } from "./bash.ts"
+import { createBashTool, type BashPolicy } from "./bash.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { assertToolCallWithinRoots } from "../../../policy/confinement/enforce.ts"
 import { getOrCreateSessionBashSpillStore } from "../../state/bash-spill.ts"
@@ -239,7 +239,9 @@ function deriveConclusion(summary: VerificationBatchSummary): {
   return { conclusion: "incomplete", status: "incomplete" }
 }
 
-export function createVerificationBatchTool(context: CoreFileToolContext) {
+export function createVerificationBatchTool(
+  context: CoreFileToolContext & { bashPolicy?: BashPolicy | undefined }
+) {
   const spillStore = context.bashSpillStore ?? getOrCreateSessionBashSpillStore(context.sessionId)
   const bash = createBashTool({ ...context, bashSpillStore: spillStore })
   return tool(
@@ -262,7 +264,7 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
       let reason = lease ? "batch_complete" : "no_verification_time_available"
       let notExecutedReason = lease ? "stopped_by_earlier_check" : "no_verification_time_available"
       let stopped = false
-      const approvedSchema = z.object(bashShape)
+      const approvedSchema = z.object(bash.inputSchema)
       const callerSignal = extra?.signal
       const deadlineAbort = new AbortController()
       const failFastAbort = new AbortController()
@@ -341,7 +343,13 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
             ...(command.workdir ? { workdir: command.workdir } : {}),
             timeout: Math.max(
               1,
-              Math.floor(Math.min(command.timeout_ms ?? 120_000, lease!.remainingMs()))
+              Math.floor(
+                Math.min(
+                  command.timeout_ms ?? 120_000,
+                  context.bashPolicy?.maxTimeoutMs ?? Infinity,
+                  lease!.remainingMs()
+                )
+              )
             ),
           })
           // If an earlier sibling failed/denied/stopped the batch while this
@@ -593,12 +601,18 @@ export function createVerificationBatchTool(context: CoreFileToolContext) {
       }
 
       return toolText(
-        JSON.stringify({
-          kind: "verification_batch",
-          ...verificationMeta,
-          results,
-          budget: budget?.snapshot() ?? null,
-        }),
+        // Report whole milliseconds. Monotonic sub-ms tails can resemble
+        // personal identifiers in serialized text. Keep lease arithmetic exact.
+        JSON.stringify(
+          {
+            kind: "verification_batch",
+            ...verificationMeta,
+            results,
+            budget: budget?.snapshot() ?? null,
+          },
+          (key, value) =>
+            typeof value === "number" && key.endsWith("Ms") ? Math.round(value) : value
+        ),
         { meta: { "cognia/verification": verificationMeta } }
       )
     },

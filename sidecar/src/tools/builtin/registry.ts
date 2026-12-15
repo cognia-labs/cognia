@@ -22,10 +22,11 @@ import {
   createKillShellTool,
   createListShellsTool,
 } from "./core-files/bash.ts"
+import type { BashPolicy } from "./core-files/bash.ts"
 import { createCoreTools } from "./core-files/index.ts"
 import { createMonitorTools } from "./core-files/monitor.ts"
 import { createExitPlanTool } from "./plan/exit-plan.ts"
-import { createPlanTools } from "./plan/plan-tools.ts"
+import { createPlanTools, type PlanRelay } from "./plan/plan-tools.ts"
 import { wrapDefsWithConfinement } from "../middleware/confinement.ts"
 import { applyToolPresentation } from "../middleware/presentation.ts"
 import type { ToolPresentationOptions } from "../middleware/presentation.ts"
@@ -33,6 +34,7 @@ import { defineCategory, type ToolDefinition } from "../kernel/define.ts"
 import type { ReadTracker } from "../state/read-tracker.ts"
 import type { SessionTaskStore } from "../state/tasks.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../state/host-background-shells.ts"
+import type { BackgroundDelivery } from "../state/background-shells.ts"
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
 import type { LazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
 import type { CodeGraphIndex } from "../../services/code-graph/index-service.ts"
@@ -52,10 +54,12 @@ export interface CollectToolDefsOptions extends ToolPresentationOptions {
   taskStore?: SessionTaskStore | undefined
   cwd?: string | undefined
   dispatchPath?: "anthropic" | "ai-sdk" | undefined
+  bashPolicy?: BashPolicy | undefined
   bgShells?: SessionBgShellRegistry | null | undefined
   builtinProcessSandbox?: ProcessSandboxScope | undefined
   hostRpc?: HostRpcCaller | null | undefined
   sessionId?: string | undefined
+  delivery?: BackgroundDelivery | undefined
   processSignal?: AbortSignal | undefined
   groupProofSupported?: boolean | undefined
   model?: string | undefined
@@ -70,6 +74,7 @@ export interface CollectToolDefsOptions extends ToolPresentationOptions {
    * Off unless the caller asks — the dispatch layer opts in per send.
    */
   planTools?: boolean | undefined
+  planRelay?: PlanRelay | undefined
 }
 
 const category = defineCategory<CollectToolDefsOptions>
@@ -98,8 +103,13 @@ const CATEGORIES = [
   category({
     id: "process",
     isEnabled: ({ enabled }) => Boolean(enabled?.process),
-    tools: ({ bgShells, builtinProcessSandbox, cwd }) =>
-      createProcessTools({ bgShells: bgShells ?? undefined, builtinProcessSandbox, cwd }),
+    tools: ({ bgShells, builtinProcessSandbox, cwd, processSignal }) =>
+      createProcessTools({
+        bgShells: bgShells ?? undefined,
+        builtinProcessSandbox,
+        cwd,
+        processSignal,
+      }),
   }),
   category({
     id: "environment",
@@ -109,7 +119,8 @@ const CATEGORIES = [
   category({
     id: "shellAdvanced",
     isEnabled: ({ enabled }) => Boolean(enabled?.shellAdvanced),
-    tools: ({ builtinProcessSandbox }) => createShellAdvancedTools({ builtinProcessSandbox }),
+    tools: ({ builtinProcessSandbox, processSignal }) =>
+      createShellAdvancedTools({ builtinProcessSandbox, processSignal }),
   }),
   category({
     id: "terminalRepl",
@@ -168,7 +179,13 @@ const CATEGORIES = [
       // The Anthropic rail supplies native file tools. If those tools are used,
       // or tracking is unavailable, keep the host-backed Monitor equivalent.
       if (!wantsCoreFiles(context) || !readTracker)
-        return createMonitorTools({ hostRpc: context.hostRpc, sessionId: context.sessionId })
+        return createMonitorTools({
+          hostRpc: context.hostRpc,
+          sessionId: context.sessionId,
+          cwd: context.cwd,
+          delivery: context.delivery,
+          processSignal: context.processSignal,
+        })
       return createCoreTools({ ...context, readTracker, bgShells: bgShells ?? undefined })
     },
   }),
@@ -186,7 +203,7 @@ const CATEGORIES = [
     id: "planAuthoring",
     // Neither provider supplies create_plan/update_plan; dispatch opts in.
     isEnabled: ({ planTools }) => Boolean(planTools),
-    tools: () => createPlanTools(),
+    tools: ({ planRelay }) => createPlanTools(planRelay),
   }),
 ]
 

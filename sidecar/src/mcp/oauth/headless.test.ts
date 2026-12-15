@@ -28,7 +28,10 @@ test("prepareHeadlessFlow returns a resumable authorization URL and PKCE entry",
   }
   const out = await prepareHeadlessFlow(
     {
-      server: { transport: "http", config: { url: "https://mcp.example/rpc" } },
+      server: {
+        transport: "http",
+        config: { url: "https://mcp.example/rpc", scopes: ["catalog", "read"] },
+      },
       entry: {},
       redirectUrl: "http://localhost:3000/integrations/mcp/oauth/callback",
       state: "a".repeat(64),
@@ -37,7 +40,7 @@ test("prepareHeadlessFlow returns a resumable authorization URL and PKCE entry",
   )
 
   assert.equal(out.result.status, "pending")
-  assert.equal(out.authorizationUrl, "https://issuer.example/auth")
+  assert.equal(out.authorizationUrl, "https://issuer.example/auth?scope=catalog+read")
   assert.equal(out.entry!.codeVerifier, "pkce-verifier")
 })
 

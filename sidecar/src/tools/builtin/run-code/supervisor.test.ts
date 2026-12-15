@@ -4,12 +4,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 
+import { parseSandboxLauncher } from "../../../platform/process/env.ts"
 import {
   CallBudget,
   NestedToolError,
   SandboxUnavailableError,
   assertSandboxable,
-  parseSandboxLauncher,
   probeSandbox,
   RSS_SAMPLE_INTERVAL_MS,
   RSS_SAMPLE_NEAR_LIMIT_INTERVAL_MS,

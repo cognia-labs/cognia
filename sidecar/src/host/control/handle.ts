@@ -166,7 +166,10 @@ export async function routeSetMode(
     .then(async (): Promise<Outcome> => {
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
       let effective = requested
-      if ((session.sendOptions?.provider ?? "anthropic") === "anthropic") {
+      const adapter = session.runtimeAdapterId ?? session.sendOptions?.execution?.runtimeAdapter
+      if (adapter !== "ai-sdk") {
+        if (adapter && adapter !== "claude-agent-sdk")
+          return { ok: false, error: "unsupported_provider" }
         if (typeof session.q?.setPermissionMode !== "function")
           return { ok: false, error: "unsupported_provider" }
         const outcome = await runControlWithTimeout(
@@ -178,13 +181,15 @@ export async function routeSetMode(
         if (!outcome.ok) {
           // A timed-out SDK may apply the mode later. Retire that runtime so its
           // uncertain permissions cannot govern a subsequent tool call.
-          if (outcome.error === "control timed out") routeClose(sessionsMap, { sessionId })
+          if (outcome.error === "control timed out" && sessionsMap.get(sessionId!) === session)
+            routeClose(sessionsMap, { sessionId })
           return outcome
         }
         effective = meetPermissionMode(effectivePermissionMode(outcome.result, requested), ceiling)
       }
       if (sessionsMap.get(sessionId!) !== session) return { ok: false, error: "no_active_session" }
-      if (session.sendOptions) session.sendOptions.permissionMode = effective
+      if (!session.sendOptions) return { ok: false, error: "no_active_session" }
+      session.sendOptions.permissionMode = effective
       return { ok: true, result: { mode: effective } }
     })
   session.modeTransition = transition
@@ -258,7 +263,8 @@ export function routeSteer(
   const { sessionId, prompt, priority, sourceMessageId } = msg
   const session = sessionsMap.get(sessionId!)
   if (!session) return { ok: false, error: "no_active_session" }
-  if ((session.sendOptions?.provider ?? "anthropic") !== "anthropic") {
+  const adapter = session.runtimeAdapterId ?? session.sendOptions?.execution?.runtimeAdapter
+  if (adapter && adapter !== "claude-agent-sdk") {
     return { ok: false, error: "unsupported_provider" }
   }
   if (typeof prompt !== "string" && !Array.isArray(prompt)) {

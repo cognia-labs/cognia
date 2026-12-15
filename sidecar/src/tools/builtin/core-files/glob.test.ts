@@ -69,3 +69,23 @@ test("enumerateGlob returns relative paths and a truncation flag", async () => {
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })
+
+test("glob ranks the entire candidate set before limiting results", async (t) => {
+  const root = await fixture()
+  t.after(() => fsp.rm(root, { recursive: true, force: true }))
+  for (let batch = 0; batch < 20; batch++) {
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) =>
+        fsp.writeFile(path.join(root, "a" + (batch * 50 + i) + ".txt"), "")
+      )
+    )
+  }
+  const newest = path.join(root, "zzz.txt")
+  await fsp.writeFile(newest, "")
+  const future = new Date(Date.now() + 60000)
+  await fsp.utimes(newest, future, future)
+  const { files, truncated } = await enumerateGlob({ root, pattern: "*.txt" })
+  assert.equal(files[0], "zzz.txt")
+  assert.equal(files.length, 1000)
+  assert.equal(truncated, true)
+})

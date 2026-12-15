@@ -1,4 +1,7 @@
-import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
+import {
+  classifyTurnResult,
+  MISSING_STRUCTURED_OUTPUT_MESSAGE,
+} from "@cognia/agent-config-types/turn-outcome"
 
 export interface ResultFrame {
   type?: string
@@ -81,12 +84,23 @@ export function sessionEndedFromResult(
   sessionId: string
   result: ResultFrame | null | undefined
   error?: string
+  code?: string
   httpStatus?: number
 } {
   // A failed frame always ends the turn with an error, so no consumer can read
   // it as a finished turn; a ceiling or a stop is not a failure (see above).
-  if (classifyTurnResult(result).kind !== "failed") {
+  const outcome = classifyTurnResult(result)
+  if (outcome.kind !== "failed") {
     return { type: "session_ended", sessionId, result }
+  }
+  if (outcome.reason === "structured_output_missing") {
+    return {
+      type: "session_ended",
+      sessionId,
+      result,
+      code: outcome.reason,
+      error: MISSING_STRUCTURED_OUTPUT_MESSAGE,
+    }
   }
   const status = typeof result?.api_error_status === "number" ? result.api_error_status : undefined
   return {

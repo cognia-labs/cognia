@@ -36,9 +36,12 @@ test("native hook executor installs only its PII boundary and constrains prompt 
     allowedTools: ["Read"],
   })
 
+  const timings: { budgetWaitMs?: number } = {}
   const outcome = await execute({ type: "prompt", prompt: "review" }, '{"secret":"x"}', {
     depth: 0,
+    timings,
   })
+  assert.equal(typeof timings.budgetWaitMs, "number")
   assert.deepEqual(outcome, { output: '{"additionalContext":"approved"}' })
   assert.deepEqual(calls[0]!.options.settingSources, [])
   assert.equal(calls[0]!.options.sandbox?.allowNestedUserNamespaces, false)
@@ -412,6 +415,117 @@ test("a hook past its deadline ends, reads as a timeout, and is charged its whol
   assert.deepEqual(await execute({ type: "prompt", prompt: "next" }, "{}"), {
     block: "Hook model budget exhausted",
   })
+})
+
+test("a rejected token reservation releases the unused dollar hold", async () => {
+  const budget = createHookBudgetGovernor(0.25)
+  const execute = createNativeHookExecutor({
+    budget,
+    turnBudget: {
+      deadlineAt: undefined,
+      reserve: async () => {
+        throw new Error("reservation unavailable")
+      },
+      settle: () => assert.fail("no token reservation"),
+    },
+    queryFn: () => assert.fail("must not query"),
+  })
+  await assert.rejects(
+    execute({ type: "prompt", prompt: "review" }, "{}"),
+    /reservation unavailable/
+  )
+  const hold = await budget.reserve({ deadlineAt: Date.now() + 50 })
+  assert.equal(typeof hold, "object")
+  if (typeof hold === "object") budget.settle(hold, 0)
+})
+
+test("a deadline settles both holds even when the query ignores cancellation", async () => {
+  const budget = createHookBudgetGovernor(0.25)
+  const settled: Array<number | undefined> = []
+  const late = Promise.withResolvers<void>()
+  let closes = 0
+  const execute = createNativeHookExecutor({
+    budget,
+    turnBudget: {
+      deadlineAt: undefined,
+      reserve: async () => ({ amount: 500 }),
+      settle: (_, used) => void settled.push(used),
+    },
+    queryFn: () => ({
+      async *[Symbol.asyncIterator]() {
+        await late.promise
+        yield {
+          type: "result",
+          subtype: "success",
+          result: "late",
+          total_cost_usd: 0.01,
+          usage: { output_tokens: 2 },
+        }
+      },
+      close() {
+        closes++
+      },
+    }),
+  })
+  const first = execute({ type: "agent", prompt: "slow", timeout: 0.02 }, "{}")
+  const sibling = execute({ type: "prompt", prompt: "next" }, "{}")
+  let released = false
+  const watchdog = setTimeout(() => {
+    released = true
+    late.resolve()
+  }, 500)
+  try {
+    assert.deepEqual(await first, {
+      warning: "hook did not finish within 20 ms",
+      failure: "timeout",
+    })
+    assert.equal(released, false, "deadline must resolve before the iterator is released")
+    assert.equal(closes, 1)
+    assert.equal(budget.spent(), 0.25)
+    assert.deepEqual(settled, [undefined])
+    assert.deepEqual(await sibling, { block: "Hook model budget exhausted" })
+  } finally {
+    clearTimeout(watchdog)
+    late.resolve()
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(budget.spent(), 0.25)
+  assert.deepEqual(settled, [undefined])
+})
+
+test("outer cancellation releases a caller whose iterator and interrupt both stall", async () => {
+  const controller = new AbortController()
+  const started = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<void>()
+  let interrupted = false
+  const execute = createNativeHookExecutor({
+    queryFn: () => ({
+      async *[Symbol.asyncIterator]() {
+        started.resolve()
+        await late.promise
+        throw new Error("late error")
+      },
+      async interrupt() {
+        interrupted = true
+        await late.promise
+      },
+    }),
+  })
+  const pending = execute({ type: "agent", prompt: "slow" }, "{}", { signal: controller.signal })
+  await started.promise
+  controller.abort()
+  try {
+    assert.deepEqual(
+      await Promise.race([pending, new Promise((resolve) => setImmediate(resolve))]),
+      {
+        warning: "hook was cancelled",
+        failure: "aborted",
+      }
+    )
+    assert.equal(interrupted, true)
+  } finally {
+    late.resolve()
+  }
 })
 
 test("a model hook reserves from the turn's hold and settles the tokens it used (D14)", async () => {

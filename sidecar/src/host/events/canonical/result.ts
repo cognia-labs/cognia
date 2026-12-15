@@ -4,6 +4,7 @@ import {
   classifyTurnResult,
   failureCodeFromResult,
   isProviderFailureResult,
+  MISSING_STRUCTURED_OUTPUT_MESSAGE,
 } from "@cognia/agent-config-types/turn-outcome"
 import { providerFailureMessage } from "../../../runtimes/claude-agent-sdk/result-terminal.ts"
 
@@ -22,9 +23,9 @@ import { providerFailureMessage } from "../../../runtimes/claude-agent-sdk/resul
  */
 export function fromResult(evt: Record<string, unknown>, state: SdkMappingState): CanonicalEvent[] {
   const events: CanonicalEvent[] = []
-  if (evt.usage && typeof evt.usage === "object") {
-    events.push({ kind: "usage", usage: evt.usage })
-  }
+  if (evt.__cogniaIntermediateSteerResult === true) return events
+  const usage = evt.accounting_usage ?? evt.usage
+  if (usage && typeof usage === "object") events.push({ kind: "usage", usage })
   const structured = structuredOutcomeOf(evt, state)
   if (structured) {
     events.push(compact({ kind: "structured-output", ...structured }))
@@ -39,7 +40,7 @@ function structuredOutcomeOf(evt: Record<string, unknown>, state: SdkMappingStat
       is_error: evt.is_error === true,
       structured_output: evt.structured_output,
     },
-    state?.expectStructuredOutput === true
+    state?.expectStructuredOutput === true || evt.__cogniaExpectStructuredOutput === true
   )
 }
 
@@ -68,7 +69,7 @@ export function terminalEventsFromSessionEnded(
     msg.result && typeof msg.result === "object"
       ? (msg.result as Record<string, unknown>)
       : undefined
-  const outcome = result ? classifyTurnResult(result) : undefined
+  const outcome = result ? classifyTurnResult(result, state?.expectStructuredOutput) : undefined
   if (msg.error) {
     // The turn's own code when it named one (a gateway refusal such as
     // `member_usage_cap_reached`), so a member's devices can say why.
@@ -83,20 +84,23 @@ export function terminalEventsFromSessionEnded(
         kind: "failure",
         code,
         message: String(msg.error),
-        retryable: result?.subtype === "error_during_execution" ? true : undefined,
+        retryable:
+          code === "structured_output_missing" ||
+          (result?.subtype === "error_during_execution" && isProviderFailureResult(result))
+            ? true
+            : undefined,
       }),
     ]
   }
   if (msg.interrupted === true) return [{ kind: "lifecycle", phase: "interrupted" }]
   if (!result || !outcome) return [{ kind: "lifecycle", phase: "ended" }]
 
-  if (outcome.kind === "completed" && structuredOutcomeOf(result, state)?.status === "missing") {
+  if (outcome.kind === "failed" && outcome.reason === "structured_output_missing") {
     return [
       {
         kind: "failure",
         code: "structured_output_missing",
-        message:
-          "the turn completed but returned no structured_output for the requested json_schema",
+        message: MISSING_STRUCTURED_OUTPUT_MESSAGE,
         // The model answered in prose once; asking again can land differently, so
         // unlike a budget ceiling this is worth another attempt.
         retryable: true,

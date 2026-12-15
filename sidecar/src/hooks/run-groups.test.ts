@@ -10,6 +10,24 @@ import { hookEntryIds, runCommandHandler, runHttpHandler } from "@cognia/hooks-k
 import { mapDecisionToOutput, runGroups } from "./agent-hooks.ts"
 import { nodeCmd } from "../../test-support/hook-command.ts"
 
+test("reports the original failure when a managed handler cannot run", async () => {
+  const records: HookAudit[] = []
+  await runGroups(
+    [{ source: "managed", hooks: [{ type: "prompt" }] }],
+    null,
+    "{}",
+    undefined,
+    undefined,
+    {
+      eventName: "PreToolUse",
+      onAudit: (record) => records.push(record),
+    }
+  )
+  assert.equal(records[0]?.handlerResult, "failed")
+  assert.equal(records[0]?.result, "blocked")
+  assert.equal(records[0]?.effect, "applied")
+})
+
 test("native handler PermissionRequest denial is enforced before later allows", async () => {
   const groups = [{ hooks: [{ type: "agent" }, { type: "prompt" }] }]
   const decision = await runGroups(groups, null, "{}", undefined, process.cwd(), {
@@ -345,6 +363,31 @@ test("runGroups: missing native adapters warn while unknown handler types stay i
     "hook type mcp_tool cannot run on this runner",
     "hook type agent cannot run on this runner",
   ])
+})
+
+test("unknown handlers are skipped and only fail closed under a strict policy", async () => {
+  for (const [source, failClosed, prefix] of [
+    ["managed", false, "Managed hook failed closed"],
+    ["user", true, "Hook failed closed"],
+    ["user", false, undefined],
+  ] as const) {
+    const audits: HookAudit[] = []
+    const decision = await runGroups(
+      [{ source, hooks: [{ type: "future-kind", failClosed }] }],
+      "Read",
+      "{}",
+      undefined,
+      undefined,
+      { eventName: "PreToolUse", onAudit: (entry) => audits.push(entry) }
+    )
+    const warning = "hook type future-kind cannot run on this runner"
+    assert.equal(decision.block, prefix && `${prefix}: ${warning}`)
+    assert.deepEqual(decision.warnings, prefix ? [warning] : [])
+    assert.equal(audits.length, 1)
+    assert.equal(audits[0]!.stage, "skipped")
+    assert.equal(audits[0]!.skippedBecause, "unavailable")
+    assert.equal(audits[0]!.outcome, prefix ? "blocked" : "warning")
+  }
 })
 
 test("runGroups: handlers run in parallel but merge deterministically in config order", async () => {

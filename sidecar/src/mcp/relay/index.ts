@@ -240,7 +240,19 @@ export async function runMcpStdioRelay({
     lines = createInterface({ input, crlfDelay: Infinity })
     for await (const line of lines) {
       if (!line.trim()) continue
-      const message = JSON.parse(line)
+      let message
+      try {
+        message = JSON.parse(line)
+      } catch {
+        output.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error" },
+          }) + "\n"
+        )
+        continue
+      }
       if (
         ["tools/call", "prompts/get", "completion/complete"].includes(message?.method) &&
         !hasNoLeakingPiiDeep(message.params)

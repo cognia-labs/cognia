@@ -1,6 +1,7 @@
 // The session state the core file tools share. `createCoreTools` builds one
 // context per session and hands it to every tool factory.
 
+import type { LspResolver } from "../../../services/lsp/resolver.ts"
 import type { ProcessSandboxScope } from "../../../platform/process/exec.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../../state/host-background-shells.ts"
 import type { BackgroundDelivery } from "../../state/background-shells.ts"
@@ -9,9 +10,7 @@ import type { BashSpillStore } from "../../state/bash-spill.ts"
 import type { VerificationBudget } from "../../../shared/verification-budget.ts"
 
 /** The slice of an LSP resolver the post-write diagnostics read. */
-export interface DiagnosticsSource {
-  getDiagnostics(absPath: string): Promise<unknown[]>
-}
+export type DiagnosticsSource = Pick<LspResolver, "getDiagnostics">
 
 export interface CoreFileToolContext {
   verificationBudget?: VerificationBudget | undefined

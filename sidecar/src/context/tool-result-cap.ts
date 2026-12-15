@@ -12,10 +12,10 @@
 // value, `content` a list of text and media parts. A cap that only read
 // string bodies let every one of these through untouched. Media parts are not
 // text and are never cut. A cut keeps the recoverable-output reference the body
-// states on its first line (a bash spill path), the way back to the rest.
+// states on its first line (a bash spill path or a session result handle).
 
 import { headTruncate } from "../shared/text/truncate.ts"
-import { capStructuredToolText, keepRecoverableRefs } from "../shared/text/recoverable-ref.ts"
+import { capStructuredToolText, leadingRecoverableRef } from "../shared/text/recoverable-ref.ts"
 import type { ConversationMessage } from "./compaction.ts"
 
 type Part = Record<string, unknown>
@@ -38,8 +38,15 @@ function capText(
   }
   const { text: capped, truncated } = headTruncate(text, maxChars, { marker: MARKER })
   if (!truncated) return { text, truncated: false }
-  const kept = keepRecoverableRefs(text, capped)
-  return { text: header ? `${header}\n${kept}` : kept, truncated: true }
+  // Keep the recovery handle on line one, even when another pass adds
+  // metadata or clips an already capped result with a smaller budget.
+  const ref = leadingRecoverableRef(text)
+  if (ref) {
+    const body = text.replace(ref, "").trimStart()
+    const preview = headTruncate(body, Math.max(0, maxChars - ref.length), { marker: MARKER })
+    return { text: [ref, header, preview.text].filter(Boolean).join("\n"), truncated: true }
+  }
+  return { text: header ? `${header}\n${capped}` : capped, truncated: true }
 }
 
 function serialize(value: unknown): string {

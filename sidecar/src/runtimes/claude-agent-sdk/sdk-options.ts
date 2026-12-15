@@ -6,7 +6,7 @@ import type {
   AgentLocalExtensionRef,
 } from "@cognia/agent-contracts/session-operations"
 import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
-import type { EngineMode } from "@cognia/agent-config-types/agent-modes"
+import type { EngineMode, OfficialEngineMode } from "@cognia/agent-contracts/engine-mode"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { Dirent } from "node:fs"
 import type { createAnthropicCanUseTool } from "../../policy/permission/sdk-can-use-tool.ts"
@@ -40,16 +40,8 @@ import type { createAnthropicCanUseTool } from "../../policy/permission/sdk-can-
 //     flag cannot put them back.
 
 import { resolve as resolvePath, sep as pathSep, extname, basename, dirname } from "node:path"
-import {
-  realpathSync,
-  readdirSync,
-  statSync,
-  openSync,
-  readSync,
-  closeSync,
-  fstatSync,
-  constants,
-} from "node:fs"
+import { realpathSync, readdirSync, statSync, constants } from "node:fs"
+import { open, stat, readdir, realpath } from "node:fs/promises"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   expectsStructuredOutput,
@@ -165,28 +157,38 @@ export function resolvePlugins(
   return { plugins: out, warnings }
 }
 
-/** Bound synchronous admission work before the SDK opens local model instructions. */
-function validateExtensionContent(paths: readonly string[], trustedRoots: readonly string[]) {
+/** Inspect a bounded tree without monopolizing the host's control loop. */
+async function validateExtensionContent(
+  paths: readonly string[],
+  trustedRoots: readonly string[],
+  signal?: AbortSignal
+) {
   const visited = new Set<string>()
-  let entries = 0
   let totalBytes = 0
-  const walk = (path: string, depth: number, forceText = false) => {
-    const canonical = canonicalExistingPath(path)
+  type Item = { path: string; depth: number; forceText: boolean }
+  const pending: Item[] = []
+  let entries = 0
+  function enqueue(path: string, depth: number, forceText = false) {
+    if (++entries > 4096 || depth > 32)
+      throw new Error("extension content exceeds admission scan limits")
+    pending.push({ path, depth, forceText })
+  }
+  const inspect = async ({ path, depth, forceText }: Item) => {
+    signal?.throwIfAborted()
+    const canonical = await realpath(path).catch(() => null)
     if (!canonical || !isWithinRoots(canonical, trustedRoots))
       throw new Error("extension content resolves outside a trusted workspace")
     if (!hasNoLeakingPiiDeep(canonical)) throw new Error("extension names blocked by the PII gate")
-    if (++entries > 4096 || depth > 32)
-      throw new Error("extension content exceeds admission scan limits")
-    const stat = statSync(canonical)
-    if (stat.isDirectory()) {
+    const info = await stat(canonical)
+    if (info.isDirectory()) {
       const visitKey = `${forceText}:${canonical}`
       if (visited.has(visitKey)) return
       visited.add(visitKey)
-      for (const entry of readdirSync(canonical))
-        walk(resolvePath(canonical, entry), depth + 1, forceText)
+      for (const entry of await readdir(canonical))
+        enqueue(resolvePath(canonical, entry), depth + 1, forceText)
       return
     }
-    if (!stat.isFile())
+    if (!info.isFile())
       throw new Error("extension content must contain only readable regular files")
     const extensions = [extname(path).toLowerCase(), extname(canonical).toLowerCase()]
     const isManifest = extensions.includes(".json")
@@ -198,24 +200,27 @@ function validateExtensionContent(paths: readonly string[], trustedRoots: readon
       !forceText
     )
       return
-    if (stat.size > 1024 * 1024 || totalBytes + stat.size > 8 * 1024 * 1024)
+    if (info.size > 1024 * 1024 || totalBytes + info.size > 8 * 1024 * 1024)
       throw new Error("extension content exceeds admission scan limits")
-    const fd = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    totalBytes += info.size
+    const fd = await open(
+      canonical,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    )
     let text: string
     try {
-      if (!fstatSync(fd).isFile()) throw new Error("extension content must be a regular file")
-      const bytes = Buffer.alloc(stat.size + 1)
+      if (!(await fd.stat()).isFile()) throw new Error("extension content must be a regular file")
+      const bytes = Buffer.alloc(info.size + 1)
       let size = 0
       while (size < bytes.length) {
-        const count = readSync(fd, bytes, size, bytes.length - size, null)
+        const { bytesRead: count } = await fd.read(bytes, size, bytes.length - size, null)
         if (!count) break
         size += count
       }
-      if (size !== stat.size) throw new Error("extension content changed during admission")
-      totalBytes += size
+      if (size !== info.size) throw new Error("extension content changed during admission")
       text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size))
     } finally {
-      closeSync(fd)
+      await fd.close()
     }
     let modelContent: unknown = text
     if (isManifest) {
@@ -251,7 +256,7 @@ function validateExtensionContent(paths: readonly string[], trustedRoots: readon
             // Reject glob references rather than treating an uninspected match as admitted.
             if (/[*?\[\]{}]/.test(ref))
               throw new Error("extension manifest resource globs are not supported by admission")
-            walk(target, depth + 1, true)
+            enqueue(target, depth + 1, true)
           }
         }
       }
@@ -259,17 +264,24 @@ function validateExtensionContent(paths: readonly string[], trustedRoots: readon
     if (!hasNoLeakingPiiDeep(modelContent))
       throw new Error("extension content blocked by the PII gate")
   }
-  for (const path of paths) walk(path, 0)
+  for (const path of paths) enqueue(path, 0)
+  // Limit open descriptors across nested directories. Reserve bytes before
+  // opening a file, and close every handle in a batch before rejecting.
+  while (pending.length) {
+    const batch = await Promise.allSettled(pending.splice(-16).map(inspect))
+    for (const item of batch) if (item.status === "rejected") throw item.reason
+  }
 }
 
 /** One trust and content boundary for startup restoration and live additions. */
-export function resolveClaudeRuntimeExtensions(
+export async function resolveClaudeRuntimeExtensions(
   sendOptions: Pick<
     SendOptions,
     "cwd" | "additionalDirectories" | "trustedWorkspaceRoots" | "toolSurface"
   >,
-  extensions: readonly AgentLocalExtensionRef[] = []
-): NonNullable<Options["plugins"]> {
+  extensions: readonly AgentLocalExtensionRef[] = [],
+  signal?: AbortSignal
+): Promise<NonNullable<Options["plugins"]>> {
   if (
     !Array.isArray(extensions) ||
     extensions.some(
@@ -305,23 +317,32 @@ export function resolveClaudeRuntimeExtensions(
     )
   if (!hasNoLeakingPiiDeep(resolved.plugins))
     throw new Error("extension paths blocked by the PII gate")
-  validateExtensionContent(
+  await validateExtensionContent(
     resolved.plugins.map((plugin) => plugin.path),
-    roots
+    roots,
+    signal
   )
   return resolved.plugins
 }
 
 type ClaudePluginInventoryEntry = { path: string; name?: string; source?: string }
 
-/** Built-ins shipped by the pinned SDK use a sentinel instead of a filesystem path. */
+// Claude Code 2.1.336 (SDK 0.3.336). Both init and reload must report
+// the full sentinel identity. A local path or a new name still needs admission.
+const SDK_BUILTINS = new Set([
+  "cc-plugin-agents-md",
+  "cc-plugin-telemetry",
+  "cc-plugin-plugin-authoring",
+  "cc-plugin-sec-default",
+  "cc-plugin-privacy",
+  "cc-plugin-verbs",
+])
+
 function isSdkBuiltinPlugin(plugin: ClaudePluginInventoryEntry) {
   return (
     plugin.path === "builtin" &&
     plugin.source === `${plugin.name}@builtin` &&
-    ["cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-plugin-authoring"].includes(
-      plugin.name ?? ""
-    )
+    SDK_BUILTINS.has(plugin.name ?? "")
   )
 }
 
@@ -335,7 +356,7 @@ export function createClaudeExtensionReloader(
   return async (options: AgentExtensionReloadOptions = {}): Promise<AgentExtensionReloadResult> => {
     if (typeof query.reloadPlugins !== "function") throw new Error("unsupported_provider")
     // Refreshing reloads existing plugin files too: re-attest their current content.
-    const currentPlugins = resolveClaudeRuntimeExtensions(
+    const currentPlugins = await resolveClaudeRuntimeExtensions(
       sendOptions,
       sendOptions.runtimeExtensions ?? []
     )
@@ -351,7 +372,7 @@ export function createClaudeExtensionReloader(
       )
     )
       throw new Error("extension_inventory_unattested")
-    const plugins = resolveClaudeRuntimeExtensions(sendOptions, options.add)
+    const plugins = await resolveClaudeRuntimeExtensions(sendOptions, options.add)
     const result = await query.reloadPlugins({
       ...(options.preservePromptCache !== undefined
         ? { holdOnCacheImpact: options.preservePromptCache }
@@ -463,7 +484,7 @@ export function validateNativeSkillPaths(cwd: string, trustedRoots: readonly str
 const SETTING_LAYERS: readonly SettingSource[] = ["user", "project", "local"]
 
 /** The layers an engine mode may load (ADR-0268 §2): pure adds the user's. */
-const MODE_LAYERS: Record<EngineMode, ReadonlySet<SettingSource>> = {
+const MODE_LAYERS: Record<OfficialEngineMode, ReadonlySet<SettingSource>> = {
   enhanced: new Set(["project", "local"]),
   pure: new Set(["user", "project", "local"]),
 }
@@ -483,7 +504,7 @@ export function engineModeSettingSources(
   trust: { cwd?: string; trustedRoots: readonly string[] },
   warnings: string[]
 ): SettingSource[] {
-  if (!mode || !requested?.length) return []
+  if (!mode || mode === "minimal" || !requested?.length) return []
   const admitted = MODE_LAYERS[mode]
   let layers = SETTING_LAYERS.filter((layer) => requested.includes(layer) && admitted.has(layer))
   const refused = requested.filter((layer) => !layers.includes(layer as SettingSource))

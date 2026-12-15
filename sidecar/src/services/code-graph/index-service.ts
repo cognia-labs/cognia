@@ -33,7 +33,7 @@ import { IndexLayoutNotReadyError } from "./store-sqlite.ts"
 import { CodeGraphUnavailableError, createStore } from "./store.ts"
 import { startWatcher, type Watcher } from "./watcher.ts"
 import * as graph from "./graph.ts"
-import type { Reached } from "./graph.ts"
+import type { Traversal } from "./graph.ts"
 import type { CodeGraphStore, FileRecord, GraphNode, SearchHit, StoreStats } from "./store.ts"
 
 export type { BunHashRuntime } from "./index-writer.ts"
@@ -89,9 +89,9 @@ export interface CodeGraphIndex {
   /** The indexed file record (content hash, language), or null. */
   getFile(path: string): FileRecord | null
   snippetFor(node: GraphNode | null | undefined): string
-  callers(id: string, depth?: number): Reached[]
-  callees(id: string, depth?: number): Reached[]
-  impact(id: string, depth?: number): Reached[]
+  callers(id: string, depth?: number): Traversal
+  callees(id: string, depth?: number): Traversal
+  impact(id: string, depth?: number): Traversal
   files(): FileRecord[]
   status(): IndexStatus
   /** Cheap, unlike `status()`, whose counts read every edge and reference. */

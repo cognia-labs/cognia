@@ -88,6 +88,7 @@ type GrepArgs = ToolArgs<typeof grepShape>
 interface EngineLines {
   lines: string[]
   streamTruncated: boolean
+  note?: string | undefined
 }
 
 /** Apply offset + head_limit to a list of output lines. */
@@ -223,9 +224,10 @@ async function execWithRipgrep(
 
 async function execWithJsFallback(
   args: GrepArgs,
-  { root, target }: { root: string; target: string }
+  { root, target, signal }: { root: string; target: string; signal?: AbortSignal | undefined }
 ): Promise<EngineLines> {
-  const { matches, truncated } = await jsGrep({
+  const { matches, truncated, note } = await jsGrep({
+    signal,
     pattern: args.pattern,
     root,
     glob: target === "." ? args.glob : target,
@@ -236,13 +238,14 @@ async function execWithJsFallback(
 
   if (mode === "files_with_matches") {
     const files = [...new Set(matches.map((m) => m.file))]
-    return { lines: files, streamTruncated: truncated }
+    return { lines: files, note, streamTruncated: truncated }
   }
   if (mode === "count") {
     const counts = new Map<string, number>()
     for (const m of matches) counts.set(m.file, (counts.get(m.file) ?? 0) + 1)
     return {
       lines: [...counts.entries()].map(([f, c]) => `${f}:${c}`),
+      note,
       streamTruncated: truncated,
     }
   }
@@ -259,9 +262,10 @@ async function execWithJsFallback(
     }
     if (!fileCache.has(m.file)) {
       try {
-        const raw = await fsp.readFile(path.join(root, m.file), "utf-8")
+        const raw = await fsp.readFile(path.join(root, m.file), { encoding: "utf8", signal })
         fileCache.set(m.file, decodeText(raw).content.split("\n"))
       } catch {
+        signal?.throwIfAborted()
         fileCache.set(m.file, null)
       }
     }
@@ -279,10 +283,13 @@ async function execWithJsFallback(
     lines.push("--")
   }
   if (lines[lines.length - 1] === "--") lines.pop()
-  return { lines, streamTruncated: truncated }
+  return { lines, note, streamTruncated: truncated }
 }
 
-export function createGrepTool({ cwd, sessionId, bashSpillStore }: CoreFileToolContext) {
+export function createGrepTool(
+  { cwd, sessionId, bashSpillStore }: CoreFileToolContext,
+  detect = detectRipgrep
+) {
   async function execGrep(args: GrepArgs, extra?: unknown) {
     try {
       const resolvedPath = resolveToolPath(cwd, args.path ?? ".")
@@ -298,13 +305,13 @@ export function createGrepTool({ cwd, sessionId, bashSpillStore }: CoreFileToolC
       const isFile = stat.isFile()
       const root = isFile ? path.dirname(resolvedPath) : resolvedPath
       const target = isFile ? path.basename(resolvedPath) : "."
-      const rgPath = await detectRipgrep()
+      const rgPath = await detect()
       const signal = (extra as ToolHandlerExtra | undefined)?.signal
-      const { lines, streamTruncated } = rgPath
+      const { lines, streamTruncated, note } = rgPath
         ? await execWithRipgrep(args, { root, target, rgPath, signal })
-        : await execWithJsFallback(args, { root, target })
+        : await execWithJsFallback(args, { root, target, signal })
 
-      if (lines.length === 0) return toolText("No matches found.")
+      if (lines.length === 0 && !streamTruncated) return toolText("No matches found.")
 
       const { lines: shown, truncated } = pageLines(lines, {
         offset: args.offset ?? 0,
@@ -327,7 +334,7 @@ export function createGrepTool({ cwd, sessionId, bashSpillStore }: CoreFileToolC
         )
       }
       if (streamTruncated)
-        notes.push("(engine output was capped — refine the pattern for complete results)")
+        notes.push(note ?? "(engine output was capped — refine the pattern for complete results)")
       return toolText([...displayed, ...notes].join("\n"))
     } catch (err) {
       return toolError(err, "grep")

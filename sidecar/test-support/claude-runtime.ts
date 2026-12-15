@@ -3,6 +3,9 @@ import type { SendOptions } from "../src/shared/wire/inbound.ts"
 import type { DispatchParams, RuntimeDeps } from "../src/runtimes/claude-agent-sdk/runtime-types.ts"
 import { dispatchAnthropic } from "../src/runtimes/claude-agent-sdk/index.ts"
 
+/** Policy tests use the installed engine's registry through the same isolated seam. */
+export { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk"
+
 /** Inspect the real dispatcher with a local, injected SDK query. */
 export function captureClaudeRuntime(
   sendOptions: SendOptions,

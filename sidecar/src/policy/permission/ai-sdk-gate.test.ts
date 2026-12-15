@@ -96,6 +96,63 @@ test("createToolPermissionGate: plan mode allows read-only, denies mutating + pl
   await assert.rejects(gate("mcp__cognia-plugin-tools__grep", {}), /plan mode/)
 })
 
+test("minimal plan requires a first-party bound view, checks approvals and their rewrites", async () => {
+  const tool = "mcp__cognia-plugin-tools__sandbox_text_editor"
+  const editor = {
+    name: "sandbox_text_editor",
+    pluginId: "cognia-sandboxed-tools",
+    requiresApproval: true,
+  }
+  const sendOptions = {
+    permissionMode: "plan",
+    engineMode: "minimal",
+    sandboxRuntimeRef: "sandbox-runtime:one",
+    pluginTools: [editor],
+  }
+  const view = { command: "view", path: "/workspace/readme" }
+  const write = { ...view, command: "insert" }
+  const pending = new Map()
+  let updatedInput = view
+  let asks = 0
+  const gate = createToolPermissionGate({
+    sessionId: "s",
+    sendOptions,
+    pendingApprovals: pending,
+    emit({ requestId }) {
+      asks++
+      queueMicrotask(() => pending.get(requestId)?.resolve({ behavior: "allow", updatedInput }))
+    },
+  })
+  assert.deepEqual(await gate(tool, view), view)
+  updatedInput = write
+  await assert.rejects(gate(tool, view), /plan mode/)
+  await assert.rejects(gate(tool, write), /plan mode/)
+  assert.equal(asks, 2)
+  for (const override of [
+    { engineMode: "enhanced" },
+    { sandboxRuntimeRef: "" },
+    { sandboxRuntimeRef: "sandbox-runtime:" },
+    { sandboxRuntimeRef: "sandbox-runtime:host-default" },
+    { pluginTools: [{ ...editor, pluginId: "another" }] },
+    { pluginTools: [editor, { ...editor, pluginId: "another" }] },
+  ]) {
+    const refused = createToolPermissionGate({ sendOptions: { ...sendOptions, ...override } })
+    await assert.rejects(refused(tool, view), /plan mode/)
+  }
+})
+
+test("prune_context never skips an explicit deny or approves a same-name plugin", async () => {
+  const tool = "mcp__cognia-tools__prune_context"
+  const sendOptions = { permissionMode: "plan" }
+  const gate = createToolPermissionGate({ sendOptions })
+  await gate(tool, {})
+  await assert.rejects(gate("mcp__cognia-plugin-tools__prune_context", {}), /plan mode/)
+  const denied = createToolPermissionGate({
+    sendOptions: { ...sendOptions, toolPermissionRules: [{ tool, decision: "deny" }] },
+  })
+  await assert.rejects(denied(tool, {}), /permission ruleset/)
+})
+
 test("createToolPermissionGate: plan mode allows the exit_plan_mode signal tool", async () => {
   const gate = createToolPermissionGate({
     emit: () => {},
@@ -1224,6 +1281,44 @@ test("PreToolUse context waits for the result of the call it was given for", asy
   // Consumed: a second read finds nothing, and another call's input holds none.
   assert.equal(takePreToolContext(resolved), undefined)
   assert.equal(takePreToolContext({ pattern: "x" }), undefined)
+})
+
+test("the local result reader respects explicit policy and previews eligibility without invoking hooks or spending a call", async () => {
+  const tool = "mcp__cognia-tools__read_tool_result"
+  const input = { result_id: "example" }
+  let hooks = 0
+  let checks = 0
+  const sendOptions = { permissionMode: "plan", permissionProfile: { workspace: "deny" } }
+  const gate = createToolPermissionGate({
+    sendOptions,
+    doomGuard: {
+      check() {
+        checks++
+        return null
+      },
+    },
+    lifecycleHooks: {
+      async preToolUse() {
+        hooks++
+        return {}
+      },
+    },
+  })
+  assert.equal(gate.canRequest(tool, input), true)
+  assert.deepEqual([hooks, checks], [0, 0])
+  await gate(tool, input)
+  assert.deepEqual([hooks, checks], [1, 1])
+  sendOptions.permissionMode = "dontAsk"
+  await gate(tool, input)
+  for (const override of [
+    { permissionRuleset: { [tool]: "deny" } },
+    { toolPermissionRules: [{ tool, decision: "deny" }] },
+    { toolPermissionRules: [{ tool, decision: "ask" }] },
+  ]) {
+    const denied = createToolPermissionGate({ sendOptions: { ...sendOptions, ...override } })
+    assert.equal(denied.canRequest(tool, input), false)
+    await assert.rejects(denied(tool, input), /denied/i)
+  }
 })
 
 test("the SSH workspace's tools follow the session's mode like their local equivalents", async () => {

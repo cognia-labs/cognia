@@ -257,3 +257,70 @@ test("host resolution errors refuse both shared spawn paths and standalone is a 
     }
   )
 })
+
+test("capture sends EOF and classifies abort and timeout after the child closes", async () => {
+  const eof = await runCapped(
+    process.execPath,
+    ["-e", "process.stdin.on('end',()=>console.log('eof')).resume()"],
+    { timeoutMs: 1500 }
+  )
+  assert.equal(eof.stdout.trim(), "eof")
+  const hold = ["-e", "console.log('waiting');setTimeout(()=>console.log('done'),2000)"]
+  await assert.rejects(runCapped(process.execPath, hold, { timeoutMs: 500 }), {
+    code: "ETIMEDOUT",
+    stdout: "waiting\n",
+  })
+  await assert.rejects(runCapped(process.execPath, hold, { signal: AbortSignal.timeout(500) }), {
+    code: "ABORT_ERR",
+    name: "AbortError",
+    stdout: "waiting\n",
+  })
+  await assert.rejects(runCapped(process.execPath, hold, { signal: AbortSignal.abort() }), {
+    code: "ABORT_ERR",
+  })
+})
+
+test(
+  "a stopped foreground child cannot leave its inherited pipes writing after interruption",
+  { skip: process.platform === "win32" },
+  async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "capture-group-"))
+    const controller = new AbortController()
+    const ready = path.join(cwd, "ready")
+    const marker = setInterval(() => {
+      if (fs.existsSync(ready)) controller.abort()
+    }, 10)
+    try {
+      for (const reason of ["abort", "timeout"]) {
+        const worker = `console.log("started");require("node:fs").writeFileSync("ready","");setTimeout(()=>console.log("completed-after-abort"),${reason === "abort" ? 600 : 2000})`
+        const script = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], {stdio:"inherit"})`
+        await assert.rejects(
+          runCapped(
+            process.execPath,
+            ["-e", script],
+            reason === "abort"
+              ? { cwd, signal: controller.signal, timeoutMs: 5000 }
+              : { cwd, timeoutMs: 1500 }
+          ),
+          { code: reason === "abort" ? "ABORT_ERR" : "ETIMEDOUT", stdout: "started\n" }
+        )
+      }
+    } finally {
+      clearInterval(marker)
+      fs.rmSync(cwd, { recursive: true, force: true })
+    }
+  }
+)
+
+test("captured output preserves binary data and per-stream limits", async () => {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["-e", "process.stdout.write(Buffer.from([65,255,66]))"],
+    { encoding: "buffer" }
+  )
+  assert.deepEqual(stdout, Buffer.from([65, 255, 66]))
+  await assert.rejects(
+    execFileAsync(process.execPath, ["-e", "process.stderr.write('123456789')"], { maxBuffer: 5 }),
+    { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: "12345" }
+  )
+})

@@ -135,6 +135,42 @@ test("bash kills on timeout and says so", async () => {
   assert.match(textOf(res), /Inspect.*before retrying/i)
 })
 
+test("bash uses its configured ceiling in the schema and points only to available tools", () => {
+  const bash = createBashTool({
+    shell: legacyShell,
+    bgShells: createBgShellRegistry(),
+    delivery: { sessionId: "background" },
+    bashPolicy: { maxTimeoutMs: 3_600_000, hasBashOutput: false, hasTerminalRepl: false },
+  })
+  assert.equal(bash.inputSchema.timeout.safeParse(3_600_000).success, true)
+  assert.equal(bash.inputSchema.timeout.safeParse(3_600_001).success, false)
+  assert.match(bash.description, /3600000/)
+  assert.doesNotMatch(bash.description, /terminal_repl|bash_output|kill_shell/)
+  assert.doesNotMatch(bash.inputSchema.run_in_background.description!, /bash_output|kill_shell/)
+  assert.doesNotMatch(bash.inputSchema.notify.description!, /bash_output|kill_shell/)
+  assert.match(bash.inputSchema.notify.description!, /on_exit/)
+})
+
+test("bash checks the live run deadline at execution and refuses an expired turn", async () => {
+  let remaining = 60_000
+  const bash = asCallable(
+    createBashTool({
+      cwd: os.tmpdir(),
+      shell: legacyShell,
+      bashPolicy: { maxTimeoutMs: 3_600_000, deadlineAt: () => Date.now() + remaining },
+    })
+  )
+  remaining = 0
+  const refused = await bash.handler({ command: "echo should-never-start" }, {})
+  assert.equal(refused.isError, true)
+  assert.match(textOf(refused), /deadline/)
+  remaining = 210
+  const command = process.platform === "win32" ? "ping -n 30 127.0.0.1 >nul" : "sleep 30"
+  const result = await bash.handler({ command, timeout: 3000 }, {})
+  assert.equal(result._meta?.["cognia/failure"]?.kind, "timeout")
+  assert.match(textOf(result), /timed out after 2\d\d ms.*deadline/)
+})
+
 test("bash hard-rejects destructive chaining patterns", async () => {
   const tool = asCallable(createBashTool({ cwd: os.tmpdir(), shell: legacyShell }))
   const res = await tool.handler({ command: "echo hi && rm -rf /" }, {})
@@ -1053,3 +1089,29 @@ for (const groupProofSupported of [true, false]) {
     }
   )
 }
+
+test("bash refuses an unenforceable background timeout and directs detached stops to Job Center", async () => {
+  let starts = 0
+  const bgShells = createHostBgShellRegistry({
+    sessionId: "executor",
+    hostRpc: {
+      async call() {
+        starts++
+        return { id: "dev", status: "running" }
+      },
+    },
+  })
+  const tool = asCallable(createBashTool({ cwd: os.tmpdir(), shell: legacyShell, bgShells }))
+  const args = { command: "echo output", run_in_background: true }
+  const invalid = await tool.handler({ ...args, timeout: 1000 })
+  assert.equal(invalid.isError, true)
+  assert.match(textOf(invalid), /foreground/)
+  assert.equal(starts, 0)
+  const detached = await tool.handler({ ...args, detach: true })
+  assert.match(textOf(detached), /Job Center/)
+  assert.doesNotMatch(textOf(detached), /kill_shell/)
+  const local = asCallable(
+    createBashTool({ cwd: os.tmpdir(), shell: legacyShell, bgShells: createBgShellRegistry() })
+  )
+  assert.equal((await local.handler({ ...args, detach: true })).isError, true)
+})

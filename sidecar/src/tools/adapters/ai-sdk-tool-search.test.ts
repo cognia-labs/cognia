@@ -5,6 +5,7 @@ import { jsonSchema, tool } from "ai"
 import type { Tool } from "ai"
 import { z } from "zod"
 
+import { TOOL_NAMES_BY_CATEGORY } from "../../policy/tool-catalog/catalog.ts"
 import type { ConversationMessage } from "../../shared/wire/conversation.ts"
 import {
   AI_SDK_CALL_DEFERRED_TOOL_NAME,
@@ -12,7 +13,9 @@ import {
   conversationUsedToolSearch,
   createAiSdkToolSearchController,
   deferralPaysOff,
+  definitionSize,
   markAiSdkToolSource,
+  replaceServerTools,
   shouldAutoDeferTools,
   type AiSdkToolSearchController,
 } from "./ai-sdk-tool-search.ts"
@@ -24,9 +27,15 @@ function fakeTool(description: string): Tool {
 
 interface SearchOutput {
   query: string
-  matches: { name: string; description: string }[]
+  matches: {
+    name: string
+    description: string
+    alternatives?: string[]
+    inputSchema?: Record<string, unknown>
+  }[]
   activated: string[]
   missing?: string[]
+  remaining?: string[]
 }
 
 /** Call the controller's ToolSearch the way the model does, and parse its reply. */
@@ -40,8 +49,73 @@ async function search(
   return JSON.parse(await execute(input)) as SearchOutput
 }
 
+test("schema telemetry counts the serialized name, description and resolved tool schema", async () => {
+  const schema = { type: "object" as const, properties: { query: { type: "string" as const } } }
+  const definition = { description: "search", inputSchema: jsonSchema(schema) }
+  assert.equal(
+    await definitionSize("lookup", definition),
+    JSON.stringify({ name: "lookup", description: "search", input_schema: schema }).length
+  )
+  assert.equal(
+    await definitionSize("bad", {
+      get inputSchema() {
+        throw new Error("bad schema")
+      },
+    }),
+    null
+  )
+})
+
 test("tool search stays disabled unless the resolved runtime policy enables it", () => {
   assert.equal(createAiSdkToolSearchController({ tools: { read: fakeTool("Read a file") } }), null)
+})
+
+test("minimal pins the exact authorized L1 and defers legacy pins without listing the catalog", async () => {
+  const tools = {
+    read: markAiSdkToolSource(fakeTool("read a file"), { serverName: "cognia-tools" }),
+    file_info: markAiSdkToolSource(fakeTool("file info"), {
+      serverName: "cognia-tools",
+      alwaysLoad: true,
+    }),
+    mcp__external__read: fakeTool("external read"),
+    mcp__external__list: fakeTool("external list"),
+  }
+  const sendOptions = {
+    engineMode: "minimal",
+    toolSearchMode: "on",
+    alwaysLoadServers: ["external"],
+    alwaysLoadTools: ["read"],
+  }
+  const controller = createAiSdkToolSearchController({
+    tools,
+    sendOptions,
+    residentTools: ["file_info"],
+  })!
+  assert.deepEqual(controller.activeToolNames().sort(), [
+    "ToolSearch",
+    "call_deferred_tool",
+    "read",
+  ])
+  assert.equal(controller.deferredToolsPrompt(), null)
+  const found = await search(controller, { query: "select:file_info" })
+  assert.equal(found.matches[0]?.name, "file_info")
+  for (const strategy of ["native-anthropic", "native-openai"] as const) {
+    const native = createAiSdkToolSearchController({
+      tools,
+      sendOptions,
+      strategy,
+      nativeToolSearch: fakeTool("native search"),
+    })!
+    assert.deepEqual(native.deferredToolNames(), [
+      "file_info",
+      "mcp__external__list",
+      "mcp__external__read",
+    ])
+    assert.equal(native.tools.read, tools.read)
+    assert.deepEqual(native.tools.file_info?.providerOptions, {
+      [strategy.split("-")[1]!]: { deferLoading: true },
+    })
+  }
 })
 
 test("source metadata helper tolerates non-tools and accepts callable tool objects", () => {
@@ -181,17 +255,20 @@ test("native-anthropic and native-openai strategies attach deferLoading without 
   })
 })
 
-test("updateDeferredServerTools refreshes MCP server deferred tools without mutating activeTools", async () => {
+test("replacing a server's original definitions refreshes discovery without changing resident tools", async () => {
   const read = markAiSdkToolSource(fakeTool("Read"), { alwaysLoad: true })
   const oldTool = markAiSdkToolSource(fakeTool("Old docs tool"), { serverName: "docs" })
-  const controller = createAiSdkToolSearchController({
-    tools: { read, mcp__docs__old: oldTool },
-    sendOptions: { toolSearchEnabled: true },
-  })!
-  const before = controller.activeToolNames()
-  controller.updateDeferredServerTools("docs", {
+  const tools = { read, mcp__docs__old: oldTool }
+  const build = () =>
+    createAiSdkToolSearchController({
+      tools,
+      sendOptions: { toolSearchEnabled: true },
+    })!
+  const before = build().activeToolNames()
+  replaceServerTools(tools, "docs", {
     mcp__docs__fresh: fakeTool("Fresh docs search"),
   })
+  const controller = build()
   assert.deepEqual(controller.activeToolNames(), before)
   assert.deepEqual(controller.deferredToolNames(), ["mcp__docs__fresh"])
   const found = await search(controller, { query: "fresh docs" })
@@ -324,8 +401,269 @@ test("exact selection also respects the per-call activation limit", async () => 
     limit: 2,
   })
 
-  assert.deepEqual(output.activated, ["a", "b"])
-  assert.ok(!controller!.prepareStep!().activeTools.includes("c"))
+  assert.deepEqual(output.activated, ["c", "b"])
+  assert.deepEqual(output.remaining, ["a"])
+  assert.ok(!controller!.prepareStep!().activeTools.includes("a"))
+})
+
+test("static caps reserve the final helper count even when all tools start pinned", async () => {
+  for (const limit of [1, 2, 8]) {
+    const tools = manyTools(10)
+    const c = createAiSdkToolSearchController({
+      tools,
+      sendOptions: { toolSearchEnabled: true, alwaysLoadTools: Object.keys(tools) },
+      maxActiveTools: limit,
+    })!
+    assert.equal(c.activeToolNames().length, limit)
+    const result = (await search(c, { query: "select:t009" })) as SearchOutput & {
+      invokeVia: string
+    }
+    assert.ok(c.activeToolNames().includes(result.invokeVia))
+    assert.equal(
+      await c.tools[result.invokeVia]!.execute!({ tool_name: "t009", arguments: {} } as never, {
+        toolCallId: "probe",
+        messages: [],
+        context: undefined,
+      }),
+      "ok"
+    )
+    if (limit === 1) assert.doesNotMatch(c.deferredToolsPrompt()!, /call_deferred_tool/)
+  }
+})
+
+test("native search switches to a capped proxy when the extra definition no longer fits", () => {
+  for (const initial of [null, 8]) {
+    const c = createAiSdkToolSearchController({
+      tools: manyTools(8),
+      force: true,
+      strategy: "native-openai",
+      nativeToolSearch: fakeTool("native"),
+      maxActiveTools: initial,
+    })!
+    c.setMaxActiveTools(8)
+    assert.equal(c.strategy, "static-proxy")
+    assert.ok(c.activeToolNames().length <= 8)
+    assert.ok(c.prepareStep!().activeTools.includes("call_deferred_tool"))
+  }
+})
+
+test("pin an unambiguous bare MCP name, report ambiguous candidates without pinning both", () => {
+  const warnings: string[] = []
+  const c = createAiSdkToolSearchController({
+    tools: {
+      mcp__foo__lookup: fakeTool("foo"),
+      mcp__bar__lookup: fakeTool("bar"),
+      mcp__bar__only: fakeTool("only"),
+    },
+    sendOptions: { toolSearchMode: "on", alwaysLoadTools: ["only", "lookup"] },
+    onWarning: (message: string) => warnings.push(message),
+  })!
+  assert.deepEqual(c.deferredToolNames(), ["mcp__bar__lookup", "mcp__foo__lookup"])
+  assert.match(warnings.join(" "), /mcp__bar__lookup.*mcp__foo__lookup/)
+})
+
+test("rank common English and Chinese tasks equally against the permitted catalog", async () => {
+  const tasks = [
+    ["file_search", "查找文件", "file search"],
+    ["git_history", "查看提交历史", "git history"],
+    ["lsp_goto_definition", "代码定义", "go to definition"],
+    ["content_search", "搜索文本", "search text"],
+    ["git_status", "工作区状态", "git status"],
+  ] as const
+  const names = Object.values(TOOL_NAMES_BY_CATEGORY).flat()
+  const c = createAiSdkToolSearchController({
+    force: true,
+    tools: Object.fromEntries(names.map((name) => [name, fakeTool(name)])),
+  })
+  for (const [expected, zh, en] of tasks) {
+    for (const query of [zh, en])
+      assert.equal((await search(c, { query })).matches[0]?.name, expected, query)
+  }
+})
+
+test("exact selection distinguishes overflow from missing and batches return bounded summaries", async () => {
+  const c = createAiSdkToolSearchController({
+    force: true,
+    tools: manyTools(7),
+    sendOptions: { compaction: { maxToolResultTokens: 512 } },
+  })!
+  const out = await search(c, { query: "select:t003,t002,t004,bogus,t001,t000,t006,t005" })
+  assert.deepEqual(out.activated, ["t003", "t002", "t004", "t001", "t000"])
+  assert.deepEqual(out.remaining, ["t006", "t005"])
+  assert.deepEqual(out.missing, ["bogus"])
+  assert.ok(out.matches.every((entry) => !entry.inputSchema))
+  assert.ok(JSON.stringify(out).length <= 2048)
+  assert.equal((await search(c, { query: "select:t006" })).matches[0]!.inputSchema?.type, "object")
+})
+
+test("oversized single schemas can be read losslessly through individually bounded JSON pages", async () => {
+  const schema = {
+    type: "object" as const,
+    properties: { value: { type: "string" as const, description: '"hello"'.repeat(2500) } },
+  }
+  const c = createAiSdkToolSearchController({
+    force: true,
+    tools: {
+      big: tool({ inputSchema: jsonSchema(schema), description: "x".repeat(5000) }),
+    },
+    sendOptions: { compaction: { maxToolResultTokens: 512 } },
+  })!
+  let offset = 0
+  let joined = ""
+  for (let page = 0; page < 30; page++) {
+    const raw = await c.tools.ToolSearch!.execute!(
+      { query: "select:big", schemaOffset: offset } as never,
+      { toolCallId: "q", messages: [], context: undefined }
+    )
+    assert.ok(String(raw).length <= 2048)
+    const obj = JSON.parse(String(raw))
+    joined += obj.schemaFragment
+    if (obj.nextSchemaOffset === undefined) break
+    assert.ok(obj.nextSchemaOffset > offset)
+    offset = obj.nextSchemaOffset
+  }
+  assert.deepEqual(JSON.parse(joined), schema)
+})
+
+test("compact discovery and schema pages retain equivalent reads within the byte limit", async () => {
+  const description = "lookup stock price " + "📈股票报价".repeat(150)
+  const schema = {
+    type: "object" as const,
+    properties: { symbol: { type: "string" as const, description } },
+  }
+  const candidate = (serverName: string) =>
+    markAiSdkToolSource(tool({ description, inputSchema: jsonSchema(schema) }), {
+      serverName,
+      readCandidateName: "get",
+    })
+  const controller = createAiSdkToolSearchController({
+    tools: { a: candidate("a"), b: candidate("b"), c: fakeTool(description) },
+    sendOptions: {
+      toolSearchEnabled: true,
+      compaction: { maxToolResultTokens: 128 },
+      mcpCachedTools: {
+        a: [{ name: "get", reviewedRead: { group: "stock", quality: -1, preferred: false } }],
+        b: [{ name: "get", reviewedRead: { group: "stock", quality: 0, preferred: true } }],
+      },
+    },
+  })!
+  const discover = async (limit: number, schemaOffset: number) => {
+    const raw = await controller.tools.ToolSearch!.execute!(
+      { query: "lookup stock", limit, schemaOffset } as never,
+      { toolCallId: "q", messages: [], context: undefined }
+    )
+    assert.ok(Buffer.byteLength(String(raw)) <= 512)
+    const page = JSON.parse(String(raw))
+    assert.deepEqual(page.matches[0], { name: "b", alternatives: ["a"] })
+    return page
+  }
+  assert.deepEqual((await discover(2, 0)).activated, ["b", "c"])
+  let joined = ""
+  for (let i = 0; i < 20; i++) {
+    const page = await discover(1, joined.length)
+    assert.doesNotMatch(page.schemaFragment, /[\uD800-\uDBFF]$/)
+    joined += page.schemaFragment
+    if (page.nextSchemaOffset === undefined) break
+    assert.ok(page.schemaFragment.length > 0)
+    assert.equal(page.nextSchemaOffset, joined.length)
+  }
+  assert.deepEqual(JSON.parse(joined), schema)
+  const invalid = await controller.tools.ToolSearch!.execute!(
+    { query: "select:b", schemaOffset: joined.length } as never,
+    { toolCallId: "q", messages: [], context: undefined }
+  )
+  assert.match(JSON.parse(String(invalid)).error, /schemaOffset/)
+})
+
+test("overlong alternative lists yield space to the selected read and schema cursor", async () => {
+  const names = ["best", "a".repeat(64), "b".repeat(64), "c".repeat(64)]
+  const tools = Object.fromEntries(
+    names.map((name) => [
+      name,
+      markAiSdkToolSource(
+        tool({
+          description: "lookup stock",
+          inputSchema: jsonSchema({ type: "object", description: "items".repeat(200) }),
+        }),
+        { serverName: name, readCandidateName: "get" }
+      ),
+    ])
+  )
+  const controller = createAiSdkToolSearchController({
+    tools: { ...tools, other: fakeTool("lookup stock") },
+    sendOptions: {
+      toolSearchEnabled: true,
+      compaction: { maxToolResultTokens: 64 },
+      mcpCachedTools: Object.fromEntries(
+        names.map((name) => [
+          name,
+          [
+            {
+              name: "get",
+              reviewedRead: { group: "stock", quality: 0, preferred: name === "best" },
+            },
+          ],
+        ])
+      ),
+    },
+  })!
+  for (const limit of [1, 2]) {
+    const page = await search(controller, { query: "lookup", limit })
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 256)
+    assert.deepEqual(page.activated, limit === 1 ? ["best"] : ["best", "other"])
+    const first = page.matches[0]!
+    assert.ok(first.alternatives)
+    assert.equal(first.name, "best")
+    assert.ok(first.alternatives.length > 0 && first.alternatives.length < names.length - 1)
+    assert.deepEqual(first.alternatives, names.slice(1, 1 + first.alternatives.length))
+    if (limit === 1) assert.ok("nextSchemaOffset" in page)
+  }
+})
+
+test("a single discovery slot can inspect and invoke a result reader under tiny budgets", async () => {
+  const schema = {
+    type: "object" as const,
+    properties: {
+      result_id: { type: "string" as const, description: "result handle ".repeat(25) },
+    },
+    required: ["result_id"],
+  }
+  for (const maxToolResultTokens of [1, 16, 32]) {
+    const controller = createAiSdkToolSearchController({
+      maxActiveTools: 1,
+      force: true,
+      tools: {
+        read_tool_result: tool({
+          inputSchema: jsonSchema<{ result_id: string }>(schema),
+          execute: async ({ result_id }) => result_id,
+        }),
+        mcp__docs__get: fakeTool("source"),
+      },
+      sendOptions: { engineMode: "minimal", compaction: { maxToolResultTokens } },
+    })!
+    assert.deepEqual(controller.activeToolNames(), ["ToolSearch"])
+    const invoke = (input: unknown) =>
+      controller.tools.ToolSearch!.execute!(input as never, {
+        toolCallId: "q",
+        messages: [],
+        context: undefined,
+      })
+    let joined = ""
+    for (let i = 0; i < 12; i++) {
+      const raw = await invoke({ query: "select:read_tool_result", schemaOffset: joined.length })
+      assert.ok(Buffer.byteLength(String(raw)) <= 256)
+      const page = JSON.parse(String(raw))
+      assert.equal(page.invokeVia, "ToolSearch")
+      joined += page.schemaFragment
+      if (page.nextSchemaOffset === undefined) break
+      assert.equal(page.nextSchemaOffset, joined.length)
+    }
+    assert.deepEqual(JSON.parse(joined), schema)
+    assert.equal(
+      await invoke({ tool_name: "read_tool_result", arguments: { result_id: "needle" } }),
+      "needle"
+    )
+  }
 })
 
 test("select: and alwaysLoadTools accept the cognia name of a tool renamed for the provider", async () => {
@@ -688,4 +1026,111 @@ test("a conversation with a ToolSearch result counts as having used it", () => {
     conversationUsedToolSearch([{ role: "user", content: "hi" } as ConversationMessage]),
     false
   )
+})
+
+test("free-text discovery groups reviewed reads before the cap and never remaps exact names", async () => {
+  const a = markAiSdkToolSource(fakeTool("lookup stock price"), {
+    serverName: "a",
+    readCandidateName: "get",
+  })
+  const b = markAiSdkToolSource(fakeTool("lookup stock price"), {
+    serverName: "b",
+    readCandidateName: "lookup",
+  })
+  const c = fakeTool("lookup stock price")
+  const tools = { a, b, c }
+  replaceServerTools(tools, "a", { a })
+  const sendOptions = {
+    toolSearchEnabled: true,
+    mcpCachedTools: {
+      a: [{ name: "get", reviewedRead: { group: "stock", quality: -1, preferred: false } }],
+      b: [{ name: "lookup", reviewedRead: { group: "stock", quality: 0, preferred: true } }],
+    },
+  }
+  const controller = createAiSdkToolSearchController({ tools, sendOptions })
+  const result = await search(controller, { query: "lookup stock", limit: 2 })
+  assert.deepEqual(
+    result.matches.map((row) => row.name),
+    ["b", "c"]
+  )
+  assert.deepEqual((result.matches[0] as { alternatives?: string[] }).alternatives, ["a"])
+  assert.deepEqual(
+    (await search(controller, { query: "select:a,b" })).matches.map((row) => row.name),
+    ["a", "b"]
+  )
+  assert.deepEqual(
+    (await search(controller, { query: "a", limit: 1 })).matches.map((row) => row.name),
+    ["a"]
+  )
+  sendOptions.mcpCachedTools.a[0]!.reviewedRead.quality = 1
+  assert.deepEqual(
+    (await search(controller, { query: "lookup stock", limit: 2 })).matches.map((row) => row.name),
+    ["a", "c"]
+  )
+  sendOptions.mcpCachedTools.a = []
+  assert.deepEqual(
+    (await search(controller, { query: "lookup stock", limit: 2 })).matches.map((row) => row.name),
+    ["a", "b"]
+  )
+})
+
+test("a fixed local discovery workload preserves explicit intent and uses no provider calls", async () => {
+  const reads = [
+    ["a", "rates", "currency exchange rates"],
+    ["b", "rates", "currency exchange rates"],
+    ["c", "news", "headline news"],
+    ["d", "news", "headline news"],
+  ] as const
+  let calls = 0
+  const tools = Object.fromEntries(
+    reads.map(([name, , description]) => [
+      name,
+      markAiSdkToolSource(
+        {
+          ...fakeTool(description),
+          execute: async () => {
+            calls++
+            return "ok"
+          },
+        },
+        { serverName: name, readCandidateName: "get" }
+      ),
+    ])
+  )
+  const mcpCachedTools = Object.fromEntries(
+    reads.map(([name, group]) => [
+      name,
+      [
+        {
+          name: "get",
+          reviewedRead: { group, quality: name === "b" || name === "d" ? 1 : -1, preferred: false },
+        },
+      ],
+    ])
+  )
+  const baseline = createAiSdkToolSearchController({
+    tools,
+    sendOptions: { toolSearchEnabled: true },
+  })
+  const grouped = createAiSdkToolSearchController({
+    tools,
+    sendOptions: { toolSearchEnabled: true, mcpCachedTools },
+  })
+  const tasks = [
+    ["exchange rates", "b"],
+    ["news", "d"],
+    ["select:a", "a"],
+    ["c", "c"],
+  ] as const
+  async function topHits(controller: AiSdkToolSearchController | null) {
+    let hits = 0
+    for (const [query, target] of tasks) {
+      const found = await search(controller, { query, limit: 1 })
+      if (found.matches[0]?.name === target) hits++
+    }
+    return hits
+  }
+  assert.equal(await topHits(baseline), 2)
+  assert.equal(await topHits(grouped), 4)
+  assert.equal(calls, 0)
 })

@@ -57,3 +57,24 @@ test("the compatibility shim re-exports the router", () => {
   assert.equal(shim.routeCallReserveDecision, routeCallReserveDecision)
   assert.equal(shim.routeSendIntoLiveLoop, routeSendIntoLiveLoop)
 })
+
+test("loading the sidecar entry as a bundled worker does not start a second host", async () => {
+  const { Worker } = await import("node:worker_threads")
+  const { once } = await import("node:events")
+  const worker = new Worker(new URL("../../claude-host.mjs", import.meta.url), {
+    env: { ...process.env, COGNIA_ROLE: "sidecar" },
+    execArgv: [],
+    stdout: true,
+  })
+  let output = ""
+  worker.stdout.on("data", (chunk) => {
+    output += chunk
+  })
+  try {
+    const [exit] = await once(worker, "exit", { signal: AbortSignal.timeout(10000) })
+    assert.equal(exit, 0)
+    assert.equal(output, "")
+  } finally {
+    await worker.terminate()
+  }
+})

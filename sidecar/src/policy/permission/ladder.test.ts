@@ -13,6 +13,7 @@ import {
   decidePermission,
   firstHardDenial,
   mcpToolAllowlistDenies,
+  mcpToolGlobDenies,
   requiresPerCallApproval,
 } from "./ladder.ts"
 import type { LadderCall, LadderPolicy, LadderStep, RailProfile } from "./ladder.ts"
@@ -157,6 +158,8 @@ test("emulated plan mode allows read-only tools and the exit signal, and denies 
     decidePermission(plan, call(toolName, {}, { policy: policy({ mode: "plan" }) })).kind
   assert.equal(inPlan(READ), "allow")
   assert.equal(inPlan("mcp__cognia-tools__exit_plan_mode"), "allow")
+  assert.equal(inPlan("mcp__cognia-tools__prune_context"), "allow")
+  assert.equal(inPlan("mcp__cognia-plugin-tools__prune_context"), "deny")
   assert.equal(inPlan("mcp__cognia-plugin-tools__dispatch_agent"), "allow")
   assert.equal(inPlan(WRITE), "deny")
   assert.equal(inPlan("mcp__github__create_issue"), "deny")
@@ -538,4 +541,24 @@ test("SDK preflight can require explicit approval for read-only dontAsk calls", 
     decidePermission(profile(["dont-ask"], { dontAskAllowsReadOnly: false }), invocation).kind,
     "allow"
   )
+})
+
+test("only the Host reader gets local context admission and an explicit ask takes priority", () => {
+  const name = "mcp__cognia-tools__read_tool_result"
+  assert.equal(decidePermission(AI_SDK_RAIL, call(name, {})).kind, "allow")
+  const ask = policy({ toolPermissionRules: [{ tool: name, decision: "ask" }] })
+  assert.equal(decidePermission(AI_SDK_RAIL, call(name, {}, { policy: ask })).kind, "ask")
+  const remote = call("mcp__docs__read_tool_result", {})
+  assert.equal(decidePermission(AI_SDK_RAIL, remote).kind, "ask")
+})
+
+test("longest matching MCP server prefix owns the tool in any key order", () => {
+  for (const policy of [
+    { a: ["short"], a__b: ["long"] },
+    { a__b: ["long"], a: ["short"] },
+  ]) {
+    assert.equal(mcpToolAllowlistDenies("mcp__a__b__long", policy), false)
+    assert.equal(mcpToolGlobDenies("mcp__a__b__long", policy), true)
+    assert.equal(mcpToolAllowlistDenies("mcp__a__b__short", policy), true)
+  }
 })

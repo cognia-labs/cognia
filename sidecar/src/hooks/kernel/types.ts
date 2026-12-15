@@ -9,6 +9,8 @@ import type {
   AgentIdentity,
   HandlerPolicy,
   HookEntryAudit,
+  HookDecision,
+  HookTimings,
   HookHandler,
   HookInput,
   HookOutcome,
@@ -40,7 +42,11 @@ export {
  * the policy class and the entry's PII-gated text. The entry's origin path
  * stays out: the frame becomes a canonical event, which a shared run streams.
  */
-export interface HookAudit {
+export interface HookAudit extends HookTimings {
+  additionalEntryIds?: string[]
+  finalResult?: HookEntryAudit["finalResult"]
+  startedAt?: number
+  handlerResult?: HookEntryAudit["handlerResult"]
   entryId: string
   hookEvent: string
   stage: HookEntryAudit["stage"]
@@ -71,6 +77,7 @@ export interface PluginHookFrame {
 }
 export type PendingPluginHooks = Map<string, { resolve(value: unknown): void }>
 export interface NativeHookContext {
+  timings?: HookTimings
   eventName?: string
   signal?: AbortSignal
   depth?: number
@@ -81,6 +88,10 @@ export type NativeHookExecutor = (
   context?: NativeHookContext
 ) => Promise<HookOutcome>
 export interface HookDeps {
+  entryIds?: string[][]
+  supportsDefer?: boolean
+  finalizeDecision?: (decision: HookDecision) => HookDecision
+  timings?: HookTimings
   eventName?: string
   provider?: string
   sessionId?: string

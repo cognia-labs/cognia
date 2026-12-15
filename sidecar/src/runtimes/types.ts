@@ -4,6 +4,7 @@ import type { HostRpcCaller } from "../tools/state/host-background-shells.ts"
 /** Shared input contract for the two in-process runtime rails. */
 export interface DispatchParams {
   sessionId: string
+  waitForOutput?(): Promise<void> | undefined
   firstPrompt: Prompt
   sendOptions: SendOptions
   emit(event: Record<string, unknown>): void

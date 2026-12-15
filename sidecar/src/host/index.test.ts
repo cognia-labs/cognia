@@ -15,6 +15,7 @@ interface FixtureFrame {
   result?: { retained?: boolean; sdkSessionId?: string; active?: boolean }
   errorCode?: string
   sendRefused?: boolean
+  interrupted?: boolean
   turnId?: string
   transcriptInvalidationId?: string
   capability?: string
@@ -109,15 +110,20 @@ test(
         try {
           const frame = JSON.parse(line) as FixtureFrame
           frames.push(frame)
-          // The fixture has no workspace port allocator. Answer the real host
-          // request explicitly so process tools do not wait on an absent host.
-          if (frame.type === "host_rpc" && frame.method === "workspace.portEnv") {
+          // The fixture owns one temporary workspace and no port allocator.
+          if (
+            frame.type === "host_rpc" &&
+            (frame.method === "workspace.portEnv" || frame.method === "workspaceTrust.check")
+          ) {
             child.stdin.write(
               JSON.stringify({
                 type: "host_rpc_result",
                 rpcId: frame.rpcId,
                 ok: true,
-                result: null,
+                result:
+                  frame.method === "workspaceTrust.check"
+                    ? { restricted: false, folders: [{ path: workspace, restricted: false }] }
+                    : null,
               }) + "\n"
             )
           }
@@ -176,7 +182,13 @@ test(
     const mode = async (value: string) => {
       const requestId = "mode-" + ++controlId
       send({ type: "control", requestId, method: "setPermissionMode", params: { mode: value } })
-      return wait((frame) => frame.type === "control_response" && frame.requestId === requestId)
+      const receipt = await wait(
+        (frame) => frame.type === "control_response" && frame.requestId === requestId
+      )
+      // Subsequent sends exercise the acknowledged live mode. An explicit
+      // permissionMode on the next send would apply a new mode of its own.
+      if (receipt.ok) Reflect.deleteProperty(options, "permissionMode")
+      return receipt
     }
     const status = async () => {
       const requestId = "status-" + ++controlId
@@ -206,6 +218,28 @@ test(
     }
     try {
       assert.deepEqual((await status()).result, { retained: false })
+      for (const type of ["interrupt", "close"]) {
+        const turnId = "stop-before-admission-" + type
+        const sessionId = "live-controls"
+        child.stdin.write(
+          JSON.stringify({
+            type: "send",
+            sessionId,
+            options: { ...options, turnId },
+            prompt: "cancelled",
+          }) +
+            "\n" +
+            JSON.stringify({ type, sessionId }) +
+            "\n"
+        )
+        const ended = await wait(
+          (frame) => frame.type === "session_ended" && frame.turnId === turnId
+        )
+        assert.equal(ended.interrupted, true)
+        assert.equal(ended.sendRefused, true)
+        assert.equal(ended.error, undefined)
+        assert.equal(requests.length, 0)
+      }
       assert.equal(
         (await refusedSend({ expectedRuntimeSessionId: "missing" })).errorCode,
         "RUNTIME_SESSION_NOT_RETAINED"
@@ -386,6 +420,21 @@ test(
     }
   }
 )
+
+test("the host waits for stdout drain before writing more frames", async () => {
+  const { createAgentHost } = await import("./index.ts")
+  const { PassThrough } = await import("node:stream")
+  const output = new PassThrough({ highWaterMark: 1 })
+  const host = createAgentHost({ output })
+  const write = (id: number) => host.emitForTests({ id })
+  write(1)
+  write(2)
+  assert.equal(output.readableLength, Buffer.byteLength('{"id":1}\n'))
+  assert.equal(String(output.read()), '{"id":1}\n')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(String(output.read()), '{"id":2}\n')
+  output.end()
+})
 
 test("creating hosts installs no process handlers and isolates observers", async () => {
   const { createAgentHost } = await import("./index.ts")
@@ -652,3 +701,34 @@ test(
     }
   }
 )
+
+test("a closed output releases the backpressure queue and listeners", async () => {
+  const { createAgentHost } = await import("./index.ts")
+  const { PassThrough } = await import("node:stream")
+  const output = new PassThrough({ highWaterMark: 1 })
+  const host = createAgentHost({ output })
+  host.emitForTests({ id: 1 })
+  host.emitForTests({ id: 2 })
+  output.destroy()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(output.listenerCount("drain"), 0)
+  assert.equal(output.listenerCount("error"), 0)
+})
+
+test("queued write failure releases subsequent frames", async () => {
+  const { createAgentHost } = await import("./index.ts")
+  const { PassThrough } = await import("node:stream")
+  const output = new PassThrough()
+  let writes = 0
+  output.write = () => {
+    writes++
+    if (writes === 2) throw Error("write failed")
+    return writes !== 1
+  }
+  const host = createAgentHost({ output })
+  for (const id of [1, 2, 3]) host.emitForTests({ id })
+  output.emit("drain")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(writes, 3)
+  assert.equal(output.listenerCount("close"), 0)
+})

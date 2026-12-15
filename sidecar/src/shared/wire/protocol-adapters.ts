@@ -77,9 +77,11 @@ export interface NormalizedRequest extends AdapterTelemetryContext {
   stopWhenExtra?: (steps: unknown) => boolean
   /** AI SDK per-step settings callback (e.g. activeTools). */
   prepareStep?: unknown
+  /** In-process observer of per-call definitions after deferred tool selection. */
+  observeTools?: (tools: readonly Record<string, unknown>[]) => void
   /** AI SDK `repairToolCall`: fixes a tool call that failed to parse. */
   repairToolCall?: unknown
-  /** Set only for a ledger-reserved call: one reservation, one request. */
+  /** Provider retry override when the caller owns the transport retry loop. */
   maxRetries?: number
   /** Keep standardized step prompts in memory for context-budget calibration. */
   captureRequestMessages?: boolean
@@ -135,6 +137,8 @@ export interface AdapterResult {
   /** Full model messages for multi-turn history (ai-sdk only). */
   response?: PromiseLike<{ messages?: unknown[] }> | null
   responseMessages?: unknown
+  /** Already completed steps survive rejection of the SDK aggregate. */
+  completedMessages?: unknown[]
   steps?: unknown
 }
 

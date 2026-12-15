@@ -94,3 +94,16 @@ test("executor scope rejects relocation destinations and nested edits outside wr
     /sandbox refused/
   )
 })
+
+test("sandbox checks unified diff targets before native mutation", () => {
+  const root = mkRoot()
+  const check = (path: string) =>
+    assertToolCallWithinRoots(
+      { writableRoots: [root] },
+      "apply_patch",
+      { patch: "--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1 @@\n+text\n" },
+      root
+    )
+  assert.doesNotThrow(() => check("ok"))
+  assert.throws(() => check("../other"), /sandbox refused/)
+})

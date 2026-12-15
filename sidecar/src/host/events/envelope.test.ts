@@ -81,6 +81,47 @@ test("raw legacy messages keep flowing unchanged, in order, before their envelop
   assert.equal(out[1]!.type, "agent_event")
 })
 
+test("adjacent Claude text deltas flush before permission and terminal events and never cross streams", () => {
+  for (const eventStream of ["raw", "canonical", undefined]) {
+    const { emitter, out } = collectEmitter({ runtime: "claude-agent-sdk", eventStream })
+    const delta = (text: string, index = 0, parent: string | null = null) =>
+      emitter({
+        type: "event",
+        sessionId: "s1",
+        event: {
+          type: "stream_event",
+          parent_tool_use_id: parent,
+          event: { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+        },
+      })
+    delta("a")
+    delta("b")
+    delta("c", 1)
+    delta("d", 1, "child")
+    emitter({ type: "permission_request", requestId: "r" })
+    delta("e")
+    emitter({ type: "session_ended" })
+    const raw = out.filter((frame) => frame.type !== "agent_event")
+    const canonical = out
+      .filter((frame) => frame.type === "agent_event")
+      .map((frame) => frame.envelope.event)
+    const body = (frame: (typeof raw)[number]) =>
+      frame.type === "event"
+        ? (frame.event as { event: { delta: { text: string } } }).event.delta.text
+        : frame.type
+    assert.deepEqual(
+      raw.map(body),
+      eventStream === "canonical"
+        ? ["permission_request", "session_ended"]
+        : ["ab", "c", "d", "permission_request", "e", "session_ended"]
+    )
+    assert.deepEqual(
+      canonical.map((event) => (event.kind === "text-delta" ? event.delta : event.kind)),
+      eventStream === "raw" ? [] : ["ab", "c", "d", "permission-request", "e", "lifecycle"]
+    )
+  }
+})
+
 test("sequence is monotonic per emitter and ids embed session+turn+attempt", () => {
   const { out, emitter } = collectEmitter()
   for (const c of fixture.cases) emitter(c.wire)
@@ -399,5 +440,20 @@ test("a session_ended carrying a SUCCESSFUL result ends the turn cleanly", () =>
       result: { type: "result", subtype: "success", is_error: false },
     }),
     [{ kind: "lifecycle", phase: "ended" }]
+  )
+})
+
+test("Claude option warnings are visible on the canonical event stream", () => {
+  assert.deepEqual(
+    canonicalEventFromWireMessage({
+      type: "sdk_option_warning",
+      sessionId: "s",
+      message: "skipped",
+    }),
+    {
+      kind: "warning",
+      code: "sdk_option_warning",
+      message: "skipped",
+    }
   )
 })

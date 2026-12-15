@@ -23,21 +23,32 @@ export function formatSearchResult(result: SgResult): string {
     lines.push(`\n${file}:`)
     for (const match of matches) {
       const startLine = match.range.start.line + 1
+      if (match.lines) {
+        lines.push("  " + startLine + " (context):\n" + match.lines.slice(0, 2000))
+        continue
+      }
       const text = match.text.length > 100 ? `${match.text.slice(0, 100)}...` : match.text
       lines.push(`  ${startLine}: ${text.replace(/\n/g, "\\n")}`)
     }
   }
 
-  const summary = `Found ${result.totalMatches} matches in ${byFile.size} files`
+  if (result.warning) lines.push("Partial search: " + result.warning)
+  const summary = `Found ${result.totalMatches} matches in ${result.totalFiles ?? byFile.size} files`
   lines.push(
-    result.truncated ? `\n${summary} (output truncated: ${result.truncatedReason})` : `\n${summary}`
+    result.truncated
+      ? `\n${summary} (output truncated: ${result.truncatedReason}) showing ${result.matches.length} matches in ${byFile.size} files`
+      : `\n${summary}`
   )
   return lines.join("\n")
 }
 
 export function formatReplaceResult(result: SgResult, isDryRun: boolean): string {
   if (result.error) return `Error: ${result.error}`
-  if (result.matches.length === 0) return "No matches found for replacement."
+  if (result.matches.length === 0) {
+    if (result.warning) return "Incomplete preview. No changes made. " + result.warning
+    if (result.unchanged) return "All matches unchanged (" + result.unchanged + ")."
+    return "No matches found for replacement."
+  }
 
   const lines: string[] = []
   const mode = isDryRun ? "[DRY RUN]" : "[APPLIED]"
@@ -47,11 +58,12 @@ export function formatReplaceResult(result: SgResult, isDryRun: boolean): string
     for (const match of matches) {
       const startLine = match.range.start.line + 1
       const original = match.text.length > 60 ? `${match.text.slice(0, 60)}...` : match.text
-      const replacement = match.replacement
-        ? match.replacement.length > 60
-          ? `${match.replacement.slice(0, 60)}...`
-          : match.replacement
-        : "[no replacement]"
+      const replacement =
+        match.replacement !== undefined
+          ? match.replacement.length > 60
+            ? `${match.replacement.slice(0, 60)}...`
+            : match.replacement || "[delete]"
+          : "[no replacement]"
       lines.push(
         `  ${startLine}: ${original.replace(/\n/g, "\\n")} → ${replacement.replace(/\n/g, "\\n")}`
       )
@@ -59,11 +71,15 @@ export function formatReplaceResult(result: SgResult, isDryRun: boolean): string
   }
 
   const verb = isDryRun ? "would change" : "changed"
-  const summary = `${mode} ${verb} ${result.totalMatches} matches in ${byFile.size} files`
+  const summary = `${mode} ${verb} ${result.totalMatches} matches in ${result.totalFiles ?? byFile.size} files`
   lines.push(
-    result.truncated ? `\n${summary} (output truncated: ${result.truncatedReason})` : `\n${summary}`
+    result.truncated
+      ? `\n${summary} (output truncated: ${result.truncatedReason}) showing ${result.matches.length} matches in ${byFile.size} files`
+      : `\n${summary}`
   )
-  if (isDryRun) lines.push("Re-run with `dry_run: false` to write these changes.")
+  if (result.unchanged) lines.push("Additional matches unchanged: " + result.unchanged)
+  if (result.warning) lines.push("Incomplete preview: " + result.warning)
+  else if (isDryRun) lines.push("Re-run with `dry_run: false` to write these changes.")
   return lines.join("\n")
 }
 

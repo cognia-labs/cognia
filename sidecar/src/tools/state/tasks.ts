@@ -121,6 +121,14 @@ export function createSessionTaskStore({
       }
       graph.get(blocker.id)!.add(blocked.id)
     }
+    if (input.status === "completed") {
+      const incomplete = [...graph]
+        .filter(([id, blocked]) => blocked.has(task.id) && tasks.get(id)?.status !== "completed")
+        .map(([id]) => id)
+      if (incomplete.length > 0) {
+        throw new Error(`task ${task.id} is still blocked by task ${incomplete.join(", ")}`)
+      }
+    }
   }
 
   function create({ subject, description, activeForm, metadata }: TaskCreateInput): SessionTask {
@@ -190,13 +198,6 @@ export function createSessionTaskStore({
     // Validate the entire mutation before changing any edge, so a bad final id
     // cannot leave a half-applied dependency graph.
     validateProjectedEdges(task, input, addBlocks, addBlockedBy)
-
-    if (input.status === "completed") {
-      const incomplete = task.blockedBy.filter((id) => tasks.get(id)?.status !== "completed")
-      if (incomplete.length > 0) {
-        throw new Error(`task ${task.id} is still blocked by task ${incomplete.join(", ")}`)
-      }
-    }
 
     const timestamp = now()
     for (const blockedId of unique(input.removeBlocks)) removeEdge(task.id, blockedId, timestamp)

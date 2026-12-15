@@ -2,12 +2,11 @@
 
 import path from "node:path"
 import { z } from "zod"
-import fastGlob from "fast-glob"
 
 import { toolError, toolText } from "../../kernel/result.ts"
 import { statOrNull } from "../../../platform/fs/stat.ts"
-import { loadIgnoreGlobs } from "../../../platform/fs/gitignore.ts"
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { searchFiles } from "../../../platform/fs/gitignore.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 
 const MAX_LIST_ITEMS = 5000
 
@@ -28,6 +27,10 @@ const fileSearchShape = {
     .boolean()
     .default(true)
     .describe("Skip files ignored by .gitignore (root + nested). Set false to list everything."),
+  exactTotal: z
+    .boolean()
+    .optional()
+    .describe("Count all matches. By default total is a lower bound when results are capped."),
   maxResults: z
     .number()
     .int()
@@ -37,40 +40,35 @@ const fileSearchShape = {
     .describe("Hard cap on returned entries."),
 }
 
-async function execFileSearch(args: ToolArgs<typeof fileSearchShape>) {
+async function execFileSearch(args: ToolArgs<typeof fileSearchShape>, extra?: ToolHandlerExtra) {
   try {
+    const signal = extra?.signal
+    signal?.throwIfAborted()
     const root = path.resolve(args.directory)
     const st = await statOrNull(root)
     if (!st || !st.isDirectory()) return toolError(`not a directory: ${root}`)
-    const patterns = args.pattern ? [args.pattern] : args.recursive ? ["**/*"] : ["*"]
-    const ignore = args.respectGitignore === false ? undefined : await loadIgnoreGlobs(root)
-    const entries = await fastGlob(patterns, {
-      cwd: root,
-      onlyFiles: true,
-      dot: true,
-      followSymbolicLinks: false,
-      deep: args.recursive ? Infinity : 1,
-      suppressErrors: true,
-      ...(ignore ? { ignore } : {}),
-    })
-    const filtered = args.extensions?.length
-      ? entries.filter((p) => {
-          const ext = path.extname(p).replace(/^\./, "").toLowerCase()
-          return args.extensions!.some((e) => e.toLowerCase() === ext)
-        })
-      : entries
-    const sliced = filtered.slice(0, args.maxResults)
-    // Omit `root`/`pattern` echoes (already in the model's call args); keep the
-    // `total` + `truncated` signals so the model knows when results were capped.
+    const pattern = args.pattern ?? (args.recursive ? "**/*" : "*")
+    const results: string[] = []
+    let total = 0
+    for await (const file of searchFiles(root, pattern, { ...args, signal })) {
+      total++
+      if (results.length < args.maxResults) results.push(file)
+      else if (!args.exactTotal) break
+    }
+    const truncated = total > results.length
     return toolText({
-      total: filtered.length,
-      truncated: filtered.length > sliced.length,
-      ...(filtered.length > sliced.length
+      total,
+      totalExact: !truncated || args.exactTotal === true,
+      truncated,
+      ...(truncated
         ? {
-            note: `result capped at ${args.maxResults} files - more exist; narrow the pattern, extensions, or directory.`,
+            note:
+              "result capped at " +
+              args.maxResults +
+              " files - more exist; narrow the pattern, extensions, or directory.",
           }
         : {}),
-      results: sliced,
+      results,
     })
   } catch (err) {
     return toolError(err, "file_search")

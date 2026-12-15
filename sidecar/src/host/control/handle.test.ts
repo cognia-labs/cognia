@@ -340,6 +340,7 @@ test("a mode switch never lifts the session above the ceiling its run inherited"
 
 test("AI SDK mode acknowledgement commits locally; stale/missing sessions cannot acknowledge", async () => {
   const session: HostSession & { sendOptions: NonNullable<HostSession["sendOptions"]> } = {
+    runtimeAdapterId: "ai-sdk",
     sendOptions: { provider: "deepseek", permissionMode: "default" },
   }
   const sessions = new Map([["s", session]])
@@ -352,6 +353,29 @@ test("AI SDK mode acknowledgement commits locally; stale/missing sessions cannot
     ok: false,
     error: "no_active_session",
   })
+})
+
+test("steer and permission controls use the frozen engine across direct and gateway providers", async () => {
+  for (const provider of ["anthropic", "custom", "gateway"]) {
+    const calls: string[] = []
+    const session: HostSession = {
+      runtimeAdapterId: "claude-agent-sdk",
+      sendOptions: { provider, permissionMode: "default" },
+      q: { setPermissionMode: (mode) => calls.push(mode) },
+      pushUserMessage: () => calls.push("steer"),
+    }
+    const sessions = new Map([["s", session]])
+    assert.equal((await routeSetMode(sessions, { sessionId: "s", mode: "plan" })).ok, true)
+    assert.equal(routeSteer(sessions, { sessionId: "s", prompt: "next" }).ok, true)
+    assert.deepEqual(calls, ["plan", "steer"])
+    session.q = {}
+    assert.equal((await routeSetMode(sessions, { sessionId: "s", mode: "auto" })).ok, false)
+    assert.equal(session.sendOptions?.permissionMode, "plan")
+    session.runtimeAdapterId = "ai-sdk"
+    assert.equal(routeSteer(sessions, { sessionId: "s", prompt: "next" }).ok, false)
+    assert.equal((await routeSetMode(sessions, { sessionId: "s", mode: "auto" })).ok, true)
+    assert.equal(session.sendOptions?.permissionMode, "auto")
+  }
 })
 
 test("timed-out mode transition retires the uncertain SDK before it can apply later", async () => {
@@ -501,7 +525,16 @@ test("routeSteer refuses closed, missing, and non-Anthropic sessions", () => {
   })
   assert.deepEqual(
     routeSteer(
-      new Map([["s1", { sendOptions: { provider: "openai" }, pushUserMessage: () => true }]]),
+      new Map([
+        [
+          "s1",
+          {
+            runtimeAdapterId: "ai-sdk",
+            sendOptions: { provider: "openai" },
+            pushUserMessage: () => true,
+          },
+        ],
+      ]),
       { sessionId: "s1", prompt: "x" }
     ),
     { ok: false, error: "unsupported_provider" }

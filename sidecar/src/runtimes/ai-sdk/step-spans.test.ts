@@ -235,3 +235,19 @@ test("normalizes the provider's own cache-TTL split into the call's usage", () =
   )
   assert.equal(stepSpanUsage(undefined), undefined)
 })
+
+test("binds only a digest of the actual prepared tools to each local step", () => {
+  const { steps, emitted } = recorder()
+  for (const type of ["string", "number"]) {
+    steps.observeTools!([{ name: "private_tool", inputSchema: { type } }])
+    steps.observe({ type: "start-step" })
+    steps.observe({ type: "finish-step", finishReason: "stop" })
+  }
+  assert.match(String(attributes(emitted[0])["cognia.tools.digest"]), /^sha256:[0-9a-f]{64}$/)
+  assert.notEqual(
+    attributes(emitted[0])["cognia.tools.digest"],
+    attributes(emitted[1])["cognia.tools.digest"]
+  )
+  assert.equal(JSON.stringify(emitted).includes("private_tool"), false)
+  assert.equal(recorder({ traceparent: null }).steps.observeTools, undefined)
+})

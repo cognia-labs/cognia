@@ -1,5 +1,6 @@
 import type { SessionApi } from "./session-api.ts"
 import test from "node:test"
+import { resolve } from "node:path"
 import assert from "node:assert/strict"
 
 import {
@@ -202,4 +203,125 @@ test("handleSessionApi answers success and failure, and never throws", async () 
 
   await handleSessionApi({ requestId: "r4", method: "nope" }, { emit, api })
   assert.equal(out[3]!.error, "unknown_method")
+})
+
+test("management derives SDK dir from its store scope, rejecting conflicting mutation scopes", async () => {
+  const { api, calls } = fakeApi()
+  const out: Record<string, unknown>[] = []
+  const sendOptions = {
+    cwd: "/run",
+    claudeAgentSdk: { sessionStore: { backend: "host-sqlite", workspace: "/origin" } },
+  }
+  for (const method of [
+    "listSessions",
+    "getSessionInfo",
+    "getSessionMessages",
+    "renameSession",
+    "tagSession",
+    "forkSession",
+  ]) {
+    await handleSessionApi(
+      { method, params: { sessionId: "s1", title: "branch", tag: null }, sendOptions },
+      { api, store: STORE, emit: (m) => out.push(m) }
+    )
+    assert.equal((calls.at(-1)!.args.at(-1) as Record<string, unknown>).dir, "/origin", method)
+  }
+  await handleSessionApi(
+    { method: "deleteSession", params: { sessionId: "s1", dir: "/wrong" }, sendOptions },
+    { api, store: STORE, emit: (m) => out.push(m) }
+  )
+  assert.equal(out.at(-1)?.error, "session_scope_mismatch")
+  assert.equal(
+    calls.some((c) => c.name === "deleteSession"),
+    false
+  )
+})
+
+test("forwards settings cwd, message paging and native fork options only to their methods", async () => {
+  const { api, calls } = fakeApi()
+  await callSessionApi({ method: "resolveSettings", params: { cwd: "/project" }, api })
+  await callSessionApi({
+    method: "getSessionMessages",
+    params: { sessionId: "s", limit: 20, offset: 50, includeSystemMessages: true },
+    api,
+  })
+  await callSessionApi({
+    method: "forkSession",
+    params: { sessionId: "s", title: "copy", upToMessageId: "uuid" },
+    api,
+  })
+  assert.deepEqual(
+    calls.map((c) => c.args.at(-1)),
+    [
+      { cwd: "/project" },
+      { limit: 20, offset: 50, includeSystemMessages: true },
+      { title: "copy", upToMessageId: "uuid" },
+    ]
+  )
+  assert.equal(
+    sessionApiParamError("getSessionMessages", { sessionId: "s", limit: 0 }),
+    "invalid_limit"
+  )
+  assert.equal(sessionApiParamError("listSessions", { offset: -1 }), "invalid_offset")
+})
+
+test("real SDK mutations, paging and deletes stay within the requested directory", async () => {
+  const { InMemorySessionStore } = await import("@anthropic-ai/claude-agent-sdk")
+  const store = new InMemorySessionStore()
+  const sessionId = "10000000-0000-4000-8000-000000000001"
+  const uuid = "20000000-0000-4000-8000-000000000002"
+  const answer = "30000000-0000-4000-8000-000000000003"
+  const run = async (dir: string, method: string, params = {}) =>
+    callSessionApi({
+      method,
+      params: { sessionId, ...params },
+      store,
+      sendOptions: { cwd: dir },
+    })
+  for (const dir of ["/projectA", "/projectB"]) {
+    await store.append({ projectKey: resolve(dir).replace(/[^a-zA-Z0-9]/g, "-"), sessionId }, [
+      {
+        type: "user",
+        uuid,
+        parentUuid: null,
+        cwd: dir,
+        sessionId,
+        message: { role: "user", content: dir },
+      },
+      {
+        type: "assistant",
+        uuid: answer,
+        parentUuid: uuid,
+        cwd: dir,
+        sessionId,
+        message: { role: "assistant", id: "shared", content: [{ type: "text", text: "answer" }] },
+      },
+    ])
+  }
+  const listed = await run("/projectA", "listSessions")
+  assert.equal((listed as unknown[]).length, 1)
+  await run("/projectA", "renameSession", { title: "Only A" })
+  await run("/projectA", "tagSession", { tag: "A" })
+  const info = (await run("/projectA", "getSessionInfo")) as { customTitle: string; tag: string }
+  assert.equal(info.customTitle, "Only A")
+  assert.equal(info.tag, "A")
+  const page = (await run("/projectA", "getSessionMessages", { limit: 1, offset: 1 })) as {
+    uuid: string
+  }[]
+  assert.deepEqual(
+    page.map((item) => item.uuid),
+    [answer]
+  )
+  const fork = (await run("/projectA", "forkSession", { title: "Slice", upToMessageId: uuid })) as {
+    sessionId: string
+  }
+  assert.equal(
+    ((await run("/projectA", "getSessionMessages", { sessionId: fork.sessionId })) as unknown[])
+      .length,
+    1
+  )
+  await run("/projectA", "deleteSession")
+  assert.deepEqual(await run("/projectA", "getSessionMessages"), [])
+  const other = (await run("/projectB", "getSessionMessages")) as { message: { content: string } }[]
+  assert.equal(other[0]!.message.content, "/projectB")
 })

@@ -29,11 +29,13 @@ function harness(answer: unknown) {
 
 test("emits a plugin_hook_exec frame carrying the parsed payload", async () => {
   const h = harness({ result: {} })
+  const timings: { pluginRoundTripMs?: number } = {}
   await runPluginHookHandler(
     { type: "plugin", pluginId: "p1", hookId: "onPreToolUse" },
     JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash" }),
-    { emit: h.emit, sessionId: "s1", pendingPluginHookCalls: h.pending, newId: h.newId }
+    { emit: h.emit, sessionId: "s1", pendingPluginHookCalls: h.pending, newId: h.newId, timings }
   )
+  assert.equal(typeof timings.pluginRoundTripMs, "number")
   assert.equal(h.emitted.length, 1)
   assert.deepEqual(h.emitted[0], {
     type: "plugin_hook_exec",
@@ -101,6 +103,7 @@ test("fails OPEN on timeout, renderer error, and dispatch failure", async () => 
     { emit: never.emit, sessionId: "s1", pendingPluginHookCalls: never.pending, newId: never.newId }
   )
   assert.match(timedOut.warning!, /timed out/)
+  assert.equal(timedOut.failure, "timeout")
   assert.equal(timedOut.block, undefined)
 
   // Renderer reported a failure.

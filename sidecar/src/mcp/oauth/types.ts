@@ -38,6 +38,7 @@ export interface RemoteServer {
     allowPrivateNetwork?: boolean
     headers?: Record<string, string>
     scope?: string
+    scopes?: string | string[]
   }
 }
 export type OAuthTransport = Transport & { finishAuth?(code: string): Promise<void> }

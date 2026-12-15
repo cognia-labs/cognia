@@ -189,3 +189,30 @@ test("advanced shell receives trusted ports and refuses lease errors", async () 
   assert.equal(refused.isError, true)
   assert.match(firstText(refused), /lease exhausted/)
 })
+
+test("bound shell receives the call signal, closes stdin and distinguishes signal exit", async () => {
+  const { createShellAdvancedTools } = await import("./index.ts")
+  const tool = createShellAdvancedTools({})[0]!
+  const base = { command: "node", cwd: TMP, timeoutMs: 1500 }
+  const eof = await tool.handler({
+    ...base,
+    args: ["-e", "process.stdin.on('end',()=>console.log('eof')).resume()"],
+  })
+  assert.equal(decode(eof).exitCode, 0)
+  assert.match(decode(eof).stdout, /eof/)
+  const stopped = await tool.handler(
+    { ...base, args: ["-e", "setTimeout(()=>console.log('finished'),800)"] },
+    { signal: AbortSignal.timeout(100) }
+  )
+  assert.equal(stopped.isError, true)
+  assert.equal(stopped._meta?.["cognia/failure"]?.kind, "aborted")
+  if (process.platform !== "win32") {
+    const result = await tool.handler({
+      ...base,
+      args: ["-e", "process.kill(process.pid,'SIGTERM')"],
+    })
+    const data = firstJson<{ signal: string; timedOut: boolean }>(result)
+    assert.equal(data.signal, "SIGTERM")
+    assert.equal(data.timedOut, false)
+  }
+})

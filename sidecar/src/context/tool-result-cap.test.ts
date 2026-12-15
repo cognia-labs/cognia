@@ -104,6 +104,8 @@ test("a cut keeps the bash spill reference that pointed at the full output", () 
     maxToolResultTokens: 10,
   })
   assert.ok(String(outputOf(out[0]).value).includes(ref))
+  const again = capToolResults(out, { maxToolResultTokens: 5 })
+  assert.equal(String(outputOf(again[0]).value).split("\n")[0], ref)
 })
 
 test("a reference-shaped line inside the output is cut like the rest of it", () => {

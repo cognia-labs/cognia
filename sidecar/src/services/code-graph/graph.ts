@@ -39,6 +39,9 @@ export interface Reached {
   node: GraphNode | null
 }
 
+/** A result at exactly the cap may still be complete. */
+export type Traversal = Reached[] & { incomplete?: boolean }
+
 /** Breadth-first closure from `startId` following edges in `direction`. */
 function bfs(
   store: GraphReader,
@@ -49,7 +52,7 @@ function bfs(
     depth = DEFAULT_DEPTH,
     max = MAX_RESULTS,
   }: { direction: "in" | "out"; kinds: ReadonlySet<string>; depth?: number; max?: number }
-): Reached[] {
+): Traversal {
   const visited = new Set([startId])
   const out: Reached[] = []
   let frontier = [startId]
@@ -62,10 +65,10 @@ function bfs(
         if (!kinds.has(e.kind)) continue
         const neighbour = direction === "in" ? e.source : e.target
         if (!neighbour || visited.has(neighbour)) continue
+        if (out.length === max) return Object.assign(out, { incomplete: true })
         visited.add(neighbour)
         out.push({ id: neighbour, distance: dist, node: store.getNode(neighbour) })
         next.push(neighbour)
-        if (out.length >= max) return out
       }
     }
     frontier = next
@@ -74,17 +77,17 @@ function bfs(
 }
 
 /** Who calls / references `id` (transitively). */
-export function callers(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Reached[] {
+export function callers(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Traversal {
   return bfs(store, id, { direction: "in", kinds: CALL_KINDS, depth })
 }
 
 /** What `id` calls / references (transitively). */
-export function callees(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Reached[] {
+export function callees(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Traversal {
   return bfs(store, id, { direction: "out", kinds: CALL_KINDS, depth })
 }
 
 /** Blast radius: everything that transitively depends on `id`. */
-export function impact(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Reached[] {
+export function impact(store: GraphReader, id: string, depth = DEFAULT_DEPTH): Traversal {
   return bfs(store, id, { direction: "in", kinds: IMPACT_KINDS, depth })
 }
 

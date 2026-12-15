@@ -57,43 +57,70 @@ export const PREVIEW_HEAD_CHARS = 12_000
 // tracked per session in `../../state/foreground-groups.ts`, so Stop's
 // teardown and its stop proof reach everything a command started.
 
-export const bashShape = {
-  command: z.string().min(1).describe("The shell command line to execute."),
-  description: z
-    .string()
-    .optional()
-    .describe(
-      "One-line description of what the command does (shown to the user in the approval prompt)."
-    ),
-  timeout: z
-    .number()
-    .int()
-    .min(1)
-    .max(MAX_TIMEOUT_MS)
-    .optional()
-    .describe(`Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).`),
-  workdir: z
-    .string()
-    .optional()
-    .describe("Working directory for the command. Defaults to the session working directory."),
-  run_in_background: z
-    .boolean()
-    .optional()
-    .describe(
-      "Run the command in the background and return a shellId immediately instead of waiting. When it exits, its exit code and the tail of its output are delivered into this conversation (see notify), so you can carry on with other work. Read it sooner with bash_output and stop it with kill_shell. Use for dev servers, watchers, and long builds."
-    ),
-  notify: z
-    .enum(["on_exit", "none"])
-    .optional()
-    .describe(
-      'For run_in_background: "on_exit" (default) delivers the command\'s end into this conversation, waking it if it is idle; "none" delivers nothing, for a server or watcher you will read with bash_output yourself. A shell you stop with kill_shell is never delivered.'
-    ),
-  detach: z
-    .boolean()
-    .optional()
-    .describe(
-      "Keep the background command running after this chat session ends (it still stops when the app exits). Requires run_in_background. Use only when the work genuinely must outlive the conversation, such as a long build you will check back on later."
-    ),
+/** Per-run values supplied by the AI SDK rail. Omission preserves the other rails. */
+export interface BashPolicy {
+  maxTimeoutMs: number
+  deadlineAt?: (() => number | undefined) | undefined
+  hasBashOutput?: boolean
+  hasTerminalRepl?: boolean
+  hasKillShell?: boolean
+  hasBackground?: boolean
+  hasDelivery?: boolean
+}
+
+function bashInputShape({
+  maxTimeoutMs,
+  hasBashOutput = true,
+  hasKillShell = hasBashOutput,
+  hasBackground = true,
+  hasDelivery = true,
+}: BashPolicy) {
+  const output = hasBashOutput ? " Read output with bash_output." : ""
+  const stop = hasKillShell ? " Stop it with kill_shell." : ""
+  return {
+    command: z.string().min(1).describe("The shell command line to execute."),
+    description: z
+      .string()
+      .optional()
+      .describe(
+        "One-line description of what the command does (shown to the user in the approval prompt)."
+      ),
+    timeout: z
+      .number()
+      .int()
+      .min(1)
+      .max(maxTimeoutMs)
+      .optional()
+      .describe(
+        `Foreground timeout in milliseconds (default ${Math.min(DEFAULT_TIMEOUT_MS, maxTimeoutMs)}, max ${maxTimeoutMs}). Omit when run_in_background is true.`
+      ),
+    workdir: z
+      .string()
+      .optional()
+      .describe("Working directory for the command. Defaults to the session working directory."),
+    run_in_background: z
+      .boolean()
+      .optional()
+      .describe(
+        hasBackground
+          ? `Start a background command and return a shellId immediately.${output}${stop}`
+          : "Background execution is unavailable in this session. Omit this option."
+      ),
+    notify: z
+      .enum(["on_exit", "none"])
+      .optional()
+      .describe(
+        hasBackground && hasDelivery
+          ? 'For run_in_background, "on_exit" (default) delivers the exit code and output tail to this conversation. "none" disables delivery.'
+          : "Background delivery is unavailable in this session. Omit this option."
+      ),
+    detach: z
+      .boolean()
+      .optional()
+      .describe(
+        "Promote a host-backed background command to the app. Manage it in Job Center. Requires run_in_background and a host supervisor. A durable child executor still stops its jobs on disposal."
+      ),
+  }
 }
 
 export const bashOutputShape = {
@@ -105,7 +132,7 @@ export const bashOutputShape = {
     .string()
     .optional()
     .describe(
-      "Optional regular expression; only output lines matching it are returned. Combined with wait_ms this waits UNTIL a line matches (or the shell exits), which is the way to block on a readiness line such as 'server listening'."
+      "Regular expression for matching lines. With wait_ms, wait for a match such as 'server listening'. Filtered reads advance over scanned output and may clip matches. Each scan is bounded, so continue from the reported byte offset if more output is available."
     ),
   from_offset: z
     .number()
@@ -113,7 +140,7 @@ export const bashOutputShape = {
     .min(0)
     .optional()
     .describe(
-      "Absolute byte offset to read from, for looking back at earlier output. Omit to continue from where the last read left off. Reads never consume, so an earlier range can always be re-read."
+      "Absolute byte offset for an immediate look-back within retained output. This leaves the current cursor unchanged. Omit to continue from the last read."
     ),
   wait_ms: z
     .number()
@@ -131,7 +158,7 @@ export const bashOutputShape = {
     .max(30_000)
     .optional()
     .describe(
-      "Maximum new characters to return in this call. Remaining output stays unread for the next call."
+      "Maximum Unicode codepoints of output to return, default 30000. Without a filter the remainder stays unread for the next call."
     ),
 }
 
@@ -145,17 +172,32 @@ export const killShellShape = {
  * the single-shell-abstraction design, read by the model every turn.
  */
 export function bashToolDescription(
-  descriptor: Pick<ShellDescriptor, "syntaxHint" | "label"> = activeShellDescriptor()
+  descriptor: Pick<ShellDescriptor, "syntaxHint" | "label"> = activeShellDescriptor(),
+  {
+    maxTimeoutMs = MAX_TIMEOUT_MS,
+    hasBashOutput = true,
+    hasTerminalRepl = true,
+    hasBackground = true,
+    hasDelivery = true,
+  }: Partial<BashPolicy> = {}
 ): string {
-  const base =
-    "Execute a shell command in the session working directory and return its combined output."
-  const hint = descriptor.syntaxHint ? ` ${descriptor.syntaxHint}` : ` Runs ${descriptor.label}.`
-  const tail =
-    "Long output keeps the tail. Set run_in_background to start a long-running command; its end is " +
-    "delivered into the conversation (notify), and bash_output reads it sooner. Each call is " +
-    "approval-gated unless a permission rule allows it. " +
-    "Interactive programs (REPLs, editors, ssh, login flows) do NOT work here — use terminal_repl_* for those."
-  return `${base}${hint} ${tail}`
+  const hint = descriptor.syntaxHint || `Runs ${descriptor.label}.`
+  return [
+    "Execute a shell command in the session working directory and return its combined output.",
+    hint,
+    `Long output keeps the tail. Foreground timeout is at most ${maxTimeoutMs} ms, subject to the remaining run deadline.`,
+    hasBackground && "Set run_in_background to return a shellId immediately.",
+    hasBackground &&
+      hasDelivery &&
+      'Set notify to "on_exit" (default) for the exit code and output tail.',
+    hasBackground && hasBashOutput && "Read output sooner with bash_output.",
+    "Each call is approval-gated unless a permission rule allows it.",
+    hasTerminalRepl
+      ? "Interactive programs require terminal_repl_*."
+      : "Interactive programs are unsupported.",
+  ]
+    .filter(Boolean)
+    .join(" ")
 }
 
 /**
@@ -247,7 +289,9 @@ export function createBashTool({
   builtinProcessSandbox,
   bashSpillStore,
   createSpillStream,
+  bashPolicy,
 }: CoreFileToolContext & {
+  bashPolicy?: BashPolicy | undefined
   /** Pins the shell (tests); the host's preferred shell otherwise. */
   shell?: ShellDescriptor | undefined
   /** Process creation seam for deterministic identity-continuity checks. */
@@ -259,13 +303,34 @@ export function createBashTool({
   // (PowerShell on Windows when present); injectable so tests pin a deterministic
   // shell regardless of what the runner machine happens to have on PATH.
   const descriptor = shell ?? activeShellDescriptor()
+  const policy = {
+    ...bashPolicy,
+    hasBackground: Boolean(bgShells),
+    hasDelivery: Boolean(delivery),
+    maxTimeoutMs: bashPolicy?.maxTimeoutMs ?? MAX_TIMEOUT_MS,
+  }
   const spillStore = bashSpillStore ?? getOrCreateSessionBashSpillStore(sessionId)
-  async function execBash(args: ToolArgs<typeof bashShape>, extra?: ToolHandlerExtra) {
+  const inputShape = bashInputShape(policy)
+  async function execBash(args: ToolArgs<typeof inputShape>, extra?: ToolHandlerExtra) {
     const abortSignal =
       processSignal && extra?.signal
         ? AbortSignal.any([processSignal, extra.signal])
         : (processSignal ?? extra?.signal)
     try {
+      if (args.run_in_background && args.timeout !== undefined) {
+        return toolError(
+          "timeout applies to foreground commands only. Omit timeout for background jobs or set run_in_background to false.",
+          "bash",
+          { kind: "invalid-args", effects: "none" }
+        )
+      }
+      if (args.detach && (!args.run_in_background || !bgShells || !("processOrigin" in bgShells))) {
+        return toolError(
+          "detach requires run_in_background and a host supervisor. Omit detach to use a session job.",
+          "bash",
+          { kind: "invalid-args", effects: "none" }
+        )
+      }
       // A one-shot capture shell has no TTY: an interactive program (REPL,
       // editor, ssh, login flow, `git rebase -i`, `psql`, `top`, …) would hang
       // or read EOF here. Reject it early — before any spawn — and point at the
@@ -275,6 +340,11 @@ export function createBashTool({
         const interactive = detectInteractiveCommand(args.command)
         if (interactive.interactive) {
           const head = interactive.head ?? "command"
+          if (policy.hasTerminalRepl === false) {
+            return toolError(
+              `command "${head}" is interactive and needs a TTY. Use non-interactive options.`
+            )
+          }
           return toolError(
             `command "${head}" is interactive and needs a TTY; the bash tool runs without one, so it would hang or read EOF. Run it through terminal_repl_spawn (a PTY): terminal_repl_spawn({ shell: "${head}", ... }) → terminal_repl_write (append "\\n" to submit) → terminal_repl_read. For git/*-i style, pass a non-interactive flag instead (e.g. git rebase without -i, git commit -m "...").`
           )
@@ -321,6 +391,15 @@ export function createBashTool({
       const target = sandboxedProcessTarget(shell, shellArgs, workdir, builtinProcessSandbox)
       if (abortSignal?.aborted)
         return toolError("interrupted by the user before the command started — it never ran")
+      // Re-read the turn deadline after approval, hooks and asynchronous environment setup.
+      const deadline = policy.deadlineAt?.()
+      const remaining = deadline === undefined ? Infinity : Math.floor(deadline - Date.now())
+      if (!(remaining > 0)) {
+        return toolError("Run deadline reached before the command started.", "bash", {
+          kind: "timeout",
+          effects: "none",
+        })
+      }
       // Background mode: spawn, register, and return a handle immediately.
       if (args.run_in_background) {
         if (!bgShells) {
@@ -350,15 +429,22 @@ export function createBashTool({
           (args.notify ?? "on_exit") === "on_exit" && delivery
             ? " Its exit code and output tail will be delivered into this conversation when it ends; you do not need to poll for that."
             : ""
+        const poll =
+          policy.hasBashOutput === false
+            ? ""
+            : ` Poll output with bash_output({ shellId: "${entry.id}" }).`
+        const stop = args.detach
+          ? " Stop this app job in Job Center."
+          : policy.hasKillShell === false
+            ? ""
+            : " Stop it with kill_shell."
         return toolText(
-          `background shell started: ${entry.id} (status: running).${scope}${delivered} Poll output with bash_output({ shellId: "${entry.id}" }) and stop it with kill_shell.`
+          `background shell started: ${entry.id} (status: ${entry.status ?? "running"}).${scope}${delivered}${poll}${stop}`
         )
       }
 
-      const timeoutMs = Math.min(args.timeout ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
-      if (abortSignal?.aborted) {
-        return toolError("interrupted by the user before the command started — it never ran")
-      }
+      const requestedMs = Math.min(args.timeout ?? DEFAULT_TIMEOUT_MS, policy.maxTimeoutMs)
+      const timeoutMs = Math.min(requestedMs, remaining)
 
       const result = await new Promise<BashRun>((resolve) => {
         const child = spawnProcess(target.command, target.args, {
@@ -572,7 +658,10 @@ export function createBashTool({
 
       const lines = [outBody.trimEnd()]
       if (truncated && !fullPath) lines.push("(output truncated — only the tail is shown)")
-      if (result.timedOut) lines.push(`(command timed out after ${timeoutMs} ms and was killed)`)
+      if (result.timedOut) {
+        const reason = remaining < requestedMs ? " at the run deadline" : ""
+        lines.push(`(command timed out after ${timeoutMs} ms${reason} and was killed)`)
+      }
       if (result.interrupted) {
         lines.push(
           "(interrupted by the user — the command and every process it started were stopped)"
@@ -609,7 +698,9 @@ export function createBashTool({
     }
   }
 
-  return tool("bash", bashToolDescription(descriptor), bashShape, execBash, { alwaysLoad: true })
+  return tool("bash", bashToolDescription(descriptor, policy), inputShape, execBash, {
+    alwaysLoad: true,
+  })
 }
 
 /** A background-shell read from either registry. */
@@ -621,6 +712,7 @@ type ShellRead =
       exitCode: number | null
       nextOffset?: number
       hasMore?: boolean
+      truncated?: boolean
     }
   | { ok: false; reason?: string }
 
@@ -637,13 +729,12 @@ export function createBashOutputTool({ bgShells }: CoreFileToolContext) {
     }
     const readOptions = {
       filter: args.filter,
-      maxChars: args.max_chars,
+      maxChars: args.max_chars ?? 30_000,
       waitMs: args.wait_ms,
       fromOffset: args.from_offset,
     }
     // A long-poll only makes sense from the live cursor; an explicit look-back
     // offset is a history read and returns immediately.
-    // Either registry's read; only the host one reports a cursor.
     const r: ShellRead =
       args.wait_ms && args.from_offset === undefined && typeof bgShells.waitForOutput === "function"
         ? await bgShells.waitForOutput(args.shellId, readOptions)
@@ -653,19 +744,21 @@ export function createBashOutputTool({ bgShells }: CoreFileToolContext) {
       r.status === "exited" || (r.status && r.status !== "running")
         ? `(status: ${r.status}${r.exitCode != null ? `, exit code ${r.exitCode}` : ""})`
         : "(status: running)"
-    const body = r.data && r.data.length > 0 ? r.data.trimEnd() : "(no new output)"
+    const body = r.data || "(no new output)"
     // Surfacing the offset lets the model page back deliberately instead of
     // guessing, now that reads are non-destructive.
     const cursor =
       r.nextOffset != null
         ? `\n(next offset: ${r.nextOffset}${r.hasMore ? ", more available" : ""})`
         : ""
-    return toolText(`${body}\n${status}${cursor}`)
+    return toolText(
+      `${body}\n${status}${cursor}${r.truncated ? "\n(filtered output clipped)" : ""}`
+    )
   }
 
   return tool(
     "bash_output",
-    "Read new output from a background shell started with bash(run_in_background). Returns only the unread delta plus status. Use wait_ms to long-poll efficiently instead of repeatedly polling, and max_chars to page large output without losing the remainder.",
+    "Read background shell output and status from bash(run_in_background). Use wait_ms to long-poll for output or a matching line, and max_chars to page unfiltered output.",
     bashOutputShape,
     execBashOutput
   )

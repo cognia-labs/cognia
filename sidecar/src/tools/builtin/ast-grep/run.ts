@@ -20,12 +20,16 @@ export interface SgMatch {
   file: string
   text: string
   range: { start: SgPosition; end: SgPosition }
+  lines?: string
   replacement?: string
 }
 
 export interface SgResult {
   matches: SgMatch[]
   totalMatches: number
+  totalFiles?: number
+  unchanged?: number
+  warning?: string
   truncated?: boolean
   truncatedReason?: string
   error?: string
@@ -58,9 +62,10 @@ export interface SgExecOptions {
 
 /** Build the argv for an `ast-grep run` invocation. */
 export function buildArgs(options: SgRunOptions): string[] {
-  const args = ["run", "-p", options.pattern, "--lang", options.lang, "--json=compact"]
+  const args = ["run", "-p", options.pattern, "--lang", options.lang]
+  if (!options.updateAll || options.rewrite === undefined) args.push("--json=compact")
 
-  if (options.rewrite) {
+  if (options.rewrite !== undefined) {
     args.push("-r", options.rewrite)
     if (options.updateAll) args.push("--update-all")
   }
@@ -79,6 +84,7 @@ export function buildArgs(options: SgRunOptions): string[] {
 interface RawSgEntry {
   file?: unknown
   text?: unknown
+  lines?: unknown
   replacement?: unknown
   range?: {
     start?: { line?: unknown; column?: unknown }
@@ -104,6 +110,7 @@ function toMatch(value: unknown): SgMatch | null {
       end: { line: Number(end.line) || 0, column: Number(end.column) || 0 },
     },
   }
+  if (typeof raw.lines === "string") match.lines = raw.lines
   if (typeof raw.replacement === "string") match.replacement = raw.replacement
   return match
 }
@@ -126,17 +133,28 @@ export function parseSgJson(stdout: string, maxMatches: number = DEFAULT_MAX_MAT
     }
   }
   if (!Array.isArray(parsed)) return { matches: [], totalMatches: 0 }
-  const all = parsed.map(toMatch).filter((m): m is SgMatch => m !== null)
+  // The CLI counts replacement attempts, including identical text.
+  const all: SgMatch[] = []
+  let noops = 0
+  for (const entry of parsed) {
+    const match = toMatch(entry)
+    if (!match) continue
+    if (match.replacement === match.text) noops++
+    else all.push(match)
+  }
+  const unchanged = noops ? { unchanged: noops } : {}
   const totalMatches = all.length
   if (totalMatches > maxMatches) {
     return {
+      ...unchanged,
       matches: all.slice(0, maxMatches),
       totalMatches,
+      totalFiles: new Set(all.map((m) => m.file)).size,
       truncated: true,
       truncatedReason: `match limit (${maxMatches})`,
     }
   }
-  return { matches: all, totalMatches }
+  return { ...unchanged, matches: all, totalMatches }
 }
 
 /**
@@ -156,6 +174,35 @@ export async function runSg(options: SgRunOptions, opts: SgExecOptions = {}): Pr
     }
   }
 
+  if (options.updateAll && options.rewrite !== undefined) {
+    // ast-grep's JSON printer previews edits even with --update-all. Only the
+    // normal printer performs writes and reports the actual number applied.
+    const preview = await invokeSg(
+      { ...options, updateAll: false },
+      { ...opts, updateAll: false, sgPath: bin }
+    )
+    if (preview.error) return preview
+    if (preview.warning)
+      return { ...preview, error: "Incomplete preview. No changes made. " + preview.warning }
+    if (preview.totalMatches === 0) return preview
+    const applied = await invokeSg(options, { ...opts, updateAll: true, sgPath: bin })
+    if (applied.error) return applied
+    if (applied.totalMatches !== preview.totalMatches + (preview.unchanged ?? 0)) {
+      return {
+        ...applied,
+        error: "Rewrite count differs from preview. Inspect the changed files before retrying.",
+      }
+    }
+    return preview
+  }
+  return invokeSg(options, { ...opts, sgPath: bin })
+}
+
+async function invokeSg(
+  options: SgRunOptions,
+  opts: SgExecOptions & { sgPath: string }
+): Promise<SgResult> {
+  const bin = opts.sgPath
   const args = buildArgs(options)
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_OUTPUT_BYTES
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -202,6 +249,8 @@ export async function runSg(options: SgRunOptions, opts: SgExecOptions = {}): Pr
       })
     }, timeoutMs)
 
+    child.stdout?.setEncoding?.("utf8")
+    child.stderr?.setEncoding?.("utf8")
     child.stdout?.on("data", (chunk: Buffer | string) => {
       if (truncated) return
       out += chunk
@@ -243,15 +292,35 @@ export async function runSg(options: SgRunOptions, opts: SgExecOptions = {}): Pr
         })
         return
       }
-      if (code && code !== 0 && out.trim().length === 0) {
-        finish({
-          matches: [],
-          totalMatches: 0,
-          error: err.trim() || `ast-grep exited with code ${code}`,
-        })
+      const diagnostics = err
+        .split(/\r?\n/)
+        .filter((line) => /^error\b/i.test(line))
+        .join("\n")
+      if (opts.updateAll) {
+        const count = /Applied (\d+) changes?\b/i.exec(out + "\n" + err)
+        if (code !== 0 || diagnostics || !count) {
+          finish({
+            matches: [],
+            totalMatches: 0,
+            error:
+              (diagnostics || err.trim() || "Rewrite was not confirmed") +
+              ". Inspect the files for partial changes.",
+          })
+        } else {
+          finish({ matches: [], totalMatches: Number(count[1]) })
+        }
         return
       }
-      finish(parseSgJson(out, opts.maxMatches))
+      const parsed = parseSgJson(out, opts.maxMatches)
+      // Status 1 with [] and no diagnostic is a clean empty search.
+      if (code !== 0 && !(code === 1 && out.trim() === "[]" && !diagnostics)) {
+        parsed.error = diagnostics || err.trim() || "ast-grep exited with code " + code
+      } else if (diagnostics) {
+        if (parsed.totalMatches > 0 || parsed.unchanged) parsed.warning = diagnostics
+        else parsed.error = diagnostics
+      }
+      if (!options.context) for (const match of parsed.matches) delete match.lines
+      finish(parsed)
     })
   })
 }

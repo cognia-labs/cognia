@@ -10,7 +10,8 @@
 
 import nodeDns from "node:dns"
 import type { LookupAddress, LookupAllOptions, LookupOptions } from "node:dns"
-import type { LookupFunction } from "node:net"
+import { isIPv6, type LookupFunction } from "node:net"
+import { createCredentialEchoMask } from "@cognia/redact"
 import { createUndiciFetch } from "./fetch-interceptor.ts"
 import type { Dispatcher } from "undici"
 
@@ -37,15 +38,16 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
     return true
   }
   if (
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
-    host.startsWith("fe8") ||
-    host.startsWith("fe9") ||
-    host.startsWith("fea") ||
-    host.startsWith("feb") ||
-    host.startsWith("ff") ||
-    host.startsWith("2001:db8:") ||
-    host.startsWith("::ffff:")
+    isIPv6(host) &&
+    (host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("fe8") ||
+      host.startsWith("fe9") ||
+      host.startsWith("fea") ||
+      host.startsWith("feb") ||
+      host.startsWith("ff") ||
+      host.startsWith("2001:db8:") ||
+      host.startsWith("::ffff:"))
   ) {
     return true
   }
@@ -79,7 +81,10 @@ export function validateRemoteUrl(value: unknown, allowPrivateNetwork = false): 
     throw new Error("MCP OAuth endpoint is not a valid URL")
   }
   const privateTarget = isPrivateOrReservedHost(url.hostname)
-  if (url.protocol !== "https:" && !(allowPrivateNetwork && privateTarget)) {
+  if (
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && allowPrivateNetwork && privateTarget)
+  ) {
     throw new Error("MCP OAuth endpoints require HTTPS")
   }
   if (privateTarget && !allowPrivateNetwork) {
@@ -146,6 +151,117 @@ export interface EgressGuard {
   close(): Promise<void>
 }
 
+const MAX_MCP_MESSAGE_BYTES = 8 * 1024 * 1024
+const messageTooLarge = () => new Error("MCP response exceeds the 8 MiB byte limit")
+
+// The SDK can supply an OAuth credential after the transport was constructed.
+// Scope the mask to the final headers and query of this individual request.
+function requestMask(url: URL, headers: Headers) {
+  const secrets = new Set<string>()
+  const sensitive =
+    /(?:^|[-_])(?:key|token|password|passwd|secret|credential|authorization|cookie)(?:$|[-_])|api[-_]?key$/i
+  for (const [name, value] of url.searchParams) {
+    if (sensitive.test(name)) secrets.add(value)
+  }
+  for (const [name, value] of headers) {
+    if (!sensitive.test(name)) continue
+    secrets.add(value)
+    if (name.endsWith("authorization")) secrets.add(value.replace(/^(?:Bearer|Basic)\s+/i, ""))
+    if (name === "cookie") {
+      for (const pair of value.split(";")) secrets.add(pair.slice(pair.indexOf("=") + 1).trim())
+    }
+  }
+  return secrets.size ? createCredentialEchoMask(secrets) : undefined
+}
+
+// A response can carry one JSON message or an unbounded sequence of SSE
+// events. Limit decoded bytes per message. Buffer only the current line of
+// an event so heartbeats, backpressure and cancellation reach both peers.
+function guardResponse(response: Response, mask: ReturnType<typeof requestMask>): Response {
+  if (!response.body && !mask) return response
+  const events = /^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")
+  if (
+    !events &&
+    response.body &&
+    Number(response.headers.get("content-length")) > MAX_MCP_MESSAGE_BYTES
+  ) {
+    void response.body.cancel().catch(() => undefined)
+    throw messageTooLarge()
+  }
+  const headers = new Headers()
+  response.headers.forEach((value, key) => headers.append(key, mask?.hideText(value) ?? value))
+  if (mask) headers.delete("content-length")
+  const reader = response.body?.getReader()
+  const fragments: Uint8Array[] = []
+  let messageBytes = 0
+  let previousCR = false
+  const body =
+    reader &&
+    new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const append = (data: Uint8Array) => {
+          messageBytes += data.byteLength
+          if (messageBytes > MAX_MCP_MESSAGE_BYTES) throw messageTooLarge()
+          if (data.length) fragments.push(data)
+        }
+        const flush = () => {
+          if (!fragments.length) return
+          const bytes = Buffer.concat(fragments)
+          fragments.length = 0
+          if (!mask) return controller.enqueue(bytes)
+          const line = bytes.toString("utf8")
+          const prefix = events ? (/^data: ?/.exec(line)?.[0] ?? "") : ""
+          controller.enqueue(Buffer.from(prefix + mask.hideText(line.slice(prefix.length))))
+        }
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) {
+              flush()
+              controller.close()
+              return
+            }
+            if (!events) {
+              append(value)
+              continue
+            }
+            let start = 0
+            for (let i = 0; i < value.length; i++) {
+              const byte = value[i]
+              const continuation = previousCR && byte === 10
+              previousCR = byte === 13
+              if (byte !== 10 && byte !== 13) continue
+              append(value.subarray(start, i))
+              if (!continuation) {
+                if (!fragments.length) messageBytes = 0
+                else if (++messageBytes > MAX_MCP_MESSAGE_BYTES) throw messageTooLarge()
+              }
+              flush()
+              controller.enqueue(value.subarray(i, i + 1))
+              start = i + 1
+            }
+            append(value.subarray(start))
+            if (start > 0) return
+          }
+        } catch (error) {
+          controller.error(mask ? mask.hideError(error) : error)
+          await reader.cancel().catch(() => undefined)
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    })
+  const guarded = new Response(body, {
+    headers,
+    status: response.status,
+    statusText: mask?.hideText(response.statusText) ?? response.statusText,
+  })
+  return Object.defineProperties(guarded, {
+    url: { value: mask?.hideText(response.url) ?? response.url },
+    redirected: { value: response.redirected },
+    type: { value: response.type },
+  })
+}
+
 /**
  * Build one fetch seam for every transport, discovery, registration, refresh,
  * and token request. The socket's actual DNS lookup is guarded by the Undici
@@ -179,29 +295,34 @@ export function createEgressGuard({
   }
   return {
     fetch: (input, init = {}) => {
-      const value = typeof Request !== "undefined" && input instanceof Request ? input.url : input
-      const url = validateRemoteUrl(value, allowPrivateNetwork)
+      const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined
+      const url = validateRemoteUrl(request?.url ?? input, allowPrivateNetwork)
       // URL is mutable: never pass it across the lazy-loading boundary after
       // validation. Request.url is immutable and its body must be preserved.
       const target = input instanceof URL ? url.href : input
       if (closed) return Promise.reject(new Error("MCP egress guard is closed"))
-      const signal =
-        init.signal === undefined && typeof Request !== "undefined" && input instanceof Request
-          ? input.signal
-          : init.signal
+      const signal = init.signal === undefined ? request?.signal : init.signal
       if (signal?.aborted) return Promise.reject(signal.reason)
+      const headers = new Headers(init.headers ?? request?.headers)
+      const mask = requestMask(url, headers)
       const options = {
         ...init,
+        headers,
         redirect: "error" as const,
       }
       initializing ??= initialize()
-      return initializing.then((activeFetch) => {
+      return initializing.then(async (activeFetch) => {
         if (closed) throw new Error("MCP egress guard is closed")
         signal?.throwIfAborted()
-        return activeFetch(target, {
-          ...options,
-          ...(dispatcher ? { dispatcher } : {}),
-        })
+        try {
+          const response = await activeFetch(target, {
+            ...options,
+            ...(dispatcher ? { dispatcher } : {}),
+          })
+          return guardResponse(response, mask)
+        } catch (error) {
+          throw mask ? mask.hideError(error) : error
+        }
       })
     },
     close: () => {

@@ -126,6 +126,7 @@ export function normalizeUsageBlock(usage: unknown): Record<string, unknown> {
   const cacheCreation = normalizeCacheCreation(u)
   const serverToolUse = normalizeServerToolUse(u)
   return {
+    ...(u.incomplete === true ? { incomplete: true } : {}),
     input_tokens: uncachedInputTokens(u),
     output_tokens: firstNumber(u.completionTokens, u.outputTokens, u.output_tokens),
     // Window-prompt size (last agent-loop leg) when it differs from the summed
@@ -138,6 +139,9 @@ export function normalizeUsageBlock(usage: unknown): Record<string, unknown> {
     // cache + its output), when the channel measured it per call. Outranks any
     // sum of the billing fields, which add a cache counter totalled over steps.
     ...(typeof u.contextTokens === "number" ? { context_tokens: u.contextTokens } : {}),
+    ...(typeof u.autoCompactThreshold === "number"
+      ? { auto_compact_threshold: u.autoCompactThreshold }
+      : {}),
     cache_creation_input_tokens: cacheCreation.total,
     // Only emitted when the provider actually reported the split, so a
     // consumer can tell "no 1h writes" from "TTL not reported".

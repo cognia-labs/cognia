@@ -133,3 +133,18 @@ test("trackExecutingToolCall follows locally executed calls only", () => {
   trackExecutingToolCall(executing, { type: "tool-result", toolCallId: "c" })
   assert.equal(executing.size, 0)
 })
+
+test(
+  "an explicit abort releases a stalled reader even when idle detection is suspended",
+  { timeout: 1000 },
+  async () => {
+    const controller = new AbortController()
+    const reader = withIdleTimeout(streamOf([], { hangAfter: 0 }), 5000, {
+      suspended: () => true,
+      signal: controller.signal,
+    })
+    const pending = reader.next()
+    controller.abort(new Error("turn deadline"))
+    await assert.rejects(pending, /turn deadline/)
+  }
+)

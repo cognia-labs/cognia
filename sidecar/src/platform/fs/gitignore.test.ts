@@ -74,3 +74,34 @@ test("loadIgnoreGlobs anchors nested .gitignore patterns to their directory", as
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })
+
+test("searchFiles respects nested ignore files and stops at cancellation", async (t) => {
+  const { searchFiles } = await import("./gitignore.ts")
+  const fs = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = await fs.mkdtemp(join(tmpdir(), "walk-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  await fs.mkdir(join(dir, "pkg"))
+  for (const name of ["a", "b", "ignored"]) await fs.writeFile(join(dir, "pkg", name), "")
+  await fs.writeFile(join(dir, "pkg/.gitignore"), "ignored")
+  const ac = new AbortController()
+  const files = searchFiles(dir, "**/*", { signal: ac.signal, includeHidden: false })
+  assert.match((await files.next()).value ?? "", /^pkg\/[ab]$/)
+  ac.abort()
+  await assert.rejects(files.next(), /abort/i)
+})
+
+test("abort closes discovery even before the first ignore file is found", async (t) => {
+  const { PassThrough } = await import("node:stream")
+  const { default: fg } = await import("fast-glob")
+  const walk = new PassThrough({ objectMode: true })
+  t.mock.method(fg, "stream", () => walk)
+  const ac = new AbortController()
+  const result = loadIgnoreGlobs(".", ac.signal)
+  ac.abort()
+  const closed = walk.destroyed
+  walk.end()
+  await assert.rejects(result, /abort/i)
+  assert.equal(closed, true)
+})

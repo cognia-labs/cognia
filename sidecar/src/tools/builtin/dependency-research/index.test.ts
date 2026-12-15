@@ -38,6 +38,10 @@ function makeFakeFs(initial: Record<string, string> = {}): FakeFs {
 
 function makeFakeGit(fs: FakeFs) {
   const runGit = async (args: string[]) => {
+    if (args[0] === "remote")
+      return { stdout: "https://github.com/opencode-ai/opencode.git", stderr: "" }
+    if (args[0] === "rev-parse" && args[1] === "--verify")
+      return { stdout: "a".repeat(40), stderr: "" }
     if (args[0] === "rev-parse") return { stdout: `${ROOT}\n`, stderr: "" }
     if (args[0] === "clone") {
       fs.dirs.add(args[args.length - 1]!)

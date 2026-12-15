@@ -480,6 +480,36 @@ test("the authenticated MCP boundary checks final results and errors using the c
   }
 })
 
+test("lease hook audits are one way and stay with the generation that fired them", async (t) => {
+  const publish: Array<(audit: Record<string, unknown>) => void> = []
+  const { host, events, descriptor } = await setup(t, {
+    settingsHooks: (lease) => {
+      assert.ok(lease.emitAudit)
+      publish.push(lease.emitAudit)
+      return null
+    },
+  })
+  const audit = { kind: "hook", stage: "unmatched", hookId: "hk_a", additionalEntryIds: ["hk_b"] }
+  publish[0]!(audit)
+  assert.deepEqual(events[0], {
+    type: "tool_host_event",
+    sessionId: identity.ownerSessionId,
+    leaseId: identity.leaseId,
+    generation: descriptor.generation,
+    event: { type: "tool_host_hook_audit", sessionId: identity.ownerSessionId, audit },
+  })
+  await host.stop({ ...identity, pause: true })
+  await host.start({ ...identity, sendOptions: options })
+  publish[0]!(audit)
+  publish[1]!(audit)
+  assert.deepEqual(
+    events
+      .filter(({ event }) => event.type === "tool_host_hook_audit")
+      .map(({ generation }) => generation),
+    [1, 2]
+  )
+})
+
 test("the Host's settings hooks hold every call a lease runs for the agent (D12)", async (t) => {
   const leases: Array<{ hooks: unknown; sessionId: string; cwd?: string }> = []
   let denyReads = true

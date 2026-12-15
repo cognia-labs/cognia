@@ -25,6 +25,7 @@ import { awaitApproval } from "./approval.ts"
 import type { PendingApproval } from "./approval.ts"
 import {
   EMPTY_PLUGIN_CLASS_INDEX,
+  SANDBOXED_TOOLS_PLUGIN_ID,
   buildPluginClassIndex,
   explicitToolAllowedFrame,
   explicitToolMustAsk,
@@ -95,6 +96,7 @@ export const AI_SDK_RAIL: RailProfile = {
     "doom",
     // A credential-path write is denied in every mode, bypass included.
     "credential-path",
+    "local-context",
     "plan-mode-emulated",
     "dont-ask",
     // An attested sandbox placement runs its own tools without asking.
@@ -178,6 +180,11 @@ export type ToolPermissionGate = (
   }
 ) => Promise<unknown>
 
+export type SessionToolPermissionGate = ToolPermissionGate & {
+  /** Check whether the ladder could admit a request. Execution still runs the full gate. */
+  canRequest(toolName: string, input: unknown): boolean
+}
+
 /**
  * Build the gate for one session. `toolName` is the namespaced form
  * (`mcp__<server>__<name>`) so it matches the suppress list, ruleset globs and
@@ -202,7 +209,7 @@ export function createToolPermissionGate({
   doomGuard,
   hostRpc,
   lifecycleHooks,
-}: ToolPermissionGateOptions): ToolPermissionGate {
+}: ToolPermissionGateOptions): SessionToolPermissionGate {
   const trustGate = createWorkspaceTrustGate({ hostRpc, sendOptions })
   const ruleset = sendOptions?.permissionRuleset
   const suppress = Array.isArray(sendOptions?.suppressApprovalForTools)
@@ -220,6 +227,11 @@ export function createToolPermissionGate({
   // Plugin tools that declared `requiresApproval`: asked on every call.
   const perCallApproval = buildPerCallApprovalSet(sendOptions?.pluginTools)
   const approvalRequired = buildApprovalRequiredSet(sendOptions?.pluginTools)
+  const sandboxView = hasBoundSandboxTool(sendOptions, "sandbox_text_editor")
+  if (sandboxView && approvalRequired.has("sandbox_text_editor")) {
+    // The first-party manifest asks for consent even for a read-only view.
+    perCallApproval.add("sandbox_text_editor")
+  }
   // The unattended permission profile (ADR-0224 A7). Read once like the
   // ruleset: it is fixed for the run that carries it.
   const profile = readPermissionProfile(sendOptions?.permissionProfile)
@@ -236,7 +248,26 @@ export function createToolPermissionGate({
   )
 
   if (sendOptions) personalEgressState(sendOptions)
-  return async function gate(toolName, input, signal, validateInput, meta) {
+  const policy = () => ({
+    mode: sendOptions?.permissionMode,
+    ruleset,
+    suppress,
+    alwaysAllow,
+    confinement: sendOptions?.confinement,
+    sandboxScope: sendOptions?.builtinProcessSandbox,
+    cwd: sendOptions?.cwd,
+    pluginAccess,
+    perCallApproval,
+    toolPermissionRules: sendOptions?.toolPermissionRules,
+    mcpToolAllowlist: sendOptions?.mcpToolAllowlist,
+    disallowedMcpToolPatterns: sendOptions?.disallowedMcpToolPatterns,
+    profile,
+    pluginClasses,
+    sandboxAttested,
+    sandboxView,
+    explicitTools,
+  })
+  const gate: ToolPermissionGate = async (toolName, input, signal, validateInput, meta) => {
     if (personalToolDenied(toolName, sendOptions ?? {})) throw new Error(PERSONAL_EGRESS_DENIAL)
     // No Host channel, no trust check, and no extra tick before the call runs.
     if (trustGate) {
@@ -249,24 +280,7 @@ export function createToolPermissionGate({
       signal,
       doomGuard,
       canPrompt,
-      policy: {
-        mode: sendOptions?.permissionMode,
-        ruleset,
-        suppress,
-        alwaysAllow,
-        confinement: sendOptions?.confinement,
-        sandboxScope: sendOptions?.builtinProcessSandbox,
-        cwd: sendOptions?.cwd,
-        pluginAccess,
-        perCallApproval,
-        toolPermissionRules: sendOptions?.toolPermissionRules,
-        mcpToolAllowlist: sendOptions?.mcpToolAllowlist,
-        disallowedMcpToolPatterns: sendOptions?.disallowedMcpToolPatterns,
-        profile,
-        pluginClasses,
-        sandboxAttested,
-        explicitTools,
-      },
+      policy: policy(),
     })
     // The settings.json PreToolUse hooks speak first, as on the Agent SDK rail:
     // a deny ends the call, a rewrite is what the ladder judges, and an allow
@@ -386,10 +400,48 @@ export function createToolPermissionGate({
     // re-evaluated (it has no input-PII step, so none is added here).
     const reason = firstHardDenial(
       AI_SDK_RAIL,
-      ["interrupted", "ruleset", "sandbox-scope", "credential-path", "profile"],
+      [
+        "interrupted",
+        "ruleset",
+        "sandbox-scope",
+        "credential-path",
+        "profile",
+        "plan-mode-emulated",
+      ],
       call(effective)
     )
     if (reason) throw denialError(reason, toolName)
     return resolved(effective)
   }
+
+  return Object.assign(gate, {
+    canRequest(toolName: string, input: unknown) {
+      if (personalToolDenied(toolName, sendOptions ?? {})) return false
+      // A prospective read never prompts, invokes hooks or counts as a repeated call.
+      const decision = decidePermission(AI_SDK_RAIL, {
+        toolName,
+        input,
+        canPrompt,
+        policy: policy(),
+      })
+      return decision.kind !== "deny"
+    },
+  })
+}
+
+/** A host fallback is not a sandbox binding. Ambiguous tool ownership also fails closed. */
+export function hasBoundSandboxTool(
+  options: PermissionSendOptions | undefined,
+  name: string
+): boolean {
+  if (
+    options?.engineMode !== "minimal" ||
+    typeof options.sandboxRuntimeRef !== "string" ||
+    !/^sandbox-runtime:\S+$/.test(options.sandboxRuntimeRef) ||
+    options.sandboxRuntimeRef === "sandbox-runtime:host-default" ||
+    !Array.isArray(options.pluginTools)
+  )
+    return false
+  const owners = options.pluginTools.filter((entry) => entry?.name === name)
+  return owners.length === 1 && owners[0]?.pluginId === SANDBOXED_TOOLS_PLUGIN_ID
 }

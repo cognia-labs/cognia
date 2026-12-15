@@ -163,7 +163,8 @@ test("execWebCloneConvert runs the convert path", async () => {
       deps
     )
     assert.equal(r.isError, undefined)
-    assert.match(textOf(r), /Snapshot written to/)
+    assert.match(textOf(r), /2 components/)
+    assert.doesNotMatch(textOf(r), /assets fetched/)
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }

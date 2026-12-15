@@ -5,6 +5,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { buildAnthropicOptions, enforceNativeRunAuthority } from "./options.ts"
+import { dispatchAnthropic } from "./index.ts"
 import { buildToolSurface } from "./tool-surface.ts"
 import type { ToolPresentationOptions } from "../../tools/middleware/presentation.ts"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
@@ -227,7 +228,7 @@ test("explicit skill cap keeps named native skills and plugins", () => {
   assert.deepEqual(options.plugins, [{ type: "local", path: "/keep" }])
 })
 
-test("portable extensions restore through the same trusted content boundary and expose neutral live control", () => {
+test("portable extensions restore through the same trusted content boundary and expose neutral live control", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-extension-restore-"))
   try {
     const plugin = path.join(root, "extension")
@@ -239,26 +240,48 @@ test("portable extensions restore through the same trusted content boundary and 
       toolSurface: "full",
       runtimeExtensions: [{ kind: "directory" as const, path: plugin }],
     }
-    const { options, session } = captureClaudeRuntime(sendOptions, () => ({
-      async *[Symbol.asyncIterator]() {},
-      interrupt() {},
-      close() {},
-    }))
-    assert.deepEqual(options.plugins, [
+    const run = async () => {
+      const terminal = Promise.withResolvers<Record<string, unknown>>()
+      let plugins: unknown
+      let spawns = 0
+      const session = dispatchAnthropic(
+        {
+          sessionId: "extension",
+          firstPrompt: "hello",
+          sendOptions,
+          emit: (frame) => {
+            if (frame.type === "session_ended") terminal.resolve(frame)
+          },
+          log() {},
+        },
+        {
+          query({ options }) {
+            spawns++
+            plugins = options.plugins
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: "result", subtype: "success" }
+              },
+              interrupt() {},
+              close() {},
+            }
+          },
+        }
+      )
+      assert.equal(typeof session.reloadExtensions, "function")
+      const ended = await terminal.promise
+      session.closeInput()
+      return { plugins, spawns, ended }
+    }
+    const admitted = await run()
+    assert.deepEqual(admitted.plugins, [
       { type: "local", path: fs.realpathSync(plugin), skipMcpDiscovery: true },
     ])
-    assert.equal(typeof session.reloadExtensions, "function")
-    session.closeInput()
+    assert.equal(admitted.spawns, 1)
     fs.writeFileSync(path.join(plugin, "SKILL.md"), "Contact private.person@example.com")
-    assert.throws(
-      () =>
-        captureClaudeRuntime(sendOptions, () => ({
-          async *[Symbol.asyncIterator]() {},
-          interrupt() {},
-          close() {},
-        })),
-      /PII gate/
-    )
+    const refused = await run()
+    assert.match(String(refused.ended.error), /PII gate/)
+    assert.equal(refused.spawns, 0)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -284,6 +307,20 @@ test("portable subagent options translate at the runtime boundary", () => {
   assert.ok(reviewer)
   assert.equal(reviewer.autoCompactWindow, 120000)
   assert.equal("contextPolicy" in reviewer, false)
+  session.closeInput()
+})
+
+test("Claude sends supported limits to the CLI and surfaces unsupported sampling settings", () => {
+  const { options, events, session } = captureClaudeRuntime(
+    { modelParams: { maxOutputTokens: 1234, maxRetries: 0, temperature: 0.27, topP: 0.95 } },
+    () => ({ async *[Symbol.asyncIterator]() {}, interrupt() {}, close() {} })
+  )
+  assert.equal(options.env?.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "1234")
+  assert.equal(options.env?.CLAUDE_CODE_MAX_RETRIES, "0")
+  assert.equal("temperature" in options, false)
+  const message = events.find((frame) => frame.type === "sdk_option_warning")?.message
+  assert.match(String(message), /temperature/)
+  assert.match(String(message), /topP/)
   session.closeInput()
 })
 
@@ -706,7 +743,7 @@ test("H3: real native bridge self-admission uses relay identity and waits for si
 
 test("R6: aborted and approval-denied native calls release their in-flight leases", async () => {
   for (const denied of [false, true]) {
-    const { options, session } = captureClaudeRuntime({ toolSurface: "full" }, () => ({
+    const { options, session, events } = captureClaudeRuntime({ toolSurface: "full" }, () => ({
       async *[Symbol.asyncIterator]() {},
       interrupt() {},
       close() {},
@@ -734,6 +771,10 @@ test("R6: aborted and approval-denied native calls release their in-flight lease
       for (let i = 0; i < 10 && !session.pendingApprovals.size; i++) await Promise.resolve()
       const entry = [...session.pendingApprovals.values()][0]
       assert.ok(entry)
+      assert.deepEqual(events.find((event) => event.type === "permission_request")?.nativeTool, {
+        engine: "claude-agent-sdk",
+        name: "Bash",
+      })
       entry.resolve({ behavior: "deny", message: "person denied" })
       await approval
     } else controller.abort()

@@ -13,6 +13,15 @@ export function mapDecisionToOutput(eventName: string, dec: HookOutcome): HookOu
   }
   const mapped = mapLegacyDecisionToOutput(eventName, dec)
   const result = { ...preserved, ...mapped }
+  if (dec.block !== undefined && (eventName === "PreToolUse" || eventName === "PreModelSwitch")) {
+    delete result.decision
+    delete result.reason
+    return result
+  }
+  if (dec.block !== undefined && eventName === "UserPromptSubmit") {
+    delete result.hookSpecificOutput
+    return result
+  }
   if (preserved.hookSpecificOutput || mapped.hookSpecificOutput)
     result.hookSpecificOutput = {
       ...preserved.hookSpecificOutput,
@@ -100,6 +109,8 @@ function mapLegacyDecisionToOutput(eventName: string, dec: HookOutcome): HookOut
     // permission prompt. Only a hook that said allow, ask or defer says so.
     if (dec.permissionDecision !== undefined) {
       hso.permissionDecision = dec.permissionDecision
+      if (dec.permissionDecisionReason !== undefined)
+        hso.permissionDecisionReason = dec.permissionDecisionReason
       enriched = true
     }
     if (dec.updatedInput !== undefined) {

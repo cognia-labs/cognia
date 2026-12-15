@@ -1,7 +1,20 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { ENV_ALLOWLIST, ENV_STRIP_PATTERNS, isStrippedName } from "./env.ts"
+import {
+  ENV_ALLOWLIST,
+  ENV_STRIP_PATTERNS,
+  isStrippedName,
+  parseSandboxLauncher,
+  SANDBOX_LAUNCHER_ENV,
+} from "./env.ts"
+
+test("the host launcher keeps its argv boundaries and is not inherited by child processes", () => {
+  const argv = ["/usr/bin/sandbox-exec", "-f", "/profile with spaces.sb"]
+  assert.deepEqual(parseSandboxLauncher(JSON.stringify(argv)), argv)
+  assert.equal(SANDBOX_LAUNCHER_ENV, "COGNIA_CODE_SANDBOX_LAUNCHER")
+  assert.equal(ENV_ALLOWLIST.has(SANDBOX_LAUNCHER_ENV), false)
+})
 
 test("isStrippedName classifies the documented dangerous classes", () => {
   for (const name of [

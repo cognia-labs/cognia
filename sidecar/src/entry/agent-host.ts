@@ -1,4 +1,5 @@
 import "../platform/net/install-fetch-interceptor.ts"
+import { isMainThread } from "node:worker_threads"
 import { isMainModule } from "../shared/main-module.ts"
 import { shutdownTelemetry } from "../platform/telemetry/index.ts"
 import { createAgentHost, loadConfiguredEngines } from "../host/index.ts"
@@ -48,6 +49,8 @@ export async function smoke() {
   return observeHost().smoke()
 }
 export function runAgentHostEntry(url: string) {
+  // In a single-file sidecar, worker threads load this same entry module.
+  if (!isMainThread) return
   const isEntry = process.env.COGNIA_ROLE === "sidecar" || isMainModule(url)
   if (!isEntry) return
   if (process.argv.includes("--smoke")) {

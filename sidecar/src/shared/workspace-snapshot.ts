@@ -144,19 +144,23 @@ export async function buildWorkspaceStartupSnapshot(
   const manifests = [...PROJECT_MANIFESTS].filter((m) => names.has(m)).sort()
   const hasGitDir = names.has(".git")
 
-  const [branchRaw, headRaw, statusRaw] = await Promise.all([
-    runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], timeoutMs, options.signal),
-    runGit(cwd, ["rev-parse", "--short", "HEAD"], timeoutMs, options.signal),
-    runGit(
-      cwd,
-      ["status", "--porcelain=v1", "--untracked-files=normal"],
-      timeoutMs,
-      options.signal
-    ),
-  ])
+  // Git walks up to the nearest repository. Never collect a parent project's
+  // status when the user only trusted a nested folder.
+  const [branchRaw, headRaw, statusRaw] = hasGitDir
+    ? await Promise.all([
+        runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], timeoutMs, options.signal),
+        runGit(cwd, ["rev-parse", "--short", "HEAD"], timeoutMs, options.signal),
+        runGit(
+          cwd,
+          ["status", "--porcelain=v1", "--untracked-files=normal"],
+          timeoutMs,
+          options.signal
+        ),
+      ])
+    : [null, null, null]
   if (options.signal?.aborted) return null
 
-  const isGitRepo = hasGitDir || branchRaw !== null || headRaw !== null
+  const isGitRepo = hasGitDir
   // Skip plain non-project directories (e.g. home dir / scratch tmp) to avoid
   // injecting useless startup tokens when no repo exploration is needed.
   if (!isGitRepo && manifests.length === 0) {

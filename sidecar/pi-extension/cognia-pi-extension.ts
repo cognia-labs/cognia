@@ -228,9 +228,13 @@ export default function cogniaPiExtension(pi: PiExtensionApi): void {
   })
   pi.on("tool_result", (event: never) => {
     const result = event as unknown as {
+      toolName?: string
       content?: Array<Record<string, unknown>>
       isError?: boolean
     }
+    // Projected MCP tools already passed through `projection.result()` inside
+    // their `execute()` handler; avoid double-redacting/double-validating them.
+    if (typeof result.toolName === "string" && projection.owns(result.toolName)) return undefined
     try {
       return {
         content: projection.result({ content: result.content }).content,
@@ -411,6 +415,11 @@ export function redactUserBashOperations(operations: PiBashOperations): PiBashOp
             output = Buffer.concat([output, chunk])
             if (output.length > limit) {
               output = output.subarray(output.length - limit)
+              // Advance past any leading UTF-8 continuation bytes (10xxxxxx) so
+              // multi-byte characters (CJK, emoji) are never split into U+FFFD.
+              let start = 0
+              while (start < output.length && (output[start] & 0xc0) === 0x80) start++
+              if (start > 0) output = output.subarray(start)
               truncated = true
             }
           },
@@ -567,7 +576,12 @@ export function piMcpResult(value: unknown): PiToolResult {
   }
   if (result.structuredContent !== undefined)
     content.push({ type: "text", text: safeText(JSON.stringify(result.structuredContent)) })
-  if (!hasNoLeakingPiiDeep(content)) throw new Error("MCP tool output blocked by the PII gate")
+  // Never scan raw base64 image payloads as text — PII regexes on binary data
+  // cause false positives and burn CPU on multi-megabyte screenshots.
+  const inspectable = content.map((block) =>
+    block.type === "image" ? { type: "image", mimeType: block.mimeType } : block
+  )
+  if (!hasNoLeakingPiiDeep(inspectable)) throw new Error("MCP tool output blocked by the PII gate")
   if (result.isError)
     throw new Error(
       content
@@ -641,14 +655,24 @@ export function createMcpProjection(
     return safeText(text)
   }
 
+  function scrubValue(value: unknown): unknown {
+    if (typeof value === "string") return scrubText(value)
+    if (Array.isArray(value)) return value.map((item) => scrubValue(item))
+    if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>
+      const isImage = record.type === "image" && typeof record.data === "string"
+      const out: Record<string, unknown> = {}
+      for (const [key, entry] of Object.entries(record)) {
+        // Never mutate base64 image bytes with text redaction/credential replace.
+        out[key] = isImage && key === "data" ? entry : scrubValue(entry)
+      }
+      return out
+    }
+    return value
+  }
+
   function result(value: unknown): PiToolResult {
-    return piMcpResult(
-      JSON.parse(
-        JSON.stringify(value, (_key, entry) =>
-          typeof entry === "string" ? scrubText(entry) : entry
-        )
-      )
-    )
+    return piMcpResult(scrubValue(value))
   }
 
   async function refresh(ctx?: PiCtx): Promise<void> {
@@ -842,5 +866,11 @@ export function createMcpProjection(
     }
   }
 
-  return { start, refresh, close, result, owns: (name: string) => known.has(name) }
+  return {
+    start,
+    refresh,
+    close,
+    result,
+    owns: (name: string) => known.has(name),
+  }
 }

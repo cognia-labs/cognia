@@ -236,3 +236,51 @@ test("ast-grep reports an asynchronous pre-spawn lease failure", async () => {
   )
   assert.equal(result.error, "lease exhausted")
 })
+
+test("native AST rewrite writes files, preserves context, and distinguishes missing inputs", async (t) => {
+  const { detectAstGrep } = await import("./binary.ts")
+  const sgPath = await detectAstGrep()
+  if (!sgPath) return t.skip("Native ast-grep not installed")
+  const fs = await import("node:fs/promises")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const cwd = await fs.mkdtemp(join(tmpdir(), "sg-regression-"))
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }))
+  const file = join(cwd, "a.ts")
+  const read = () => fs.readFile(file, "utf8")
+  const params = { lang: "typescript", paths: ["a.ts"], pattern: "console.log($X)" }
+  const opts = { sgPath, cwd }
+  const original = "// before\nconsole.log(x);\n// after\n"
+  await fs.writeFile(file, original)
+  const preview = await runSg({ ...params, context: 1 }, opts)
+  assert.match(preview.matches[0]?.lines ?? "", /before.*after/s)
+  assert.match((await runSg({ ...params, paths: ["missing.ts"] }, opts)).error ?? "", /missing/)
+  const mixed = await runSg({ ...params, paths: ["missing.ts", "a.ts"] }, opts)
+  assert.match(mixed.warning ?? "", /missing/)
+  assert.equal(mixed.totalMatches, 1)
+  const rewrite = { ...params, rewrite: "print($X)" }
+  await runSg(rewrite, opts)
+  assert.equal(await read(), original)
+  const apply = await runSg({ ...rewrite, updateAll: true }, opts)
+  assert.equal(apply.error, undefined)
+  assert.equal(apply.totalMatches, 1)
+  assert.equal(await read(), original.replace("console.log", "print"))
+  assert.equal((await runSg({ ...rewrite, updateAll: true }, opts)).totalMatches, 0)
+  const normalize = { ...params, pattern: "print($X)", rewrite: "print($X)", updateAll: true }
+  const unchanged = await runSg(normalize, opts)
+  assert.equal(unchanged.totalMatches, 0)
+  assert.equal(unchanged.unchanged, 1)
+  await fs.writeFile(file, "print(x);print(  y  );")
+  const mixedEdits = await runSg(normalize, opts)
+  assert.equal(mixedEdits.error, undefined)
+  assert.equal(mixedEdits.totalMatches, 1)
+  assert.equal(mixedEdits.unchanged, 1)
+  assert.equal(await read(), "print(x);print(y);")
+  await fs.writeFile(file, original.replace("console.log", "print"))
+  const remove = await runSg(
+    { ...params, pattern: "print($X)", rewrite: "", updateAll: true },
+    opts
+  )
+  assert.equal(remove.error, undefined)
+  assert.equal(await read(), "// before\n;\n// after\n")
+})

@@ -43,6 +43,7 @@ const MODEL_CONTEXT_WINDOWS: readonly (readonly [RegExp, number])[] = [
   [/[-._]1m(\b|$)/i, 1_000_000],
   [/claude-opus-4-(6|7|8)/i, 1_000_000],
   [/claude-sonnet-4-(6|7|8)/i, 1_000_000],
+  [/claude-(opus|sonnet|fable)-5|claude-haiku-5-5/i, 1_000_000],
   // Matches family-first (`claude-sonnet-4-5`) and version-first 3.x
   // (`claude-3-5-sonnet`, `claude-3-opus`); 1M-tier patterns above win first.
   [/claude(-[\d.]+)*-(opus|sonnet|haiku)/i, 200_000],
@@ -242,7 +243,7 @@ export function estimateTokens(
 /**
  * Should the next turn compact first?
  *
- * - `trigger === "manual"` → never auto-fires (manual compaction uses `force`).
+ * - `trigger === "manual" || trigger === "overflow-only"` → never auto-fires (manual compaction uses `force`).
  * - `trigger === "message-count"` → fires when `messageCount` reaches the
  *   configured `messageCountThreshold` (token-independent).
  * - otherwise (token-threshold / default) → fires when the last turn's real
@@ -273,7 +274,7 @@ export function shouldCompact({
   messageCount?: unknown
   messageCountThreshold?: unknown
 }): boolean {
-  if (trigger === "manual") return false
+  if (trigger === "manual" || trigger === "overflow-only") return false
   if (trigger === "message-count") {
     if (typeof messageCount !== "number" || typeof messageCountThreshold !== "number") return false
     return messageCountThreshold > 0 && messageCount >= messageCountThreshold

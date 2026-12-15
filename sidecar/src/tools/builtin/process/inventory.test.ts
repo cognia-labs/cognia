@@ -134,3 +134,18 @@ test("compareBy puts undefined fields last", () => {
   const b = { pid: 2, name: "b", memoryBytes: 100 }
   assert.ok(compareBy(a, b, "memory", true) > 0)
 })
+
+test("running PID snapshots exclude missing and exited leaders and deduplicate live ones", async () => {
+  const { runningProcessIds } = await import("./inventory.ts")
+  assert.deepEqual(
+    [
+      ...runningProcessIds([
+        { pid: 100, status: "running" },
+        { pid: 100, status: "running" },
+        { status: "running" },
+        { pid: 105, status: "exited" },
+      ]),
+    ],
+    [100]
+  )
+})

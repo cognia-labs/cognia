@@ -82,3 +82,23 @@ test("impact closes over multiple dependency kinds", () => {
     .sort()
   assert.deepEqual(blast, ["child", "user"])
 })
+
+test("traversal only signals an incomplete result after seeing another unique node", () => {
+  for (const count of [499, 500, 600]) {
+    const store = createStore({ dbPath: ":memory:" })
+    const ids = Array.from({ length: count }, (_, i) => String(i))
+    store.insertNodes(["root", ...ids].map(n))
+    store.insertEdges(
+      ids.flatMap((id) => [
+        edge({ source: id, target: "root", kind: "calls", provenance: "t" }),
+        edge({ source: "root", target: id, kind: "calls", provenance: "t" }),
+      ])
+    )
+    for (const traverse of [callers, callees, impact]) {
+      const reached = traverse(store, "root", 1)
+      assert.equal(reached.length, Math.min(500, count))
+      assert.equal(!!reached.incomplete, count > 500)
+    }
+    store.close()
+  }
+})

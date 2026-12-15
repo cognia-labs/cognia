@@ -14,7 +14,7 @@ import fs from "node:fs"
 import { z } from "zod"
 
 import type { ProcessSandboxScope } from "../../../platform/process/exec.ts"
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
 import { validateShellCommand } from "../../../policy/shell/validate.ts"
 import {
@@ -58,6 +58,8 @@ const shellExecuteAdvancedShape = {
 /** The session state the tool uses when the host supplies it. */
 export interface ShellAdvancedContext {
   builtinProcessSandbox?: ProcessSandboxScope | undefined
+  processSignal?: AbortSignal | undefined
+  signal?: AbortSignal | undefined
 }
 
 /** What a failed `execFile` rejects with. */
@@ -109,7 +111,8 @@ async function execShellExecuteAdvanced(
     const start = Date.now()
     let stdout = ""
     let stderr = ""
-    let exitCode = 0
+    let exitCode: number | null = 0
+    let exitSignal: string | undefined
     let timedOut = false
     let error: string | null | undefined
     try {
@@ -117,6 +120,10 @@ async function execShellExecuteAdvanced(
         cwd: args.cwd,
         env,
         timeout: timeoutMs,
+        signal:
+          ctx.processSignal && ctx.signal
+            ? AbortSignal.any([ctx.processSignal, ctx.signal])
+            : (ctx.processSignal ?? ctx.signal),
         maxBuffer: MAX_CAPTURE_BYTES,
         windowsHide: true,
       })
@@ -127,8 +134,19 @@ async function execShellExecuteAdvanced(
       // execFile rejects with stdout/stderr/code attached on non-zero exit.
       stdout = String(err?.stdout ?? "")
       stderr = String(err?.stderr ?? "")
-      exitCode = typeof err?.code === "number" ? err.code : 1
-      timedOut = err?.signal === "SIGTERM" || err?.killed === true
+      if (err?.code === "ABORT_ERR") {
+        return toolError(
+          `Process aborted.\n${headTruncate(stdout, MAX_OUTPUT_BYTES).text}\n${headTruncate(stderr, MAX_OUTPUT_BYTES).text}`,
+          "shell_execute_advanced",
+          { kind: "aborted", effects: "unknown" }
+        )
+      }
+      timedOut = err?.code === "ETIMEDOUT"
+      if (typeof err?.code !== "number" && !timedOut && !err?.signal) {
+        return toolError(caught, "shell_execute_advanced")
+      }
+      exitCode = typeof err?.code === "number" ? err.code : null
+      exitSignal = typeof err?.signal === "string" ? err.signal : undefined
       error = err?.message ?? null
     }
 
@@ -147,6 +165,7 @@ async function execShellExecuteAdvanced(
       stdout,
       stderr,
       exitCode,
+      signal: exitSignal,
       timedOut,
       stdoutTruncated,
       stderrTruncated,
@@ -170,8 +189,8 @@ export function createShellAdvancedTools(ctx: ShellAdvancedContext) {
   return [
     {
       ...shellExecuteAdvancedTool,
-      handler: (args: ToolArgs<typeof shellExecuteAdvancedShape>) =>
-        execShellExecuteAdvanced(args, ctx),
+      handler: (args: ToolArgs<typeof shellExecuteAdvancedShape>, extra?: ToolHandlerExtra) =>
+        execShellExecuteAdvanced(args, { ...ctx, signal: extra?.signal }),
     },
   ]
 }

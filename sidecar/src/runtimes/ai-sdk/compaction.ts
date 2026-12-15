@@ -314,8 +314,8 @@ export function createCompactor({
     controller: AbortController
     model: string
     gate: CallLedgerGate | null
-    /** A forced (`/compact`, overflow recovery) run: its caller waits for an outcome. */
-    force: boolean
+    /** Only an explicit `/compact` waits for a manual outcome. */
+    manual: boolean
     result?: Prepared
     settled: boolean
     contextKey: string
@@ -401,6 +401,7 @@ export function createCompactor({
     job: Job,
     { force = false, focus, trigger }: { force?: boolean; focus?: string; trigger?: "auto" }
   ) {
+    const manual = force && trigger !== "auto"
     const conversation = job.snapshot
     const state: CompactionState = {
       ...runtimeState,
@@ -427,7 +428,7 @@ export function createCompactor({
     // either. (A plugin's PreCompact below can decline it; that is the plugin
     // contract, not settings.json.)
     if (settingsHooks?.has("PreCompact")) {
-      await settingsHooks.preCompact(force ? "manual" : "auto", focus)
+      await settingsHooks.preCompact(manual ? "manual" : "auto", focus)
       signal.throwIfAborted()
     }
     // ── PreCompact plugin hook ─────────────────────────────────────────────
@@ -442,39 +443,42 @@ export function createCompactor({
       },
       {
         log,
-        pluginHookBridge: async ({ hookId, payload, timeoutMs }) => {
-          signal.throwIfAborted()
-          const execId = randomUUID()
-          const abortHook = () =>
-            pendingPluginHookCalls.get(execId)?.resolve({ error: "compaction cancelled" })
-          signal.addEventListener("abort", abortHook, { once: true })
-          try {
-            const outcome = await runPluginHookHandler(
-              {
-                type: "plugin",
-                pluginId: PLUGIN_HOOK_BROADCAST,
-                hookId,
-                timeout: (timeoutMs ?? 30000) / 1000,
+        pluginHookBridge:
+          sendOptions.preCompactPluginHook !== true
+            ? undefined
+            : async ({ hookId, payload, timeoutMs }) => {
+                signal.throwIfAborted()
+                const execId = randomUUID()
+                const abortHook = () =>
+                  pendingPluginHookCalls.get(execId)?.resolve({ error: "compaction cancelled" })
+                signal.addEventListener("abort", abortHook, { once: true })
+                try {
+                  const outcome = await runPluginHookHandler(
+                    {
+                      type: "plugin",
+                      pluginId: PLUGIN_HOOK_BROADCAST,
+                      hookId,
+                      timeout: (timeoutMs ?? 30000) / 1000,
+                    },
+                    JSON.stringify(payload),
+                    {
+                      emit: (frame) => emit({ ...frame }),
+                      sessionId,
+                      pendingPluginHookCalls,
+                      newId: () => execId,
+                    }
+                  )
+                  return outcome?.pluginResult
+                } finally {
+                  signal.removeEventListener("abort", abortHook)
+                }
               },
-              JSON.stringify(payload),
-              {
-                emit: (frame) => emit({ ...frame }),
-                sessionId,
-                pendingPluginHookCalls,
-                newId: () => execId,
-              }
-            )
-            return outcome?.pluginResult
-          } finally {
-            signal.removeEventListener("abort", abortHook)
-          }
-        },
       }
     )
     signal.throwIfAborted()
     if (preCompactDecision.skip) {
       log("info", "compaction skipped by plugin preCompact decision")
-      if (force)
+      if (manual)
         reportManualOutcome(
           "skipped_by_plugin",
           "Compaction skipped: a plugin's PreCompact hook declined it."
@@ -517,7 +521,7 @@ export function createCompactor({
     if (plan.kind === "none") {
       // A manual `/compact` waits for an answer; say why nothing changed
       // instead of leaving the caller to time out.
-      if (force)
+      if (manual)
         reportManualOutcome(
           "nothing_to_compact",
           `Nothing to compact yet: the conversation still fits in the ${keepRecent} most recent messages kept verbatim.`
@@ -582,7 +586,7 @@ export function createCompactor({
         "warn",
         "compaction cannot fit required instructions and recent tool pairs within the retained input budget"
       )
-      if (force)
+      if (manual)
         reportManualOutcome(
           "failed",
           "Compaction failed: fixed instructions and recent tool pairs exceed the retained input budget. History is unchanged."
@@ -1022,6 +1026,7 @@ export function createCompactor({
                 model: summaryModel,
                 messages,
                 modelParams: summaryParams,
+                ...(state.turnLedgerGate?.active ? { maxRetries: 0 } : {}),
                 tools: undefined,
                 maxSteps: 1,
                 credentials: summaryCreds,
@@ -1121,7 +1126,7 @@ export function createCompactor({
     const reportSummaryFailure = () => {
       // A cancelled preparation is superseded (a newer request or the turn
       // that aborted it answers instead), not failed.
-      if (!force || signal.aborted) return
+      if (!manual || signal.aborted) return
       reportManualOutcome(
         "failed",
         `Compaction failed: ${summaryFailure ?? "the summary model returned no text"}. Nothing was compacted.`
@@ -1420,7 +1425,7 @@ export function createCompactor({
         "warn",
         `compaction discarded: it would separate ${split.length} tool call(s) from their results (${split.slice(0, 3).join(", ")})`
       )
-      if (job.force)
+      if (job.manual)
         reportManualOutcome(
           "failed",
           "Compaction failed: it would have separated a tool call from its result, which would make the session impossible to resume. Nothing was compacted."
@@ -1440,11 +1445,11 @@ export function createCompactor({
     if (
       (typeof limit === "number" && projectedInput >= limit) ||
       (target !== undefined && projectedInput > target) ||
-      (!job.force && postTokens >= estimateTokens(conversation))
+      (!job.manual && postTokens >= estimateTokens(conversation))
     ) {
       rejected = job
       log("warn", "compaction discarded: replacement does not fit or reduce the context budget")
-      if (job.force)
+      if (job.manual)
         reportManualOutcome(
           "failed",
           "Compaction failed: replacement exceeds the context budget. Nothing was compacted."
@@ -1494,7 +1499,8 @@ export function createCompactor({
   }
   function triggered(factor: number) {
     const comp = sendOptions.compaction ?? {}
-    if (comp.enabled === false || comp.trigger === "manual") return false
+    if (comp.enabled === false || comp.trigger === "manual" || comp.trigger === "overflow-only")
+      return false
     if (factor < 1 && comp.trigger !== "message-count" && state.lastInputTokens < softRearmTokens)
       return false
     return shouldCompact(
@@ -1562,7 +1568,7 @@ export function createCompactor({
         controller,
         model: state.model,
         gate: state.turnLedgerGate,
-        force: options.force === true,
+        manual: options.force === true && options.trigger !== "auto",
         settled: false,
         contextKey,
         summaries: new Map(),
@@ -1577,7 +1583,7 @@ export function createCompactor({
         .catch((error) => {
           if (controller.signal.aborted) return
           log("warn", `compaction preparation failed: ${errorToMessage(error)}`)
-          if (options.force)
+          if (job.manual)
             reportManualOutcome(
               "failed",
               `Compaction failed: ${errorToMessage(error)}. Nothing was compacted.`

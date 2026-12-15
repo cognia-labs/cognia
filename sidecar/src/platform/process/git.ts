@@ -23,7 +23,7 @@ export type GitRunner = (args: readonly string[], cwd: string) => Promise<GitOut
 export async function runGit(
   args: readonly unknown[],
   cwd: string,
-  opts: { timeoutMs?: number } = {}
+  opts: { timeoutMs?: number; signal?: AbortSignal | undefined } = {}
 ): Promise<GitOutput> {
   if (!Array.isArray(args)) throw new Error("git args must be an array")
   for (const a of args) {
@@ -37,5 +37,14 @@ export async function runGit(
   //   --no-optional-locks — read-only commands (status, diff) won't take the
   //     index lock, avoiding contention with a concurrent git process.
   const fullArgs = ["-c", "core.quotepath=false", "--no-optional-locks", ...(args as string[])]
-  return runCapped("git", fullArgs, { cwd, timeoutMs: timeout, maxBuffer: MAX_CAPTURE_BYTES })
+  return runCapped("git", fullArgs, {
+    cwd,
+    signal: opts.signal,
+    timeoutMs: timeout,
+    maxBuffer: MAX_CAPTURE_BYTES,
+  })
+}
+
+export function gitRunner(signal?: AbortSignal): GitRunner {
+  return (args, cwd) => runGit(args, cwd, { signal })
 }

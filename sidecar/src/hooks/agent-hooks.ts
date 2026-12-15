@@ -1,5 +1,6 @@
 import type { HookDeps, HookCallback, HookMap, HooksConfig } from "./kernel/types.ts"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { extractDecision, hookEntryIds, usesSdkModelMatcher } from "@cognia/hooks-kernel"
 import { SUPPORTED_EVENTS } from "./events.ts"
 import { groupsForEvent } from "./run-groups.ts"
 import { mapDecisionToOutput } from "./sdk-output.ts"
@@ -11,8 +12,8 @@ export {
   HOOK_EVENTS_WITHOUT_MATCHERS,
   hookMatchTarget,
 } from "./events.ts"
-export { resolveAgentIdentity } from "./matcher.ts"
 export {
+  resolveAgentIdentity,
   matcherMatches,
   agentsMatch,
   extractDecision,
@@ -32,13 +33,22 @@ function makeEventCallback(
   hooksConfig: HooksConfig,
   deps: HookDeps
 ): HookCallback {
+  // Project once, before the runner commits the audit and the chat notice.
+  const sdkDeps: HookDeps = {
+    ...deps,
+    finalizeDecision(decision) {
+      const output = mapDecisionToOutput(eventName, decision)
+      const sdkOutput = hasNoLeakingPiiDeep(output)
+        ? output
+        : mapDecisionToOutput(eventName, { block: HOOK_PII_BLOCK_REASON })
+      const block = extractDecision(sdkOutput).block ?? decision.block
+      if (block !== undefined) return { block, warnings: decision.warnings, sdkOutput }
+      return { ...decision, sdkOutput }
+    },
+  }
   return async (input, _toolUseId, ctx) => {
-    const dec = await runSettingsHookEvent(eventName, hooksConfig, deps, input, ctx?.signal)
-    if (!dec) return {}
-    const output = mapDecisionToOutput(eventName, dec)
-    return hasNoLeakingPiiDeep(output)
-      ? output
-      : mapDecisionToOutput(eventName, { block: HOOK_PII_BLOCK_REASON })
+    const decision = await runSettingsHookEvent(eventName, hooksConfig, sdkDeps, input, ctx?.signal)
+    return decision?.sdkOutput ?? {}
   }
 }
 
@@ -57,14 +67,23 @@ export function buildAgentHooks(
   if (!hooksConfig || typeof hooksConfig !== "object") return undefined
   const map: HookMap = {}
   for (const eventName of SUPPORTED_EVENTS) {
-    if (groupsForEvent(hooksConfig, eventName).length > 0) {
-      if (eventName === "PreModelSwitch" || eventName === "PostModelSwitch") {
-        map[eventName] = groupsForEvent(hooksConfig, eventName).map((group) => ({
-          ...(group.matcher ? { matcher: group.matcher } : {}),
-          hooks: [makeEventCallback(eventName, { [eventName]: [group] }, deps)],
-        }))
-      } else map[eventName] = [{ hooks: [makeEventCallback(eventName, hooksConfig, deps)] }]
-    }
+    const groups = groupsForEvent(hooksConfig, eventName)
+    if (!groups.length) continue
+    if (usesSdkModelMatcher(eventName)) {
+      // The SDK dispatches one callback per matching group. Number duplicates
+      // across the saved event before splitting it, independent of callback order.
+      const ids = deps.emitAudit ? hookEntryIds(eventName, groups) : undefined
+      map[eventName] = groups.map((group, index) => ({
+        ...(group.matcher ? { matcher: group.matcher } : {}),
+        hooks: [
+          makeEventCallback(
+            eventName,
+            { [eventName]: [group] },
+            ids ? { ...deps, entryIds: [ids[index]!] } : deps
+          ),
+        ],
+      }))
+    } else map[eventName] = [{ hooks: [makeEventCallback(eventName, hooksConfig, deps)] }]
   }
   return Object.keys(map).length > 0 ? map : undefined
 }

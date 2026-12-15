@@ -39,3 +39,9 @@ test("git_status renders non-ASCII (CJK) paths verbatim, not octal-escaped", asy
     rm(dir)
   }
 })
+
+test("git status stops before spawning when cancelled", async () => {
+  const result = await execGitStatus({ cwd: REPO }, { signal: AbortSignal.abort() })
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result.content), /abort/i)
+})

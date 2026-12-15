@@ -25,6 +25,23 @@ async function decisionOf(
   return (await result)?.hookSpecificOutput?.permissionDecision
 }
 
+test("delegation grants native identity only to names the active engine registered", async () => {
+  const signal = new AbortController().signal
+  for (const registry of [[], ["WebSearch"]]) {
+    const options = enforceAnthropicPermissionChannel(
+      { permissionPromptToolName: "mcp__permission__review" },
+      { personalEgressFenced: true },
+      undefined,
+      registry
+    )
+    const hook = preToolUseHook(options, -1)
+    assert.equal(
+      await decisionOf(hook({ tool_name: "WebSearch", tool_input: {} }, "id", { signal })),
+      registry.length ? undefined : "deny"
+    )
+  }
+})
+
 test("an explicit permission prompt tool excludes canUseTool while retaining independent interaction callbacks", () => {
   const callback = () => {},
     interaction = () => {}

@@ -21,7 +21,10 @@ test("diagnostics preserves the initialized resolver cache result", async () => 
   let disposed = false
   // A partial resolver: the lazy wrapper only calls what this test exercises.
   const partialResolver = async () => ({
-    getDiagnostics: () => diagnostics,
+    getDiagnostics: (_file: string, opts?: { onPending?: (ids: string[]) => void }) => {
+      opts?.onPending?.(["lint"])
+      return diagnostics
+    },
     dispose: () => {
       disposed = true
     },
@@ -31,7 +34,12 @@ test("diagnostics preserves the initialized resolver cache result", async () => 
     partialResolver as unknown as Parameters<typeof makeLazyLspResolver>[1]
   )
   assert.ok(host.lspResolver)
-  assert.equal(await host.lspResolver.getDiagnostics("file.ts"), diagnostics)
+  const pending: string[] = []
+  assert.equal(
+    await host.lspResolver.getDiagnostics("file.ts", { onPending: (ids) => pending.push(...ids) }),
+    diagnostics
+  )
+  assert.deepEqual(pending, ["lint"])
   host.dispose()
   await Promise.resolve()
   assert.equal(disposed, true)

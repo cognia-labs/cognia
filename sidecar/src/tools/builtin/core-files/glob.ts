@@ -10,7 +10,7 @@ import { z } from "zod"
 import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
 import { detectRipgrep, runRipgrep } from "./rg.ts"
-import { jsGlob } from "./js-search.ts"
+import { searchFiles } from "../../../platform/fs/gitignore.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
@@ -44,20 +44,64 @@ export async function enumerateGlob({
   signal?: AbortSignal | undefined
 }): Promise<{ files: string[]; truncated: boolean }> {
   const rgPath = await detectRipgrep()
-  if (rgPath) {
+  // Keep a bounded, newest-first selection, including files near the end of
+  // the walk. Equal timestamps sort by path on both engines.
+  const newest: { rel: string; mtime: number }[] = []
+  const batch: string[] = []
+  let count = 0
+  let capped = false
+  async function flush() {
+    signal?.throwIfAborted()
+    const stats = await Promise.all(
+      batch.map(async (rel) => {
+        const stat = await fsp.stat(path.join(root, rel)).catch(() => null)
+        return { rel, mtime: stat?.mtimeMs ?? 0 }
+      })
+    )
+    batch.length = 0
+    newest.push(...stats)
+    if (newest.length >= MAX_FILES * 2) keepNewest()
+  }
+  function keepNewest() {
+    newest.sort((a, b) => b.mtime - a.mtime || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
+    if (newest.length > MAX_FILES) newest.length = MAX_FILES
+  }
+  async function* paths() {
+    if (!rgPath) {
+      yield* searchFiles(root, pattern, { signal })
+      return
+    }
+    // Request newest paths first even if the runner's byte budget is hit.
     const { stdout, truncated } = await runRipgrep(
-      ["--no-config", "--files", "--glob", pattern, "--glob", "!.git/**"],
+      [
+        "--no-config",
+        "--files",
+        "--null",
+        "--sortr",
+        "modified",
+        "--glob",
+        pattern,
+        "--glob",
+        "!.git/**",
+      ],
       { cwd: root, rgPath, signal }
     )
-    const files = stdout
-      .split(/\r?\n/)
-      .filter((l) => l.length > 0)
-      .map((l) => l.replace(/\\/g, "/"))
-    files.sort()
-    const over = files.length > MAX_FILES
-    return { files: over ? files.slice(0, MAX_FILES) : files, truncated: truncated || over }
+    capped = truncated
+    let from = 0
+    for (let i = stdout.indexOf("\0"); i >= 0; i = stdout.indexOf("\0", from)) {
+      const rel = stdout.slice(from, i)
+      yield path.sep === "\\" ? rel.replace(/\\/g, "/") : rel
+      from = i + 1
+    }
   }
-  return jsGlob({ pattern, cwd: root, cap: MAX_FILES })
+  for await (const rel of paths()) {
+    count++
+    batch.push(rel)
+    if (batch.length === 64) await flush()
+  }
+  if (batch.length) await flush()
+  keepNewest()
+  return { files: newest.map((s) => s.rel), truncated: capped || count > MAX_FILES }
 }
 
 export function createGlobTool({ cwd, sessionId, bashSpillStore }: CoreFileToolContext) {
@@ -79,26 +123,10 @@ export function createGlobTool({ cwd, sessionId, bashSpillStore }: CoreFileToolC
       })
       if (files.length === 0) return toolText("No files matched the pattern.")
 
-      // Sort by mtime, newest first — recently-touched files are usually what
-      // the agent wants. Deterministic tiebreak on the path keeps identical
-      // trees serializing identically.
-      const stats = await Promise.all(
-        files.map(async (rel) => {
-          try {
-            const st = await fsp.stat(path.join(root, rel))
-            return { rel, mtime: st.mtimeMs }
-          } catch {
-            return { rel, mtime: 0 }
-          }
-        })
-      )
-      stats.sort((a, b) => (b.mtime === a.mtime ? (a.rel < b.rel ? -1 : 1) : b.mtime - a.mtime))
-
-      const lines = stats.map((s) => s.rel)
       const note = truncated
         ? `\n… result capped at ${MAX_FILES} files — narrow the pattern or path.`
         : ""
-      return toolText(`${lines.join("\n")}${note}`)
+      return toolText(`${files.join("\n")}${note}`)
     } catch (err) {
       return toolError(err, "glob")
     }

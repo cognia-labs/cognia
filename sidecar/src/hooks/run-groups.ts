@@ -1,5 +1,6 @@
 import {
   policyForEntry,
+  hookTimingsOf,
   redactHookText,
   runHookGroups,
   type HookEntryAudit,
@@ -11,8 +12,8 @@ import { runHandler } from "./handlers/index.ts"
 export { groupsForEvent } from "@cognia/hooks-kernel"
 
 function auditOutcome(outcome: HookOutcome) {
-  if (outcome?.block) return "blocked"
-  if (outcome?.warning) return "warning"
+  if (outcome?.block !== undefined) return "blocked"
+  if (outcome?.warning || outcome?.failure) return "warning"
   if (outcome?.additionalContext) return "context"
   return "allowed"
 }
@@ -23,7 +24,7 @@ const REDACTED_HANDLER_TYPES = new Set(["http", "webhook", "prompt", "agent", "m
 /**
  * One entry's record as the audit frame carries it (F09): every entry of the
  * event, under its stable id; the text of an entry that applied is redacted as
- * it settles, because the frame leaves before the fold's own PII gate (F24).
+ * it settles, independently of the aggregate decision's PII gate (F24).
  */
 export function hookAuditOf(
   deps: HookDeps,
@@ -32,6 +33,9 @@ export function hookAuditOf(
 ): HookAudit {
   const handlerType = record.handlerType ?? "unknown"
   return {
+    ...hookTimingsOf(record),
+    ...(record.finalResult ? { finalResult: record.finalResult } : {}),
+    ...(record.handlerResult ? { handlerResult: record.handlerResult } : {}),
     entryId: record.entryId,
     hookEvent: record.event || deps.eventName || "unknown",
     stage: record.stage,
@@ -46,6 +50,7 @@ export function hookAuditOf(
     ...(record.failure ? { failure: record.failure } : {}),
     ...(record.effect ? { effect: record.effect } : {}),
     ...(outcome ? { outcome: auditOutcome(outcome) } : {}),
+    ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
     latencyMs: record.latencyMs ?? 0,
     redacted: REDACTED_HANDLER_TYPES.has(handlerType),
     ...(outcome?.block !== undefined ? { blockReason: redactHookText(outcome.block) } : {}),
@@ -68,13 +73,17 @@ export function runGroups(
 ): Promise<HookDecision> {
   return runHookGroups({
     eventName: deps.eventName ?? "",
+    entryIds: deps.entryIds,
+    supportsDefer: deps.supportsDefer,
+    finalizeDecision: deps.finalizeDecision,
     groups,
     target,
     identity: deps.agentIdentity,
     ...(deps.toolKind ? { toolKind: deps.toolKind } : {}),
-    execute: (handler, { group, policy, entryId }) =>
+    execute: (handler, { group, policy, entryId, timings }) =>
       runHandler(handler, payloadJson, signal, cwd, {
         ...deps,
+        timings,
         handlerPolicy: policy,
         ...(entryId ? { entryId } : {}),
         ...(group.source ? { entrySource: group.source } : {}),

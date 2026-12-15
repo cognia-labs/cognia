@@ -47,3 +47,12 @@ test("git_diff appends actionable guidance when the diff is truncated", async ()
     rm(dir)
   }
 })
+
+test("git diff stops before spawning when cancelled", async () => {
+  const result = await execGitDiff(
+    { cwd: REPO, staged: false, context: 3 },
+    { signal: AbortSignal.abort() }
+  )
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result.content), /abort/i)
+})

@@ -12,6 +12,25 @@ const blocking = (reason: string) => ({
   command: nodeCmd(`process.stderr.write('${reason}');process.exit(2)`),
 })
 
+test("separates the Host trust lookup and child spawn from handler latency", async () => {
+  const audits: HookEnvelope[] = []
+  await runSettingsHookEvent(
+    "PreToolUse",
+    { PreToolUse: [{ hooks: [blocking("no")] }] },
+    {
+      cwd: process.cwd(),
+      projectContentAllowed: async () => true,
+      emitAudit: (frame) => audits.push(frame),
+    },
+    { hook_event_name: "PreToolUse", tool_name: "Read" }
+  )
+  const record = audits[0]!.event
+  assert.equal(typeof record.trustCheckMs, "number")
+  assert.equal(typeof record.spawnMs, "number")
+  assert.equal(typeof record.startedAt, "number")
+  assert.equal(typeof record.latencyMs, "number")
+})
+
 test("no group for the event is no decision", async () => {
   assert.equal(
     await runSettingsHookEvent(
@@ -113,6 +132,74 @@ test("a folder's groups stop running once the folder is no longer trusted", asyn
   assert.equal(onlyFolder, null)
 })
 
+test("unmatched entries retain their audit without a trust call or a payload copy", async () => {
+  const config: HooksConfig = {
+    PreToolUse: [
+      { source: "user", matcher: "Write", hooks: [blocking("user")] },
+      { source: "project", agents: "reviewer", hooks: [blocking("project")] },
+      { source: "local", toolKinds: "execute", hooks: [blocking("local")] },
+    ],
+  }
+  let checks = 0
+  let copies = 0
+  const audits: HookEnvelope[] = []
+  const input = {
+    hook_event_name: "PreToolUse",
+    tool_name: "Read",
+    tool_input: { toJSON: () => ++copies },
+  }
+  const deps: HookDeps = {
+    cwd: process.cwd(),
+    agentKind: "chat",
+    projectContentAllowed: async () => {
+      checks++
+      return true
+    },
+  }
+  for (let i = 0; i < 120; i++) {
+    const decision = await runSettingsHookEvent("PreToolUse", config, deps, input)
+    assert.equal(decision?.block, undefined)
+  }
+  assert.equal(checks, 0)
+  await runSettingsHookEvent(
+    "PreToolUse",
+    config,
+    {
+      ...deps,
+      emitAudit: (frame) => audits.push(frame),
+    },
+    input
+  )
+  assert.deepEqual(
+    audits.map((frame) => frame.event.unmatchedBy),
+    ["matcher", "agents", "toolKinds"]
+  )
+  assert.equal(checks, 0)
+  assert.equal(copies, 0)
+})
+
+test("a command receives the trust verdict for the same folder the Host checked", async () => {
+  const print = nodeCmd(
+    "const p=JSON.parse(require('node:fs').readFileSync(0,'utf8')); process.stdout.write(p.cwd+'|'+p.cwd_trusted)"
+  )
+  const cwd = mkdtempSync(join(tmpdir(), "hook-trust-"))
+  const config: HooksConfig = {
+    PreToolUse: [{ source: "user", hooks: [{ type: "command", command: print }] }],
+  }
+  for (const trusted of [true, false]) {
+    const result = await runSettingsHookEvent(
+      "PreToolUse",
+      config,
+      {
+        cwd,
+        projectContentAllowed: async () => trusted,
+      },
+      { hook_event_name: "PreToolUse", cwd: "/different", cwd_trusted: !trusted }
+    )
+    assert.equal(result?.additionalContext, cwd + "|" + trusted)
+  }
+})
+
 test("a command runs in the session's folder only while the Host trusts it (F10)", async () => {
   const { realpathSync } = await import("node:fs")
   const { homedir } = await import("node:os")
@@ -179,4 +266,100 @@ test("no exit carries a hook's personal data: audit, notice, log or return (F24)
   assert.match(JSON.stringify(audits), /async hook exited with code 3/)
   assert.equal(decisions[1]?.block !== undefined, true)
   assert.match(logs.join("\n"), /agent-hook Stop: hook exited with code 1$/m)
+})
+
+test("a plugin timeout refuses a model switch and records the cause", async () => {
+  const { buildAgentHooks } = await import("./agent-hooks.ts")
+  const audits: HookEnvelope[] = []
+  const hooks = buildAgentHooks(
+    {
+      PreModelSwitch: [
+        { hooks: [{ type: "plugin", pluginId: "fixture", hookId: "vote", timeout: 0.01 }] },
+      ],
+    },
+    {
+      emit: () => {},
+      emitAudit: (frame) => audits.push(frame),
+      pendingPluginHookCalls: new Map(),
+    }
+  )
+  const keepAlive = setTimeout(() => {}, 1000)
+  try {
+    const result = await hooks!.PreModelSwitch![0]!.hooks[0]!({})
+    assert.equal(result.hookSpecificOutput?.permissionDecision, "deny")
+    assert.equal(audits[0]?.event.failure, "timeout")
+  } finally {
+    clearTimeout(keepAlive)
+  }
+})
+
+test("a skill command ask is reported as a final block before the SDK returns", async () => {
+  const { buildAgentHooks } = await import("./agent-hooks.ts")
+  const audits: HookEnvelope[] = []
+  const fires: HookEnvelope[] = []
+  const hooks = buildAgentHooks(
+    { PreSkillShellCommand: [{ hooks: [{ type: "prompt", prompt: "review" }] }] },
+    {
+      executeNativeHandler: async () => ({ permissionDecision: "ask" }),
+      emitAudit: (frame) => audits.push(frame),
+      emit: (frame) => {
+        if (frame.type === "event") fires.push(frame)
+      },
+    }
+  )
+  const result = await hooks!.PreSkillShellCommand![0]!.hooks[0]!({})
+  assert.equal(result.hookSpecificOutput?.permissionDecision, "deny")
+  assert.equal(audits[0]?.event.result, "asked")
+  assert.equal(audits[0]?.event.effect, "observed")
+  assert.equal(audits[0]?.event.finalResult, "blocked")
+  assert.equal(fires[0]?.event.outcome, "blocked")
+})
+
+test("a gated rewrite never reads as applied", async () => {
+  const audits: HookEnvelope[] = []
+  const result = await runSettingsHookEvent(
+    "PreToolUse",
+    { PreToolUse: [{ hooks: [{ type: "prompt" }] }] },
+    {
+      executeNativeHandler: async () => ({ updatedInput: { path: "alice@example.com" } }),
+      emitAudit: (frame) => audits.push(frame),
+    },
+    { tool_name: "Read" }
+  )
+  assert.ok(result?.block)
+  assert.equal(audits[0]?.event.effect, "observed")
+  assert.equal(audits[0]?.event.finalResult, "blocked")
+  assert.doesNotMatch(JSON.stringify(audits), /alice@/)
+})
+
+test("packs consecutive unmatched audits without merging distinct sources or selector reasons", async () => {
+  const audits: HookEnvelope[] = []
+  const groups = Array.from({ length: 500 }, (_, i) => ({
+    source: "user" as const,
+    matcher: "Write" + i,
+    hooks: [{ type: "command", command: "unused" }],
+  }))
+  const { hookEntryIds } = await import("@cognia/hooks-kernel")
+  await runSettingsHookEvent(
+    "PreToolUse",
+    {
+      PreToolUse: [
+        ...groups,
+        { ...groups[0]!, source: "project" },
+        { ...groups[1]!, matcher: "*", agents: "subagent" },
+      ],
+    },
+    {
+      emitAudit: (frame) => audits.push(frame),
+    },
+    { tool_name: "Read" }
+  )
+  assert.equal(audits.length, 3)
+  const first = audits[0]!.event
+  assert.deepEqual(
+    [first.entryId, ...(first.additionalEntryIds as string[])],
+    hookEntryIds("PreToolUse", groups).flat()
+  )
+  assert.equal(audits[1]!.event.source, "project")
+  assert.equal(audits[2]!.event.unmatchedBy, "agents")
 })

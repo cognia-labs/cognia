@@ -8,9 +8,15 @@
 
 import os from "node:os"
 
-import { hookMatchTarget, piiSafeHookDecision, withToolKind } from "@cognia/hooks-kernel"
-import type { HookDecision, HookDeps, HookInput, HooksConfig } from "./kernel/types.ts"
-import { resolveAgentIdentity } from "./matcher.ts"
+import {
+  emptyDecision,
+  groupApplies,
+  hookMatchTarget,
+  piiSafeHookDecision,
+  resolveAgentIdentity,
+  withToolKind,
+} from "@cognia/hooks-kernel"
+import type { HookAudit, HookDecision, HookDeps, HookInput, HooksConfig } from "./kernel/types.ts"
 import { groupsForEvent, runGroups } from "./run-groups.ts"
 import { buildHookAuditPayload, buildHookFirePayload } from "./timeline.ts"
 import { resolveToolProvenance } from "./tool-provenance.ts"
@@ -34,6 +40,9 @@ function safeStringify(value: unknown): string | undefined {
 
 /** Sources whose groups exist only because the folder was trusted at launch. */
 const FOLDER_SOURCES: ReadonlySet<string> = new Set(["project", "local"])
+
+// Bound each transport frame, including its first entry ID.
+const MAX_UNMATCHED_PER_FRAME = 512
 
 function fromFolder(group: { source?: unknown } | null | undefined): boolean {
   return typeof group?.source === "string" && FOLDER_SOURCES.has(group.source)
@@ -60,17 +69,34 @@ export async function runSettingsHookEvent(
 ): Promise<HookDecision | null> {
   let groups = groupsForEvent(hooksConfig, eventName)
   if (groups.length === 0) return null
+  const agentIdentity = resolveAgentIdentity(input, deps)
+  const identifiedInput = withToolKind(eventName, { ...input, ...agentIdentity })
+  const target = hookMatchTarget(eventName, identifiedInput)
+  const toolKind =
+    typeof identifiedInput.tool_kind === "string" ? identifiedInput.tool_kind : undefined
+  // Match before crossing the Host boundary. Audits still need every configured
+  // group, including the ones that miss on tool name, kind or agent.
+  const applicable = groups.filter((group) =>
+    groupApplies(group, eventName, target, agentIdentity, toolKind)
+  )
+  if (!deps.emitAudit) {
+    if (applicable.length === 0) return emptyDecision()
+    groups = applicable
+  }
   // The Host loaded the folder's hooks because it was trusted then; a
   // revocation since drops them from this dispatch on (D08).
   // Asked only when it matters: a folder's groups, or a command that needs a
   // directory to run in.
   const placesCommand =
     Boolean(deps.cwd) &&
-    groups.some((group) => group.hooks?.some((handler) => handler?.type === "command"))
-  const trusted =
-    deps.projectContentAllowed && (placesCommand || groups.some(fromFolder))
-      ? await deps.projectContentAllowed()
-      : true
+    applicable.some((group) => group.hooks?.some((handler) => handler?.type === "command"))
+  let trusted = true
+  let trustCheckMs: number | undefined
+  if (deps.projectContentAllowed && (placesCommand || applicable.some(fromFolder))) {
+    const start = deps.emitAudit && performance.now()
+    trusted = await deps.projectContentAllowed()
+    if (start !== undefined) trustCheckMs = performance.now() - start
+  }
   if (!trusted && groups.some(fromFolder)) {
     groups = groups.filter((group) => !fromFolder(group))
     if (groups.length === 0) return null
@@ -80,35 +106,68 @@ export async function runSettingsHookEvent(
   // (`hooks/runner-conformance.json`): a repository's own configuration — a
   // `.git/config` fsmonitor, an `.npmrc` — never runs through a user's hook.
   const cwd = deps?.cwd ? (trusted ? deps.cwd : os.homedir()) : undefined
-  // Merged BEFORE the payload is serialized so a hook script reads
-  // `agent_kind` / `agent_ref` as top-level fields, exactly as the Rust rail
-  // emits them.
-  const agentIdentity = resolveAgentIdentity(input, deps)
   // `tool_provenance` joins the identity fields: resolved host-side from the
   // tool name + the session's plugin manifest, metadata only (never args).
   // Merged BEFORE serialization for the same reason `agent_kind` is — a hook
   // script reads it as a top-level field. Absent when the event carries no
   // resolvable tool name.
-  const toolProvenance = resolveToolProvenance(input?.tool_name, {
-    pluginTools: deps?.pluginTools,
-    mcpDeclaredBy: deps?.mcpDeclaredBy,
-  })
-  // A tool event names what the call does in `tool_kind` (D18), which the
-  // built-in guards and `toolKinds` selectors read.
-  const identifiedInput = withToolKind(eventName, {
-    ...input,
-    ...agentIdentity,
-    ...(toolProvenance ? { tool_provenance: toolProvenance } : {}),
-  })
-  const target = hookMatchTarget(eventName, identifiedInput)
-  const payloadJson = safeStringify(identifiedInput)!
+  const toolProvenance =
+    applicable.length > 0 &&
+    resolveToolProvenance(input?.tool_name, {
+      pluginTools: deps?.pluginTools,
+      mcpDeclaredBy: deps?.mcpDeclaredBy,
+    })
+  const payloadJson =
+    applicable.length === 0
+      ? "{}"
+      : safeStringify({
+          ...identifiedInput,
+          // Only the session folder checked by the Host may carry its trust verdict.
+          ...(placesCommand
+            ? { cwd: deps.cwd, cwd_trusted: Boolean(deps.projectContentAllowed) && trusted }
+            : {}),
+          ...(toolProvenance ? { tool_provenance: toolProvenance } : {}),
+        })!
   const hookDepth =
     input?.hook_origin === "hook" ? Math.max(1, Number(input?.hook_recursion_depth ?? 1) || 1) : 0
-  const folded = await runGroups(groups, target, payloadJson, signal, cwd, {
+  // Unmatched records differ only by id within a run of identical selectors'
+  // outcomes. Share the wire metadata, preserving order and every trace id.
+  let batch: HookAudit | undefined
+  function flush() {
+    if (!batch) return
+    deps.emitAudit!(buildHookAuditPayload(deps.sessionId, batch))
+    batch = undefined
+  }
+  function onAudit(audit: HookAudit) {
+    if (audit.stage === "unmatched") {
+      if (
+        batch &&
+        batch.source === audit.source &&
+        batch.handlerType === audit.handlerType &&
+        batch.unmatchedBy === audit.unmatchedBy &&
+        (batch.additionalEntryIds?.length ?? 0) < MAX_UNMATCHED_PER_FRAME - 1
+      ) {
+        const ids = (batch.additionalEntryIds ??= [])
+        ids.push(audit.entryId)
+        return
+      }
+      flush()
+      batch = audit
+      return
+    }
+    flush()
+    if (trustCheckMs !== undefined) audit.trustCheckMs = trustCheckMs
+    deps.emitAudit!(buildHookAuditPayload(deps.sessionId, audit))
+  }
+  const dec = await runGroups(groups, target, payloadJson, signal, cwd, {
     eventName,
-    ...(typeof identifiedInput.tool_kind === "string"
-      ? { toolKind: identifiedInput.tool_kind }
-      : {}),
+    entryIds: deps.entryIds,
+    supportsDefer: deps.supportsDefer,
+    finalizeDecision: (folded) => {
+      const safe = piiSafeHookDecision(folded)!
+      return deps.finalizeDecision?.(safe) ?? safe
+    },
+    ...(toolKind ? { toolKind } : {}),
     provider: deps?.provider ?? "claude",
     sessionId: deps?.sessionId,
     agentIdentity,
@@ -120,15 +179,10 @@ export async function runSettingsHookEvent(
     executeNativeHandler: deps?.executeNativeHandler,
     personalEgressFenced: deps?.personalEgressFenced,
     beginPersonalEgress: deps?.beginPersonalEgress,
-    onAudit:
-      typeof deps?.emitAudit === "function"
-        ? (audit) => deps.emitAudit!(buildHookAuditPayload(deps?.sessionId, audit))
-        : undefined,
+    onAudit: deps.emitAudit ? onAudit : undefined,
   })
-  // Through the PII gate before anything sees it — the log, the chat notice,
-  // the caller (F24). The log keeps each warning's fixed phrase only, never
-  // the hook output a warning names after it, which the notice shows redacted.
-  const dec = piiSafeHookDecision(folded)!
+  flush()
+  // Only the fixed phrase belongs in the log (F24).
   if (dec.warnings.length > 0 && typeof deps?.log === "function") {
     // Host log signature: (level, message).
     for (const w of dec.warnings) deps.log("warn", `agent-hook ${eventName}: ${warningPhrase(w)}`)

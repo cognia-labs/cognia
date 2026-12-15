@@ -345,7 +345,8 @@ export function createSqliteStore(
     langHistogram: db.prepare("SELECT language, COUNT(*) AS c FROM files GROUP BY language"),
     searchLike: db.prepare(`
       SELECT * FROM nodes
-      WHERE kind != 'file' AND (name LIKE @like OR qualified_name LIKE @like)
+      WHERE kind != 'file' AND (@kind IS NULL OR kind = @kind)
+        AND (name LIKE @like ESCAPE '!' OR qualified_name LIKE @like ESCAPE '!')
       LIMIT @limit
     `),
   }
@@ -481,12 +482,15 @@ export function createSqliteStore(
              WHERE nodes_fts MATCH @m AND n.kind = @kind ORDER BY rank LIMIT @limit`
           : `SELECT n.*, ${rank} AS rank FROM nodes_fts f JOIN nodes n ON n.rowid = f.rowid
              WHERE nodes_fts MATCH @m AND n.kind != 'file' ORDER BY rank LIMIT @limit`
-        rows = db.prepare(sql).all({ m: match, kind, limit }) as Array<GraphNode & { rank: number }>
+        rows = db.prepare(sql).all({ m: match, ...(kind ? { kind } : {}), limit }) as Array<
+          GraphNode & { rank: number }
+        >
       } catch {
         // FTS parse failure → LIKE fallback, unranked.
-        rows = (stmt.searchLike.all({ like: `%${String(query)}%`, limit }) as GraphNode[])
-          .filter((n) => !kind || n.kind === kind)
-          .map((n) => ({ ...n, rank: 0 }))
+        const like = `%${String(query).replace(/[!%_]/g, "!$&")}%`
+        rows = (stmt.searchLike.all({ like, kind: kind || null, limit }) as GraphNode[]).map(
+          (n) => ({ ...n, rank: 0 })
+        )
       }
       return rows
         .filter((n) => n.kind !== "file")

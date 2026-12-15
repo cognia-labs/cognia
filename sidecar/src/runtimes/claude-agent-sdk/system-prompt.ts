@@ -1,4 +1,8 @@
-import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY, type Options } from "@anthropic-ai/claude-agent-sdk"
+import {
+  SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
+  type Options,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk"
 import { stableAppendSystemPrompt } from "@cognia/agent-contracts/session-operations"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 // Translators from cognia's sidecar-protocol prompt/thinking fields into the
@@ -138,4 +142,20 @@ export function thinkingFromBudget(maxThinkingTokens: unknown): Options["thinkin
     return { type: "enabled", budgetTokens: maxThinkingTokens }
   }
   return undefined
+}
+
+/** A pure run keeps the Claude Code preset. Restored text is user context. */
+export function withClaudeHistory(
+  prompt: SDKUserMessage["message"]["content"],
+  options: Pick<
+    SendOptions,
+    "engineMode" | "initialConversation" | "resumeSessionId" | "forkFromSessionId"
+  >
+): SDKUserMessage["message"]["content"] {
+  if (options.engineMode !== "pure" || options.resumeSessionId || options.forkFromSessionId)
+    return prompt
+  const history = options.initialConversation?.[0]
+  if (history?.role !== "user" || typeof history.content !== "string") return prompt
+  const text = "[Conversation history]\n\n" + history.content + "\n\n"
+  return typeof prompt === "string" ? text + prompt : [{ type: "text", text }, ...prompt]
 }

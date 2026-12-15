@@ -37,6 +37,18 @@ test("a result frame alone settles nothing", () => {
   assert.deepEqual(fromResult({ type: "result", subtype: "success" }, createSdkMappingState()), [])
 })
 
+test("only the final turn reports usage, including auxiliary calls", () => {
+  const state = createSdkMappingState()
+  const result = {
+    type: "result",
+    subtype: "success",
+    usage: { output_tokens: 3 },
+    accounting_usage: { output_tokens: 7 },
+  }
+  assert.deepEqual(fromResult({ ...result, __cogniaIntermediateSteerResult: true }, state), [])
+  assert.deepEqual(fromResult(result, state), [{ kind: "usage", usage: result.accounting_usage }])
+})
+
 test("missing requested structured output settles as a retryable failure", () => {
   assert.deepEqual(ended({ result: { type: "result", subtype: "success" } }, true), [
     {

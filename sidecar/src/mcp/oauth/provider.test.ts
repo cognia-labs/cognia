@@ -3,11 +3,11 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { randomState, buildProvider } from "../../../mcp-oauth-helper.mjs"
 
-test("randomState returns a fresh 16-character hex value for each authorization", () => {
+test("randomState returns a fresh 64-character hex value for each authorization", () => {
   const first = randomState()
   const second = randomState()
-  assert.match(first, /^[0-9a-f]{16}$/)
-  assert.match(second, /^[0-9a-f]{16}$/)
+  assert.match(first, /^[0-9a-f]{64}$/)
+  assert.match(second, /^[0-9a-f]{64}$/)
   assert.notEqual(first, second)
 })
 
@@ -44,4 +44,19 @@ test("buildProvider reads/writes the seeded state and stamps expiry", (t) => {
 test("buildProvider.codeVerifier throws when none is saved", () => {
   const provider = buildProvider({}, { redirectUrl: "http://x/callback" })
   assert.throws(() => provider.codeVerifier(), /No PKCE code verifier/)
+})
+
+test("a scoped flow refuses extra grant scopes before use or persistence", () => {
+  const grant = { access_token: "fixture", token_type: "Bearer", scope: "catalog other" }
+  const state: AuthState = { tokens: grant }
+  const provider = buildProvider(state, {
+    redirectUrl: "http://localhost/callback",
+    scope: "catalog",
+  })
+  assert.equal(provider.tokens(), undefined)
+  delete state.tokens
+  assert.throws(() => provider.saveTokens(grant), /scope/i)
+  assert.equal(state.tokens, undefined)
+  provider.saveTokens({ ...grant, scope: "catalog" })
+  assert.equal(provider.tokens()?.scope, "catalog")
 })

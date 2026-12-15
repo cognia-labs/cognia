@@ -30,6 +30,7 @@ test("explicit indexing workers are lazy, shared across sessions and preserve qu
       .search("format")
       .map((h) => h.node)
       .find((n) => n.name === "format")!
+    assert.equal(first.callers(format.id).incomplete, undefined)
     assert.ok(first.callers(format.id).some((row) => row.node?.name === "run"))
     assert.ok(
       second

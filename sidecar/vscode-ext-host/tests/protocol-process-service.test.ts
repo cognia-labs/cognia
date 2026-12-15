@@ -98,3 +98,59 @@ test("invalid process resource limits fail before spawning", async () => {
     /IDE_PROTOCOL_MEMORY_LIMIT_INVALID/
   )
 })
+
+test("resource monitor follows the child lifetime and malformed DAP stops only its service", async (t: any) => {
+  const service = new ProtocolProcessService(() => undefined)
+  t.after(() => service.stopAll())
+  const input = {
+    ownerId: "managed-pro:acme",
+    serverId: "debug",
+    family: "dap" as const,
+    command: process.execPath,
+    args: [fixture, "dap"],
+    transport: "stdio" as const,
+    memoryLimitMb: 256,
+  }
+  await service.start(input)
+  const tracked = [...(service as any).processes.values()][0]
+  assert.equal(typeof tracked.disposeResourceMonitor, "function")
+  await service.start(input)
+  assert.equal(typeof tracked.disposeResourceMonitor, "function")
+  const pending = service.request({
+    ...input,
+    message: { seq: 9, type: "request", command: "hang" },
+  })
+  tracked.child.stdout.emit("data", Buffer.from("bad frame\r\n\r\n"))
+  await assert.rejects(pending, /IDE_PROTOCOL_FRAME_MALFORMED/)
+  assert.equal(tracked.disposeResourceMonitor, undefined)
+})
+
+test(
+  "quick pick closes on dismissal before loading and on load rejection",
+  { timeout: 1500 },
+  async () => {
+    const { showQuickPick } = await import("../dist/vscode-shim/quick-input.js")
+    let event: any
+    let id: string | undefined
+    const closes: string[] = []
+    const connection = {
+      onRequest(_method: string, callback: any) {
+        event = callback
+      },
+      async sendRequest(_method: string, state: { sessionId: string }) {
+        id = state.sessionId
+      },
+      async sendNotification(method: string) {
+        closes.push(method)
+      },
+    }
+    const result = showQuickPick(connection as any, "test", new Promise<string[]>(() => {}))
+    event({ sessionId: id, event: { type: "hide" } })
+    assert.equal(await result, undefined)
+    await assert.rejects(
+      showQuickPick(connection as any, "test", Promise.reject(Error("load failed"))),
+      /load failed/
+    )
+    assert.deepEqual(closes, ["window:quickInputClose"])
+  }
+)

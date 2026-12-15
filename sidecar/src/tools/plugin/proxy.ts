@@ -34,7 +34,7 @@ import { planPluginToolNames } from "../../policy/tool-catalog/plugin-aliases.ts
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
 import { CORE_ALWAYS_LOAD_HOST_TOOLS } from "../../policy/tool-search.ts"
 import { awaitPending } from "../../shared/pending.ts"
-import { tool, type ToolDefinition } from "../kernel/define.ts"
+import { tool, type ToolDefinition, type ToolHandlerExtra } from "../kernel/define.ts"
 import { toolError, toolText } from "../kernel/result.ts"
 import { jsonSchemaToZodObject, jsonSchemaToZodShape } from "./json-schema-zod.ts"
 
@@ -126,13 +126,101 @@ export function awaitPluginToolResponse(
   pending: PendingPluginToolCalls,
   toolUseId: string,
   name: string,
-  timeoutMs: number = DEFAULT_PLUGIN_TOOL_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_PLUGIN_TOOL_TIMEOUT_MS,
+  notifyTimeout?: () => void
 ): Promise<PluginToolResponse> {
   return awaitPending(pending, toolUseId, {
     ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
     ref: false,
-    onTimeout: () => ({ error: `plugin tool '${name}' timed out after ${timeoutMs}ms` }),
+    onTimeout: () => {
+      notifyTimeout?.()
+      return { error: `plugin tool '${name}' timed out after ${timeoutMs}ms` }
+    },
   })
+}
+
+interface PluginRelayContext {
+  sessionId: string
+  pendingPluginToolCalls: PendingPluginToolCalls
+  emit(frame: Record<string, unknown>): void
+  identity(): { turnId?: string | undefined; attemptId?: string | undefined }
+  remoteExecutionContext?: unknown
+  sandboxRuntimeRef?: unknown
+}
+
+/** Relay one operation, retaining its turn identity through cancellation and timeout. */
+export async function relayPluginCall(
+  relay: PluginRelayContext,
+  call: {
+    name: string
+    args: unknown
+    toolUseId: string
+    planCallId?: string
+    timeoutMs?: number | undefined
+  },
+  signal?: AbortSignal
+): Promise<PluginToolResponse> {
+  signal?.throwIfAborted()
+  const { name, args, toolUseId, planCallId, timeoutMs = DEFAULT_PLUGIN_TOOL_TIMEOUT_MS } = call
+  const { pendingPluginToolCalls: pending, sessionId } = relay
+  const context = {
+    sessionId,
+    toolUseId,
+    ...relay.identity(),
+    ...(relay.remoteExecutionContext
+      ? { remoteExecutionContext: relay.remoteExecutionContext }
+      : {}),
+  }
+  const notifyCancellation = (reason: string) => {
+    try {
+      relay.emit({ type: "plugin_tool_cancel", ...context, reason })
+    } catch {
+      // The parent may already be gone. Still settle the local waiter.
+    }
+  }
+  const wait = awaitPluginToolResponse(pending, toolUseId, name, timeoutMs, () =>
+    notifyCancellation("timed out")
+  )
+  const abort = () => {
+    const waiter = pending.get(toolUseId)
+    if (!waiter) return
+    const reason = planCallId ? "Plan call cancelled" : "Plugin call cancelled"
+    waiter.resolve({ error: reason })
+    notifyCancellation(reason)
+  }
+  signal?.addEventListener("abort", abort, { once: true })
+  try {
+    relay.emit({
+      type: "plugin_tool_exec",
+      ...context,
+      ...(planCallId ? { planCallId } : {}),
+      name,
+      args,
+      ...(relay.sandboxRuntimeRef ? { sandboxRuntimeRef: relay.sandboxRuntimeRef } : {}),
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+    })
+    return await wait
+  } finally {
+    signal?.removeEventListener("abort", abort)
+    abort()
+  }
+}
+
+/** A built-in plan stays on its native tool surface while the Host owns the write. */
+export function createPlanRelay(relay: PluginRelayContext) {
+  return async (name: string, args: Record<string, unknown>, extra?: ToolHandlerExtra) => {
+    // The Host claims a transport id once. Retries need a fresh id while the
+    // plan runtime must still recognize the original logical operation.
+    const toolUseId = randomUUID()
+    const response = await relayPluginCall(
+      relay,
+      { name, args, toolUseId, planCallId: extra?.toolCallId || toolUseId },
+      extra?.signal
+    )
+    if (response.error) return toolError(response.error, name)
+    if (!response.result) return toolError("Missing plan receipt", name)
+    return toolText(response.result)
+  }
 }
 
 export interface PluginToolsServerOptions {

@@ -31,6 +31,7 @@
 // round-trip belong to the rail adapters (./ai-sdk-gate.ts,
 // ./sdk-can-use-tool.ts) and ./approval.ts.
 
+import { RESULT_READER } from "../../shared/text/recoverable-ref.ts"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type {
   PermissionClass,
@@ -69,6 +70,8 @@ import type { Verdict } from "./resolver.ts"
 
 /** The `SendOptions` fields the ladder and its adapters read. */
 export interface PermissionSendOptions {
+  engineMode?: unknown
+  sandboxRuntimeRef?: unknown
   personalEgressFenced?: boolean
   personalEgressReadTools?: string[]
   personalEgressState?: { fenced: boolean }
@@ -132,6 +135,8 @@ export interface LadderPolicy {
   pluginClasses?: PluginClassIndex | null
   /** Whether the host attested an isolated sandbox placement for this run. */
   sandboxAttested?: boolean
+  /** The bound first-party editor can only run its view command in plan mode. */
+  sandboxView?: boolean
   /** Tools that must ask on every call, or whose shortcut allows are reported. */
   explicitTools?: ExplicitToolPolicy | null
 }
@@ -165,6 +170,8 @@ export type LadderStep =
   | "ask-user"
   /** Record the call in the doom-loop guard; a runaway repeat disarms every shortcut. */
   | "doom"
+  /** AI SDK model-projection operations have no external effects. */
+  | "local-context"
   /** Plan mode for a rail with no provider-side plan mode: read-only tools pass, the rest is denied. */
   | "plan-mode-emulated"
   /** dontAsk for a rail with no provider-side modes: pre-approved or denied, never asked. */
@@ -208,12 +215,31 @@ export type LadderOutcome =
   { kind: "allow" } | { kind: "deny"; reason: DenyReason } | { kind: "ask" }
 
 const ASK_USER_QUALIFIED = qualifiedToolName(PLUGIN_TOOLS_SERVER_NAME, ASK_USER_TOOL_NAME)
+const LOCAL_CONTEXT_TOOLS = new Set(
+  ["prune_context", RESULT_READER].map((name) => qualifiedToolName(BUILTIN_SERVER_NAME, name))
+)
+const SANDBOX_EDITOR_QUALIFIED = qualifiedToolName(PLUGIN_TOOLS_SERVER_NAME, "sandbox_text_editor")
 
-/** Built-ins an emulated plan mode lets through: the read-only set plus the exit signal. */
+/** Built-ins an emulated plan mode lets through, including local projection and the exit signal. */
 const PLAN_EMULATION_BUILTINS: ReadonlySet<string> = new Set([
   ...READ_ONLY_TOOL_NAMES,
   EXIT_PLAN_TOOL_NAME,
+  "prune_context",
+  RESULT_READER,
 ])
+
+/** Shared by registration and execution. Editor writes are never a plan capability. */
+export function isAiSdkPlanTool(toolName: string, sandboxView = false): boolean {
+  return (
+    toolName === ASK_USER_QUALIFIED ||
+    (sandboxView && toolName === SANDBOX_EDITOR_QUALIFIED) ||
+    classifyPlanMode(toolName, {
+      builtinServerName: BUILTIN_SERVER_NAME,
+      pluginServerName: PLUGIN_TOOLS_SERVER_NAME,
+      readOnlyBuiltins: PLAN_EMULATION_BUILTINS,
+    }) === "allow"
+  )
+}
 
 function isReadOnlyBuiltin(toolName: string): boolean {
   const { server, bare } = splitToolName(toolName)
@@ -399,6 +425,10 @@ export function toolPermissionDecision(
   return decision
 }
 
+function byLongestServerName(map: object): [string, unknown][] {
+  return Object.entries(map).sort(([a], [b]) => b.length - a.length)
+}
+
 /**
  * Whether a per-server MCP allowlist rules out `toolName`. The allowlist maps
  * an `mcpServers` key to the bare tool names it may expose; a tool of a listed
@@ -413,7 +443,7 @@ export function mcpToolAllowlistDenies(toolName: string, allowlist: unknown): bo
     throw new Error("mcpToolAllowlist must be an object")
   }
   if (!toolName.startsWith("mcp__")) return false
-  for (const [server, tools] of Object.entries(allowlist as Record<string, unknown>)) {
+  for (const [server, tools] of byLongestServerName(allowlist)) {
     if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string")) {
       throw new Error(`mcpToolAllowlist entry for ${server} must be a list of tool names`)
     }
@@ -447,7 +477,7 @@ export function mcpToolGlobDenies(toolName: string, patterns: unknown): boolean 
     throw new Error("disallowedMcpToolPatterns must be an object")
   }
   if (!toolName.startsWith("mcp__")) return false
-  for (const [server, list] of Object.entries(patterns as Record<string, unknown>)) {
+  for (const [server, list] of byLongestServerName(patterns)) {
     if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) {
       throw new Error(`disallowedMcpToolPatterns entry for ${server} must be a list of patterns`)
     }
@@ -516,14 +546,14 @@ function runStep(step: LadderStep, state: CallState): LadderOutcome | undefined 
     case "doom":
       state.doomed = call.doomGuard ? call.doomGuard.check(toolName, input) === "ask" : false
       return undefined
+    case "local-context":
+      return LOCAL_CONTEXT_TOOLS.has(toolName) && !state.doomed && !state.mustAsk()
+        ? ALLOW
+        : undefined
     case "plan-mode-emulated": {
       if (policy.mode !== "plan") return undefined
-      const allowed =
-        classifyPlanMode(toolName, {
-          builtinServerName: BUILTIN_SERVER_NAME,
-          pluginServerName: PLUGIN_TOOLS_SERVER_NAME,
-          readOnlyBuiltins: PLAN_EMULATION_BUILTINS,
-        }) === "allow" || toolName === ASK_USER_QUALIFIED
+      const view = policy.sandboxView && (input as { command?: unknown } | null)?.command === "view"
+      const allowed = isAiSdkPlanTool(toolName, view)
       return allowed ? (state.mustAsk() ? undefined : ALLOW) : deny({ code: "plan-mode" })
     }
     case "dont-ask":
@@ -578,7 +608,7 @@ export function decidePermission(profile: RailProfile, call: LadderCall): Ladder
  */
 export function firstHardDenial(
   profile: RailProfile,
-  checks: readonly HardCheck[],
+  checks: readonly (HardCheck | "plan-mode-emulated")[],
   call: LadderCall
 ): DenyReason | undefined {
   const state = new CallState(call, profile)

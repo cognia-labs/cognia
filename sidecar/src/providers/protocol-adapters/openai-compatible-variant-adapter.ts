@@ -64,21 +64,34 @@ function renameParams(
   return out
 }
 
-/** Split an SSE byte stream into `data:` payload strings. */
-async function* sseDataLines(body: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+/** Keep named error events distinct from ordinary data payloads. */
+async function* sseDataLines(body: AsyncIterable<Uint8Array>) {
   const decoder = new TextDecoder()
   let buf = ""
+  let errorEvent = false
   for await (const chunk of body) {
     buf += decoder.decode(chunk, { stream: true })
     let idx: number
     while ((idx = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, idx).replace(/\r$/, "")
       buf = buf.slice(idx + 1)
-      if (line.startsWith("data:")) yield line.slice(5).trim()
+      if (!line) errorEvent = false
+      if (line.startsWith("event:")) errorEvent = line.slice(6).trim() === "error"
+      if (line.startsWith("data:")) yield { data: line.slice(5).trim(), errorEvent }
     }
   }
-  const tail = buf.trim()
-  if (tail.startsWith("data:")) yield tail.slice(5).trim()
+  const tail = (buf + decoder.decode()).trim()
+  if (tail.startsWith("data:")) yield { data: tail.slice(5).trim(), errorEvent }
+}
+
+function streamError(detail: unknown) {
+  const message = typeof detail === "string" ? detail : getPath(detail, "message")
+  const error: Error & { statusCode?: number } = new Error(
+    typeof message === "string" ? message : "Upstream returned an SSE error"
+  )
+  const status = getPath(detail, "status") ?? getPath(detail, "code")
+  if (typeof status === "number" && status >= 400 && status < 600) error.statusCode = status
+  return error
 }
 
 function mayBeIncompleteJson(payload: string): boolean {
@@ -167,15 +180,15 @@ export function makeOpenAiCompatVariantAdapter(spec: OpenAiCompatibleVariantSpec
 
       async function* fullStream(): AsyncGenerator<Record<string, unknown>> {
         let finishReason: string | null = null
-        let promptTokens: number | undefined
-        let completionTokens: number | undefined
-        let cachedInputTokens: number | undefined
-        let cacheCreationInputTokens: number | undefined
-        let reasoningTokens: number | undefined
+        let done = false
+        const finalUsage: AdapterUsage = {}
         let pendingData: string | null = null
         try {
-          for await (const data of sseDataLines(responseBody)) {
-            if (data === "[DONE]") break
+          for await (const { data, errorEvent } of sseDataLines(responseBody)) {
+            if (data === "[DONE]" && !errorEvent) {
+              done = true
+              break
+            }
             const payload: string = pendingData ? `${pendingData}${data}` : data
             let parsed: unknown
             let hasParsed = false
@@ -198,10 +211,38 @@ export function makeOpenAiCompatVariantAdapter(spec: OpenAiCompatibleVariantSpec
                 }
               }
               if (!hasParsed) {
+                if (errorEvent) {
+                  yield { type: "error", error: streamError(payload) }
+                  return
+                }
                 const stash: string | null = mayBeIncompleteJson(payload) ? payload : null
                 pendingData = stash !== null && stash.length <= MAX_PENDING_SSE_BYTES ? stash : null
                 continue // tolerate keep-alive/comment payloads
               }
+            }
+            if (paths.usage) {
+              const input = paths.usage.input ? getPath(parsed, paths.usage.input) : undefined
+              const output = paths.usage.output ? getPath(parsed, paths.usage.output) : undefined
+              const cacheRead = paths.usage.cacheRead
+                ? getPath(parsed, paths.usage.cacheRead)
+                : undefined
+              const cacheCreation = paths.usage.cacheCreation
+                ? getPath(parsed, paths.usage.cacheCreation)
+                : undefined
+              const reasoning = paths.usage.reasoning
+                ? getPath(parsed, paths.usage.reasoning)
+                : undefined
+              if (typeof input === "number") finalUsage.promptTokens = input
+              if (typeof output === "number") finalUsage.completionTokens = output
+              if (typeof cacheRead === "number") finalUsage.cachedInputTokens = cacheRead
+              if (typeof cacheCreation === "number")
+                finalUsage.cacheCreationInputTokens = cacheCreation
+              if (typeof reasoning === "number") finalUsage.reasoningTokens = reasoning
+            }
+            const error = getPath(parsed, "error")
+            if (error != null || errorEvent || getPath(parsed, "type") === "error") {
+              yield { type: "error", error: streamError(error ?? parsed) }
+              return
             }
             const text = getPath(parsed, paths.textDelta)
             if (typeof text === "string" && text.length > 0) {
@@ -217,31 +258,13 @@ export function makeOpenAiCompatVariantAdapter(spec: OpenAiCompatibleVariantSpec
               const fr = getPath(parsed, paths.finishReason)
               if (typeof fr === "string" && fr.length > 0) finishReason = fr
             }
-            if (paths.usage) {
-              const input = paths.usage.input ? getPath(parsed, paths.usage.input) : undefined
-              const output = paths.usage.output ? getPath(parsed, paths.usage.output) : undefined
-              const cacheRead = paths.usage.cacheRead
-                ? getPath(parsed, paths.usage.cacheRead)
-                : undefined
-              const cacheCreation = paths.usage.cacheCreation
-                ? getPath(parsed, paths.usage.cacheCreation)
-                : undefined
-              const reasoning = paths.usage.reasoning
-                ? getPath(parsed, paths.usage.reasoning)
-                : undefined
-              if (typeof input === "number") promptTokens = input
-              if (typeof output === "number") completionTokens = output
-              if (typeof cacheRead === "number") cachedInputTokens = cacheRead
-              if (typeof cacheCreation === "number") cacheCreationInputTokens = cacheCreation
-              if (typeof reasoning === "number") reasoningTokens = reasoning
-            }
           }
-          const finalUsage: AdapterUsage = {
-            ...(promptTokens !== undefined ? { promptTokens } : {}),
-            ...(completionTokens !== undefined ? { completionTokens } : {}),
-            ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-            ...(cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens } : {}),
-            ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+          if (!done && !finishReason) {
+            yield {
+              type: "error",
+              error: new Error("Upstream stream ended before a finish reason or [DONE]"),
+            }
+            return
           }
           yield { type: "finish", finishReason: finishReason ?? "stop", usage: finalUsage }
           resolveUsage(finalUsage)
@@ -251,7 +274,7 @@ export function makeOpenAiCompatVariantAdapter(spec: OpenAiCompatibleVariantSpec
           // interrupted. Without this the dispatcher's `await usage` after the
           // stream loop hangs forever and the session stays `active`. A second
           // resolve after the success path above is a harmless no-op.
-          resolveUsage(null)
+          resolveUsage(Object.keys(finalUsage).length ? finalUsage : null)
         }
       }
 

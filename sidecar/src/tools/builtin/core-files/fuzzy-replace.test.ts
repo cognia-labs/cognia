@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { replaceWithFallback, similarity, ReplaceError } from "./fuzzy-replace.ts"
+import { replaceWithFallback, ReplaceError } from "./fuzzy-replace.ts"
 
 test("exact match replaces a unique occurrence", () => {
   const r = replaceWithFallback("alpha beta gamma", "beta", "BETA")
@@ -50,14 +50,23 @@ test("indentation-flexible fallback matches a uniformly dedented needle", () => 
   assert.ok(!r.content.includes("doThing"))
 })
 
-test("block-anchor fallback survives a slightly different middle", () => {
-  const content = ["start marker", "  middle line one", "  middle line two", "end marker"].join(
-    "\n"
-  )
-  const needle = ["start marker", "  middle line 1", "  middle line 2", "end marker"].join("\n")
-  const r = replaceWithFallback(content, needle, "REPLACED")
-  assert.equal(r.matched, "block-anchor")
-  assert.equal(r.content, "REPLACED")
+test("similar blocks cannot authorize edits of different literals or operators", () => {
+  for (const changed of ["+20", "-10", '"a  b"', "x".repeat(8000) + "b"]) {
+    const old = changed.startsWith('"')
+      ? '"a b"'
+      : changed.startsWith("x")
+        ? "x".repeat(8000) + "a"
+        : "+10"
+    assert.throws(
+      () =>
+        replaceWithFallback(
+          "start\nmiddle " + changed + "\nend",
+          "start\nmiddle " + old + "\nend",
+          "replaced"
+        ),
+      /not found/
+    )
+  }
 })
 
 test("block-anchor rejects a middle below the similarity threshold", () => {
@@ -84,8 +93,19 @@ test("empty old_string is rejected", () => {
   assert.throws(() => replaceWithFallback("hello", "", "x"), /non-empty/)
 })
 
-test("similarity is 1 for equal, 0 for empty-vs-nonempty, symmetric-ish", () => {
-  assert.equal(similarity("abc", "abc"), 1)
-  assert.equal(similarity("", "abc"), 0)
-  assert.ok(similarity("kitten", "sitting") > 0.5)
+test("replace_all consumes non-overlapping ranges and single edits reject ambiguity", () => {
+  const r = replaceWithFallback("aaaa", "aa", "X", true)
+  assert.equal(r.content, "XX")
+  assert.equal(r.count, 2)
+  assert.deepEqual(r.targets, [
+    { start: 0, oldLen: 2 },
+    { start: 2, oldLen: 2 },
+  ])
+  assert.throws(() => replaceWithFallback("aaa", "aa", "X"), /matches 2/)
+})
+
+test("line matching consumes exactly the requested newline", () => {
+  assert.equal(replaceWithFallback(" x \nz", "x\n", "y\n").content, "y\nz")
+  assert.equal(replaceWithFallback(" x \n", "x\n", "y\n").content, "y\n")
+  assert.equal(replaceWithFallback(" x ", "x", "y").content, " y ")
 })

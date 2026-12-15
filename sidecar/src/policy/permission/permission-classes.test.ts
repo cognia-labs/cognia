@@ -320,3 +320,10 @@ test("explicitPolicyObserves recognizes pure scoped-tool observe policies (Wave 
   assert.equal(explicitToolObserved("mcp__personal_google_calendar__create_event", policy), true)
   assert.equal(explicitToolObserved("mcp__stripe__create_event", policy), false)
 })
+
+test("the session result reader never touches the workspace", () => {
+  assert.deepEqual(
+    classesOfTool("mcp__cognia-tools__read_tool_result", EMPTY_PLUGIN_CLASS_INDEX),
+    []
+  )
+})

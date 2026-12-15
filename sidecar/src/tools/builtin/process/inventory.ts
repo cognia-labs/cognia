@@ -1,11 +1,7 @@
-// Process inventory — cross-platform listing + the session PID registry.
+// Process inventory — cross-platform listing and session job snapshots.
 //
 // Windows uses PowerShell `Get-Process` (CIM-backed); POSIX uses `ps` with a
 // stable column layout. Output is normalised into a single ProcessInfo shape.
-//
-// `trackedPids` is the ONE shared registry: start_process records spawned PIDs
-// here so terminate_process can refuse to kill processes the agent didn't start.
-// Every process tool imports this single Set instance — do not re-declare it.
 
 import { ALLOWED_COMMANDS, BLOCKED_COMMANDS } from "../../../policy/shell/rules.ts"
 import { execFileAsync } from "../../../platform/process/exec.ts"
@@ -13,8 +9,12 @@ import { execFileAsync } from "../../../platform/process/exec.ts"
 export const MAX_OUTPUT_BYTES = 1 * 1024 * 1024 // 1 MB — process listings can be sizeable
 export const DEFAULT_TIMEOUT_MS = 15 * 1000
 
-/** Session PID registry — single shared instance. */
-export const trackedPids = new Set<number>()
+/** Take only live leaders from this executor's supervisor snapshot. */
+export function runningProcessIds(
+  jobs: readonly { pid?: number | null | undefined; status: string }[]
+) {
+  return new Set(jobs.flatMap(({ pid, status }) => (status === "running" && pid ? [pid] : [])))
+}
 
 export interface ProcessInfo {
   pid: number

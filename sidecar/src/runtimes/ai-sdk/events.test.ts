@@ -13,6 +13,28 @@ const baseCtx = () => ({
   startedAt: 1000,
 })
 
+test("deferred results retain direct text, image and resource shapes, including errors", () => {
+  for (const output of [
+    "ok",
+    { content: [{ type: "image", data: "YWJj", mimeType: "image/png" }] },
+    { content: [{ type: "resource", resource: { uri: "file:///demo", text: "demo" } }] },
+  ]) {
+    for (const type of ["tool-result", "tool-output-available", "tool-error"]) {
+      const frame = (name: string, value: unknown) =>
+        createEventAdapter(baseCtx())
+          .handle({ type, toolCallId: "x", toolName: name, output: value, error: "failed" })
+          .find((e) => e.type === "user")?.message?.content
+      const wrapped = { __cogniaDeferredProxyResult: true, targetToolName: "demo", output }
+      const partial = { __cogniaDeferredProxyResult: true, output }
+      assert.deepEqual(frame("call_deferred_tool", partial), frame("demo", partial))
+      assert.deepEqual(frame("call_deferred_tool", wrapped), frame("demo", output))
+      assert.deepEqual(frame("ToolSearch", wrapped), frame("demo", output))
+      if (type !== "tool-error")
+        assert.equal(frame("unrelated", wrapped)?.[0]?.content, JSON.stringify(wrapped))
+    }
+  }
+})
+
 test("finish measures each turn independently of session idle time and leg resets", (t) => {
   t.mock.method(Date, "now", () => 1000)
   const adapter = createEventAdapter(baseCtx())
@@ -909,8 +931,15 @@ test("v7 finish part (totalUsage + token-detail objects only) bills all steps", 
   })
   const out = adapter.finish()
   const result = out.find((m) => m.type === "result")
-  assert.equal(result!.usage!.input_tokens, 120)
-  assert.equal(result!.usage!.output_tokens, 45)
+  const usage = result!.usage!
+  assert.equal(usage.input_tokens, 40)
+  assert.equal(
+    Number(usage.input_tokens) +
+      Number(usage.cache_read_input_tokens) +
+      Number(usage.cache_creation_input_tokens),
+    120
+  )
+  assert.equal(usage.output_tokens, 45)
   assert.equal(result!.usage!.cache_read_input_tokens, 60)
   assert.equal(result!.usage!.cache_creation_input_tokens, 20)
   assert.equal(result!.usage!.reasoning_tokens, 15)

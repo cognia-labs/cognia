@@ -12,8 +12,7 @@
 //     surfaces a thrown `tool-error`;
 //   • Anthropic path and the MCP tool bridge — wrap the def handler at
 //     registration time and surface an `isError` CallToolResult.
-// Both react the same way: the model gets a recoverable error and the orphaned
-// read-only handler (no side effects to unwind) is left to settle and be GC'd.
+// Both pass the call deadline to the handler alongside the caller's signal.
 // Exec tools (bash / shell / process / git-run) self-bound with their own
 // timeout, so they are NEVER bounded here — only `READ_ONLY_TOOL_NAMES`.
 
@@ -39,8 +38,36 @@ export function toolBudgetMessage(name: string, ms: number): string {
   )
 }
 
-/** Sentinel resolved by the deadline leg of the race (never a real tool value). */
-const TIMEOUT = Symbol("read-only-tool-timeout")
+class ReadDeadlineError extends Error {}
+
+/** One deadline on both rails. Resolve the race even for a handler which
+ * ignores its signal, and stop cooperative work before returning to the caller. */
+export async function runWithReadDeadline(
+  def: Pick<ToolDefinition, "name" | "handler">,
+  args: unknown,
+  extra: ToolHandlerExtra | undefined,
+  timeoutMs: number
+): Promise<unknown> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return def.handler(args, extra)
+  const controller = new AbortController()
+  const signal = extra?.signal
+    ? AbortSignal.any([extra.signal, controller.signal])
+    : controller.signal
+  signal.throwIfAborted()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new ReadDeadlineError(toolBudgetMessage(def.name, timeoutMs))
+      reject(error)
+      controller.abort(error)
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([def.handler(args, { ...extra, signal }), deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /**
  * Wrap ONE tool def's handler with the read-only execution deadline, returning a
@@ -62,46 +89,14 @@ export function wrapHandlerWithReadOnlyTimeout<D extends ToolDefinition>(
   if (!readOnly || !readOnly.has(def.name)) return def
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return def
 
-  const handler = def.handler
-  const wrapped = (args: unknown, extra?: ToolHandlerExtra): Promise<unknown> => {
-    // Normalise sync/throwing handlers into a promise so the race is uniform.
-    const work = Promise.resolve().then(() => handler(args, extra))
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const deadline = new Promise<typeof TIMEOUT>((resolve) => {
-      // Keep the timer REF'd: while a read-only handler is in flight we owe the
-      // model a response, so the deadline must hold the event loop open until it
-      // fires (or `work` settles and we clearTimeout). An unref'd timer let the
-      // loop drain mid-wait — the process could exit before the budget error was
-      // ever delivered, defeating the whole backstop. The timer is always cleared
-      // or fired the moment the race settles, so it never lingers; graceful
-      // shutdown is driven by stdin-close → process.exit(), not timer GC.
-      timer = setTimeout(() => resolve(TIMEOUT), timeoutMs)
-    })
-    return Promise.race([work, deadline]).then(
-      (winner) => {
-        if (timer) clearTimeout(timer)
-        if (winner === TIMEOUT) {
-          // Detach the orphaned handler's eventual settle so a late
-          // resolve/reject can't surface as an unhandled rejection.
-          void work.then(
-            () => {},
-            () => {}
-          )
-          // Classified at the source: this wrapper is the one place that
-          // KNOWS the failure is a deadline, so the model is told that
-          // rather than left to infer it from the wording.
-          return toolError(toolBudgetMessage(def.name, timeoutMs), undefined, {
-            kind: "timeout",
-          })
-        }
-        return winner
-      },
-      (err: unknown) => {
-        // Handler rejected before the deadline — pass its error through.
-        if (timer) clearTimeout(timer)
-        throw err
-      }
-    )
+  const wrapped = async (args: unknown, extra?: ToolHandlerExtra): Promise<unknown> => {
+    try {
+      return await runWithReadDeadline(def, args, extra, timeoutMs)
+    } catch (err) {
+      if (err instanceof ReadDeadlineError)
+        return toolError(err.message, undefined, { kind: "timeout" })
+      throw err
+    }
   }
   return { ...def, handler: wrapped }
 }

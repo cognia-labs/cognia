@@ -120,6 +120,11 @@ export function createVerificationBudget(
 
 export type VerificationBudget = ReturnType<typeof createVerificationBudget>
 
+export const VERIFICATION_GUIDANCE =
+  `Use verification_batch for small explicit named checks (discover it with ToolSearch if needed). ` +
+  `Split long sweeps into bounded batches with incremental results/checkpoints. Preserve every original acceptance requirement; complete core checks before optional exploration. ` +
+  `A successful command or batch never proves the whole task complete. Failed, timed-out and unexecuted checks remain incomplete. Report remaining work honestly when the budget cannot fit it.`
+
 export function verificationBudgetFeedback(budget: VerificationBudget): string {
   const value = budget.snapshot()
   const seconds = (ms: number) => Math.max(0, Math.floor(ms / 1000))
@@ -127,9 +132,7 @@ export function verificationBudgetFeedback(budget: VerificationBudget): string {
     `[Runtime execution budget — host clock]\n` +
     `Elapsed ${seconds(value.elapsedMs)}s; remaining ${seconds(value.remainingMs)}s of ${seconds(value.durationMs)}s. ` +
     `Verification allowance remaining ${seconds(value.verificationRemainingMs)}s; batch limit ${seconds(value.availableBatchMs)}s; completion reserve ${seconds(value.completionReserveMs)}s.\n` +
-    `Use verification_batch for small explicit named checks (discover it with ToolSearch if needed). ` +
-    `Split long sweeps into bounded batches with incremental results/checkpoints. Preserve every original acceptance requirement; complete core checks before optional exploration. ` +
-    `A successful command or batch never proves the whole task complete. Failed, timed-out and unexecuted checks remain incomplete. Report remaining work honestly when the budget cannot fit it.`
+    VERIFICATION_GUIDANCE
   )
 }
 

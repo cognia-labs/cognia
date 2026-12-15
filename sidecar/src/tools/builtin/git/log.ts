@@ -2,9 +2,9 @@
 
 import { z } from "zod"
 
-import { tool, type ToolArgs } from "../../kernel/define.ts"
+import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
-import { runGit } from "../../../platform/process/git.ts"
+import { gitRunner } from "../../../platform/process/git.ts"
 import { assertRepo } from "./run.ts"
 
 // ---- git_log --------------------------------------------------------------
@@ -16,13 +16,14 @@ const gitLogShape = {
   pathspec: z.array(z.string()).optional().describe("Limit log to these path specs."),
 }
 
-async function execGitLog(args: ToolArgs<typeof gitLogShape>) {
+async function execGitLog(args: ToolArgs<typeof gitLogShape>, extra?: ToolHandlerExtra) {
   try {
-    await assertRepo(args.cwd)
+    const git = gitRunner(extra?.signal)
+    await assertRepo(args.cwd, git)
     const argv = ["log", `-n`, String(args.limit), "--pretty=format:%H%x09%an%x09%ae%x09%aI%x09%s"]
     if (args.branch) argv.push(args.branch)
     if (args.pathspec?.length) argv.push("--", ...args.pathspec)
-    const { stdout } = await runGit(argv, args.cwd)
+    const { stdout } = await git(argv, args.cwd)
     const commits = stdout
       .trim()
       .split("\n")
@@ -58,9 +59,10 @@ const gitHistoryShape = {
   limit: z.number().int().min(1).max(200).default(10).describe("Max commits returned."),
 }
 
-async function execGitHistory(args: ToolArgs<typeof gitHistoryShape>) {
+async function execGitHistory(args: ToolArgs<typeof gitHistoryShape>, extra?: ToolHandlerExtra) {
   try {
-    await assertRepo(args.cwd)
+    const git = gitRunner(extra?.signal)
+    await assertRepo(args.cwd, git)
     const argv = [
       "log",
       `-n`,
@@ -69,7 +71,7 @@ async function execGitHistory(args: ToolArgs<typeof gitHistoryShape>) {
       "--",
       ...args.pathspec,
     ]
-    const { stdout } = await runGit(argv, args.cwd)
+    const { stdout } = await git(argv, args.cwd)
     const commits = stdout
       .trim()
       .split("\n")

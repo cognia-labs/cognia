@@ -460,38 +460,46 @@ export async function showQuickPick(
   picker.ignoreFocusOut = options.ignoreFocusOut ?? false
   // Like VS Code: show at once, busy until the items arrive.
   picker.busy = true
-  picker.show()
-  const originals = await Promise.resolve(itemsOrPromise)
-  const items = originals.map((entry) => (typeof entry === "string" ? { label: entry } : entry))
-  const original = (item: QuickPickItem) => originals[items.indexOf(item)]
-  picker.items = items
-  if (picker.canSelectMany) picker.selectedItems = items.filter((item) => item.picked)
-  picker.busy = false
-
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let settled = false
-    const finish = (value: unknown) => {
+    let cancellation: { dispose(): void } | undefined
+    const finish = (value: unknown, failed = false) => {
       if (settled) return
       settled = true
-      resolve(value)
+      cancellation?.dispose()
       picker.dispose()
+      if (failed) reject(value)
+      else resolve(value)
     }
-    picker.onDidAccept(() => {
-      if (picker.canSelectMany) {
-        finish(picker.selectedItems.map(original))
-      } else {
-        const chosen = picker.selectedItems[0] ?? picker.activeItems[0]
-        finish(chosen ? original(chosen) : undefined)
-      }
-    })
     picker.onDidHide(() => finish(undefined))
-    if (options.onDidSelectItem) {
-      picker.onDidChangeActive((active) => {
-        if (active[0]) void options.onDidSelectItem?.(original(active[0]))
+    cancellation = token?.onCancellationRequested(() => finish(undefined))
+    if (token?.isCancellationRequested) finish(undefined)
+    if (!settled) picker.show()
+    Promise.resolve(itemsOrPromise)
+      .then((originals) => {
+        if (settled) return
+        const items = originals.map((entry) =>
+          typeof entry === "string" ? { label: entry } : entry
+        )
+        const original = (item: QuickPickItem) => originals[items.indexOf(item)]
+        picker.onDidAccept(() => {
+          if (picker.canSelectMany) {
+            finish(picker.selectedItems.map(original))
+          } else {
+            const chosen = picker.selectedItems[0] ?? picker.activeItems[0]
+            finish(chosen ? original(chosen) : undefined)
+          }
+        })
+        if (options.onDidSelectItem) {
+          picker.onDidChangeActive((active) => {
+            if (active[0]) void options.onDidSelectItem?.(original(active[0]))
+          })
+        }
+        picker.items = items
+        if (picker.canSelectMany) picker.selectedItems = items.filter((item) => item.picked)
+        picker.busy = false
       })
-    }
-    token?.onCancellationRequested(() => picker.hide())
-    if (token?.isCancellationRequested) picker.hide()
+      .catch((error) => finish(error, true))
   })
 }
 

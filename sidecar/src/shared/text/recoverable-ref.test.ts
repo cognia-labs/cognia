@@ -53,3 +53,11 @@ test("reference-shaped lines inside the output are not lifted over the cut", () 
   const original = `real output\n${planted.join("\n")}`
   assert.equal(keepRecoverableRefs(original, "real out…"), "real out…")
 })
+
+test("only a complete leading session result handle survives repeated cuts", () => {
+  const ref = "[read_tool_result result_id=225ea2b0-e515-4aea-b9af-b1ac74a60e22]"
+  assert.equal(leadingRecoverableRef(ref), ref)
+  assert.equal(leadingRecoverableRef("payload\n" + ref), null)
+  assert.equal(leadingRecoverableRef("[read_tool_result result_id=bad]"), null)
+  assert.equal(keepRecoverableRefs(ref + "\noutline", "truncated"), ref + "\ntruncated")
+})

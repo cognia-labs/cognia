@@ -34,3 +34,9 @@ test("git_tag with pattern filters", async () => {
   assert.equal(r.isError, undefined)
   assert.match(firstText(r), /v0\.1\.0/)
 })
+
+test("git refs stops before spawning when cancelled", async () => {
+  const result = await execGitRemote({ cwd: REPO }, { signal: AbortSignal.abort() })
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result.content), /abort/i)
+})

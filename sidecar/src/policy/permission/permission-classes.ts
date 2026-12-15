@@ -23,6 +23,7 @@ import type {
   ResolvedPermissionProfile,
 } from "@cognia/agent-config-types/unattended-permission"
 
+import { RESULT_READER } from "../../shared/text/recoverable-ref.ts"
 import { commandHasGhWrite, shellCommandOf } from "../shell/gh-writes.ts"
 import { BUILTIN_SERVER_NAME, READ_ONLY_TOOL_NAMES } from "../tool-catalog/catalog.ts"
 import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../tool-catalog/names.ts"
@@ -114,7 +115,7 @@ export function classesOfTool(toolName: string, index: PluginClassIndex): Permis
     return NATIVE_WORKSPACE_TOOLS.has(bare) ? ["workspace"] : []
   }
   if (server === BUILTIN_SERVER_NAME) {
-    return READ_ONLY_TOOL_NAMES.has(bare) ? [] : ["workspace"]
+    return bare === RESULT_READER || READ_ONLY_TOOL_NAMES.has(bare) ? [] : ["workspace"]
   }
   if (server === PLUGIN_TOOLS_SERVER_NAME) {
     const declared = index.classes.get(bare)

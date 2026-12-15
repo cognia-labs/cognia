@@ -543,3 +543,134 @@ test("leader lifecycle stays readable after the Host marks the executor's proof 
   assert.equal(await registry.hasRunningProcesses(), false)
   await assert.rejects(registry.hasLiveProcesses(), /stop unconfirmed/)
 })
+
+test("filtered waits scan past a split match in live and completed logs within the character cap", async () => {
+  for (const status of ["running", "exited"]) {
+    const text = "x".repeat(100) + "READY"
+    const { hostRpc, calls } = fakeHost({
+      "jobs.wait": ({ fromOffset, maxBytes }) => {
+        const start = Number(fromOffset)
+        const next = Math.min(text.length, start + Number(maxBytes), start < 102 ? 102 : Infinity)
+        return slice({
+          data: text.slice(start, next),
+          nextOffset: next,
+          status,
+          hasMore: next < text.length,
+        })
+      },
+    })
+    const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+    const result = ok(
+      await reg.waitForOutput("job", { filter: "READY", maxChars: 10, waitMs: 1000 })
+    )
+    assert.match(result.data, /READY/)
+    assert.ok(result.data.length <= 10)
+    assert.equal(result.nextOffset, text.length)
+    assert.equal(result.hasMore, false)
+    assert.equal(calls.length, 2)
+  }
+})
+
+test("host pages count Unicode codepoints while look-backs preserve the byte cursor", async () => {
+  const text = "A中🙂éZ"
+  const read = ({ fromOffset, maxBytes }: Params) => {
+    const start = Number(fromOffset)
+    const bytes = Buffer.from(text)
+    let end = Math.min(bytes.length, start + Number(maxBytes))
+    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--
+    return slice({
+      data: bytes.subarray(start, end).toString(),
+      nextOffset: end,
+      status: "exited",
+      hasMore: end < bytes.length,
+    })
+  }
+  const { hostRpc } = fakeHost({ "jobs.read": read, "jobs.wait": read })
+  const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+  let seen = ""
+  for (const char of text) {
+    const page = ok(await reg.waitForOutput("job", { maxChars: 1, waitMs: 100 }))
+    assert.equal(page.data, char)
+    seen += char
+    assert.equal(page.nextOffset, Buffer.byteLength(seen))
+    assert.equal(page.hasMore, seen !== text)
+    assert.equal(ok(await reg.read("job", { fromOffset: 1, maxChars: 1 })).data, "中")
+  }
+})
+
+test("host filtered waits return on a quiet timeout without repeatedly issuing empty calls", async () => {
+  const { hostRpc, calls } = fakeHost({ "jobs.wait": () => slice({}) })
+  const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+  assert.equal(ok(await reg.waitForOutput("job", { filter: "ready", waitMs: 25 })).data, "")
+  assert.equal(calls.length, 1)
+})
+
+test("filtered scans stop at a finite byte budget and report more unread history", async () => {
+  const { hostRpc, calls } = fakeHost({
+    "jobs.read": ({ fromOffset, maxBytes }) => {
+      const result = "x".repeat(Number(maxBytes))
+      return slice({
+        data: result,
+        nextOffset: Number(fromOffset) + result.length,
+        hasMore: true,
+        status: "exited",
+      })
+    },
+  })
+  const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+  const output = ok(await reg.read("job", { filter: "absent", maxChars: 1 }))
+  assert.equal(output.nextOffset, 256 * 1024)
+  assert.equal(output.hasMore, true)
+  assert.equal(output.data, "")
+  assert.ok(calls.length < 12)
+})
+
+test("a returned match leaves the next unscanned split line available", async () => {
+  const source = "READY\n" + "x".repeat(29_992) + "READY\n"
+  const { hostRpc } = fakeHost({
+    "jobs.read": ({ fromOffset, maxBytes }) => {
+      const start = Number(fromOffset)
+      const data = source.slice(start, start + Number(maxBytes))
+      return {
+        ...slice({
+          data,
+          nextOffset: start + data.length,
+          status: "exited",
+          hasMore: start + data.length < source.length,
+        }),
+        fromOffset: start,
+      }
+    },
+  })
+  const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+  const read = async () => ok(await reg.read("job", { filter: "READY", maxChars: 10 }))
+  const first = await read()
+  assert.equal(first.data, "READY")
+  assert.equal(first.nextOffset, 6)
+  const second = await read()
+  assert.match(second.data, /READY/)
+  assert.equal(second.nextOffset, source.length)
+})
+
+test("older hosts returning a lossy string never move a valid prefix cursor backwards", async () => {
+  const bytes = Buffer.from([65, 255, 66])
+  const { hostRpc } = fakeHost({
+    "jobs.read": ({ fromOffset }) => {
+      const start = Number(fromOffset)
+      return {
+        ...slice({
+          data: bytes.subarray(start).toString(),
+          nextOffset: bytes.length,
+          status: "exited",
+        }),
+        fromOffset: start,
+      }
+    },
+  })
+  const reg = createHostBgShellRegistry({ hostRpc, sessionId: "s" })
+  for (const [index, char] of [..."A�B"].entries()) {
+    const page = ok(await reg.read("job", { maxChars: 1 }))
+    assert.equal(page.data, char)
+    assert.equal(page.nextOffset, index + 1)
+  }
+})

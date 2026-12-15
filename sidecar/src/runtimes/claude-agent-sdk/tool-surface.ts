@@ -15,6 +15,7 @@ import {
 import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
 import { SERVER_NAME as A2UI_SERVER_NAME } from "../../tools/a2ui/tools.ts"
 import { buildA2UIBridgeServer } from "../../tools/adapters/sdk-mcp-a2ui.ts"
+import { createPlanRelay } from "../../tools/plugin/proxy.ts"
 import { buildPluginToolsServer } from "../../tools/adapters/sdk-mcp-plugin.ts"
 import { modelPluginToolNameList } from "../../policy/tool-catalog/plugin-aliases.ts"
 
@@ -202,6 +203,17 @@ export function buildToolSurface({
         // ADR-0045 plan authoring (`create_plan` / `update_plan`). On unless the
         // user turned it off (`planSettings.agentAuthoring: false`).
         planTools: sendOptions.planTools !== false,
+        planRelay: createPlanRelay({
+          sessionId,
+          emit,
+          pendingPluginToolCalls,
+          identity: () => ({
+            turnId: sendOptions.turnId,
+            attemptId: sendOptions.execution?.identity?.attemptId,
+          }),
+          remoteExecutionContext: sendOptions.remoteExecutionContext,
+          sandboxRuntimeRef: sendOptions.sandboxRuntimeRef,
+        }),
         // Per-tool deadline for read-only built-ins on this channel too (parity with
         // the ai-sdk bridge). `undefined` ⇒ buildCogniaToolsServer's 120s default;
         // `0` disables.

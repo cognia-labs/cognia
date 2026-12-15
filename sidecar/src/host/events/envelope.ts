@@ -11,6 +11,8 @@ export interface EnvelopeParams {
   runtime?: string
   turnRef?: TurnRef
   expectStructuredOutput?: boolean
+  /** Omitted when the transport needs both projections. */
+  eventStream?: "raw" | "canonical"
   emit: (message: { type: string; [key: string]: unknown }) => void
 }
 // Canonical agent-event envelope emitter (ADR-0090 Phase 3, plan §3.5).
@@ -26,6 +28,7 @@ export interface EnvelopeParams {
 
 import { canonicalEventsFromSdkMessage, createSdkMappingState } from "./canonical/index.ts"
 import { terminalEventsFromSessionEnded } from "./canonical/result.ts"
+import { record } from "./canonical/common.ts"
 
 /**
  * Map one raw sidecar wire message to zero or more CanonicalAgentEvents.
@@ -72,13 +75,14 @@ export function canonicalEventsFromWireMessage(
           message: String(msg.reason ?? "permission waiter interrupted"),
         },
       ]
+    case "sdk_option_warning":
     case "runtime_warning":
       // A runtime adjusted the turn on the user's behalf (for example capping
       // the tool surface a provider would otherwise reject).
       return [
         {
           kind: "warning",
-          code: String(msg.code ?? "runtime_warning"),
+          code: String(msg.code ?? msg.type),
           message: String(msg.message ?? ""),
         },
       ]
@@ -136,8 +140,10 @@ export function createEnvelopeEmitter(params: EnvelopeParams) {
   // also a turn here.
   const sdkState = createSdkMappingState({ expectStructuredOutput })
 
-  return function emitWithEnvelope(msg: { type: string; [key: string]: unknown }) {
-    emit(msg)
+  function project(msg: Parameters<EnvelopeParams["emit"]>[0]) {
+    // Protocol requests and lifecycle frames are always required by the Host.
+    if (params.eventStream !== "canonical" || msg.type !== "event") emit(msg)
+    if (params.eventStream === "raw") return
     for (const event of canonicalEventsFromWireMessage(msg, sdkState)) {
       const turnId = String(turnRef?.id ?? msg?.turnId ?? "turn-unbound")
       const identity = turnRef?.identity
@@ -167,5 +173,60 @@ export function createEnvelopeEmitter(params: EnvelopeParams) {
       sequence += 1
       emit({ type: "agent_event", sessionId, envelope })
     }
+  }
+  return runtime === "claude-agent-sdk" ? batchTextDeltas(project) : project
+}
+
+// Coalesce only adjacent text for one content block. A tool, permission,
+// result, other agent or block change flushes the batch synchronously before
+// its own projection, preserving raw/envelope order and sequence numbers.
+function batchTextDeltas(project: EnvelopeParams["emit"]): EnvelopeParams["emit"] {
+  let pending:
+    | {
+        msg: Parameters<typeof project>[0]
+        event: Record<string, unknown>
+        part: Record<string, unknown>
+        text: string
+        timer: ReturnType<typeof setTimeout>
+      }
+    | undefined
+  function flush() {
+    if (!pending) return
+    const { msg, event, part, text, timer } = pending
+    clearTimeout(timer)
+    pending = undefined
+    project({
+      ...msg,
+      event: { ...event, event: { ...part, delta: { ...record(part.delta), text } } },
+    })
+  }
+  return (msg) => {
+    const event = record(msg.event)
+    const part = record(event.event)
+    const delta = record(part.delta)
+    if (
+      msg.type !== "event" ||
+      event.type !== "stream_event" ||
+      part.type !== "content_block_delta" ||
+      delta.type !== "text_delta" ||
+      typeof delta.text !== "string"
+    ) {
+      flush()
+      project(msg)
+      return
+    }
+    if (
+      pending &&
+      pending.msg.turnId === msg.turnId &&
+      pending.part.index === part.index &&
+      pending.event.parent_tool_use_id === event.parent_tool_use_id &&
+      pending.event.agent_id === event.agent_id
+    ) {
+      pending.text += delta.text
+    } else {
+      flush()
+      pending = { msg, event, part, text: delta.text, timer: setTimeout(flush, 8) }
+    }
+    if (pending.text.length >= 4096) flush()
   }
 }

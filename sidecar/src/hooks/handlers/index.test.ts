@@ -155,6 +155,25 @@ test("F4: command guard denies without the existing network-off launcher", async
   }
 })
 
+test("an already cancelled async command releases its operation once without starting", async () => {
+  let releases = 0
+  const controller = new AbortController()
+  controller.abort()
+  const outcome = await runHandler(
+    { type: "command", command: "exit 0", async: true },
+    "{}",
+    controller.signal,
+    undefined,
+    {
+      beginPersonalEgress: () => () => {
+        releases++
+      },
+    }
+  )
+  assert.equal(outcome.failure, "aborted")
+  assert.equal(releases, 1)
+})
+
 test("F5 detached command retains its operation until child exit", async () => {
   let finished!: () => void
   const exited = new Promise<void>((resolve) => {

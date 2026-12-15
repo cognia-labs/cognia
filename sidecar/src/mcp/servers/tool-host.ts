@@ -610,6 +610,18 @@ export function createToolHostManager({
           // belong to the lease id, which `retired` never readmits.
           executorId: active.id,
         })
+      const publish = (event: HostFrame) =>
+        emit({
+          type: "tool_host_event",
+          ...(active.remoteExecutionContext
+            ? { remoteExecutionContext: active.remoteExecutionContext }
+            : {}),
+          sessionId: active.owner,
+          leaseId: active.id,
+          generation,
+          // The lease owns processes, the chat owns the events.
+          event: { ...event, sessionId: active.owner },
+        })
       // The Host's PreToolUse / PostToolUse hooks hold every call the lease runs
       // for the agent, as they hold the built-in agent's own calls.
       const lifecycleHooks =
@@ -618,6 +630,10 @@ export function createToolHostManager({
           sessionId: active.owner,
           ...(typeof sendOptions.cwd === "string" ? { cwd: sendOptions.cwd } : {}),
           sendOptions,
+          emitAudit: (audit) => {
+            if (active.paused || active.generation !== generation) return
+            publish({ type: "tool_host_hook_audit", audit })
+          },
         }) ?? null
       const common: Omit<Parameters<typeof buildAiSdkTools>[0], "sendOptions"> = {
         emit: (frame) => {
@@ -643,18 +659,7 @@ export function createToolHostManager({
             return
           }
           calls.getStore()?.roundTrips.push([map, id])
-          emit({
-            type: "tool_host_event",
-            ...(active.remoteExecutionContext
-              ? { remoteExecutionContext: active.remoteExecutionContext }
-              : {}),
-            sessionId: active.owner,
-            leaseId: active.id,
-            generation,
-            // Process ownership is the lease; renderer round trips still use
-            // the chat owner in both the envelope and the nested event.
-            event: { ...event, sessionId: active.owner },
-          })
+          publish(event)
         },
         ...active.toolSession.toolContext(),
         pendingApprovals: active.approvals,

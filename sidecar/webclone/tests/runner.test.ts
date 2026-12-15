@@ -175,7 +175,7 @@ test("runJob(convert) extracts components from a local bundle fixture", async ()
     })
     assert.equal(env.ok, true, JSON.stringify(env))
     assert.equal(env.result!.mode, "convert")
-    assert.equal(env.result!.output, out)
+    assert.equal(env.result!.output, join(out, "components"))
     assert.ok(Array.isArray(env.result!.assets))
     // The extractor wrote a components/ directory with an index.json.
     const idx = readFileSync(join(out, "components", "index.json"), "utf8")

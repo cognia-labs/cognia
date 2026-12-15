@@ -300,3 +300,33 @@ test("read falls back to the attachment redirect when a PDF can't be parsed", as
     await fsp.rm(dir, { recursive: true, force: true })
   }
 })
+
+test("long unicode lines can be resumed without cutting a surrogate pair", async (t) => {
+  const { dir, file } = await fixture()
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  await fsp.writeFile(file, "\ufeff" + "数".repeat(1999) + "🧭tail\r\nnext")
+  const tool = asCallable(createReadTool({ cwd: dir }))
+  const page = textOf(await tool.handler({ file_path: file, limit: 1 }, {}))
+  assert.match(page, /offset=1.*column=2000/)
+  assert.doesNotMatch(page, /�/)
+  const tail = textOf(await tool.handler({ file_path: file, offset: 1, column: 2000 }, {}))
+  assert.match(tail, /🧭tail\n +2\tnext/)
+  assert.match(tail, /"complete":false/)
+})
+
+test("aborted reads leave no read grant and changed files invalidate sparse indexes", async (t) => {
+  const { dir, file } = await fixture()
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const tracker = createReadTracker()
+  const tool = asCallable(createReadTool({ cwd: dir, readTracker: tracker }))
+  await fsp.writeFile(file, "old line\n".repeat(40000))
+  const aborted = await tool.handler({ file_path: file }, { signal: AbortSignal.abort() })
+  assert.equal(aborted.isError, true)
+  assert.equal(tracker.hasRead(file), false)
+  const page = async (offset: number) =>
+    textOf(await tool.handler({ file_path: file, offset, limit: 1 }, {}))
+  await page(1)
+  assert.match(await page(38000), /38000\told line/)
+  await fsp.writeFile(file, "different\n".repeat(40000))
+  assert.match(await page(38000), /38000\tdifferent/)
+})

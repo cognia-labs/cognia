@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { captureEmit, startSession, streamArgs } from "../../../test-support/ai-sdk.ts"
@@ -111,6 +111,56 @@ test("a UserPromptSubmit block ends the turn as refused and the model never sees
   } finally {
     session.closeInput()
     await session.closed
+  }
+})
+
+test("only an opted-in, still trusted local workspace joins the first model call", async () => {
+  for (const state of ["default", "remote", "unproven", "revoked", "fenced", "allowed"]) {
+    const { events, emit } = captureEmit()
+    const options = baseOptions({})
+    writeFileSync(join(options.cwd, "package.json"), "{}")
+    const calls: string[] = []
+    let checks = 0
+    const session = startSession({
+      provider: "openai",
+      sessionId: "workspace-snapshot-" + state,
+      firstPrompt: "inspect project",
+      sendOptions: {
+        ...options,
+        ...(state === "default" ? {} : { workspaceSnapshotEnabled: true }),
+        execution: { hostRef: state === "remote" ? "paired-host-sidecar" : "desktop-sidecar" },
+        trustedWorkspaceRoots: state === "unproven" ? [] : [options.cwd],
+        personalEgressFenced: state === "fenced",
+      },
+      hostRpc: {
+        async call(method) {
+          if (method !== "workspaceTrust.check") return {}
+          checks++
+          const restricted = state === "revoked"
+          return { restricted, folders: [{ path: options.cwd, restricted }] }
+        },
+      },
+      emit,
+      log() {},
+      streamText: (raw) => {
+        calls.push(JSON.stringify(streamArgs(raw).messages))
+        return {
+          fullStream: (async function* () {
+            yield { type: "text-delta", text: "ok" }
+            yield { type: "finish", finishReason: "stop" }
+          })(),
+        }
+      },
+    })
+    try {
+      await waitForEvent(events, (event) => event.type === "session_ended")
+      assert.equal(calls.length, 1, state)
+      assert.equal(calls[0]!.includes("Workspace startup snapshot"), state === "allowed", state)
+      assert.equal(checks, state === "revoked" || state === "allowed" ? 1 : 0, state)
+    } finally {
+      session.closeInput()
+      await session.closed
+    }
   }
 })
 

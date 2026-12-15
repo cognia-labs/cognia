@@ -12,6 +12,8 @@
 // production code (audit:sidecar-architecture).
 
 import http from "node:http"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import type { ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { spawn } from "node:child_process"
@@ -186,7 +188,7 @@ export interface SidecarController {
  */
 export function withFrozenExecution(
   frame: unknown,
-  { baseUrl, apiKey }: { baseUrl: string; apiKey: string }
+  { baseUrl, apiKey, configDir }: { baseUrl: string; apiKey: string; configDir?: string }
 ): unknown {
   if (!frame || typeof frame !== "object") return frame
   const message = frame as { type?: unknown; options?: Record<string, unknown> }
@@ -205,6 +207,9 @@ export function withFrozenExecution(
         capabilities: { effective: [...ADAPTER_CAPABILITIES[runtimeAdapter]] },
       },
       env: {
+        ...(configDir && runtimeAdapter === "claude-agent-sdk"
+          ? { CLAUDE_CONFIG_DIR: configDir }
+          : {}),
         ANTHROPIC_BASE_URL: baseUrl,
         ANTHROPIC_API_KEY: apiKey,
         ...(options.env as Record<string, string> | undefined),
@@ -230,11 +235,15 @@ export function spawnSidecar({
   }> = []
   let stderr = ""
 
+  // The sidecar rebuilds the CLI environment per send. Isolate both processes.
+  const configDir =
+    extraEnv.CLAUDE_CONFIG_DIR ?? mkdtempSync(path.join(tmpdir(), "cognia-sdk-live-"))
   const child = spawn("node", [SIDECAR], {
     cwd: path.dirname(SIDECAR),
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      CLAUDE_CONFIG_DIR: configDir,
       ANTHROPIC_BASE_URL: baseUrl,
       ANTHROPIC_API_KEY: apiKey,
       // Drop any inherited OAuth bearer — the SDK prefers it over the API key
@@ -272,7 +281,9 @@ export function spawnSidecar({
   })
 
   function send(obj: unknown): void {
-    child.stdin.write(JSON.stringify(withFrozenExecution(obj, { baseUrl, apiKey })) + "\n")
+    child.stdin.write(
+      JSON.stringify(withFrozenExecution(obj, { baseUrl, apiKey, configDir })) + "\n"
+    )
   }
 
   /** Current event count — capture before `send` to wait only for NEW events
@@ -312,17 +323,23 @@ export function spawnSidecar({
     })
   }
 
-  async function close(): Promise<void> {
-    try {
-      child.stdin.end()
-    } catch {
-      // best-effort
-    }
-    try {
-      child.kill("SIGTERM")
-    } catch {
-      // best-effort
-    }
+  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()))
+  let closing: Promise<void> | undefined
+  function close(): Promise<void> {
+    // EOF drives the host's session cleanup. "close" follows both process exit
+    // and stdio teardown, including any final SDK or transcript writes.
+    closing ??= (async () => {
+      const kill = setTimeout(() => child.kill("SIGKILL"), 10_000)
+      try {
+        child.stdin.end()
+        await closed
+      } finally {
+        clearTimeout(kill)
+      }
+      if (extraEnv.CLAUDE_CONFIG_DIR === undefined)
+        rmSync(configDir, { recursive: true, force: true, maxRetries: 3 })
+    })()
+    return closing
   }
 
   return {

@@ -78,3 +78,39 @@ export const ENV_STRIP_PATTERNS: readonly RegExp[] = [
 export function isStrippedName(name: string): boolean {
   return ENV_STRIP_PATTERNS.some((pattern) => pattern.test(name))
 }
+
+/**
+ * Env var carrying the OS-confinement launcher, as a JSON argv array.
+ *
+ * The host (Rust, which owns `crate::sandbox` and knows whether the backend is
+ * `macos-sandbox-exec`, `linux-bwrap`, or absent) renders the wrapper argv and
+ * hands it over at sidecar spawn. Example:
+ * `["/usr/bin/sandbox-exec","-f","/path/profile.sb"]`.
+ *
+ * This is deliberately a *mechanism*, not a boolean. An earlier version keyed
+ * strictness off a bare `COGNIA_STRICT_SANDBOX=1` flag, which was a claim
+ * anybody could set without any confinement existing — and since the sidecar
+ * itself runs unconfined (it needs network to reach the model), a child forked
+ * from it inherits nothing. Requiring the argv means "strict" is true exactly
+ * when there is a real wrapper to exec through.
+ */
+export const SANDBOX_LAUNCHER_ENV = "COGNIA_CODE_SANDBOX_LAUNCHER"
+
+/**
+ * Parse the launcher argv. Returns `null` when absent or malformed.
+ *
+ * Malformed is treated as absent rather than as an error, because the
+ * consequence of "absent" is failing closed — the safe direction — whereas
+ * throwing here would turn a misconfigured host into a crash.
+ */
+export function parseSandboxLauncher(raw: string | undefined): string[] | null {
+  if (typeof raw !== "string" || raw.trim() === "") return null
+  try {
+    const argv: unknown = JSON.parse(raw)
+    if (!Array.isArray(argv) || argv.length === 0) return null
+    if (!argv.every((part) => typeof part === "string" && part.length > 0)) return null
+    return argv as string[]
+  } catch {
+    return null
+  }
+}

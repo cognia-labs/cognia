@@ -11,6 +11,188 @@ import type { PtyExit } from "../../tools/builtin/terminal-repl/index.ts"
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 
+for (const [count, folded] of [
+  [1, false],
+  [4, false],
+  [1, true],
+] as const) {
+  test(`steer settles each consumed UUID once (count=${count}, folded into tool loop=${folded})`, async () => {
+    const ids: string[] = []
+    const { session, events } = captureClaudeRuntime({}, ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const input of prompt) {
+          ids.push(String(input.uuid))
+          if (ids.length === 1) {
+            if (folded)
+              yield { type: "assistant", message: { content: [{ type: "tool_use", id: "t" }] } }
+            else
+              yield {
+                type: "result",
+                subtype: "error_during_execution",
+                is_error: true,
+                terminal_reason: "aborted_streaming",
+                user_message_uuids: [input.uuid],
+                queued_turn_count: 0,
+              }
+          }
+          if (ids.length === count + 1) {
+            yield {
+              type: "result",
+              subtype: "success",
+              terminal_reason: "completed",
+              user_message_uuids: ids.slice(folded ? 0 : 1),
+              queued_turn_count: 0,
+            }
+            break
+          }
+        }
+      },
+      interrupt() {},
+    }))
+    for (let i = 0; i < count; i++) session.pushUserMessage("steer-" + i, "now")
+    await flush()
+    const ended = events.filter((frame) => frame.type === "session_ended")
+    assert.equal(ended.length, 1)
+    assert.equal(ended[0]!.error, undefined)
+    assert.equal(ended[0]!.interrupted, undefined)
+    assert.equal(new Set(ids).size, count + 1)
+    assert.equal(
+      events.filter(
+        (frame) => (frame.event as Record<string, unknown>)?.__cogniaIntermediateSteerResult
+      ).length,
+      folded ? 0 : 1
+    )
+  })
+}
+
+test("a protected query keeps the original interrupt or budget cause on rejection", async () => {
+  for (const exhausted of [false, true]) {
+    const { session, events } = captureClaudeRuntime(
+      {
+        claudeAgentSdk: { version: 1, unattendedRetry: { maxWaitMs: 60000 } },
+        ...(exhausted ? { runBudget: { tokens: 1 } } : {}),
+      },
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "assistant", message: { id: "m", usage: { input_tokens: 10 } } }
+          await new Promise(() => {})
+        },
+        interrupt() {},
+      })
+    )
+    await flush()
+    if (!exhausted) await session.q.interrupt()
+    await flush()
+    const ended = events.filter((frame) => frame.type === "session_ended")
+    assert.equal(ended.length, 1)
+    if (exhausted) assert.match(String(ended[0]!.error), /budget is used up/)
+    else {
+      assert.equal(ended[0]!.interrupted, true)
+      assert.equal(ended[0]!.error, undefined)
+    }
+  }
+})
+
+for (const withStart of [true, false]) {
+  test(`a final usage delta charges the original input once (message_start=${withStart})`, async () => {
+    let interrupts = 0
+    const message = { id: "m", usage: { input_tokens: 10, output_tokens: 1 } }
+    const { events, options } = captureClaudeRuntime(
+      { runBudget: { tokens: 20 }, includePartialMessages: false },
+      () => ({
+        async *[Symbol.asyncIterator]() {
+          if (withStart) yield { type: "stream_event", event: { type: "message_start", message } }
+          yield { type: "assistant", message }
+          assert.equal(interrupts, 0)
+          yield {
+            type: "stream_event",
+            event: { type: "message_delta", usage: { output_tokens: 10 } },
+          }
+          assert.equal(interrupts, 1)
+          yield { type: "assistant", message }
+          yield {
+            type: "result",
+            subtype: "error_during_execution",
+            terminal_reason: "aborted_tools",
+          }
+        },
+        interrupt() {
+          interrupts++
+        },
+      })
+    )
+    await flush()
+    assert.equal(interrupts, 1)
+    assert.equal(options.includePartialMessages, true)
+    assert.equal(
+      events.some((frame) => (frame.event as Record<string, unknown>)?.type === "stream_event"),
+      false
+    )
+    assert.match(
+      String(events.find((frame) => frame.type === "session_ended")?.error),
+      /budget is used up/
+    )
+  })
+}
+
+test("the main assistant owns the served model even with interleaved subagents", async () => {
+  const { events } = captureClaudeRuntime({}, () => ({
+    async *[Symbol.asyncIterator]() {
+      for (const model of ["A", "B", "C"])
+        yield {
+          type: "assistant",
+          parent_tool_use_id: model === "A" ? null : "tool-" + model,
+          message: { id: model, model },
+        }
+      yield { type: "result", subtype: "success" }
+    },
+    interrupt() {},
+  }))
+  await flush()
+  const ended = events.find((frame) => frame.type === "session_ended")
+  assert.deepEqual((ended?.result as Record<string, unknown>)?.served_by, {
+    model_id: "A",
+    provider_id: "anthropic",
+  })
+})
+
+test("requested structured output has the same verdict in raw and terminal frames", async () => {
+  for (const requested of [true, false])
+    for (const returned of [false, true]) {
+      const { events } = captureClaudeRuntime(
+        requested
+          ? {
+              claudeAgentSdk: {
+                version: 1,
+                outputFormat: { type: "json_schema", schema: { type: "object" } },
+              },
+            }
+          : {},
+        () => ({
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: "result",
+              subtype: "success",
+              result: "prose",
+              ...(returned ? { structured_output: {} } : {}),
+            }
+          },
+          interrupt() {},
+        })
+      )
+      await flush()
+      const ended = events.find((frame) => frame.type === "session_ended")
+      assert.equal(ended?.code, requested && !returned ? "structured_output_missing" : undefined)
+      assert.equal(!!ended?.error, requested && !returned)
+      const raw = events.find((frame) => frame.type === "event")?.event
+      assert.deepEqual(ended?.result, raw)
+      assert.equal(
+        (raw as Record<string, unknown>).__cogniaExpectStructuredOutput === true,
+        requested
+      )
+    }
+})
+
 test(
   "native background Bash/Task jobs and tool disposal outlive the result frame",
   { skip: process.platform === "win32" },
@@ -82,7 +264,7 @@ test(
       pluginToolNameAliases: new Map(),
       mcpAutoReconnect: { onEvent() {} },
       mcpStderrSink: { end() {} },
-      state: { outstandingPrompts: 1 },
+      state: { pendingPromptIds: new Set(["first"]) },
       waitForProcessExit: async () => {},
       session: { closeInput() {}, drainPending() {} },
       q: {
@@ -338,7 +520,7 @@ test("H3: native fence refuses an unconfirmed descendant proof after direct PIDs
     pluginToolNameAliases: new Map(),
     mcpAutoReconnect: { onEvent() {} },
     mcpStderrSink: { end() {} },
-    state: { outstandingPrompts: 1 },
+    state: { pendingPromptIds: new Set(["first"]) },
     waitForProcessExit: async () => {},
     session,
     q: {
@@ -382,7 +564,7 @@ test("an unconfirmed stop proof still settles the leader and releases its wake h
     pluginToolNameAliases: new Map(),
     mcpAutoReconnect: { onEvent() {} },
     mcpStderrSink: { end() {} },
-    state: { outstandingPrompts: 1 },
+    state: { pendingPromptIds: new Set(["first"]) },
     waitForProcessExit: async () => {},
     session: { closeInput() {}, drainPending() {} },
     q: {
@@ -430,7 +612,7 @@ test("a CLI whose exit is unknown keeps the executor's wake hold", async (t) => 
     pluginToolNameAliases: new Map(),
     mcpAutoReconnect: { onEvent() {} },
     mcpStderrSink: { end() {} },
-    state: { outstandingPrompts: 1 },
+    state: { pendingPromptIds: new Set(["first"]) },
     waitForProcessExit: async () => {
       throw new Error("exit unobserved")
     },
@@ -471,7 +653,7 @@ test("a CLI leader that exited settles the turn even when its group proof fails"
     pluginToolNameAliases: new Map(),
     mcpAutoReconnect: { onEvent() {} },
     mcpStderrSink: { end() {} },
-    state: { outstandingPrompts: 1 },
+    state: { pendingPromptIds: new Set(["first"]) },
     waitForProcessExit: async () => {
       throw new Error("Claude CLI process group stop unconfirmed")
     },
@@ -513,7 +695,7 @@ test("emits per-model-call agent_trace_span frames through startAnthropicPump in
     pluginToolNameAliases: new Map(),
     mcpAutoReconnect: { onEvent() {} },
     mcpStderrSink: { end() {} },
-    state: { outstandingPrompts: 1 },
+    state: { pendingPromptIds: new Set(["first"]) },
     waitForProcessExit: async () => {},
     waitForLeaderExit: async () => {},
     session: { closeInput() {}, drainPending() {} },
@@ -571,7 +753,7 @@ test("pump attaches served_by on result from upstream assistant model", async ()
     mcpAutoReconnect: { onEvent: () => {} } as never,
     pluginToolNameAliases: new Map(),
     session: { closeInput: () => {}, drainPending: () => {} } as never,
-    state: { outstandingPrompts: 1, stopCause: null } as never,
+    state: { pendingPromptIds: new Set(["first"]), stopCause: null } as never,
     mcpStderrSink: { flush: () => {}, end: () => {} } as never,
     toolSession: createToolSessionContext({ sessionId: "s-fallback", sendOptions: {} }),
     waitForProcessExit: async () => {},

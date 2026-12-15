@@ -17,6 +17,7 @@ import { createLsTool } from "./ls.ts"
 import { createEditTool, createMultiEditTool } from "./edit.ts"
 import { createWriteTool } from "./write.ts"
 import {
+  type BashPolicy,
   createBashTool,
   createBashOutputTool,
   createKillShellTool,
@@ -88,6 +89,7 @@ export function createCoreTools({
   taskStore,
   hostRpc,
   sessionId,
+  delivery,
   processSignal,
   groupProofSupported,
   model,
@@ -96,7 +98,11 @@ export function createCoreTools({
   authorizeVerificationCommand,
   beforeVerificationCommand,
   bashSpillStore,
-}: CoreFileToolContext & { taskStore?: SessionTaskStore | undefined } = {}) {
+  bashPolicy,
+}: CoreFileToolContext & {
+  taskStore?: SessionTaskStore | undefined
+  bashPolicy?: BashPolicy | undefined
+} = {}) {
   const ctx: CoreFileToolContext = {
     cwd,
     readTracker,
@@ -105,6 +111,7 @@ export function createCoreTools({
     builtinProcessSandbox,
     hostRpc,
     sessionId,
+    delivery,
     processSignal,
     groupProofSupported,
     model,
@@ -122,7 +129,7 @@ export function createCoreTools({
     createEditTool(ctx),
     createMultiEditTool(ctx),
     createWriteTool(ctx),
-    createBashTool(ctx),
+    createBashTool({ ...ctx, bashPolicy }),
     createTodoWriteTool(),
     createBashOutputTool(ctx),
     createKillShellTool(ctx),
@@ -143,6 +150,6 @@ export function createCoreTools({
   // Optional tools append after the stable core prefix. Other rails/hosts do
   // not expose an executable batch without a nested command authorization seam.
   return verificationBudget?.snapshot().enabled && authorizeVerificationCommand
-    ? [...tools, createVerificationBatchTool(ctx)]
+    ? [...tools, createVerificationBatchTool({ ...ctx, bashPolicy })]
     : tools
 }

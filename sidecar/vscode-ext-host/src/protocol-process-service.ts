@@ -225,8 +225,6 @@ export class ProtocolProcessService {
         headers: { Authorization: `Bearer ${tracked.mcpRelay.token}` },
       }
     }
-    tracked.disposeResourceMonitor?.()
-    tracked.disposeResourceMonitor = undefined
     return {
       state: "running",
       ...(tracked.input.endpoint ? { endpoint: tracked.input.endpoint } : {}),
@@ -255,8 +253,16 @@ export class ProtocolProcessService {
       void this.stop(tracked.input.ownerId, tracked.input.serverId)
       return
     }
-    const messages =
-      tracked.input.family === "dap" ? decodeContentLength(tracked) : decodeLines(tracked)
+    let messages: Record<string, unknown>[]
+    try {
+      messages =
+        tracked.input.family === "dap" ? decodeContentLength(tracked) : decodeLines(tracked)
+      if (messages.some((value) => !value || typeof value !== "object" || Array.isArray(value)))
+        throw Error("invalid frame")
+    } catch {
+      this.onExit(key, tracked, new Error("IDE_PROTOCOL_FRAME_MALFORMED"))
+      return
+    }
     for (const message of messages) this.onMessage(tracked, message)
   }
 
@@ -298,6 +304,8 @@ export class ProtocolProcessService {
   }
 
   private async terminate(tracked: TrackedProcess, error: Error): Promise<void> {
+    tracked.disposeResourceMonitor?.()
+    tracked.disposeResourceMonitor = undefined
     for (const pending of tracked.pending.values()) {
       clearTimeout(pending.timer)
       pending.reject(error)

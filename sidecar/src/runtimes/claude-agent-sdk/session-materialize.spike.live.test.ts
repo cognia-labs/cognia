@@ -13,8 +13,7 @@
 //      API, the surface assertion below fails and the verdict must be
 //      revisited.
 //   2. FOREIGN-ID RESUME — resuming a session id the SDK never created must
-//      NOT silently succeed as if context existed. Pinned shape: the turn
-//      either errors, or starts over as a FRESH session (different SDK id).
+//      fail locally before a new request can reach the model.
 //   3. NO FABRICATED JSONL — the invariant "never forge Claude's private
 //      JSONL" is tested, not hoped: after the foreign-resume attempt, no
 //      transcript file named after the foreign id exists anywhere under
@@ -25,7 +24,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readdirSync, statSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
@@ -102,42 +101,15 @@ test("R1 spike: foreign-id resume never silently succeeds, and no JSONL is forge
       type: "send",
       sessionId: "r1-foreign",
       prompt: "Continue where we left off.",
-      options: { resume: FOREIGN_ID },
+      options: { resumeSessionId: FOREIGN_ID, env: { CLAUDE_CONFIG_DIR: configDir } },
     })
-
-    // Pinned failure shape: either the turn errors, or it starts OVER as a
-    // fresh session (the SDK mints a different id). Both are honest; what is
-    // forbidden is "resumed successfully with the foreign id as if context
-    // existed".
-    const outcome = await sidecar.waitFor(
-      (m) =>
-        (m.type === "event" && m.event?.type === "result") ||
-        m.type === "error" ||
-        m.type === "sdk_session_id",
-      { timeoutMs: 30_000, label: "foreign-resume outcome" }
-    )
-
-    if (outcome.type === "sdk_session_id") {
-      assert.notEqual(
-        outcome.sdkSessionId,
-        FOREIGN_ID,
-        "SDK must not adopt a foreign session id as its own resumable session"
-      )
-    } else if (outcome.type === "event") {
-      // A result frame for a failed resume must not be a silent success that
-      // claims the foreign id.
-      const errored =
-        (outcome.event as Record<string, unknown>).is_error === true ||
-        (outcome.event as Record<string, unknown>).subtype !== "success"
-      const adoptedForeign = (outcome.event as Record<string, unknown>).session_id === FOREIGN_ID
-      assert.ok(
-        errored || !adoptedForeign,
-        `foreign-id resume produced a non-error result claiming the foreign id: ${JSON.stringify(
-          outcome.event
-        ).slice(0, 400)}`
-      )
-    }
-    // outcome.type === "error" is a valid pinned failure shape by itself.
+    const outcome = await sidecar.waitFor((m) => m.type === "session_ended", {
+      timeoutMs: 30_000,
+      label: "foreign-resume outcome",
+    })
+    assert.match(String(outcome.error), /No conversation found with session ID/i)
+    assert.ok(String(outcome.error).includes(FOREIGN_ID))
+    assert.equal(mock.messagesCalls.length, 0, "unknown ids cannot silently start a fresh session")
 
     // INVARIANT (tested, not hoped): nothing — not the sidecar, not this
     // spike — fabricated a private transcript for the foreign id.
@@ -147,5 +119,6 @@ test("R1 spike: foreign-id resume never silently succeeds, and no JSONL is forge
   } finally {
     await sidecar.close()
     await mock.close()
+    rmSync(configDir, { recursive: true, force: true, maxRetries: 3 })
   }
 })

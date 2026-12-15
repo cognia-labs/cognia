@@ -8,14 +8,12 @@
 
 import { createSessionLspResolver } from "./service-loader.ts"
 import type { SessionLspOptions } from "./service-loader.ts"
-import type { LspResolver } from "./resolver.ts"
+import type { LspResolver, DiagnosticsOptions as ResolverDiagnosticsOptions } from "./resolver.ts"
 import type { LspSendOptions } from "./servers.ts"
 import { withProcessSandbox } from "../../platform/process/exec.ts"
 import type { ProcessPortContext } from "../../platform/process/exec.ts"
 
-interface DiagnosticsOptions {
-  text?: string
-  waitMs?: number
+interface DiagnosticsOptions extends ResolverDiagnosticsOptions {
   /** SDK-native hooks run outside the tool middleware's process scope. */
   processContext?: ProcessPortContext
 }

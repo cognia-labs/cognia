@@ -78,7 +78,7 @@ test("wake snapshots require a PTY exit callback, not a kill request", async () 
   assert.equal(hasSessionTerminalRepls("wake"), true)
   assert.equal(hasSessionTerminalRepls("other"), false)
   const session = [...sessions.values()].find((entry) => entry.agentId === "wake")!
-  session.exited = true
+  session.stopping = true
   assert.equal(hasSessionTerminalRepls("wake"), true)
   fake.__ptys[0]!.exitListener?.({ exitCode: 0 })
   assert.equal(hasSessionTerminalRepls("wake"), process.platform === "win32")
@@ -544,7 +544,7 @@ test("reapIdleSessions kills sessions past the idle window", async () => {
   session.lastActivityAt = Date.now() - IDLE_TIMEOUT_MS - 1000
   reapIdleSessions()
   assert.equal(fake.__ptys[0]!.killed, true)
-  assert.equal(session.exited, true)
+  assert.equal(session.processExited, true)
 })
 
 // ── exports ───────────────────────────────────────────────────────────
@@ -630,7 +630,8 @@ test("session disposal waits for PTY exit rather than the kill request", async (
   }
   const { sessionId } = firstJson<ReplOutput>(result)
   await execKill({ agentId: "owner", sessionId })
-  assert.equal(sessions.get(sessionId)!.exited, true)
+  assert.equal(sessions.get(sessionId)!.stopping, true)
+  assert.equal(sessions.get(sessionId)!.processExited, false)
   let stopped = false
   const proof = disposeTerminalRepls("owner").then(() => {
     stopped = true
@@ -762,4 +763,64 @@ test("Windows-shaped REPL lifecycle releases while session proof remains unavail
     false
   )
   assert.equal(hasSessionTerminalRepls("windows-repl"), true)
+})
+
+test("concurrent PTY admission reserves slots and failed starts release reservations", async () => {
+  const input = { agentId: "quota", shell: "fake", cwd: tmpdir, cols: 80, rows: 24 }
+  const limit = __testExports.MAX_SESSIONS_PER_AGENT
+  __setNodePtyForTesting(makeFakePty({ failSpawn: true }))
+  await Promise.all(Array.from({ length: limit }, () => execSpawn(input)))
+  const fake = makeFakePty()
+  __setNodePtyForTesting(fake)
+  const results = await Promise.all(Array.from({ length: limit + 2 }, () => execSpawn(input)))
+  assert.equal(fake.__ptys.length, limit)
+  assert.equal(results.filter((r) => r.isError).length, 2)
+})
+
+test("delayed PTY exit keeps its slot and allows stop retries until onExit", async () => {
+  const fake = makeFakePty()
+  __setNodePtyForTesting(fake)
+  const input = { agentId: "stop", shell: "fake", cwd: tmpdir, cols: 80, rows: 24 }
+  const { sessionId } = firstJson<ReplOutput>(await execSpawn(input))
+  const child = fake.__ptys[0]!
+  const ref = { sessionId, agentId: "stop" }
+  let attempts = 0
+  child.kill = () => {
+    attempts++
+  }
+  await execKill(ref)
+  await execKill({ ...ref, signal: "SIGKILL" })
+  assert.equal(attempts, 2)
+  const read = () => execRead({ ...ref, drain: false, maxBytes: 256 })
+  const waiting = firstJson<ReplOutput & { stopping: boolean }>(await read())
+  assert.equal(waiting.exited, false)
+  assert.equal(waiting.stopping, true)
+  assert.equal(hasRunningSessionTerminalRepls("stop"), true)
+  child.exitListener?.({ exitCode: 7 })
+  await execKill(ref)
+  assert.equal(attempts, 2)
+  assert.equal(firstJson<ReplOutput>(await read()).exitCode, 7)
+  assert.equal(hasRunningSessionTerminalRepls("stop"), false)
+})
+
+test("completed PTYs keep a bounded tail, then expire after the idle window", async () => {
+  const fake = makeFakePty()
+  __setNodePtyForTesting(fake)
+  const input = { agentId: "tails", shell: "fake", cwd: tmpdir, cols: 80, rows: 24 }
+  for (let i = 0; i < 2 * __testExports.MAX_SESSIONS_PER_AGENT; i++) {
+    const { sessionId } = firstJson<ReplOutput>(await execSpawn(input))
+    const child = fake.__ptys.at(-1)!
+    child.emitData(Buffer.alloc(OUTPUT_RING_BYTES, "a"))
+    child.emitData("end")
+    child.exitListener?.({ exitCode: 0 })
+    const row = firstJson<ReplOutput>(
+      await execRead({ agentId: "tails", sessionId, drain: false, maxBytes: 256 })
+    )
+    assert.equal(row.data, "a".repeat(253) + "end")
+    assert.equal(row.truncated, true)
+    assert.equal(row.exited, true)
+  }
+  assert.ok(sessions.size <= __testExports.MAX_SESSIONS_PER_AGENT)
+  reapIdleSessions(Date.now() + IDLE_TIMEOUT_MS + 100)
+  assert.equal(sessions.size, 0)
 })

@@ -1,4 +1,4 @@
-import { hookFailure } from "@cognia/hooks-kernel"
+import { hookFailure, type HookTimings } from "@cognia/hooks-kernel"
 import { awaitPending } from "../../shared/pending.ts"
 import {
   asRecord,
@@ -9,6 +9,7 @@ import {
   type PluginHookFrame,
 } from "../kernel/types.ts"
 export interface PluginHookDeps {
+  timings?: HookTimings
   emit?: (frame: PluginHookFrame) => void
   sessionId?: string
   pendingPluginHookCalls?: PendingPluginHooks
@@ -50,10 +51,8 @@ export interface PluginHookDeps {
  *
  * ## Failure policy
  *
- * Fail OPEN, always. A missing renderer (headless), a disabled plugin, a timeout
- * or a throwing handler all resolve to a warning, never a block — a hook bridge
- * that cannot be reached must not lock a user out of their own agent. The one
- * exception is an explicit `{ block }` decision the plugin itself returned.
+ * Bridge failures return warnings. Timeouts also carry a failure code so the
+ * kernel can apply the entry policy and the event's timeout contract.
  */
 
 /** Round-trip budget. Deliberately short: this can sit in the PreToolUse path. */
@@ -94,7 +93,7 @@ export function pluginHookOutcome(raw: unknown, label: string): HookOutcome {
   const response = asRecord(raw)
   if (response?.cancelled) return hookFailure.aborted()
   if (!response || response.timedOut) {
-    return { warning: `plugin hook ${label} timed out` }
+    return { failure: "timeout", warning: `plugin hook ${label} timed out` }
   }
   if (response.error) {
     return { warning: `plugin hook ${label} failed: ${String(response.error)}` }
@@ -161,6 +160,7 @@ export async function runPluginHookHandler(
   const promise = awaitPluginHookResponse(pending, execId, timeoutMs)
   const signal = deps.signal
   const onAbort = () => pending.get(execId)?.resolve({ cancelled: true })
+  const start = deps.timings && performance.now()
   signal?.addEventListener("abort", onAbort, { once: true })
   try {
     try {
@@ -178,6 +178,8 @@ export async function runPluginHookHandler(
     }
     return pluginHookOutcome(await promise, label)
   } finally {
+    if (deps.timings && start !== undefined)
+      deps.timings.pluginRoundTripMs = performance.now() - start
     signal?.removeEventListener("abort", onAbort)
   }
 }

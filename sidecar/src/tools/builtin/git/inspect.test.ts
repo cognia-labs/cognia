@@ -2,7 +2,7 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 
 import { execGitRepoInspect, execGitChanges } from "./inspect.ts"
-import { seededRepo, rm } from "../../../../test-support/git-repo.ts"
+import { seededRepo, git, rm } from "../../../../test-support/git-repo.ts"
 import { firstJson } from "../../../../test-support/tool-result.ts"
 import type { ToolResult } from "../../kernel/result.ts"
 
@@ -40,3 +40,20 @@ test("git_changes lists modified + untracked", async () => {
   assert.ok(files.has("a.txt"), "expected a.txt as changed")
   assert.ok(files.has("b.txt"), "expected b.txt as untracked")
 })
+
+test(
+  "git_changes preserves the destination and source of a rename",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const cwd = seededRepo()
+    t.after(() => rm(cwd))
+    const file = 'a "\n.txt'
+    git(["restore", "a.txt"], cwd)
+    git(["mv", "a.txt", file], cwd)
+    const { entries } = decodeJSON(await execGitChanges({ cwd }))
+    assert.deepEqual(
+      entries.find((e) => e.status === "R "),
+      { status: "R ", file, originalFile: "a.txt" }
+    )
+  }
+)

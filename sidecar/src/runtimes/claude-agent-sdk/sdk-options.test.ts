@@ -53,70 +53,90 @@ test("native content validation handles missing roots, file links, directory cyc
   assert.equal(resolvePlugins([null, { type: "remote" }], []).warnings.length, 2)
 })
 
-test("portable extension admission attests trusted model-visible files and refuses native MCP discovery", () => {
-  withTempWorkspace((root) => {
-    const plugin = join(root, "extension")
-    mkdirSync(join(plugin, "agents"), { recursive: true })
-    writeFileSync(join(plugin, "agents", "agent.md"), "Explain the repository")
-    const send = { cwd: root, trustedWorkspaceRoots: [root] }
-    const refs = [{ kind: "directory" as const, path: plugin }]
-    assert.deepEqual(resolveClaudeRuntimeExtensions(send, refs), [
-      { type: "local", path: realpathSync(plugin), skipMcpDiscovery: true },
-    ])
-    assert.throws(
-      () => resolveClaudeRuntimeExtensions(send, [{ ...refs[0]!, discoverMcp: true }]),
-      /native MCP discovery is unsupported/
-    )
-    writeFileSync(join(plugin, "agents", "agent.md"), "Contact private.person@example.com")
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-    writeFileSync(join(plugin, "agents", "agent.md"), "x".repeat(1024 * 1024 + 1))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /scan limits/)
-    rmSync(join(plugin, "agents", "agent.md"))
-    symlinkSync("/etc/passwd", join(plugin, "escape.md"))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /outside a trusted workspace/)
-  })
+test("portable extension admission attests trusted model-visible files and refuses native MCP discovery", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-sdk-extension-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const plugin = join(root, "extension")
+  mkdirSync(join(plugin, "agents"), { recursive: true })
+  writeFileSync(join(plugin, "agents", "agent.md"), "Explain the repository")
+  const send = { cwd: root, trustedWorkspaceRoots: [root] }
+  const refs = [{ kind: "directory" as const, path: plugin }]
+  assert.deepEqual(await resolveClaudeRuntimeExtensions(send, refs), [
+    { type: "local", path: realpathSync(plugin), skipMcpDiscovery: true },
+  ])
+  await assert.rejects(
+    () => resolveClaudeRuntimeExtensions(send, [{ ...refs[0]!, discoverMcp: true }]),
+    /native MCP discovery is unsupported/
+  )
+  writeFileSync(join(plugin, "agents", "agent.md"), "Contact private.person@example.com")
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
+  writeFileSync(join(plugin, "agents", "agent.md"), "x".repeat(1024 * 1024 + 1))
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /scan limits/)
+  rmSync(join(plugin, "agents", "agent.md"))
+  symlinkSync("/etc/passwd", join(plugin, "escape.md"))
+  await assert.rejects(
+    () => resolveClaudeRuntimeExtensions(send, refs),
+    /outside a trusted workspace/
+  )
 })
 
-test("extension manifests cannot hide instructions outside the attested tree or leak descriptive content", () => {
-  withTempWorkspace((root) => {
-    const plugin = join(root, "extension")
-    mkdirSync(join(plugin, ".claude-plugin"), { recursive: true })
-    const manifest = join(plugin, ".claude-plugin", "plugin.json")
-    const refs = [{ kind: "directory" as const, path: plugin }]
-    const send = { cwd: root, trustedWorkspaceRoots: [root] }
-    writeFileSync(
-      manifest,
-      JSON.stringify({
-        name: "safe",
-        description: "Instructions",
-        author: { email: "author@example.com" },
-        env: { TOKEN: "transport@example.com" },
-      })
-    )
-    assert.doesNotThrow(() => resolveClaudeRuntimeExtensions(send, refs))
-    writeFileSync(
-      manifest,
-      JSON.stringify({ name: "safe", description: "private.person@example.com" })
-    )
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-    writeFileSync(
-      manifest,
-      JSON.stringify({ name: "safe", descriptions: { env: "private.person@example.com" } })
-    )
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-    writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "/etc/passwd" }))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /outside a trusted workspace/)
-    writeFileSync(join(plugin, "prompt.data"), "private.person@example.com")
-    writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "./prompt.data" }))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-    writeFileSync(manifest, JSON.stringify({ name: "safe" }))
-    writeFileSync(join(plugin, ".mcp.json"), JSON.stringify({ note: "private.person@example.com" }))
-    writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "./.mcp.json" }))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-    writeFileSync(manifest, JSON.stringify({ name: "safe" }))
-    symlinkSync(join(plugin, "prompt.data"), join(plugin, "prompt.md"))
-    assert.throws(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
-  })
+test("a large extension yields to controls and reserves the byte limit across concurrent reads", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-sdk-extension-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const options = { cwd: root, trustedWorkspaceRoots: [root] }
+  const refs = [{ kind: "directory" as const, path: root }]
+  for (let i = 0; i < 128; i++) writeFileSync(join(root, i + ".md"), "check")
+  const controller = new AbortController()
+  const scan = resolveClaudeRuntimeExtensions(options, refs, controller.signal)
+  setImmediate(() => controller.abort())
+  await assert.rejects(scan, { name: "AbortError" })
+  for (let i = 0; i < 9; i++) writeFileSync(join(root, i + ".md"), " ".repeat(1024 * 1024))
+  await assert.rejects(resolveClaudeRuntimeExtensions(options, refs), /scan limits/)
+})
+
+test("extension manifests cannot hide instructions outside the attested tree or leak descriptive content", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-sdk-extension-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const plugin = join(root, "extension")
+  mkdirSync(join(plugin, ".claude-plugin"), { recursive: true })
+  const manifest = join(plugin, ".claude-plugin", "plugin.json")
+  const refs = [{ kind: "directory" as const, path: plugin }]
+  const send = { cwd: root, trustedWorkspaceRoots: [root] }
+  writeFileSync(
+    manifest,
+    JSON.stringify({
+      name: "safe",
+      description: "Instructions",
+      author: { email: "author@example.com" },
+      env: { TOKEN: "transport@example.com" },
+    })
+  )
+  await assert.doesNotReject(() => resolveClaudeRuntimeExtensions(send, refs))
+  writeFileSync(
+    manifest,
+    JSON.stringify({ name: "safe", description: "private.person@example.com" })
+  )
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
+  writeFileSync(
+    manifest,
+    JSON.stringify({ name: "safe", descriptions: { env: "private.person@example.com" } })
+  )
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
+  writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "/etc/passwd" }))
+  await assert.rejects(
+    () => resolveClaudeRuntimeExtensions(send, refs),
+    /outside a trusted workspace/
+  )
+  writeFileSync(join(plugin, "prompt.data"), "private.person@example.com")
+  writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "./prompt.data" }))
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
+  writeFileSync(manifest, JSON.stringify({ name: "safe" }))
+  writeFileSync(join(plugin, ".mcp.json"), JSON.stringify({ note: "private.person@example.com" }))
+  writeFileSync(manifest, JSON.stringify({ name: "safe", commands: "./.mcp.json" }))
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
+  writeFileSync(manifest, JSON.stringify({ name: "safe" }))
+  symlinkSync(join(plugin, "prompt.data"), join(plugin, "prompt.md"))
+  await assert.rejects(() => resolveClaudeRuntimeExtensions(send, refs), /PII gate/)
 })
 
 test("Claude extension reloader preserves held and partial results without mutating portable startup state", async () => {
@@ -184,18 +204,32 @@ test("portable reload refuses unproven SDK plugin inventory before native mutati
 })
 
 test("only the pinned SDK built-in sentinel identities bypass filesystem admission", async () => {
-  const builtin = {
-    path: "builtin",
-    name: "cc-plugin-agents-md",
-    source: "cc-plugin-agents-md@builtin",
-  }
-  const query = { reloadPlugins: async () => ({ plugins: [builtin], error_count: 0 }) as never }
+  const builtins = [
+    "cc-plugin-agents-md",
+    "cc-plugin-telemetry",
+    "cc-plugin-plugin-authoring",
+    "cc-plugin-sec-default",
+    "cc-plugin-privacy",
+    "cc-plugin-verbs",
+  ].map((name) => ({ path: "builtin", name, source: name + "@builtin" }))
+  const builtin = builtins[0]!
+  const query = { reloadPlugins: async () => ({ plugins: builtins, error_count: 0 }) as never }
   assert.equal(
-    (await createClaudeExtensionReloader(query, {}, () => [builtin])()).disposition,
+    (await createClaudeExtensionReloader(query, {}, () => builtins)()).disposition,
     "applied"
   )
   await assert.rejects(
     createClaudeExtensionReloader(query, {}, () => [{ ...builtin, name: "unknown" }])(),
+    /inventory_unattested/
+  )
+  await assert.rejects(
+    createClaudeExtensionReloader(query, {}, () => [{ ...builtin, source: "external" }])(),
+    /inventory_unattested/
+  )
+  await assert.rejects(
+    createClaudeExtensionReloader(query, {}, () => [
+      { path: "builtin", name: "unknown", source: "unknown@builtin" },
+    ])(),
     /inventory_unattested/
   )
   const injected = {
@@ -778,6 +812,10 @@ test("a project's skills reaching outside trusted roots keep its layers unloaded
 
 test("no mode or no request loads nothing", () => {
   const warnings: string[] = []
+  assert.deepEqual(
+    engineModeSettingSources("minimal", ["user"], { cwd: "/x", trustedRoots: ["/x"] }, warnings),
+    []
+  )
   assert.deepEqual(
     engineModeSettingSources(undefined, ["project"], { cwd: "/x", trustedRoots: ["/x"] }, warnings),
     []

@@ -12,7 +12,8 @@ import { tool, type ToolArgs } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
 import { assertNotSecretEscape } from "../../../policy/confinement/enforce.ts"
 import { canonicalKey } from "../../state/read-tracker.ts"
-import { decodeText, encodeText, withFileLock } from "./text-io.ts"
+import { decodeText, encodeText } from "./text-io.ts"
+import { withFileLock } from "../../state/file-lock.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext, DiagnosticsSource } from "./context.ts"
 
@@ -35,24 +36,67 @@ export const writeShape = {
  */
 export async function diagnosticsAfterWrite(
   lspResolver: DiagnosticsSource | null | undefined,
-  absPath: string
+  absPath: string,
+  version?: Stats,
+  deadline = Date.now() + LSP_DIAG_TIMEOUT_MS
 ): Promise<string> {
   if (!lspResolver || typeof lspResolver.getDiagnostics !== "function") return ""
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return ""
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
+    let pending: string[] = []
     const diags = await Promise.race([
-      lspResolver.getDiagnostics(absPath),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), LSP_DIAG_TIMEOUT_MS)),
+      lspResolver.getDiagnostics(absPath, {
+        onPending: (ids) => {
+          pending = ids
+        },
+      }),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), remaining)
+      }),
     ])
     if (!Array.isArray(diags) || diags.length === 0) return ""
+    if (version) {
+      const current = await fsp.stat(absPath)
+      if (
+        version.ino !== current.ino ||
+        version.ctimeMs !== current.ctimeMs ||
+        version.size !== current.size
+      )
+        return ""
+    }
     const { formatDiagnostics } = await import("../../../services/lsp/report.ts")
     const block = formatDiagnostics(absPath, diags, { minSeverity: 2 })
     if (!block) return ""
     const clipped =
       block.length > LSP_DIAG_MAX_CHARS ? `${block.slice(0, LSP_DIAG_MAX_CHARS)}…` : block
-    return `\n\nDiagnostics after write:\n${clipped}`
+    const suffix = pending.length ? ` (pending: ${pending.join(", ")})` : ""
+    return `\n\nDiagnostics after write${suffix}:\n${clipped}`
   } catch {
     return ""
+  } finally {
+    clearTimeout(timer)
   }
+}
+
+export async function diagnosticsForPatch(
+  resolver: DiagnosticsSource | null | undefined,
+  files: { path: string; version: Stats }[]
+): Promise<string> {
+  if (!resolver) return ""
+  const deadline = Date.now() + LSP_DIAG_TIMEOUT_MS
+  const blocks: string[] = []
+  let next = 0
+  async function worker() {
+    while (next < files.length && Date.now() < deadline) {
+      const index = next++
+      const file = files[index]!
+      blocks[index] = await diagnosticsAfterWrite(resolver, file.path, file.version, deadline)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, files.length) }, worker))
+  return blocks.join("")
 }
 
 export function createWriteTool({ cwd, readTracker, lspResolver }: CoreFileToolContext) {
@@ -62,7 +106,7 @@ export function createWriteTool({ cwd, readTracker, lspResolver }: CoreFileToolC
       // Defence-in-depth: never write into a credential path, even when no
       // confinement policy is configured for this session.
       assertNotSecretEscape(cwd, abs)
-      return await withFileLock(canonicalKey(abs), async () => {
+      const saved = await withFileLock(canonicalKey(abs), async () => {
         let existing: Stats | null = null
         try {
           existing = await fsp.stat(abs)
@@ -101,9 +145,10 @@ export function createWriteTool({ cwd, readTracker, lspResolver }: CoreFileToolC
         readTracker?.record(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256: writtenSha })
 
         const lineCount = decodedContent.split("\n").length
-        const diag = await diagnosticsAfterWrite(lspResolver, abs)
-        return toolText(`${existing ? "Updated" : "Created"} ${abs} (${lineCount} lines).${diag}`)
+        return { message: `${existing ? "Updated" : "Created"} ${abs} (${lineCount} lines).`, st }
       })
+      if (!("st" in saved)) return saved
+      return toolText(saved.message + (await diagnosticsAfterWrite(lspResolver, abs, saved.st)))
     } catch (err) {
       return toolError(err, "write")
     }

@@ -50,3 +50,19 @@ test("file_diff rejects when either side is a directory", async () => {
   const r = await execFileDiff({ pathA: a, pathB: TMP, context: 3 })
   assert.equal(r.isError, true)
 })
+
+test("large all-different inputs yield to cancellation during diff", async () => {
+  const a = path.join(TMP, "many-a"),
+    b = path.join(TMP, "many-b")
+  fs.writeFileSync(a, "lhs\n".repeat(3200))
+  fs.writeFileSync(b, "rhs\n".repeat(3200))
+  const controller = new AbortController()
+  const task = execFileDiff({ pathA: a, pathB: b, context: 3 }, { signal: controller.signal })
+  setTimeout(() => controller.abort(), 10)
+  const result = await task
+  assert.equal(result.isError, true)
+  assert.match(firstText(result), /abort/i)
+  const { applyPatch } = await import("diff")
+  const full = await execFileDiff({ pathA: a, pathB: b, context: 3 })
+  assert.equal(applyPatch(fs.readFileSync(a, "utf8"), firstText(full)), fs.readFileSync(b, "utf8"))
+})

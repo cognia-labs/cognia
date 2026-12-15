@@ -1,6 +1,10 @@
 import { pluginToolIsOpaqueEgress } from "../../tools/plugin/proxy.ts"
 import { drainPendingRoundTrips } from "../common/round-trips.ts"
-import { createRunBudgetGuard, withRunBudgetStep } from "../common/run-budget.ts"
+import {
+  createRunBudgetGuard,
+  RunBudgetSpentError,
+  withRunBudgetStep,
+} from "../common/run-budget.ts"
 import {
   personalEgressState,
   quiescePersonalEgress,
@@ -13,6 +17,7 @@ import {
   SemanticInterceptionError,
 } from "../../hooks/semantic-consumers.ts"
 import { createOutputReviewer } from "./output-review.ts"
+import type { createResultArchive } from "./tool-result-archive.ts"
 import { composeToolOutputReview } from "../../shared/tool-lifecycle-hooks.ts"
 import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
 import type { HooksConfig } from "../../hooks/kernel/types.ts"
@@ -21,13 +26,14 @@ import { createCompactor, manualCompactOutcomeEvent } from "./compaction.ts"
 import type { ToolSet } from "ai"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
-import type { AdapterCredentials } from "../../providers/protocol-adapters/types.ts"
+import type { AdapterCredentials, AdapterResult } from "../../providers/protocol-adapters/types.ts"
 import type { ProtocolExecChannel } from "../../providers/protocol-adapters/code-adapter.ts"
 import type { ConversationMessage } from "../../context/compaction.ts"
 import {
   isSummaryMessage,
   shouldCompact,
   AUTO_COMPACT_FRACTION,
+  getContextWindow,
   estimateTokens,
   TOOL_IMAGES_LEAD_TEXT,
 } from "../../context/compaction.ts"
@@ -36,7 +42,7 @@ import { partitionPrompt } from "../../providers/prompt-partition.ts"
 import { sanitizeToolMap } from "../../policy/tool-catalog/model-names.ts"
 import {
   normalizeCacheCreation,
-  normalizeUsageBlock,
+  normalizeServerToolUse,
   toLanguageModelUsage,
 } from "../../providers/usage-normalize.ts"
 import type { CallLedgerGate, CallReport } from "../common/call-ledger-gate.ts"
@@ -85,6 +91,8 @@ import {
 // A2UI remains Anthropic-only by design.
 
 import { randomUUID } from "node:crypto"
+import { setTimeout as delay } from "node:timers/promises"
+import { isAbsolute } from "node:path"
 import { classifyProviderError } from "@cognia/provider-routing/error-classifier"
 import { createEventAdapter } from "./events.ts"
 import { createToolCallRepair } from "../../tools/adapters/ai-sdk-tool-call-repair.ts"
@@ -100,11 +108,17 @@ import {
 } from "../common/call-ledger-gate.ts"
 import {
   STREAM_IDLE_TIMEOUT_MS,
-  StreamIdleTimeoutError,
   trackExecutingToolCall,
   withIdleTimeout,
 } from "../../providers/stream-watchdog.ts"
-import { resolveAdapter } from "../../providers/protocol-adapters/registry.ts"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { createPruneOverlay } from "../../context/projection-prune.ts"
+import {
+  appendRuntimeMeter,
+  createRuntimeMeter,
+  validateRuntimeOptions,
+} from "../../shared/runtime-meter.ts"
+import { isBuiltinProtocol, resolveAdapter } from "../../providers/protocol-adapters/registry.ts"
 import { buildModel } from "../../providers/protocol-adapters/ai-sdk-adapter.ts"
 import {
   resolveProviderProtocol,
@@ -298,6 +312,7 @@ export function dispatchAiSdk({
   buildMcpTools: buildMcpToolsOverride,
   streamIdleTimeoutMs,
 }: DispatchAiSdkOptions) {
+  validateRuntimeOptions(sendOptions)
   personalEgressState(sendOptions)
   // Code-level protocol adapters round-trip through the renderer; the host
   // resolves `protocol_adapter_*` against this Map (per-session, like
@@ -321,8 +336,12 @@ export function dispatchAiSdk({
     agentOverlay && typeof agentOverlay.prompt === "string" && agentOverlay.prompt.trim().length > 0
       ? agentOverlay.prompt
       : null
+  const routedTools = agentOverlay && Array.isArray(agentOverlay.tools) ? agentOverlay.tools : null
+  const parentTools = sendOptions.allowedTools
   const agentAllowedTools =
-    agentOverlay && Array.isArray(agentOverlay.tools) ? agentOverlay.tools : null
+    routedTools && parentTools?.length
+      ? routedTools.filter((name) => parentTools.includes(name))
+      : routedTools
   const agentDisallowedTools =
     agentOverlay &&
     Array.isArray(agentOverlay.disallowedTools) &&
@@ -341,6 +360,8 @@ export function dispatchAiSdk({
       ? {
           ...sendOptions,
           ...(agentAllowedTools ? { allowedTools: agentAllowedTools } : {}),
+          // An empty array alone means unrestricted on the AI SDK rail.
+          ...(agentAllowedTools?.length === 0 ? { toolSurface: "none" } : {}),
           ...(agentDisallowedTools
             ? {
                 disallowedTools: [
@@ -393,6 +414,15 @@ export function dispatchAiSdk({
     return null
   }
 
+  if (sendOptions.engineMode === "minimal" && !isBuiltinProtocol(protocol)) {
+    emit({
+      type: "session_ended",
+      sessionId,
+      code: "unsupported_protocol",
+      error: "Minimal mode requires a built-in tool-capable protocol.",
+    })
+    return null
+  }
   const protocolAdapter = resolvedAdapter
 
   // Live-switchable. The renderer can change the model mid-session via the
@@ -472,18 +502,19 @@ export function dispatchAiSdk({
   // The first turn fires immediately. Each queued entry pairs its prompt with
   // any per-turn volatile context (`dynamicSystemPrompt` delta / `dynamicTurnContext`)
   // so Turn 2+ updates never mutate the cached leading system prefix.
-  const inputStream = makeInputStream<{ content: Prompt; dynamicPrefix?: string }>()
+  type TurnInput = { content: Prompt; dynamicPrefix?: string; options: SendOptions }
+  const inputStream = makeInputStream<TurnInput>()
+  let nextTurnOptions = sendOptions
   let lastDeliveredDynamicSystemPrompt =
     typeof sendOptions.dynamicSystemPrompt === "string"
       ? sendOptions.dynamicSystemPrompt.trim()
       : ""
   let pendingDynamicPrefix: string | undefined
-  let active = false
-  // Per-TURN interrupt flag: `interrupt()` sets it to stop the in-flight turn,
-  // and `runTurn()` resets it at the head of the next turn. Distinct from
-  // `closing` so that interrupting a turn does NOT retire the (multi-turn)
-  // session — the next user message continues with the accumulated context.
+  // Ownership starts synchronously at admission, even while the consumer is
+  // waiting for an idle compaction. Only the oldest accepted turn is stopped.
+  let acceptedTurns = 1
   let cancelled = false
+  let pendingModel: string | undefined
   // Per-SESSION close flag: set only by `closeInput()` (explicit `close`). Once
   // true the dispatch loop stops and no further turns run.
   let closing = false
@@ -514,6 +545,10 @@ export function dispatchAiSdk({
   let nextTurnSemanticInterceptors = sendOptions.semanticInterceptors?.slice()
   let nextTurnApprovalTtlMs = sendOptions.approvalTtlMs
   const verificationBudget = createVerificationBudget()
+  const meter = createRuntimeMeter()
+  const overlay = sendOptions.contextPruneEnabled ? createPruneOverlay() : undefined
+  let turnIndex = 0
+  let currentDeadlineAt: number | undefined
   // The paired device's execution context of the send behind the NEXT turn, or
   // undefined for a host-started send. Per turn like the stamp: a reservation
   // is answerable only by the device whose send raised it (ADR-0188 D25).
@@ -549,6 +584,15 @@ export function dispatchAiSdk({
     sessionId,
     cwd: sendOptions.cwd,
     provider: "ai-sdk",
+    workspaceSnapshot: {
+      enabled:
+        sendOptions.workspaceSnapshotEnabled === true &&
+        sendOptions.execution?.hostRef === "desktop-sidecar" &&
+        !sendOptions.remoteExecutionContext &&
+        !!sendOptions.cwd &&
+        isAbsolute(sendOptions.cwd) &&
+        sendOptions.trustedWorkspaceRoots?.includes(sendOptions.cwd) === true,
+    },
     agentKind: sendOptions.agentKind,
     agentRef: sendOptions.agentRef,
     pluginTools: sendOptions.pluginTools,
@@ -580,6 +624,11 @@ export function dispatchAiSdk({
   // The session's tool map before ToolSearch wraps it, so a cap learned from a
   // provider rejection can rebuild the controller over the same tools.
   let baseTools: ToolSet | undefined
+  // A stream keeps one immutable set of tools. Rebuild from the original names
+  // at a leg boundary, including resident and inline tools, on every list change.
+  const changedServers = new Map<string, ToolSet>()
+  let refreshSurface: (() => Promise<void>) | undefined
+  let surfaceModel = model
   // Most tools one request may carry: the protocol's documented cap, tightened
   // by any lower one an upstream reports when it rejects a request.
   let toolLimit = toolDefinitionLimitFor(protocol)
@@ -587,6 +636,7 @@ export function dispatchAiSdk({
   // The system message naming the tools a cap deferred (kept in the leading
   // system block, which compaction preserves).
   let deferredToolsMessage: ConversationMessage | null = null
+  let modeMetrics: Record<string, unknown> | undefined
   const repairToolCallFn = createToolCallRepair()
 
   /** Tools the next request will carry. */
@@ -618,17 +668,36 @@ export function dispatchAiSdk({
    * `deferLoading` + server-side tool search without breaking custom relays or
    * Chat Completions endpoints.
    */
-  async function resolveNativeToolSearch(): Promise<{
-    strategy: "native-anthropic" | "native-openai" | "static-proxy"
-    nativeToolSearch?: import("ai").Tool
-  }> {
+  function nativeSearchFor(modelId: string) {
     if (
       protocol === "anthropic" &&
       provider === "anthropic" &&
       (!resolvedCreds.baseURL ||
         /^https:\/\/api\.anthropic\.com(?:\/|$)/i.test(resolvedCreds.baseURL)) &&
-      /^claude-(?:sonnet|opus)-(?:4-[5-9]|[5-9])/i.test(model)
-    ) {
+      /^claude-(?:sonnet|opus)-(?:4-[5-9]|[5-9])/i.test(modelId)
+    )
+      return "native-anthropic"
+    if (
+      protocol === "openai" &&
+      provider === "openai" &&
+      isGenuineOpenAiEndpoint(resolvedCreds.baseURL) &&
+      /^gpt-(?:5\.[4-9]|[6-9])/i.test(modelId) &&
+      decideOpenAiEndpointFlavor({
+        providerId: provider,
+        baseURL: resolvedCreds.baseURL,
+        apiFlavor: resolvedCreds.apiFlavor,
+      }) === "responses"
+    )
+      return "native-openai"
+    return "static-proxy"
+  }
+
+  async function resolveNativeToolSearch(): Promise<{
+    strategy: "native-anthropic" | "native-openai" | "static-proxy"
+    nativeToolSearch?: import("ai").Tool
+  }> {
+    const nativeStrategy = nativeSearchFor(model)
+    if (nativeStrategy === "native-anthropic") {
       try {
         const mod = (await import("@ai-sdk/anthropic")) as {
           anthropic?: { tools?: { toolSearchBm25_20251119?: () => import("ai").Tool } }
@@ -641,17 +710,7 @@ export function dispatchAiSdk({
         // Fall through to static-proxy if optional SDK export is unavailable.
       }
     }
-    if (
-      protocol === "openai" &&
-      provider === "openai" &&
-      isGenuineOpenAiEndpoint(resolvedCreds.baseURL) &&
-      /^gpt-(?:5\.[4-9]|[6-9])/i.test(model) &&
-      decideOpenAiEndpointFlavor({
-        providerId: provider,
-        baseURL: resolvedCreds.baseURL,
-        apiFlavor: resolvedCreds.apiFlavor,
-      }) === "responses"
-    ) {
+    if (nativeStrategy === "native-openai") {
       try {
         const mod = (await import("@ai-sdk/openai")) as {
           openai?: { tools?: { toolSearch?: () => import("ai").Tool } }
@@ -676,10 +735,16 @@ export function dispatchAiSdk({
     if (!baseTools) return
     const total = Object.keys(baseTools).length
     const overLimit = toolLimit !== null && total > toolLimit
-    const searchMode = resolveToolSearchMode(agentScopedSendOptions, "off")
-    if (toolSearchController) {
-      if (toolLimit !== null) toolSearchController.setMaxActiveTools(toolLimit)
-    } else if (searchMode === "on" || searchMode === "auto" || overLimit) {
+    const searchMode = resolveToolSearchMode(
+      agentScopedSendOptions,
+      agentScopedSendOptions.engineMode ? "auto" : "off"
+    )
+    const forceDeferral =
+      agentScopedSendOptions.engineMode === "minimal" ||
+      (agentScopedSendOptions.engineMode === "enhanced" && searchMode !== "off")
+    toolsCache = baseTools
+    toolSearchController = null
+    if (forceDeferral || searchMode === "on" || searchMode === "auto" || overLimit) {
       const {
         createAiSdkToolSearchController,
         conversationUsedToolSearch,
@@ -690,29 +755,37 @@ export function dispatchAiSdk({
       } = await import("../../tools/adapters/ai-sdk-tool-search.ts")
       const usedBefore = conversationUsedToolSearch(conversation)
       const autoTriggered =
+        !forceDeferral &&
         searchMode === "auto" &&
         (overLimit || usedBefore || (await shouldAutoDeferTools(baseTools)))
-      if (searchMode === "on" || autoTriggered || overLimit) {
+      if (forceDeferral || searchMode === "on" || autoTriggered || overLimit) {
         const nativeSelection =
-          overLimit || usedBefore
+          agentScopedSendOptions.engineMode === "minimal" || overLimit || usedBefore
             ? { strategy: "static-proxy" as const }
             : await resolveNativeToolSearch()
         const controller = createAiSdkToolSearchController({
           tools: baseTools,
           sendOptions: agentScopedSendOptions,
           toolNameAliases,
-          force: overLimit || autoTriggered,
+          force: forceDeferral || overLimit || autoTriggered,
           maxActiveTools: toolLimit,
           strategy: nativeSelection.strategy,
           nativeToolSearch: nativeSelection.nativeToolSearch,
-          residentTools: searchMode === "on" ? [] : (TOOL_NAMES_BY_CATEGORY.coreFiles ?? []),
+          onWarning: (message) => {
+            log("warn", message)
+            emit({ type: "runtime_warning", sessionId, code: "ambiguous_tool_name", message })
+          },
+          residentTools:
+            forceDeferral || searchMode === "on" ? [] : (TOOL_NAMES_BY_CATEGORY.coreFiles ?? []),
         })
         toolSearchController =
           controller &&
           controller.strategy === "static-proxy" &&
           !overLimit &&
           !usedBefore &&
-          !(await deferralPaysOff(controller))
+          (forceDeferral
+            ? controller.deferredToolNames().length === 0
+            : !(await deferralPaysOff(controller)))
             ? null
             : controller
         if (toolSearchController) {
@@ -732,8 +805,40 @@ export function dispatchAiSdk({
         }
       }
     }
+    setDeferredToolsMessage(toolSearchController?.deferredToolsPrompt() ?? null)
+    const engineMode = agentScopedSendOptions.engineMode
+    if (engineMode === "minimal" || engineMode === "enhanced") {
+      const { definitionSize } = await import("../../tools/adapters/ai-sdk-tool-search.ts")
+      const active = toolSearchController?.activeToolNames() ?? Object.keys(toolsCache)
+      const sizes = await Promise.all(
+        active.map((name) => definitionSize(name, toolsCache?.[name]))
+      )
+      const system = conversation.filter((m) => m.role === "system")
+      const staticPrefixEstTokens = sizes.includes(null)
+        ? null
+        : estimateTokens(system) +
+          Math.ceil(sizes.reduce<number>((sum, n) => sum + (n ?? 0), 0) / 4)
+      // Remote tiers share tool names. Only log known labels, including for older hosts.
+      const tier = ["os", "container", "microvm", "cua-desktop"].find(
+        (name) => name === sendOptions.aiSdkSandboxTier
+      )
+      modeMetrics = {
+        engineMode,
+        sandboxTier:
+          tier ??
+          (sendOptions.builtinProcessSandbox
+            ? "os"
+            : active.some((name) => name.startsWith("sandbox_"))
+              ? "sandbox"
+              : sendOptions.workspaceRestricted
+                ? "restricted"
+                : "local"),
+        residentToolCount: active.length,
+        deferredToolCount: toolSearchController?.deferredToolNames().length ?? 0,
+        staticPrefixEstTokens,
+      }
+    }
     if (!toolSearchController) return
-    setDeferredToolsMessage(toolSearchController.deferredToolsPrompt())
     if (!overLimit || toolLimit === null) return
     if (warnedToolLimit === toolLimit) return
     warnedToolLimit = toolLimit
@@ -757,6 +862,7 @@ export function dispatchAiSdk({
   /** @type {(() => Promise<void>) | null} */
   let mcpClose: (() => Promise<void>) | null = null
   let mcpGeneration = 0
+  let resultArchive: ReturnType<typeof createResultArchive>
   const toolSession = createToolSessionContext({
     sendOptions,
     log,
@@ -769,31 +875,19 @@ export function dispatchAiSdk({
   })
 
   // Agentic step budget for the WHOLE user turn. The turn runs a manual agent
-  // loop (see `runTurn`) of `STEP_CHUNK`-step legs until the model naturally
-  // stops or this budget is exhausted — a runaway backstop, NOT a task-length
-  // limit. Precedence: an explicit `maxTurns` (subagents / `/goal` set a
-  // deliberate small budget) wins; otherwise the configurable `aiSdkMaxSteps`;
-  // otherwise 256. This replaces a hard 16-step single leg that silently stopped
-  // any multi-tool task on every non-Anthropic provider — the Anthropic Agent
-  // SDK loops unbounded, so the two channels were badly asymmetric.
-  // Per-leg agentic step cap. Each `streamText` leg re-sends the whole growing
-  // conversation, so a LARGER chunk means fewer legs → fewer full re-sends for a
-  // long tool-using turn (less prompt-token overhead). The trade-off: a larger
-  // chunk runs more steps between the per-leg `maybeCompact` check, so the window
-  // is inspected less often within a turn — keep the default modest (16) and let
-  // callers opt into a larger chunk via `aiSdkStepChunk`. Parallel tool calls
-  // within a single step are handled natively by AI SDK (multiple tool-calls per
-  // step execute concurrently), so this only bounds sequential tool-use depth.
-  const STEP_CHUNK = resolveStepChunk(sendOptions.aiSdkStepChunk)
-  const baseStepsBudget =
-    typeof sendOptions.maxTurns === "number" && sendOptions.maxTurns > 0
-      ? sendOptions.maxTurns
-      : typeof sendOptions.aiSdkMaxSteps === "number" && sendOptions.aiSdkMaxSteps > 0
-        ? sendOptions.aiSdkMaxSteps
-        : 256
-  // A routed `@agent` clamps the loop by its own `maxTurns` (parity with the
-  // Anthropic Agent SDK). Clamp DOWN only — never widen the turn's budget.
-  const maxStepsBudget = agentMaxTurns ? Math.min(baseStepsBudget, agentMaxTurns) : baseStepsBudget
+  // loop. Limits belong to the send, including a retained session's next send.
+  function turnLimits(options: SendOptions) {
+    const base =
+      typeof options.maxTurns === "number" && options.maxTurns > 0
+        ? options.maxTurns
+        : typeof options.aiSdkMaxSteps === "number" && options.aiSdkMaxSteps > 0
+          ? options.aiSdkMaxSteps
+          : 256
+    return {
+      maxStepsBudget: agentMaxTurns ? Math.min(base, agentMaxTurns) : base,
+      stepChunk: resolveStepChunk(options.aiSdkStepChunk),
+    }
+  }
 
   function flushAdapter(events: unknown[]) {
     for (const e of events) {
@@ -943,6 +1037,8 @@ export function dispatchAiSdk({
       },
       set lastInputTokens(value) {
         lastInputTokens = value
+        // The compactor clears its usage calibration only on publication.
+        if (value === 0) overlay?.reset()
       },
       get promptOverheadTokens() {
         return compactionPromptOverhead
@@ -993,8 +1089,8 @@ export function dispatchAiSdk({
   let idleCompaction: Promise<void> | null = null
   const executorId = randomUUID()
 
-  function interruptTurn(reason = "interrupted", error?: FenceDeniedError) {
-    cancelled = true
+  function interruptTurn(reason = "interrupted", error?: Error) {
+    cancelled = acceptedTurns > 0
     invalidateCompaction()
     // Drain BEFORE the abort: an approval's abort listener takes the waiter
     // out of `pendingApprovals`, so a drain after it found nothing and every
@@ -1037,7 +1133,7 @@ export function dispatchAiSdk({
    * also fires the settings `StopFailure` hooks; they only observe, so they
    * never hold the turn's end.
    */
-  function endTurn(frame: Record<string, unknown>) {
+  function publishTurnEnd(frame: Record<string, unknown>) {
     emit(frame)
     if (
       settingsHooks?.has("StopFailure") &&
@@ -1115,33 +1211,70 @@ export function dispatchAiSdk({
     return {}
   }
 
-  async function runTurn() {
-    // A user send can arrive while an idle manual compaction is awaiting its
-    // provider. Publish that result before starting this turn's model stream.
-    while (idleCompaction) await idleCompaction
-    if (active || closing) return
-    // Clear any leftover interrupt from a previous turn so this turn streams.
-    cancelled = false
-    active = true
+  function applyModel(next: string) {
+    overlay?.reset()
+    invalidateCompaction()
+    model = next
+    compactionPromptOverhead = 0
+    sendOptions.model = next
+    adapter.setModel(next)
+  }
+
+  async function runTurn({ content, dynamicPrefix, options }: TurnInput) {
+    const { maxStepsBudget, stepChunk } = turnLimits(options)
+    const abortController = new AbortController()
+    activeAbortController = abortController
+    if (cancelled || closing) {
+      cancelled = true
+      abortController.abort()
+    }
+    // Publish only after releasing ownership. A listener may immediately send again.
+    let terminal: Record<string, unknown> | undefined
+    const endTurn = (frame: Record<string, unknown>) => {
+      terminal = frame
+    }
     emit({ type: "executor_started", sessionId, executorId })
     // Cached native/MCP permission gates retain these options objects. Their
     // caller binding belongs to the current send, including an absent context
     // for a Host-originated turn, rather than the session's first generation.
+    // A paired device owns one send, including every model step in that
+    // send. Even an identical context on a later send starts a new archive.
+    if (nextTurnRemoteContext != null) resultArchive?.clear()
     sendOptions.remoteExecutionContext = nextTurnRemoteContext
     agentScopedSendOptions.remoteExecutionContext = nextTurnRemoteContext
+    // Refresh the local ToolSearch view without reconnecting transports or
+    // discarding reviewed result handles on every change of provider health.
+    agentScopedSendOptions.mcpCachedTools = options.mcpCachedTools
     const turnStartedAt = Date.now()
+    // Model changes keep this loop. Admission and the compactor share the
+    // same options object, so they must see the new deployment's window.
+    if (options.compaction) sendOptions.compaction = options.compaction
+    const rawMeter = options.runtimeMeter ?? sendOptions.runtimeMeter
+    const meterOptions = rawMeter && {
+      ...rawMeter,
+      factsOnly: rawMeter.factsOnly ?? sendOptions.engineMode === "minimal",
+    }
+    const overflowOnly = sendOptions.compaction?.trigger === "overflow-only"
+    const overflowThreshold =
+      overflowOnly && sendOptions.compaction?.enabled !== false ? 0.97 : undefined
+    meter.start(meterOptions, ++turnIndex, turnStartedAt)
     const verificationWasEnabled = verificationBudget.snapshot().enabled
     verificationBudget.reset(nextTurnVerificationBudget)
+    sendOptions.preCompactPluginHook = options.preCompactPluginHook
     sendOptions.semanticInterceptors = nextTurnSemanticInterceptors?.slice()
     sendOptions.approvalTtlMs = nextTurnApprovalTtlMs
     nextTurnVerificationBudget = undefined
     let closePreviousMcp: (() => Promise<void>) | null = null
     if (verificationWasEnabled !== verificationBudget.snapshot().enabled) {
+      resultArchive?.close()
       mcpGeneration += 1
       closePreviousMcp = mcpClose
       mcpClose = null
       toolsCache = undefined
       toolSearchController = null
+      changedServers.clear()
+      refreshSurface = undefined
+      baseTools = undefined
     }
     // Report the turn as running, the way the Agent SDK does. HostState starts
     // the turn on it (and counts the message that started it as delivered);
@@ -1199,6 +1332,10 @@ export function dispatchAiSdk({
     // stream is alive, then emit it before the clean interrupted session end.
     let accInputTokens = 0
     let accOutputTokens = 0
+    let incompleteUsage = false
+    let legSteps = 0
+    let missingStepInput = false
+    let missingStepOutput = false
     let lastUsageForFinish: Record<string, unknown> | null = null
     let currentLegStepInputTokens = 0
     let currentLegStepOutputTokens = 0
@@ -1207,9 +1344,8 @@ export function dispatchAiSdk({
     const emptyCacheUsage = () => ({ read: 0, total: 0, ephemeral5m: 0, ephemeral1h: 0 })
     const accCacheUsage = emptyCacheUsage()
     let currentLegStepCacheUsage = emptyCacheUsage()
-    // Reasoning is reported on the leg total like input and output; the
-    // server-tool counters only on each step's provider block (`usage.raw`),
-    // which the leg total does not aggregate, so they are summed per step.
+    // Reasoning usually arrives in the total. Server-tool counters can
+    // arrive on individual steps, in the total, or in both places.
     let accReasoningTokens = 0
     let currentLegStepReasoningTokens = 0
     const turnServerToolUse: Record<string, number> = {}
@@ -1228,8 +1364,10 @@ export function dispatchAiSdk({
       const provider = record(usage.raw)
       return Object.keys(provider).length > 0 ? { ...provider, ...usage } : usage
     }
+    const tokenCount = (value: unknown) =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
     const reportedNumber = (...values: unknown[]) =>
-      values.some((value) => typeof value === "number" && Number.isFinite(value) && value >= 0)
+      values.some((value) => tokenCount(value) !== undefined)
     const addCacheUsage = (
       target: ReturnType<typeof emptyCacheUsage>,
       value: unknown,
@@ -1243,17 +1381,13 @@ export function dispatchAiSdk({
       const ttl5m = reportedNumber(split.ephemeral_5m_input_tokens, split.ephemeral5mInputTokens)
       const ttl1h = reportedNumber(split.ephemeral_1h_input_tokens, split.ephemeral1hInputTokens)
       const flatWrites = reportedNumber(reported.cacheWrite, raw.cache_creation_input_tokens)
-      const zeroWrites = flatWrites && creation.total === 0
+      const writes = creation.total || tokenCount(reported.cacheWrite) || 0
+      const zeroWrites = flatWrites && writes === 0
       const merged5m = zeroWrites ? 0 : ttl5m ? creation.ephemeral5m : fallback.ephemeral5m
       const merged1h = zeroWrites ? 0 : ttl1h ? creation.ephemeral1h : fallback.ephemeral1h
-      target.read += reportedNumber(reported.cacheRead, raw.cache_read_input_tokens)
-        ? (normalizeUsageBlock(value).cache_read_input_tokens as number)
-        : fallback.read
-      target.total += flatWrites
-        ? creation.total
-        : ttl5m || ttl1h
-          ? merged5m + merged1h
-          : fallback.total
+      target.read +=
+        tokenCount(reported.cacheRead) ?? tokenCount(raw.cache_read_input_tokens) ?? fallback.read
+      target.total += flatWrites ? writes : ttl5m || ttl1h ? merged5m + merged1h : fallback.total
       target.ephemeral5m += merged5m
       target.ephemeral1h += merged1h
     }
@@ -1262,27 +1396,49 @@ export function dispatchAiSdk({
     // per-leg fields these are never reset between legs.
     let turnLastStepInputTokens = 0
     let turnLastStepOutputTokens = 0
-    const budget = sendOptions.runBudget ? createRunBudgetGuard(sendOptions.runBudget) : undefined
+    const budget = options.runBudget ? createRunBudgetGuard(options.runBudget) : undefined
+    // Providers can put the same charge in both a step and its leg total.
+    // Prefer step counters, filling only missing tool names from the total.
+    const legServerTools = new Set<string>()
+    const recordServerTools = (usage: unknown, aggregate: boolean) => {
+      const counters = normalizeServerToolUse(withProviderUsage(usage))
+      if (!counters) return
+      for (const [tool, count] of Object.entries(counters)) {
+        if (aggregate && legServerTools.has(tool)) continue
+        legServerTools.add(tool)
+        turnServerToolUse[tool] = (turnServerToolUse[tool] ?? 0) + count
+      }
+    }
+    const requestCounts = (usage: Record<string, unknown>) => {
+      const normalized = toLanguageModelUsage(usage)
+      let input = tokenCount(normalized.inputTokens.total)
+      const output = tokenCount(normalized.outputTokens.total ?? usage.output_tokens)
+      // Native input_tokens excludes both cache tiers. The SDK total includes them.
+      const fresh = tokenCount(usage.input_tokens)
+      if (input === undefined && fresh !== undefined) {
+        input =
+          fresh +
+          (tokenCount(usage.cache_read_input_tokens) ?? 0) +
+          normalizeCacheCreation(usage).total
+      }
+      return { input, output }
+    }
     const recordCompletedStepUsage = (value: unknown) => {
       const usage = record(value)
-      if (!usage || typeof usage !== "object") return
-      budget?.observe(usage)
-      const input = usage.inputTokens ?? usage.promptTokens
-      const output = usage.outputTokens ?? usage.completionTokens
-      if (typeof input === "number" && input > 0) {
+      legSteps++
+      const { input, output } = requestCounts(usage)
+      budget?.observe({ inputTokens: input ?? 0, outputTokens: output ?? 0 })
+      missingStepInput ||= input === undefined
+      missingStepOutput ||= output === undefined
+      if (input !== undefined && input > 0) {
         currentLegStepInputTokens += input
         currentLegLastInputTokens = input
         turnLastStepInputTokens = input
-        turnLastStepOutputTokens = typeof output === "number" && output > 0 ? output : 0
+        turnLastStepOutputTokens = output ?? 0
       }
-      if (typeof output === "number" && output > 0) currentLegStepOutputTokens += output
+      currentLegStepOutputTokens += output ?? 0
       currentLegStepReasoningTokens += reasoningOf(usage)
-      for (const [tool, count] of Object.entries(
-        record(record(usage.raw).server_tool_use ?? usage.server_tool_use)
-      )) {
-        if (typeof count === "number" && Number.isFinite(count) && count > 0)
-          turnServerToolUse[tool] = (turnServerToolUse[tool] ?? 0) + count
-      }
+      recordServerTools(usage, false)
       currentLegStepUsage = usage
       addCacheUsage(currentLegStepCacheUsage, usage)
     }
@@ -1290,12 +1446,13 @@ export function dispatchAiSdk({
       const inputTokens = accInputTokens + currentLegStepInputTokens
       const outputTokens = accOutputTokens + currentLegStepOutputTokens
       const base = lastUsageForFinish ?? currentLegStepUsage
-      if (!base && inputTokens <= 0 && outputTokens <= 0) return undefined
+      if (!base && !incompleteUsage && inputTokens <= 0 && outputTokens <= 0) return undefined
       const cacheRead = accCacheUsage.read + currentLegStepCacheUsage.read
       const cacheWrite = accCacheUsage.total + currentLegStepCacheUsage.total
       const reasoning = accReasoningTokens + currentLegStepReasoningTokens
       return {
         ...(base ?? {}),
+        ...(incompleteUsage ? { incomplete: true } : {}),
         // The turn's own totals, never the last leg's or step's: the base's
         // breakdowns would otherwise describe one call of a many-call turn.
         // AI SDK `inputTokens` includes both cache tiers; the uncached part is
@@ -1331,6 +1488,7 @@ export function dispatchAiSdk({
         ...(turnLastStepInputTokens > 0 || lastInputTokens > 0
           ? { contextInputTokens: turnLastStepInputTokens || lastInputTokens }
           : {}),
+        ...(overflowThreshold ? { autoCompactThreshold: overflowThreshold } : {}),
         // Explicit window occupancy. The summed usage above also sums the
         // cache-read counter across steps, and AI SDK `inputTokens` already
         // includes cached tokens, so "input + cache read" overstated the window
@@ -1349,33 +1507,51 @@ export function dispatchAiSdk({
     // turn N+1 never re-emits turn N's reply — the "duplicate output" bug). The
     // adapter is created once per session, so `init` is emitted only once.
     let turnProducedOutput = false
+    let deadlineError: { message: string; code: string } | undefined
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+    const deadlineAt = budget?.deadlineAt
+    currentDeadlineAt = deadlineAt
+    const checkDeadline = () => {
+      if (deadlineAt === undefined || cancelled) return
+      const remaining = deadlineAt - Date.now()
+      if (remaining > 0) {
+        deadlineTimer = setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647))
+        return
+      }
+      const error = new RunBudgetSpentError("deadline_exceeded")
+      deadlineError = { message: error.message, code: "deadline_exceeded" }
+      interruptTurn(deadlineError.code, error)
+    }
     try {
+      checkDeadline()
+      if (idleCompaction) await idleCompaction
+      abortController.signal.throwIfAborted()
+      pushUserToConversation(content, dynamicPrefix)
       const creds = sendOptions.providerCredentials ?? {}
       // `modelParams` carries the provider's configured sampling settings
       // (temperature, maxOutputTokens, topP, topK, penalties, stopSequences,
       // seed, maxRetries) in AI SDK v6 call-option naming. Spread them so the
       // turn honours the user's provider config instead of silently dropping
       // every knob. Undefined keys are omitted by the builder upstream.
-      const configured = sendOptions.modelParams ?? {}
-      // ADR-0243 hold: each leg asks for no more output than the hold still buys.
-      const modelParams = budget
-        ? {
-            ...configured,
-            maxOutputTokens: budget.nextOutputCap(
-              typeof configured.maxOutputTokens === "number"
-                ? configured.maxOutputTokens
-                : undefined
-            ),
-          }
-        : configured
+      const configured = options.modelParams ?? {}
+      const retryLimit =
+        typeof configured.maxRetries === "number"
+          ? Math.min(configured.maxRetries, MAX_TRANSPORT_RETRIES)
+          : MAX_TRANSPORT_RETRIES
+      const paramsForRequest = () =>
+        budget
+          ? {
+              ...configured,
+              maxOutputTokens: budget.nextOutputCap(
+                typeof configured.maxOutputTokens === "number"
+                  ? configured.maxOutputTokens
+                  : undefined
+              ),
+            }
+          : configured
       lastCreds = creds
-      lastModelParams = modelParams
+      lastModelParams = configured
 
-      // Created BEFORE any compaction so `interrupt()` can abort the one-shot
-      // summary call too (previously the controller was created after
-      // `maybeCompact`, leaving the summary request un-abortable).
-      const abortController = new AbortController()
-      activeAbortController = abortController
       // Only a latched denial refuses the turn; a lease renewed since the last
       // turn's deadline is checked by each tool's admission.
       workerAdmission?.assertOpen()
@@ -1383,6 +1559,8 @@ export function dispatchAiSdk({
       // prompt ends the turn as refused (never as a finished answer): the hook
       // notice already says why.
       const admission = await admitTurnPrompt(abortController.signal)
+      overlay?.beginTurn(conversation.at(-1))
+      abortController.signal.throwIfAborted()
       if (admission.blocked !== undefined) {
         endTurn({
           type: "session_ended",
@@ -1426,7 +1604,7 @@ export function dispatchAiSdk({
       if (manualCompactPending) {
         const { focus } = manualCompactPending
         manualCompactPending = null
-        await maybeCompact(creds, modelParams, { force: true, focus })
+        await maybeCompact(creds, paramsForRequest(), { force: true, focus })
       }
 
       // Build native AI SDK tools (built-in + plugin) once. Lazy-imported so
@@ -1443,6 +1621,28 @@ export function dispatchAiSdk({
           // Own the tool gate's guard here so it can be reset per turn (F1).
           const toolDoomGuard = createDoomLoopGuard()
           doomGuards.push(toolDoomGuard)
+          if (
+            agentScopedSendOptions.compaction?.enabled !== false &&
+            (agentScopedSendOptions.compaction?.maxToolResultTokens ?? 0) > 0
+          ) {
+            const { createResultArchive } = await import("./tool-result-archive.ts")
+            const { createToolPermissionGate } =
+              await import("../../policy/permission/ai-sdk-gate.ts")
+            resultArchive = createResultArchive({
+              options: agentScopedSendOptions,
+              gate: createToolPermissionGate({
+                emit,
+                sessionId,
+                pendingApprovals,
+                sendOptions: agentScopedSendOptions,
+                doomGuard: toolDoomGuard,
+                hostRpc,
+                lifecycleHooks: settingsHooks,
+              }),
+              worker: workerAdmission,
+              review: toolOutputReview,
+            })
+          }
           toolsCache = buildAiSdkTools({
             // A routed `@agent` narrows the built-in tool allowlist to its own
             // tools and unions its deny-list on top (same allowlist mechanism
@@ -1453,6 +1653,8 @@ export function dispatchAiSdk({
             pendingApprovals,
             pendingPluginToolCalls,
             verificationBudget,
+            deadlineAt: () => currentDeadlineAt,
+            ...(overlay ? { pruneContext: overlay.execute } : {}),
             workerToolAdmission: workerAdmission,
             ...toolSession.toolContext(),
             doomGuard: toolDoomGuard,
@@ -1470,7 +1672,11 @@ export function dispatchAiSdk({
           // gated) tools. Connect once per session; close on teardown. A failure
           // logs and degrades to the built-in/plugin tools rather than breaking
           // the turn.
-          if (sendOptions.mcpServers && Object.keys(sendOptions.mcpServers).length > 0) {
+          if (
+            !(sendOptions.engineMode && sendOptions.permissionMode === "plan") &&
+            sendOptions.mcpServers &&
+            Object.keys(sendOptions.mcpServers).length > 0
+          ) {
             try {
               const buildAiSdkMcpTools =
                 buildMcpToolsOverride ??
@@ -1618,13 +1824,8 @@ export function dispatchAiSdk({
                 lazyDeferServers,
                 onServerToolsChanged: (serverName, refreshedTools) => {
                   if (closing || generation !== mcpGeneration) return
-                  const activeController = toolSearchController
-                  if (!activeController) return
-                  const renamed = sanitizeToolMap(refreshedTools as ToolSet)
-                  for (const [modelName, original] of renamed.aliases) {
-                    toolNameAliases.set(modelName, original)
-                  }
-                  activeController.updateDeferredServerTools(serverName, renamed.tools)
+                  resultArchive?.refreshServer(serverName, refreshedTools)
+                  changedServers.set(serverName, refreshedTools as ToolSet)
                 },
                 ...(onElicitation ? { onElicitation } : {}),
                 emitMcpMetric: (metric) =>
@@ -1647,16 +1848,8 @@ export function dispatchAiSdk({
                   .catch((err) => log("warn", `stale mcp teardown failed: ${errorToMessage(err)}`))
               } else {
                 mcpClose = mcp.close
-                if (Object.keys(mcp.tools).length > 0) {
-                  const merged = { ...toolsCache, ...mcp.tools }
-                  // Re-sort so the tools map serializes identically across turns
-                  // (prompt-cache prefix stability), matching buildAiSdkTools.
-                  toolsCache = Object.fromEntries(
-                    Object.keys(merged)
-                      .sort()
-                      .map((k) => [k, merged[k]])
-                  ) as ToolSet
-                }
+                if (Object.keys(mcp.tools).length > 0)
+                  toolsCache = { ...toolsCache, ...mcp.tools } as ToolSet
               }
             } catch (err) {
               log(
@@ -1666,71 +1859,103 @@ export function dispatchAiSdk({
             }
           }
 
-          for (const [name, definition] of Object.entries(toolsCache ?? {})) {
-            const execute = definition.execute
-            const policyName = aiSdkToolPolicyName(definition) ?? name
-            const pluginEntry =
-              aiSdkToolPolicyName(definition) &&
-              (sendOptions.pluginTools ?? []).find(
-                (entry) => policyName === "mcp__cognia-plugin-tools__" + entry.name
+          const originalTools = toolsCache
+          const wrapped = new WeakSet<object>()
+          refreshSurface = async () => {
+            const capabilityChanged = nativeSearchFor(surfaceModel) !== nativeSearchFor(model)
+            surfaceModel = model
+            if (capabilityChanged) {
+              toolLimit = toolDefinitionLimitFor(protocol)
+              warnedToolLimit = null
+            }
+            if (baseTools && !changedServers.size) {
+              if (capabilityChanged) await capToolSurface()
+              return
+            }
+            if (changedServers.size) {
+              const { replaceServerTools } =
+                await import("../../tools/adapters/ai-sdk-tool-search.ts")
+              for (const [server, definitions] of changedServers)
+                replaceServerTools(originalTools, server, definitions)
+              changedServers.clear()
+            }
+            for (const [name, definition] of Object.entries(originalTools)) {
+              if (wrapped.has(definition)) continue
+              const execute = definition.execute
+              const policyName = aiSdkToolPolicyName(definition) ?? name
+              const pluginEntry =
+                aiSdkToolPolicyName(definition) &&
+                (sendOptions.pluginTools ?? []).find(
+                  (entry) => policyName === "mcp__cognia-plugin-tools__" + entry.name
+                )
+              if (
+                !execute ||
+                (pluginEntry && !pluginToolIsOpaqueEgress(pluginEntry)) ||
+                !opaquePersonalTool(policyName, sendOptions)
               )
-            if (
-              !execute ||
-              (pluginEntry && !pluginToolIsOpaqueEgress(pluginEntry)) ||
-              !opaquePersonalTool(policyName, sendOptions)
-            )
-              continue
-            definition.execute = (input, context) => {
-              if (personalEgressState(sendOptions).fenced) {
-                if (personalToolDenied(policyName, sendOptions))
-                  throw new Error("Personal egress is fenced")
-                return execute(input, context)
+                continue
+              wrapped.add(definition)
+              definition.execute = (input, context) => {
+                if (personalEgressState(sendOptions).fenced) {
+                  if (personalToolDenied(policyName, sendOptions))
+                    throw new Error("Personal egress is fenced")
+                  return execute(input, context)
+                }
+                const finish = beginPersonalEgressOperation(
+                  sendOptions,
+                  /(?:sandbox_bash)/i.test(name),
+                  context?.toolCallId
+                )
+                try {
+                  return Promise.resolve(execute(input, context)).finally(finish)
+                } catch (error) {
+                  finish()
+                  throw error
+                }
               }
-              const finish = beginPersonalEgressOperation(
-                sendOptions,
-                /(?:sandbox_bash)/i.test(name),
-                context?.toolCallId
+            }
+
+            // Providers validate function names against `^[a-zA-Z0-9_-]{1,64}$`.
+            // A plugin tool such as `ocr.extract` or an MCP tool with a slash
+            // would fail the whole request, so rename at the boundary and keep
+            // the alias table for the adapter (renderer-facing names) and
+            // ToolSearch (`select:` by cognia name). Done on the sealed map so
+            // every source (built-in, plugin, external MCP) is covered once.
+            {
+              const modelTools = resultArchive?.bind(originalTools) ?? originalTools
+              const renamed = sanitizeToolMap(
+                Object.fromEntries(
+                  Object.keys(modelTools)
+                    .sort()
+                    .map((name) => [name, modelTools[name]!])
+                )
               )
-              try {
-                return Promise.resolve(execute(input, context)).finally(finish)
-              } catch (error) {
-                finish()
-                throw error
+              baseTools = renamed.tools
+              toolNameAliases.clear()
+              for (const [modelName, original] of renamed.aliases) {
+                toolNameAliases.set(modelName, original)
+              }
+              if (renamed.aliases.size > 0) {
+                const pairs = [...renamed.aliases]
+                  .map(([modelName, original]) => `${original} → ${modelName}`)
+                  .join(", ")
+                log(
+                  "info",
+                  `renamed ${renamed.aliases.size} tool name(s) for the provider: ${pairs}`
+                )
               }
             }
-          }
 
-          // Providers validate function names against `^[a-zA-Z0-9_-]{1,64}$`.
-          // A plugin tool such as `ocr.extract` or an MCP tool with a slash
-          // would fail the whole request, so rename at the boundary and keep
-          // the alias table for the adapter (renderer-facing names) and
-          // ToolSearch (`select:` by cognia name). Done on the sealed map so
-          // every source (built-in, plugin, external MCP) is covered once.
-          {
-            const { sanitizeToolMap } = await import("../../policy/tool-catalog/model-names.ts")
-            const renamed = sanitizeToolMap(toolsCache)
-            toolsCache = renamed.tools
-            toolNameAliases.clear()
-            for (const [modelName, original] of renamed.aliases) {
-              toolNameAliases.set(modelName, original)
-            }
-            if (renamed.aliases.size > 0) {
-              const pairs = [...renamed.aliases]
-                .map(([modelName, original]) => `${original} → ${modelName}`)
-                .join(", ")
-              log("info", `renamed ${renamed.aliases.size} tool name(s) for the provider: ${pairs}`)
-            }
+            // Cross-provider deferred loading. The Anthropic Agent SDK handles
+            // ToolSearch/alwaysLoad natively; AI SDK providers need an explicit
+            // ToolSearch tool plus prepareStep(activeTools). Build it only after
+            // built-in, plugin, and external MCP tools have been permission-filtered
+            // and merged, so discovery can only activate tools the session already
+            // owns. The controller persists for this sidecar session, retaining
+            // discovered tools across manual-loop legs and user turns.
+            await capToolSurface()
           }
-
-          // Cross-provider deferred loading. The Anthropic Agent SDK handles
-          // ToolSearch/alwaysLoad natively; AI SDK providers need an explicit
-          // ToolSearch tool plus prepareStep(activeTools). Build it only after
-          // built-in, plugin, and external MCP tools have been permission-filtered
-          // and merged, so discovery can only activate tools the session already
-          // owns. The controller persists for this sidecar session, retaining
-          // discovered tools across manual-loop legs and user turns.
-          baseTools = toolsCache
-          await capToolSurface()
+          await refreshSurface()
         }
       }
 
@@ -1745,7 +1970,6 @@ export function dispatchAiSdk({
       // stopped mid-flight on every non-Anthropic provider. We bound the whole
       // turn by `maxStepsBudget` as a runaway backstop and compact BETWEEN legs so
       // a long loop can't overflow the context window.
-      let assistantText = ""
       let stepsUsed = 0
       let turnError = null
       let cappedWhileBusy = false
@@ -1756,7 +1980,27 @@ export function dispatchAiSdk({
       // Non-ledger calls get the same bounded pre-output retry as reserved
       // transport attempts (opencode v1.18.17: capped retries + jitter).
       let transportRetries = 0
+      if (modeMetrics) log("info", "ai_sdk.engine_mode.resolved " + JSON.stringify(modeMetrics))
       let overflowRecoveryAttempted = false
+      const recoverOverflow = async (
+        modelParams: ReturnType<typeof paramsForRequest>,
+        before: number
+      ) => {
+        overflowRecoveryAttempted = true
+        await maybeCompact(creds, modelParams, { force: true, trigger: "auto" })
+        const succeeded = !cancelled && !closing && estimateTokens(conversation) < before
+        log(
+          "info",
+          "ai_sdk.compaction.overflow_fallback " +
+            JSON.stringify({ engineMode: sendOptions.engineMode, modelFamily: protocol, succeeded })
+        )
+        return succeeded
+      }
+      let contextFull = false
+      let reverted = false
+      let revertNote = false
+      const useMeter =
+        meterOptions?.enabled || (meterOptions?.factsOnly && verificationBudget.snapshot().enabled)
       // Unknown finishReasons keep the loop going — bounded so a provider that
       // always ends "other" can't spin the turn forever (opencode v1.18.21).
       let unknownFinishContinues = 0
@@ -1773,6 +2017,15 @@ export function dispatchAiSdk({
       let turnFinishedSteps = 0
 
       while (true) {
+        abortController.signal.throwIfAborted()
+        if (refreshSurface && (changedServers.size > 0 || surfaceModel !== model)) {
+          invalidateCompaction()
+          await refreshSurface()
+        }
+        legSteps = 0
+        legServerTools.clear()
+        missingStepInput = false
+        missingStepOutput = false
         currentLegStepInputTokens = 0
         currentLegStepOutputTokens = 0
         currentLegLastInputTokens = 0
@@ -1784,7 +2037,17 @@ export function dispatchAiSdk({
 
         // Publish prepared summaries only between legs. The soft threshold
         // prepares alongside the next model call; the hard threshold waits.
+        let modelParams: ReturnType<typeof paramsForRequest>
+        try {
+          modelParams = paramsForRequest()
+        } catch (error) {
+          if (!(error instanceof RunBudgetSpentError)) throw error
+          // Settle the completed legs, including their tool transcript and usage.
+          turnError = error
+          break
+        }
         await maybeCompact(creds, modelParams)
+        abortController.signal.throwIfAborted()
 
         // Enforce the tool-call ↔ tool-result pairing invariant before sending.
         // An interrupt that aborts a leg mid-tool-call, or a count-based
@@ -1795,6 +2058,8 @@ export function dispatchAiSdk({
         // sanitizer is identity-preserving on a well-formed history, so this is a
         // no-op except on the corrupted-by-interrupt/compaction case.
         let messagesForSend = sanitizeToolMessagePairs(conversation)
+        const projection = overlay?.project(messagesForSend)
+        if (projection) messagesForSend = projection.messages
         const planReadyHint =
           sendOptions.agentKind === "subagent" &&
           sendOptions.compaction?.enabled !== false &&
@@ -1816,13 +2081,22 @@ export function dispatchAiSdk({
                 "The saved research checkpoint suggests drafting the plan. It is a model report, not authority: preserve the current request and constraints; verify any named gap, changed source or contradiction using the available tools. Otherwise deliver the plan with concrete verification gaps instead of expanding the investigation.",
             },
           ]
-        const inputWindow = sendOptions.compaction?.contextWindow
+        const inputWindow =
+          sendOptions.compaction?.contextWindow ??
+          (overflowOnly ? (meterOptions?.contextWindow ?? getContextWindow(model)) : undefined)
+        const legConversationEstimate = estimateTokens(messagesForSend)
+        const projectedInput = legConversationEstimate + compactionPromptOverhead
         if (
           sendOptions.compaction?.enabled !== false &&
           sendOptions.compaction?.trigger !== "manual" &&
           typeof inputWindow === "number" &&
-          estimateTokens(messagesForSend) + compactionPromptOverhead >= inputWindow
+          projectedInput >= inputWindow * (overflowThreshold ?? 1)
         ) {
+          if (overflowOnly && !overflowRecoveryAttempted && !closing && !cancelled) {
+            if (await recoverOverflow(modelParams, legConversationEstimate)) continue
+            abortController.signal.throwIfAborted()
+          }
+          contextFull = overflowOnly
           turnError = new Error(
             "Task/research incomplete: the retained input exceeds the context budget after compaction. Findings and tool history are preserved; increase the context or retained-state budget and continue."
           )
@@ -1856,12 +2130,29 @@ export function dispatchAiSdk({
           ]
         }
 
+        if (useMeter || revertNote) {
+          if (meterOptions?.enabled)
+            log(
+              "debug",
+              "ai_sdk.runtime_meter.injected " + JSON.stringify(meter.metrics(projectedInput))
+            )
+          const line = useMeter ? meter.line(projectedInput, verificationBudget, Date.now()) : ""
+          messagesForSend = appendRuntimeMeter(
+            messagesForSend,
+            [revertNote ? "[runtime] context prune reverted" : "", line].filter(Boolean).join("\n")
+          )
+        }
+        if ((useMeter || overlay) && !hasNoLeakingPiiDeep(messagesForSend))
+          throw new Error("Unsafe model projection")
+
         // Never exceed the remaining turn budget; always allow at least 1 step.
         // A ledgered turn runs exactly ONE model call per leg, so every call is
         // reserved before it is sent.
-        const perLegCap = ledgerGate.active
-          ? 1
-          : Math.max(1, Math.min(STEP_CHUNK, maxStepsBudget - stepsUsed))
+        // Budgeted calls also yield here so the next request sees actual usage.
+        const perLegCap =
+          ledgerGate.active || budget || useMeter || overlay || overflowOnly
+            ? 1
+            : Math.max(1, Math.min(stepChunk, maxStepsBudget - stepsUsed))
 
         if (ledgerGate.active) {
           const logicalStepId = `leg:${ledgerLegIndex}`
@@ -1889,11 +2180,29 @@ export function dispatchAiSdk({
           }
         }
 
+        if (cancelled) {
+          reportOpenAttempt({
+            status: "failed",
+            errorClass: "not_sent",
+            reason: "cancelled_before_dispatch",
+          })
+          break
+        }
         const comp = sendOptions.compaction
         const yieldForCompaction =
-          comp?.enabled === true && comp.trigger !== "manual" && comp.trigger !== "message-count"
-        const legConversationEstimate = estimateTokens(conversation)
-        const result = await protocolAdapter.start({
+          comp?.enabled === true &&
+          comp.trigger !== "manual" &&
+          comp.trigger !== "message-count" &&
+          !overflowOnly
+        // A watchdog timeout terminates just this attempt. Parent cancellation
+        // still reaches every live provider operation, including its tools.
+        const attempt = new AbortController()
+        const attemptSignal = AbortSignal.any([abortController.signal, attempt.signal])
+        const prepare =
+          verificationBudget.snapshot().enabled && !useMeter
+            ? withVerificationFeedback(verificationBudget, toolSearchController?.prepareStep)
+            : toolSearchController?.prepareStep
+        const starting = protocolAdapter.start({
           sessionId,
           traceId: turnTelemetry.traceId,
           traceparent: turnTelemetry.traceparent,
@@ -1913,6 +2222,7 @@ export function dispatchAiSdk({
           // Model-reported progress can guide drafting, never revoke the tools
           // needed to correct stale evidence or answer a later user request.
           tools: toolsCache,
+          ...(stepSpans.observeTools ? { observeTools: stepSpans.observeTools } : {}),
           // Near-miss tool names and aliased argument keys (common behind
           // relays) are repaired instead of failing the call.
           repairToolCall: repairToolCallFn,
@@ -1924,27 +2234,14 @@ export function dispatchAiSdk({
                     step: Parameters<ReturnType<typeof withVerificationFeedback>>[0]
                   ) => {
                     abortController.signal.throwIfAborted()
-                    const prepare = verificationBudget.snapshot().enabled
-                      ? withVerificationFeedback(
-                          verificationBudget,
-                          toolSearchController?.prepareStep
-                        )
-                      : toolSearchController?.prepareStep
                     const prepared = await prepare?.(step)
                     await semantics.beforeStep(step.stepNumber)
                     return prepared
                   },
                 }
-              : verificationBudget.snapshot().enabled
-                ? {
-                    prepareStep: withVerificationFeedback(
-                      verificationBudget,
-                      toolSearchController?.prepareStep
-                    ),
-                  }
-                : toolSearchController?.prepareStep
-                  ? { prepareStep: toolSearchController.prepareStep }
-                  : {}
+              : prepare
+                ? { prepareStep: prepare }
+                : {}
           ),
           maxSteps: perLegCap,
           captureRequestMessages: sendOptions.compaction?.enabled !== false,
@@ -1958,16 +2255,18 @@ export function dispatchAiSdk({
           // reasoning models ran with thinking off. The adapter maps these to
           // the right providerOptions block (or no-ops when not applicable).
           reasoning: {
-            effort: sendOptions.effort,
-            maxThinkingTokens: sendOptions.maxThinkingTokens,
+            effort: options.effort,
+            maxThinkingTokens: options.maxThinkingTokens,
           },
           // Reach a safe boundary before another whole leg can outgrow the
           // summary model's input budget. The current step's usage is available
           // here; the outer loop only learns it after this leg ends. Also yield
           // for image projection on providers that cannot carry tool images.
-          ...(projectToolImages || yieldForCompaction
+          ...(projectToolImages || yieldForCompaction || refreshSurface
             ? {
                 stopWhenExtra: (steps) => {
+                  if (changedServers.size > 0 || surfaceModel !== model) return true
+                  if (!projectToolImages && !yieldForCompaction) return false
                   const last = Array.isArray(steps) ? steps[steps.length - 1] : null
                   const usage = record(last?.usage)
                   const reportedInputTokens = usage.inputTokens ?? usage.promptTokens
@@ -2003,15 +2302,26 @@ export function dispatchAiSdk({
                 },
               }
             : {}),
-          abortSignal: abortController.signal,
+          abortSignal: attemptSignal,
           streamTextFn: streamTextOverride,
-          // A reserved call is exactly one provider request: the SDK's own
-          // transport retries would send more than the ledger admitted.
-          ...(openLedgerAttempt ? { maxRetries: 0 } : {}),
+          // Only the dispatcher can tell whether this attempt committed output.
+          maxRetries: 0,
+        })
+        const result = await starting.catch((error: unknown): AdapterResult => {
+          if (
+            !(overlay || overflowOnly) ||
+            error instanceof SemanticInterceptionError ||
+            error instanceof FenceDeniedError
+          )
+            throw error
+          return {
+            fullStream: (async function* () {
+              yield { type: "error", error }
+            })(),
+          }
         })
 
         let legText = ""
-        let legPresentationText = ""
         let legProducedOutput = false
         // Capture a streamed error part. AI SDK v6 surfaces provider/auth/network
         // failures as a `{ type:"error", error }` part in `fullStream` (and only
@@ -2031,15 +2341,22 @@ export function dispatchAiSdk({
           for await (const event of withIdleTimeout(
             result.fullStream,
             streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
-            { suspended: () => executingToolCalls.size > 0 }
+            { signal: attemptSignal, suspended: () => executingToolCalls.size > 0 }
           )) {
             const evt = record(event)
             if (cancelled) break
             stepSpans.observe(evt)
             trackExecutingToolCall(executingToolCalls, evt)
+            if (evt?.type === "abort") {
+              streamError = new DOMException(
+                typeof evt.reason === "string" ? evt.reason : "Provider stream aborted",
+                "AbortError"
+              )
+              break
+            }
             if (evt?.type === "error") {
               if (evt.error instanceof SemanticInterceptionError) throw evt.error
-              streamError = evt.error
+              streamError = evt.error ?? new Error("Provider stream failed")
             }
             if (evt?.type === "finish") finishReason = evt.finishReason ?? finishReason
             if (evt?.type === "start-step") turnStartedSteps += 1
@@ -2051,34 +2368,33 @@ export function dispatchAiSdk({
             // the tool EXECUTE layer (see `reviewToolOutput`), so tool-result
             // events already carry the reviewed output the model will see.
             const projected = await semantics.transform(evt)
+            if (cancelled) break
             const out = adapter.handle(projected)
             flushAdapter(out)
             if (evt?.type === "text-delta") {
               legText += evt.text ?? evt.textDelta ?? evt.delta ?? ""
-              legPresentationText +=
-                projected?.text ?? projected?.textDelta ?? projected?.delta ?? ""
             }
             if (
               evt?.type === "text-delta" ||
               evt?.type === "reasoning-delta" ||
               evt?.type === "tool-call" ||
-              evt?.type === "tool-input-start"
+              evt?.type === "tool-input-start" ||
+              evt?.type === "file" ||
+              evt?.type === "source"
             ) {
               legProducedOutput = true
               turnProducedOutput = true
             }
           }
         } catch (err) {
-          stepSpans.settle({ cancelled, error: err })
-          // The watchdog's idle-timeout is routed through the normal error
-          // classification (it lands as timeout_after_send). Anything else the
-          // iterator throws keeps propagating to the turn-level catch — the
-          // cancellation path there must not be re-classified as a stream error.
-          if (err instanceof StreamIdleTimeoutError) {
-            if (!streamError) streamError = err
-          } else {
+          if (err instanceof SemanticInterceptionError || err instanceof FenceDeniedError) {
+            stepSpans.settle({ cancelled, error: err })
             throw err
           }
+          // A broken reader has no aggregate to await. Keep the steps already
+          // observed and abort the actual request before considering a retry.
+          attempt.abort(err)
+          streamError ??= err
         }
         stepSpans.settle({ cancelled, error: streamError })
         // Seal this leg's streamed text/reasoning deltas into the canonical full
@@ -2086,7 +2402,6 @@ export function dispatchAiSdk({
         // renderer replaces the in-progress preview by id. No-op for a leg that
         // produced only tool results (its boundary snapshots already sealed it).
         flushAdapter(adapter.sealAssistant())
-        assistantText += legPresentationText
 
         // A call the provider refused before producing anything may be retried.
         // Under Router + Fusion the failed reserved attempt is reported and a
@@ -2095,7 +2410,12 @@ export function dispatchAiSdk({
         // simply never answered (`timeout_after_send`, e.g. the stream watchdog
         // or a socket hangup) is still booked as UNKNOWN — it is retried, but
         // never assumed free.
-        if (streamError && !legProducedOutput && !cancelled) {
+        if (
+          streamError &&
+          !legProducedOutput &&
+          !cancelled &&
+          record(streamError).name !== "AbortError"
+        ) {
           // An upstream that caps tools below the protocol's documented limit
           // names its cap in the rejection. Tighten to it and resend; the cap
           // only ever shrinks, so this cannot loop.
@@ -2110,8 +2430,40 @@ export function dispatchAiSdk({
             await capToolSurface()
             if (!cancelled && !closing && sentToolCount() <= reportedToolLimit) continue
           }
-          const contextOverflow =
-            classifyProviderError(errorToMessage(streamError)) === "context-window-exceeded"
+          const meta = extractHttpErrorMeta(streamError)
+          const detail = [meta.code, record(streamError).code, errorToMessage(streamError)].join(
+            " "
+          )
+          const providerError = classifyProviderError(detail)
+          const contextOverflow = providerError === "context-window-exceeded"
+          if (
+            !reverted &&
+            !closing &&
+            !abortController.signal.aborted &&
+            (meta.httpStatus === 400 || meta.httpStatus === 422) &&
+            providerError === "unknown" &&
+            !providerForbidsRetry(streamError) &&
+            !/effort|thinking[_ -]?budget|api[_ -]?key|permission|forbidden|access denied/i.test(
+              detail
+            ) &&
+            projection &&
+            overlay?.revert(projection.version)
+          ) {
+            reportOpenAttempt({
+              status: "failed",
+              errorClass: "invalid_request",
+              reason: "context_prune_reverted",
+            })
+            log(
+              "warn",
+              "ai_sdk.context_prune.reverted " +
+                JSON.stringify({ provider: protocol, httpStatus: meta.httpStatus })
+            )
+            reverted = true
+            revertNote = true
+            continue
+          }
+          contextFull = overflowOnly && contextOverflow
           const errorClass = contextOverflow ? "invalid_request" : classifyCallError(streamError)
           // A provider that says not to retry (an organization member's cap
           // refusal) ends the turn on the first answer.
@@ -2121,87 +2473,62 @@ export function dispatchAiSdk({
             !providerForbidsRetry(streamError)
           if (
             contextOverflow &&
-            !turnProducedOutput &&
+            (!turnProducedOutput || overflowOnly) &&
+            !closing &&
+            !abortController.signal.aborted &&
+            !providerForbidsRetry(streamError) &&
             !overflowRecoveryAttempted &&
             sendOptions.compaction?.enabled !== false &&
             sendOptions.compaction?.trigger !== "manual"
           ) {
-            overflowRecoveryAttempted = true
             reportOpenAttempt({ status: "failed", errorClass, reason: errorToMessage(streamError) })
-            const beforeTokens = estimatePromptTokens(conversation)
-            await maybeCompact(creds, modelParams, { force: true, trigger: "auto" })
-            // A refused first call has no output or tools to replay. Retry only
-            // once, with a fresh ledger reservation, after a real reduction.
-            if (!cancelled && !closing && estimatePromptTokens(conversation) < beforeTokens)
-              continue
+            // Earlier legs already committed their tool results. Retry only this
+            // pre-output request with a fresh reservation after a real reduction.
+            if (await recoverOverflow(modelParams, legConversationEstimate)) continue
           }
+          const canRetry = openLedgerAttempt
+            ? openLedgerAttempt.attemptNo < ledgerGate.transportAttempts
+            : transportRetries < retryLimit
           if (openLedgerAttempt) {
-            const attemptNo = openLedgerAttempt.attemptNo
             reportOpenAttempt({
               status: errorClass === "timeout_after_send" ? "unknown" : "failed",
               errorClass,
               reason: errorToMessage(streamError),
             })
-            if (retryable && attemptNo < ledgerGate.transportAttempts) {
-              const { retryAfterMs } = extractHttpErrorMeta(streamError)
-              await new Promise((resolve) =>
-                setTimeout(resolve, Math.min(Math.max(retryAfterMs ?? 1000, 0), 30_000))
-              )
-              if (!cancelled) continue
-            }
-          } else if (
-            retryable &&
-            modelParams.maxRetries !== 0 &&
-            transportRetries < MAX_TRANSPORT_RETRIES
-          ) {
-            transportRetries += 1
+          }
+          if (retryable && canRetry) {
+            transportRetries++
             const { retryAfterMs } = extractHttpErrorMeta(streamError)
-            await new Promise((resolve) =>
-              setTimeout(resolve, Math.min(Math.max(retryAfterMs ?? 1000, 0), 30_000))
-            )
-            if (!cancelled) continue
+            await delay(Math.min(Math.max(retryAfterMs ?? 1000, 0), 30_000), undefined, {
+              signal: abortController.signal,
+            })
+            continue
           }
         }
-
-        // A streamed error before ANY text in the whole turn is a failed turn —
-        // report the real provider message instead of a silent empty
-        // `session_ended` (which the loop maps to "no assistant text"). Returning
-        // here also skips the `result.response`/`result.usage` reads below, whose
-        // getters reject on a hard error.
-        if (streamError && !assistantText && !cancelled) {
-          const msg = errorToMessage(streamError)
-          // Output was produced (tool calls) but no bill arrived: sent, outcome
-          // unknown. Never booked as free.
-          reportOpenAttempt({
-            status: "unknown",
-            errorClass: classifyCallError(streamError),
-            reason: msg,
-          })
-          await settleTurnCompaction()
-          // Steps that finished before the error were billed (a tool-call
-          // step, an earlier leg): report their usage on a failed `result`,
-          // as the after-partial-text path does, or the turn books nothing.
-          const billedUsage = finishUsageSnapshot()
-          const failedEvents = billedUsage
-            ? adapter.finish({ usage: billedUsage, startedAt: turnStartedAt, failed: true })
-            : []
-          flushAdapter(failedEvents)
-          const failedResult = failedEvents.find((event) => record(event)?.type === "result")
-          endTurn({
-            type: "session_ended",
-            sessionId,
-            ...(failedResult ? { result: failedResult } : {}),
-            error: terminalErrorMessage(streamError),
-            // Forward the real HTTP status + Retry-After from the ai-sdk
-            // APICallError so the renderer classifies + cools down off
-            // authoritative data, not string-matching.
-            ...extractHttpErrorMeta(streamError),
-          })
-          return
-        }
-        // An error after we already have content from this/an earlier leg: stop
-        // the loop but keep what we produced (the clean `finish` below ends it).
         if (streamError) turnError = streamError
+        else if (!cancelled && !closing && finishReason !== "error" && projection) {
+          revertNote = false
+          const audit = overlay?.accept(projection.version)
+          if (audit) {
+            const details = {
+              ...audit,
+              ...(overflowThreshold ? { autoCompactThreshold: overflowThreshold } : {}),
+              turnId: turnTelemetry.turnId,
+              estTokensBefore: audit.estTokensBefore + compactionPromptOverhead,
+              estTokensAfter: audit.estTokensAfter + compactionPromptOverhead,
+            }
+            log("info", "context_pruned " + JSON.stringify({ sessionId, ...details }))
+            flushAdapter([
+              {
+                type: "system",
+                subtype: "context_pruned",
+                uuid: randomUUID(),
+                session_id: sdkSessionId,
+                ...details,
+              },
+            ])
+          }
+        }
 
         // Persist the leg into conversation history. When the SDK exposes the
         // full model message list (assistant text + tool calls + tool results),
@@ -2213,21 +2540,23 @@ export function dispatchAiSdk({
         // access; on a partial-error turn that promise rejects, so a throwaway
         // access in a `x ? await x : …` truthiness check would leave an unawaited
         // rejecting promise → an unhandled rejection that crashes the sidecar.
+        const incomplete = Boolean(streamError || cancelled)
         let respMessages = null
-        try {
-          // AI SDK 7 moved model messages out of response metadata. Read the
-          // dedicated getter once; older adapters retain response.messages.
-          const messagePromise = result.responseMessages
-          if (messagePromise !== undefined) {
-            const messages = await messagePromise
-            if (Array.isArray(messages)) respMessages = messages
-          } else {
-            const resp = await result.response
-            if (resp && Array.isArray(resp.messages)) respMessages = resp.messages
+        if (!incomplete) {
+          try {
+            const messagePromise = result.responseMessages
+            if (messagePromise !== undefined) {
+              const messages = await messagePromise
+              if (Array.isArray(messages)) respMessages = messages
+            } else {
+              const resp = await result.response
+              if (resp && Array.isArray(resp.messages)) respMessages = resp.messages
+            }
+          } catch {
+            // Only completed steps can be committed after a rejected aggregate.
           }
-        } catch {
-          respMessages = null
         }
+        respMessages ??= result.completedMessages
         // True only for a leg that produced at least one tool-result image we
         // re-projected as a user message — used below to force one more leg so
         // the model actually gets to see it (even if it finished this leg).
@@ -2251,9 +2580,18 @@ export function dispatchAiSdk({
         } else if (legText) {
           conversation.push({ role: "assistant", content: legText })
         }
-        const usageResult = result.usage
+        // A normally drained stream may still report usage after partial text
+        // and an error part. Never wait for a broken or aborted reader to seal.
+        const usageResult =
+          attemptSignal.aborted || (streamError && !legText) ? undefined : result.usage
         const usageValue = usageResult ? await Promise.resolve(usageResult).catch(() => null) : null
-        const usage = usageValue ? record(usageValue) : null
+        // A one-step leg can use its step verbatim. With multiple steps use
+        // their sums below, since the final step alone is not the leg total.
+        const usage: Record<string, unknown> | null = usageValue
+          ? record(usageValue)
+          : legSteps > 1
+            ? {}
+            : currentLegStepUsage
         // Record the real prompt size so the next leg/turn can decide whether to
         // compact. AI SDK v6 reports `inputTokens`; older shapes use `promptTokens`.
         // The leg's `usage` SUMS every step of the leg (AI SDK v7), so it is the
@@ -2261,8 +2599,23 @@ export function dispatchAiSdk({
         // from the `finish-step` events. A leg that reported no step usage falls
         // back to the leg total.
         if (usage) {
-          const inTok = usage.inputTokens ?? usage.promptTokens ?? currentLegStepInputTokens
-          if (typeof inTok === "number" && inTok > 0) {
+          const { input, output } = requestCounts(usage)
+          // SDK totals can silently sum only the steps that supplied usage.
+          // An explicit zero is valid. A one-step total can fill a missing step field.
+          const partial =
+            (legSteps === 0 && (input === undefined || output === undefined)) ||
+            (missingStepInput && (input === undefined || legSteps > 1)) ||
+            (missingStepOutput && (output === undefined || legSteps > 1))
+          incompleteUsage ||= partial
+          const inTok = input ?? currentLegStepInputTokens
+          const outTok = output ?? currentLegStepOutputTokens
+          // A finish-step may omit either count. Charge only the additional
+          // tokens reported at completion, keeping earlier charges intact.
+          budget?.observe({
+            inputTokens: Math.max(0, inTok - currentLegStepInputTokens),
+            outputTokens: Math.max(0, outTok - currentLegStepOutputTokens),
+          })
+          if (inTok > 0) {
             lastInputTokens = currentLegLastInputTokens > 0 ? currentLegLastInputTokens : inTok
             // A ledgered leg is exactly one request: compare its actual input
             // with the matching pre-send conversation, never the appended results.
@@ -2273,12 +2626,21 @@ export function dispatchAiSdk({
             if (currentLegLastInputTokens === 0) turnLastStepInputTokens = 0
             accInputTokens += inTok
           }
-          const outTok = usage.outputTokens ?? usage.completionTokens ?? currentLegStepOutputTokens
-          if (typeof outTok === "number" && outTok > 0) accOutputTokens += outTok
+          accOutputTokens += outTok
           const legReasoning = reasoningOf(usage)
           accReasoningTokens += legReasoning > 0 ? legReasoning : currentLegStepReasoningTokens
           lastUsageForFinish = usage
+          const cacheBefore = { ...accCacheUsage }
           addCacheUsage(accCacheUsage, usage, currentLegStepCacheUsage)
+          recordServerTools(usage, true)
+          meter.observe({
+            unpriced: partial || legServerTools.size > 0,
+            input: inTok,
+            output: outTok,
+            read: accCacheUsage.read - cacheBefore.read,
+            write: accCacheUsage.total - cacheBefore.total,
+            hourWrite: accCacheUsage.ephemeral1h - cacheBefore.ephemeral1h,
+          })
           // The resolved leg usage is authoritative and already includes the
           // completed steps observed above; clear the fallback to avoid counting
           // both paths on a normal completion.
@@ -2288,11 +2650,22 @@ export function dispatchAiSdk({
           currentLegLastInputTokens = 0
           currentLegStepUsage = null
           currentLegStepCacheUsage = emptyCacheUsage()
+        } else {
+          incompleteUsage = true
+          meter.observe(undefined)
         }
 
+        const emptyStop = finishReason === "stop" && !turnProducedOutput
+        if (emptyStop && !turnError) turnError = new Error("The provider returned no content.")
         if (openLedgerAttempt) {
-          const rawUsage = rawUsageFromAiSdk(usage)
-          const clean = !cancelled && !streamError
+          const rawUsage = rawUsageFromAiSdk(usage ?? currentLegStepUsage)
+          const clean =
+            !cancelled &&
+            !turnError &&
+            (finishReason === "stop" ||
+              finishReason === "length" ||
+              finishReason === "tool-calls" ||
+              finishReason === "content-filter")
           let providerRequestId = null
           if (clean) {
             try {
@@ -2308,15 +2681,8 @@ export function dispatchAiSdk({
             status: clean ? "succeeded" : rawUsage ? "failed" : "unknown",
             usage: rawUsage ?? undefined,
             providerRequestId,
-            ...(finishReason
-              ? {
-                  finishReason:
-                    finishReason === "tool-calls"
-                      ? "tool_calls"
-                      : finishReason === "length"
-                        ? "length"
-                        : "stop",
-                }
+            ...(typeof finishReason === "string"
+              ? { finishReason: finishReason === "tool-calls" ? "tool_calls" : finishReason }
               : {}),
             ...(streamError
               ? { errorClass: classifyCallError(streamError), reason: errorToMessage(streamError) }
@@ -2327,6 +2693,7 @@ export function dispatchAiSdk({
         }
 
         if (cancelled || turnError) break
+        transportRetries = 0
 
         // How many steps this leg actually ran. A leg cut short by `stopWhenExtra`
         // (a tool image) may run far fewer than `perLegCap`; charging the whole
@@ -2366,7 +2733,7 @@ export function dispatchAiSdk({
           finishReason === "tool-calls" ||
           injectedToolImages ||
           (unknownFinish &&
-            legProducedOutput &&
+            legText.length > 0 &&
             unknownFinishContinues < MAX_UNKNOWN_FINISH_CONTINUES)
         ) {
           unknownFinishContinues = unknownFinish ? unknownFinishContinues + 1 : 0
@@ -2408,7 +2775,6 @@ export function dispatchAiSdk({
         // Seal the appended note as the canonical assistant snapshot (the line
         // above only streamed it as a `stream_event` delta).
         flushAdapter(adapter.sealAssistant())
-        assistantText += note
       }
 
       // Trailing `result` reports the whole turn's summed usage (all legs) — the
@@ -2426,32 +2792,34 @@ export function dispatchAiSdk({
         unknownFinishContinues,
         lastLegProducedOutput,
       })
+      const stopFailure = workerFenceError ?? deadlineError
       const endsWithError = Boolean(
-        workerFenceError ||
-        ledgerRefusal ||
-        (turnError && !cancelled) ||
-        (!cancelled && abnormalFinish)
+        stopFailure || ledgerRefusal || (turnError && !cancelled) || (!cancelled && abnormalFinish)
       )
       const finishEvents = adapter.finish({
         usage: finishUsage,
         budgetExhausted: cappedWhileBusy,
         startedAt: turnStartedAt,
         failed: endsWithError,
-        interrupted: cancelled,
+        interrupted: cancelled && !stopFailure,
         finishReason: lastLegFinishReason,
         steps: Math.max(turnStartedSteps, turnFinishedSteps),
       })
+      if (modeMetrics) {
+        for (const event of finishEvents)
+          if (record(event).type === "result") record(event).aiSdkRuntime = modeMetrics
+      }
       flushAdapter(finishEvents)
       // The end event carries the turn's own `result` frame, exactly as the
       // Claude rail does, so every consumer settles off one terminal decision.
       const resultFrame = finishEvents.find((event) => record(event)?.type === "result")
-      if (workerFenceError) {
+      if (stopFailure) {
         endTurn({
           type: "session_ended",
           sessionId,
-          error: workerFenceError.message,
-          code: workerFenceError.code,
-          reason: workerFenceError.code,
+          error: stopFailure.message,
+          code: stopFailure.code,
+          reason: stopFailure.code,
           result: resultFrame,
           conversationSnapshot: conversation,
         })
@@ -2490,6 +2858,7 @@ export function dispatchAiSdk({
           result: resultFrame,
           conversationSnapshot: conversation,
           ...extractHttpErrorMeta(turnError),
+          ...(contextFull ? { code: "context_full" } : {}),
         })
       } else if (abnormalFinish) {
         // The provider ended the reply on `error`, or kept ending it on a
@@ -2537,14 +2906,15 @@ export function dispatchAiSdk({
       await settleTurnCompaction()
       // An aborted turn (user interrupt) is a clean stop, not a failure —
       // streamText rejects with an AbortError once the signal fires.
+      const stopFailure = workerFenceError ?? deadlineError
       if (cancelled || record(err).name === "AbortError" || record(err).name === "TimeoutError") {
         const partialUsage = finishUsageSnapshot()
         const partialEvents = partialUsage
           ? adapter.finish({
               usage: partialUsage,
               startedAt: turnStartedAt,
-              failed: Boolean(workerFenceError),
-              interrupted: !workerFenceError,
+              failed: Boolean(stopFailure),
+              interrupted: !stopFailure,
             })
           : []
         flushAdapter(partialEvents)
@@ -2554,11 +2924,11 @@ export function dispatchAiSdk({
           sessionId,
           conversationSnapshot: conversation,
           ...(partialResult ? { result: partialResult } : {}),
-          ...(workerFenceError
+          ...(stopFailure
             ? {
-                error: workerFenceError.message,
-                code: workerFenceError.code,
-                reason: workerFenceError.code,
+                error: stopFailure.message,
+                code: stopFailure.code,
+                reason: stopFailure.code,
               }
             : { interrupted: true }),
         })
@@ -2576,6 +2946,10 @@ export function dispatchAiSdk({
         })
       }
     } finally {
+      if (sendOptions.remoteExecutionContext != null) resultArchive?.clear()
+      clearTimeout(deadlineTimer)
+      currentDeadlineAt = undefined
+      overlay?.revert()
       await settleTurnCompaction()
       // A power hint only; the Host keeps executor liveness until disposal.
       let backgroundProcessesRunning = true
@@ -2584,10 +2958,16 @@ export function dispatchAiSdk({
       } catch {
         // An unreadable process registry must not look idle.
       }
-      emit({ type: "turn_settled", sessionId, executorId, backgroundProcessesRunning })
       turnLedgerGate = null
-      active = false
       activeAbortController = null
+      acceptedTurns--
+      cancelled = false
+      if (pendingModel) {
+        applyModel(pendingModel)
+        pendingModel = undefined
+      }
+      if (terminal) publishTurnEnd(terminal)
+      emit({ type: "turn_settled", sessionId, executorId, backgroundProcessesRunning })
     }
   }
 
@@ -2601,16 +2981,8 @@ export function dispatchAiSdk({
       typeof sendOptions.dynamicTurnContext === "string"
         ? sendOptions.dynamicTurnContext.trim()
         : undefined
-    pushUserToConversation(firstPrompt, initialTurnContext)
-    await runTurn()
-    for await (const next of inputStream.iterable) {
-      // Stop ONLY on a real session close. An interrupt (`cancelled`) ends the
-      // current turn but must not drop the next queued message — `runTurn`
-      // resets `cancelled`, so the session keeps its accumulated context.
-      if (closing) break
-      pushUserToConversation(next.content, next.dynamicPrefix)
-      await runTurn()
-    }
+    await runTurn({ content: firstPrompt, dynamicPrefix: initialTurnContext, options: sendOptions })
+    for await (const next of inputStream.iterable) await runTurn(next)
   })()
     .catch((err) => {
       log("error", `ai-sdk dispatch loop failed: ${errorToMessage(err)}`)
@@ -2619,6 +2991,7 @@ export function dispatchAiSdk({
       // Session loop ended: reap owned jobs, or every origin-tagged job for
       // durable children. Ordinary app-owned detached jobs outlive disposal.
       invalidateCompaction()
+      resultArchive?.close()
       const [disposal] = await Promise.allSettled([toolSession.disposeProcesses()])
       // Leader-settled signal, independent of stop proof (ADR-0244): the last
       // turn's power hint may have seen jobs this disposal has since ended.
@@ -2652,6 +3025,7 @@ export function dispatchAiSdk({
   return {
     sdkSessionId,
     fencePersonalEgress: async (excludedToolUseIds: readonly string[] = []) => {
+      resultArchive?.clear()
       await quiescePersonalEgress(sendOptions, excludedToolUseIds)
       await toolSession.disposeProcesses()
       if (await toolSession.hasLiveProcesses())
@@ -2669,38 +3043,27 @@ export function dispatchAiSdk({
       },
       /** True while a turn is in-flight (exposed for `handleSend` defense). */
       get active() {
-        return active
+        return acceptedTurns > 0
       },
       get closed() {
         return closing
       },
       /**
-       * Live model switch — the ai-sdk parity for the Anthropic SDK
-       * `Query.setModel`. `claude-host.handleControl` invokes this for the
-       * `setModel` control (driven by the renderer's model picker) so a
-       * non-Anthropic, multi-turn session can change model WITHOUT a respawn
-       * (which would drop the in-process conversation). Swaps the model the
-       * NEXT turn streams with, keeps `sendOptions.model` consistent for any
-       * later resolve / `restartReason`, and retags subsequent assistant
-       * snapshots. An in-flight leg keeps the model it already started with; the
-       * change lands on the next leg/turn. Empty / non-string is a no-op so a
-       * bad control can never blank the model mid-session.
-       *
-       * @param {string} nextModel
+       * The deployment is fixed from acceptance through settlement. A switch
+       * during reservation or streaming applies to the next turn only.
        */
       setModel: (nextModel: string) => {
         if (typeof nextModel !== "string" || !nextModel) return
-        invalidateCompaction()
-        model = nextModel
-        compactionPromptOverhead = 0
-        sendOptions.model = nextModel
-        adapter.setModel(nextModel)
+        if (acceptedTurns > 0) pendingModel = nextModel === model ? undefined : nextModel
+        else if (nextModel !== model) applyModel(nextModel)
       },
     },
     pushUserMessage: (content: Prompt) => {
       const dynamicPrefix = pendingDynamicPrefix
       pendingDynamicPrefix = undefined
-      return inputStream.push({ content, ...(dynamicPrefix ? { dynamicPrefix } : {}) })
+      if (!inputStream.push({ content, dynamicPrefix, options: nextTurnOptions })) return false
+      acceptedTurns++
+      return true
     },
     /**
      * Stage per-turn volatile context (`dynamicSystemPrompt` delta +
@@ -2708,6 +3071,8 @@ export function dispatchAiSdk({
      * the cached leading system prefix.
      */
     setNextTurnDynamicContext: (options: SendOptions | undefined) => {
+      if (options) validateRuntimeOptions(options)
+      nextTurnOptions = options ?? {}
       const parts: string[] = []
       const nextDyn =
         typeof options?.dynamicSystemPrompt === "string" ? options.dynamicSystemPrompt.trim() : ""
@@ -2752,7 +3117,7 @@ export function dispatchAiSdk({
     // defer to the next turn's head so two summary calls never overlap.
     requestCompact: async (focus?: string) => {
       if (closing) return
-      if (active) {
+      if (acceptedTurns > 0) {
         manualCompactPending = { focus }
         emit({
           type: "event",
@@ -2779,12 +3144,13 @@ export function dispatchAiSdk({
     // Only valid while the session is live and idle (the renderer gates the UI
     // on "no intervening user turn"); a no-op while a turn is in flight.
     restoreConversation: (messages: ConversationMessage[]) => {
-      if (closing || active) {
+      if (closing || acceptedTurns > 0) {
         log("warn", "restore ignored: session closing or turn in flight")
         return false
       }
       if (!Array.isArray(messages) || messages.length === 0) return false
       invalidateCompaction()
+      overlay?.reset()
       conversation.splice(0, conversation.length, ...messages)
       toolSearchController?.restoreConversation(conversation)
       lastInputTokens = 0
@@ -2796,22 +3162,9 @@ export function dispatchAiSdk({
       // (`cancelled` + abort the provider request, so a stalled stream doesn't
       // block teardown).
       closing = true
-      cancelled = true
-      invalidateCompaction()
-      activeAbortController?.abort()
-      turnLedgerGate?.drain("session_closed")
-      if (pendingProtocolExecs) {
-        for (const [id, ch] of pendingProtocolExecs) {
-          pendingProtocolExecs.delete(id)
-          try {
-            if (typeof ch.cancel === "function") ch.cancel("session closed")
-            else ch.fail("session closed")
-          } catch {
-            /* defensive — the channel shape is adapter-defined */
-          }
-        }
-      }
+      interruptTurn("session_closed")
       inputStream.close()
+      resultArchive?.close()
       toolSession.disposeResolvers()
       // Disconnect any external MCP servers opened for this session.
       mcpGeneration += 1

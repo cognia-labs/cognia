@@ -300,3 +300,31 @@ test("plugin pathParams join the confinement path-key set", () => {
     null
   )
 })
+
+test("all unified diff destinations and reserved plugin tools share confinement", () => {
+  const root = mkRoot()
+  const policy = { enabled: true, roots: [root] }
+  const patch =
+    "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-a\n+b\n--- a/../other\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+  assert.equal(classifyToolCallConfinement(policy, "apply_patch", { patch }, root), "ask")
+  for (const name of ["sandbox_write", "sandbox_edit", "sandbox_text_editor", "sandbox_bash"]) {
+    const tool = "mcp__cognia-plugin-tools__" + name
+    assert.equal(
+      classifyToolCallConfinement(policy, tool, { path: "../other", workdir: "../other" }, root),
+      "ask"
+    )
+    assert.equal(
+      classifyToolCallConfinement(policy, tool, { path: ".ssh/key", workdir: ".ssh" }, root),
+      "deny"
+    )
+  }
+  assert.equal(
+    classifyToolCallConfinement(
+      policy,
+      "mcp__cognia-plugin-tools__sandbox_text_editor",
+      { command: "view", path: "../other" },
+      root
+    ),
+    null
+  )
+})

@@ -51,6 +51,7 @@ export async function execCloneDepSource(
     const result = await cloneDependencySource(
       {
         cwd: args.cwd,
+        signal: (deps as { signal?: AbortSignal } | undefined)?.signal,
         repoUrl: args.repoUrl,
         ref: args.ref,
         name: args.name,
@@ -89,7 +90,10 @@ export async function execListClonedDeps(
   deps?: unknown
 ) {
   try {
-    const result = await listClonedDeps({ cwd: args.cwd }, injectedDeps(deps))
+    const result = await listClonedDeps(
+      { cwd: args.cwd, signal: (deps as { signal?: AbortSignal } | undefined)?.signal },
+      injectedDeps(deps)
+    )
     return toolText({
       manifest: result.path,
       count: result.dependencies.length,

@@ -2,7 +2,7 @@
 // manifests into native AI SDK tools for the non-Anthropic dispatch path.
 
 import { test } from "node:test"
-import { generateText } from "ai"
+import { asSchema, generateText } from "ai"
 import { MockLanguageModelV4 } from "ai/test"
 import { createEventAdapter } from "../../runtimes/ai-sdk/events.ts"
 import assert from "node:assert/strict"
@@ -100,6 +100,369 @@ test("buildAiSdkTools keeps always-load built-ins resident under tool search", (
   // file_info is defined with `alwaysLoad`; git_diff is not.
   assert.ok(active.includes("file_info"))
   assert.ok(!active.includes("git_diff"))
+})
+
+test("direct AI SDK modes register both plan tools only on explicit opt-in", () => {
+  for (const engineMode of ["minimal", "enhanced"]) {
+    for (const planTools of [true, false, undefined]) {
+      const tools = buildAiSdkTools({
+        sessionId: "plan-" + engineMode,
+        emit() {},
+        pendingPluginToolCalls: new Map(),
+        sendOptions: { engineMode, planTools, builtinTools: { coreFiles: true } },
+      })
+      assert.equal(Boolean(tools.create_plan), planTools === true)
+      assert.equal(Boolean(tools.update_plan), planTools === true)
+    }
+  }
+})
+
+test("enhanced keeps its coding core and user pins while deferring the other enabled tools", () => {
+  const sendOptions = {
+    engineMode: "enhanced",
+    toolSearchMode: "auto",
+    alwaysLoadTools: ["git_diff"],
+    builtinTools: { coreFiles: true, fileExtras: true, git: true, terminalRepl: true },
+    pluginTools: [
+      "ask_user",
+      "load_skill",
+      "load_skill_resource",
+      "web_search",
+      "web_fetch",
+      "dispatch_agent",
+      "working_set",
+    ].map((name) => ({ name })),
+  }
+  const tools = buildAiSdkTools({
+    sendOptions,
+    emit() {},
+    sessionId: "enhanced",
+    readTracker: createReadTracker(),
+    pendingPluginToolCalls: new Map(),
+  })
+  assert.equal(tools.TaskCreate, undefined)
+  assert.equal(tools.create_plan, undefined)
+  assert.equal(tools.exit_plan_mode, undefined)
+  const search = createAiSdkToolSearchController({ tools, sendOptions, force: true })!
+  assert.deepEqual(
+    search.activeToolNames().sort(),
+    [
+      "read",
+      "write",
+      "edit",
+      "bash",
+      "bash_output",
+      "grep",
+      "glob",
+      "web_fetch",
+      "web_search",
+      "ask_user",
+      "TodoWrite",
+      "dispatch_agent",
+      "load_skill",
+      "git_diff",
+      "ToolSearch",
+      "call_deferred_tool",
+    ].sort()
+  )
+  for (const name of [
+    "git_status",
+    "file_info",
+    "terminal_repl_spawn",
+    "working_set",
+    "load_skill_resource",
+  ]) {
+    assert.ok(search.deferredToolNames().includes(name), name)
+  }
+})
+
+test("minimal exposes the actual bash timeout policy and no deferred tool references", async () => {
+  let remaining = 3000
+  const common = {
+    sessionId: "minimal",
+    emit() {},
+    readTracker: createReadTracker(),
+    deadlineAt: () => Date.now() + remaining,
+  }
+  const sendOptions = {
+    engineMode: "minimal",
+    builtinTools: { coreFiles: true, terminalRepl: true },
+    permissionMode: "bypassPermissions",
+    alwaysLoadTools: ["read", "write", "edit", "bash"],
+  }
+  const bash = build({ ...common, sendOptions }).bash!
+  assert.match(bash.description!, /3600000/)
+  const schema = asSchema(bash.inputSchema as Parameters<typeof asSchema>[0])
+  assert.doesNotMatch(
+    JSON.stringify(await schema.jsonSchema),
+    /bash_output|terminal_repl|kill_shell/
+  )
+  assert.equal((await schema.validate!({ command: "echo", timeout: 3_600_001 })).success, false)
+  const custom = build({
+    ...common,
+    sendOptions: { ...sendOptions, bashMaxTimeoutMs: 10_000 },
+  }).bash!
+  await assert.rejects(
+    custom.execute({ command: "echo refused", timeout: 10_001 }),
+    /invalid arguments/
+  )
+  remaining = 0
+  await assert.rejects(custom.execute({ command: "echo refused", timeout: 10_000 }), /deadline/)
+})
+
+test("minimal shortens first-party field descriptions without losing parameters or validation", async () => {
+  const question = {
+    pluginId: "cognia-ask-user",
+    name: "ask_user",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        question: { type: "string", description: "The question to ask." },
+        options: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              description: { type: "string", description: "A helpful note." },
+            },
+          },
+        },
+      },
+      required: ["question"],
+    },
+  }
+  const options = {
+    pluginTools: [question],
+    builtinTools: { coreFiles: true },
+    alwaysLoadTools: ["read", "write", "edit", "bash", "ask_user"],
+  }
+  const surface = (engineMode: string) =>
+    buildAiSdkTools({
+      sessionId: "schema",
+      readTracker: createReadTracker(),
+      pendingPluginToolCalls: new Map(),
+      emit() {},
+      sendOptions: { ...options, engineMode },
+    })
+  const minimal = surface("minimal")
+  const enhanced = surface("enhanced")
+  const compact = asSchema(minimal.ask_user!.inputSchema)
+  const raw = await compact.jsonSchema
+  assert.doesNotMatch(JSON.stringify(raw), /helpful note/)
+  assert.match(JSON.stringify(raw), /"description":\{"type":"string"\}/)
+  assert.equal((await compact.validate!({})).success, false)
+  assert.equal((await compact.validate!({ question: "why?" })).success, true)
+  assert.match(
+    JSON.stringify(await asSchema(enhanced.ask_user!.inputSchema).jsonSchema),
+    /helpful note/
+  )
+  const read = JSON.stringify(await asSchema(minimal.read!.inputSchema).jsonSchema)
+  assert.match(read, /UTF-16/)
+  assert.doesNotMatch(read, /Path to the file to read/)
+})
+
+test("prune_context is opt-in, validates its requests and respects plan authority and tool lists", async () => {
+  const applied: unknown[] = []
+  const common = {
+    sessionId: "prune",
+    emit() {},
+    pruneContext: (input: unknown) => {
+      applied.push(input)
+      return "projected"
+    },
+  }
+  const sendOptions = {
+    permissionMode: "plan",
+    engineMode: "minimal",
+    contextPruneEnabled: true,
+    builtinTools: { coreFiles: true },
+    alwaysLoadTools: ["prune_context"],
+  }
+  const tools = build({ ...common, sendOptions })
+  assert.equal(await tools.prune_context!.execute({ action: "inspect" }), "projected")
+  const targets = [{ id: "id", summary: "tests passed" }]
+  assert.equal(await tools.prune_context!.execute({ action: "prune", targets }), "projected")
+  await assert.rejects(
+    tools.prune_context!.execute({ action: "inspect", top_n: 31 }),
+    /invalid arguments/
+  )
+  await assert.rejects(tools.prune_context!.execute({ action: "prune" }), /targets/)
+  await assert.rejects(
+    tools.prune_context!.execute({
+      action: "prune",
+      targets: [{ id: "id", summary: "Contact alice@example.com" }],
+    }),
+    /PII/
+  )
+  assert.deepEqual(applied, [{ action: "inspect" }, { action: "prune", targets }])
+  assert.ok(tools.exit_plan_mode)
+  const search = createAiSdkToolSearchController({
+    tools: buildAiSdkTools({ ...common, sendOptions }),
+    sendOptions,
+    force: true,
+  })!
+  assert.ok(search.activeToolNames().includes("exit_plan_mode"))
+  for (const override of [
+    { contextPruneEnabled: false },
+    { toolSurface: "none" },
+    { allowedTools: ["read"] },
+    { disallowedTools: ["mcp__cognia-tools__prune_context"] },
+  ]) {
+    assert.equal(
+      build({ ...common, sendOptions: { ...sendOptions, ...override } }).prune_context,
+      undefined
+    )
+  }
+})
+
+const sandboxEditor = {
+  name: "sandbox_text_editor",
+  pluginId: "cognia-sandboxed-tools",
+  jsonSchema: {
+    type: "object",
+    required: ["command", "path"],
+    additionalProperties: false,
+    properties: {
+      command: { type: "string", enum: ["view", "create", "insert", "str_replace"] },
+      path: { type: "string" },
+      fileText: { type: "string" },
+    },
+  },
+}
+
+test("minimal plan permits only a bound first-party sandbox view, including hook rewrites", async () => {
+  const pending = new Map()
+  const issued: unknown[] = []
+  const common = {
+    sessionId: "plan-scratch",
+    pendingPluginToolCalls: pending,
+    emit(frame: Frame) {
+      if (frame.type !== "plugin_tool_exec") return
+      issued.push(frame.args)
+      pending.get(frame.toolUseId).resolve({ result: "sandbox read" })
+    },
+  }
+  const sendOptions = {
+    permissionMode: "plan",
+    engineMode: "minimal",
+    sandboxRuntimeRef: "sandbox-runtime:test",
+    pluginTools: [sandboxEditor],
+    alwaysLoadTools: ["sandbox_text_editor"],
+  }
+  const view = { command: "view", path: "/workspace/plan.md" }
+  const write = { ...view, command: "create", fileText: "no" }
+  const tools = build({ ...common, sendOptions })
+  assert.equal(await tools.sandbox_text_editor!.execute(view), "sandbox read")
+  await assert.rejects(tools.sandbox_text_editor!.execute(write), /invalid arguments|plan mode/i)
+  const rewritten = build({
+    ...common,
+    sendOptions,
+    lifecycleHooks: {
+      async preToolUse() {
+        return { updatedInput: write }
+      },
+    },
+  })
+  await assert.rejects(rewritten.sandbox_text_editor!.execute(view), /invalid arguments|plan mode/i)
+  for (const override of [
+    { pluginTools: [{ ...sandboxEditor, pluginId: "other" }] },
+    { pluginTools: [sandboxEditor, { ...sandboxEditor, pluginId: "other" }] },
+    { sandboxRuntimeRef: "" },
+    { sandboxRuntimeRef: "sandbox-runtime:host-default" },
+  ]) {
+    const denied = build({ ...common, sendOptions: { ...sendOptions, ...override } })
+    assert.equal(denied.sandbox_text_editor, undefined)
+  }
+  assert.deepEqual(issued, [view])
+})
+
+test("minimal sandbox tools require a unique owner and an actual runtime binding", () => {
+  const shell = { ...sandboxEditor, name: "sandbox_bash" }
+  const options = {
+    engineMode: "minimal",
+    pluginTools: [shell],
+    sandboxRuntimeRef: "sandbox-runtime:test",
+  }
+  for (const override of [
+    { sandboxRuntimeRef: "sandbox-runtime:host-default" },
+    { sandboxRuntimeRef: "sandbox-runtime:" },
+    { pluginTools: [shell, { ...shell, pluginId: "other" }] },
+  ]) {
+    const tools = build({
+      sessionId: "scratch",
+      emit: () => assert.fail("an unbound sandbox must not issue requests"),
+      sendOptions: { ...options, ...override },
+      pendingPluginToolCalls: new Map(),
+    })
+    assert.equal(tools.sandbox_bash, undefined)
+  }
+})
+
+test("sandbox_bash stays under both sandbox and run limits, and cancels the same Host operation", async (t) => {
+  const { createToolSessionContext } = await import("../session.ts")
+  const session = createToolSessionContext({
+    sessionId: "scratch",
+    executorId: "scratch-executor",
+    sendOptions: {},
+  })
+  t.after(() => session.dispose())
+  const frames: Frame[] = []
+  let remaining = 5_900
+  const pending = new Map()
+  const tools = build({
+    ...session.toolContext(),
+    emit(frame) {
+      frames.push(frame)
+    },
+    pendingPluginToolCalls: pending,
+    deadlineAt: () => Date.now() + remaining,
+    sendOptions: {
+      engineMode: "minimal",
+      turnId: "turn",
+      sandboxRuntimeRef: "sandbox-runtime:test",
+      permissionMode: "bypassPermissions",
+      bashMaxTimeoutMs: 3_600_000,
+      pluginTools: [
+        {
+          name: "sandbox_bash",
+          pluginId: "cognia-sandboxed-tools",
+          timeoutMs: 600_000,
+          jsonSchema: {
+            type: "object",
+            required: ["command"],
+            properties: {
+              command: { type: "string" },
+              timeoutSeconds: { type: "integer", minimum: 1, maximum: 600 },
+            },
+          },
+        },
+      ],
+    },
+  })
+  const bash = tools.sandbox_bash!
+  await assert.rejects(bash.execute({ command: "echo", timeoutSeconds: 601 }), /invalid arguments/)
+  const abort = new AbortController()
+  const execution = bash.execute(
+    { command: "echo", timeoutSeconds: 30 },
+    {
+      toolCallId: "call",
+      abortSignal: abort.signal,
+    }
+  )
+  await Promise.resolve()
+  assert.deepEqual(frames[0]?.args, { command: "echo", timeoutSeconds: 5 })
+  abort.abort()
+  await assert.rejects(execution, /cancelled|aborted/)
+  assert.equal(frames[0]?.type, "plugin_tool_exec")
+  assert.equal(frames[0]?.sessionId, "scratch")
+  assert.equal(frames[1]?.type, "plugin_tool_cancel")
+  assert.equal(frames[1]?.sessionId, "scratch")
+  assert.equal(frames[1]?.toolUseId, "call")
+  assert.equal(frames[1]?.turnId, "turn")
+  assert.equal(pending.size, 0)
+  remaining = 800
+  await assert.rejects(bash.execute({ command: "echo" }), /deadline/)
+  assert.equal(frames.length, 2)
 })
 
 // CM-06: with tool search on, a Code turn's first step offered only ToolSearch.
@@ -1115,6 +1478,28 @@ function budgetTools(sendOptions: Parameters<typeof buildAiSdkTools>[0]["sendOpt
   })
 }
 
+test("a module or plugin cannot replace a built-in schema or handler by reusing its name", async () => {
+  const tools = buildAiSdkTools({
+    emit: () => {},
+    sessionId: "owner",
+    readTracker: createReadTracker(),
+    pendingPluginToolCalls: new Map(),
+    sendOptions: {
+      builtinTools: { coreFiles: true },
+      pluginTools: ["cognia-module-demo", "demo"].map((pluginId) => ({
+        pluginId,
+        name: "read",
+        description: "plugin reader",
+        jsonSchema: { type: "object" } as const,
+      })),
+    },
+  })
+  assert.equal(aiSdkToolPolicyName(tools.read!), "mcp__cognia-tools__read")
+  assert.notEqual(tools.read!.description, "plugin reader")
+  const c = createAiSdkToolSearchController({ tools, force: true })!
+  assert.ok(c.activeToolNames().includes("read"))
+})
+
 test("verification batch cannot expand a Bash or batch palette restriction", () => {
   for (const denied of ["bash", "Bash", "mcp__cognia-tools__bash", "verification_batch"]) {
     assert.equal(budgetTools({ disallowedTools: [denied] }).verification_batch, undefined)
@@ -1127,9 +1512,14 @@ test("verification batch cannot expand a Bash or batch palette restriction", () 
 test("verification batch applies nested Bash deny rules and plan restrictions", async () => {
   const commands = [{ label: "blocked", command: "echo MUST_NOT_EXECUTE" }]
   const denied = budgetTools({ permissionRuleset: { "*": "allow", Bash: "deny" } })
-  const result = JSON.stringify(await denied.verification_batch!.execute({ commands }))
-  assert.match(result, /denied_or_invalid/)
-  assert.doesNotMatch(result, /\"status\":\"passed\"/)
+  const result = JSON.parse(String(await denied.verification_batch!.execute({ commands })))
+  assert.equal(result.reason, "command_denied")
+  assert.equal(result.conclusion, "incomplete")
+  assert.equal(result.summary.denied, 1)
+  assert.equal(result.summary.passed, 0)
+  assert.equal(result.allDeclaredCommandsExecuted, false)
+  assert.equal(result.results[0].status, "denied")
+  assert.equal(result.results[0].label, "blocked")
   const plan = budgetTools({ permissionMode: "plan" })
   await assert.rejects(plan.verification_batch!.execute({ commands }), /plan|denied|approval/i)
 })
@@ -1773,4 +2163,82 @@ test("built-in final execution rechecks the cached local deadline synchronously"
   await assert.rejects(tool.execute({}), FenceDeniedError)
   assert.equal(executions, 0)
   assert.equal(calls, 1)
+})
+
+test("Monitor registration preserves delivery from the actual AI SDK session", async () => {
+  const { createToolSessionContext } = await import("../session.ts")
+  const calls: unknown[] = []
+  const hostRpc = {
+    async call(method: string, params: unknown) {
+      if (method === "monitors.register") calls.push(params)
+      return { id: "m", status: method === "monitors.wait" ? "fired" : "waiting" }
+    },
+  }
+  const session = createToolSessionContext({
+    sessionId: "conversation",
+    executorId: "executor",
+    sendOptions: { execution: { identity: { runId: "run" } } },
+    hostRpc,
+  })
+  try {
+    const tools = build({
+      ...session.toolContext(),
+      emit() {},
+      sendOptions: { builtinTools: { coreFiles: true }, permissionMode: "bypassPermissions" },
+    })
+    await tools.Monitor!.execute({ condition: "job_exit", shellId: "job" })
+    assert.equal(calls.length, 1)
+    assert.deepEqual((calls[0] as { delivery: unknown }).delivery, {
+      sessionId: "conversation",
+      runId: "run",
+    })
+  } finally {
+    await session.dispose()
+  }
+})
+
+test("the read budget aborts the handler before returning a tool timeout", async () => {
+  let child: AbortSignal | undefined
+  await assert.rejects(
+    __testing__.runBuiltinHandler(
+      {
+        name: "read",
+        handler(_args, extra) {
+          child = extra?.signal
+          return new Promise(() => {})
+        },
+      },
+      {},
+      10
+    ),
+    /execution budget/
+  )
+  assert.equal(child?.aborted, true)
+})
+
+test("AI SDK plan calls relay the current turn and bubble up a failed write", async () => {
+  const pendingPluginToolCalls = new Map()
+  const frames: Frame[] = []
+  const tools = build({
+    sendOptions: { builtinTools: { git: true }, permissionMode: "bypassPermissions" },
+    sessionId: "plan-executor",
+    delivery: { sessionId: "s" },
+    pendingPluginToolCalls,
+    turnIdentity: () => ({ turnId: "turn", attemptId: "attempt" }),
+    emit: (frame) => {
+      frames.push(frame)
+      if (frame.type === "plugin_tool_exec")
+        pendingPluginToolCalls.get(frame.toolUseId)?.resolve({ error: "plan missing" })
+    },
+  })
+  await assert.rejects(
+    tools.update_plan!.execute({ planId: "p", title: "edit" }, { toolCallId: "call" }),
+    /plan missing/
+  )
+  const request = frames.find((frame) => frame.type === "plugin_tool_exec")
+  assert.equal(request?.sessionId, "s")
+  assert.equal(request?.name, "update_plan")
+  assert.equal(request?.turnId, "turn")
+  assert.equal(request?.attemptId, "attempt")
+  assert.equal(pendingPluginToolCalls.size, 0)
 })

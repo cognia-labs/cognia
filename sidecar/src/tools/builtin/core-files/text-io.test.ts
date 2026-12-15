@@ -4,13 +4,7 @@ import path from "node:path"
 import os from "node:os"
 import fsp from "node:fs/promises"
 
-import {
-  decodeText,
-  encodeText,
-  readTextPreserving,
-  withFileLock,
-  withFileLocks,
-} from "./text-io.ts"
+import { decodeText, encodeText, readTextPreserving } from "./text-io.ts"
 
 const BOM = String.fromCharCode(0xfeff)
 
@@ -56,61 +50,4 @@ test("readTextPreserving returns content traits and stat", async () => {
   } finally {
     await fsp.rm(dir, { recursive: true, force: true })
   }
-})
-
-test("withFileLock serializes work per key", async () => {
-  const order: string[] = []
-  const slow = withFileLock("k", async () => {
-    await new Promise((r) => setTimeout(r, 30))
-    order.push("slow")
-  })
-  const fast = withFileLock("k", async () => {
-    order.push("fast")
-  })
-  await Promise.all([slow, fast])
-  assert.deepEqual(order, ["slow", "fast"])
-})
-
-test("withFileLock does not let a failure poison the chain, and rejects through", async () => {
-  await assert.rejects(
-    withFileLock("k2", async () => {
-      throw new Error("boom")
-    }),
-    /boom/
-  )
-  const v = await withFileLock("k2", async () => 42)
-  assert.equal(v, 42)
-})
-
-test("withFileLock runs different keys concurrently", async () => {
-  let aStarted = false
-  const a = withFileLock("ka", async () => {
-    aStarted = true
-    await new Promise((r) => setTimeout(r, 30))
-  })
-  const b = withFileLock("kb", async () => {
-    // b should start while a is still pending
-    assert.equal(aStarted, true)
-    return "b"
-  })
-  assert.equal(await b, "b")
-  await a
-})
-
-test("withFileLocks acquires deduplicated sorted locks without deadlock", async () => {
-  const events: string[] = []
-  const first = withFileLocks(["b", "a", "a"], async () => {
-    events.push("first-start")
-    await new Promise((r) => setTimeout(r, 20))
-    events.push("first-end")
-    return 1
-  })
-  const second = withFileLocks(["a", "b"], async () => {
-    events.push("second-start")
-    events.push("second-end")
-    return 2
-  })
-  const results = await Promise.all([first, second])
-  assert.deepEqual(results, [1, 2])
-  assert.deepEqual(events, ["first-start", "first-end", "second-start", "second-end"])
 })

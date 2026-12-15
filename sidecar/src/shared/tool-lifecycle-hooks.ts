@@ -91,7 +91,16 @@ export type ToolHostSettingsHooksFactory = (lease: {
   /** The chat that owns the lease: what a hook reads as `session_id`. */
   sessionId: string
   cwd?: string
-  sendOptions: { cwd?: unknown; additionalDirectories?: unknown; permissionMode?: unknown }
+  sendOptions: {
+    cwd?: unknown
+    additionalDirectories?: unknown
+    permissionMode?: unknown
+    pluginTools?: unknown
+    mcpDeclaredBy?: Record<string, string>
+    agentRef?: string
+  }
+  /** One-way canonical audit on the lease that owns this tool call. */
+  emitAudit?: (audit: Record<string, unknown>) => void
 }) => ToolLifecycleHooks | null
 
 /** How a tool's result is reviewed before the model reads it (`tools/adapters/ai-sdk.ts`). */

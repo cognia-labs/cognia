@@ -1,3 +1,5 @@
+import { checkedMcpGrant, matchesMcpGrant, mcpConsentUrl } from "@cognia/agent-contracts/mcp-oauth"
+import { randomBytes } from "node:crypto"
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
 import type {
   OAuthClientInformationMixed,
@@ -5,11 +7,8 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js"
 import type { AuthState, ProviderDeps } from "./types.ts"
 
-/** 16 hex chars of CSRF state (the redirect is loopback). (Pure — tested.) */
 export function randomState() {
-  let s = ""
-  for (let i = 0; i < 16; i++) s += Math.floor(Math.random() * 16).toString(16)
-  return s
+  return randomBytes(32).toString("hex")
 }
 
 /**
@@ -44,10 +43,10 @@ export function buildProvider(state: AuthState, deps: ProviderDeps) {
       state.clientInformation = info
     },
     tokens() {
-      return state.tokens
+      return matchesMcpGrant(state.tokens?.scope, deps.scope) ? state.tokens : undefined
     },
     saveTokens(tokens: OAuthTokens) {
-      state.tokens = tokens
+      state.tokens = checkedMcpGrant(tokens, deps.scope)
       state.codeVerifier = undefined
       // Stamp absolute expiry so the renderer can show / proactively act on it.
       if (tokens && typeof tokens.expires_in === "number") {
@@ -55,7 +54,7 @@ export function buildProvider(state: AuthState, deps: ProviderDeps) {
       }
     },
     redirectToAuthorization(url: URL) {
-      return deps.onRedirect!(url)
+      return deps.onRedirect!(mcpConsentUrl(url, deps.scope))
     },
     saveCodeVerifier(verifier: string) {
       state.codeVerifier = verifier

@@ -1,5 +1,5 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
-import type { DispatchParams, RuntimeDeps } from "./runtime-types.ts"
+import type { DispatchParams, RuntimeDeps, RuntimeQuery } from "./runtime-types.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
 import type { PendingPluginToolCalls } from "../../tools/plugin/proxy.ts"
 import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
@@ -17,6 +17,7 @@ import { createToolSessionContext } from "../../tools/session.ts"
 // / session_ended).
 
 import { query } from "@anthropic-ai/claude-agent-sdk"
+import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 import { traceAsyncIterable } from "../../platform/telemetry/index.ts"
 
 import { makeInputStream } from "../../shared/input-stream.ts"
@@ -29,7 +30,8 @@ import { createMcpAutoReconnector } from "../../mcp/client/auto-reconnect.ts"
 import { warmPool } from "./warm-pool.ts"
 
 import { buildToolSurface } from "./tool-surface.ts"
-import { buildAnthropicOptions } from "./options.ts"
+import { admitClaudeExtensions, buildAnthropicOptions } from "./options.ts"
+import { withClaudeHistory } from "./system-prompt.ts"
 import { createAnthropicSession } from "./session.ts"
 import { createClaudeExtensionReloader } from "./sdk-options.ts"
 import { startAnthropicPump } from "./pump.ts"
@@ -47,7 +49,7 @@ export { enforceAnthropicToolSurface } from "./tool-surface.ts"
 export { anthropicPluginToolBridgeOptions } from "./plugin-bridge.ts"
 export { drainPendingRoundTrips } from "./session.ts"
 export function dispatchAnthropic(
-  { sessionId, firstPrompt, sendOptions, emit, log, hostRpc }: DispatchParams,
+  { sessionId, firstPrompt, sendOptions, emit, log, hostRpc, waitForOutput }: DispatchParams,
   runtime: RuntimeDeps = {}
 ) {
   const namespaceRequested = nestedNamespaceRequested(sendOptions, runtime.platform)
@@ -128,72 +130,114 @@ export function dispatchAnthropic(
   // than guesses. A miss is an ordinary cold spawn.
   const pool = runtime.pool ?? warmPool({ log })
   const policyInvocation = namespaceRequested || retryPolicy !== undefined
-  const protectedInvocation = policyInvocation || requiresClaudeCliVersionFloor(options)
+  const verifyCli = policyInvocation || requiresClaudeCliVersionFloor(options)
+  const hasExtensions = Boolean(sendOptions.runtimeExtensions?.length)
+  const protectedInvocation = verifyCli || hasExtensions
   let drainRuntimePending = (_reason: string) => {}
   const prewarmEnabled =
     !protectedInvocation && sendOptions.claudeAgentSdk?.prewarm?.enabled === true
   const processTracker = createClaudeProcessTracker()
   let waitForProcessExit = () => processTracker.waitForExit()
   let waitForLeaderExit = () => processTracker.waitForLeaderExit()
-  const spawnQuery = () => {
-    const claimed = prewarmEnabled ? pool.claim(sendOptions, options) : null
+  const claim = () => (prewarmEnabled ? pool.claim(sendOptions, options) : null)
+  const spawnQuery = (claimed: ReturnType<typeof claim>) => {
+    // Closing a starting CLI does not retract prompts already on its stdin.
+    // Keep input here until initialization settles so Stop/close during the
+    // handshake can prevent the first request. The first push follows query
+    // creation, so the iterator always has a query by the time it reads it.
+    async function* prompts(): AsyncGenerator<SDKUserMessage> {
+      let initialized = false
+      for await (const message of inputStream.iterable) {
+        if (!initialized) {
+          try {
+            await q.initializationResult?.()
+          } catch (error) {
+            if (!state.stopCause) throw error
+            return
+          }
+          initialized = true
+        }
+        if (state.stopCause) return
+        yield message
+      }
+    }
+    const q: RuntimeQuery = claimed
+      ? claimed.query(prompts())
+      : (runtime.query ?? query)({
+          prompt: prompts(),
+          options: processTracker.options(options),
+        })
     if (claimed) {
-      const q = claimed.query(inputStream.iterable)
+      void claimed.claimed?.then(
+        () => log("info", "Claude SDK prewarm claim confirmed"),
+        () => log("warn", "Claude SDK prewarm claim rejected")
+      )
       // A custom pool without exit evidence must fail closed.
       waitForProcessExit = () => q.waitForProcessExit?.() ?? new Promise<void>(() => {})
       waitForLeaderExit = () => q.waitForLeaderExit?.() ?? waitForProcessExit()
-      return q
     }
-    return (runtime.query ?? query)({
-      prompt: inputStream.iterable,
-      options: processTracker.options(options),
-    })
+    return q
   }
   // Consent cannot run inside dispatch's synchronous registration window. The
   // lazy query starts after the host stores this returned session, and neither
   // a warm claim nor any Claude subprocess exists until consent is granted.
-  const protectedQuery = protectedInvocation
-    ? createProtectedClaudeQuery({
-        beforeStart: namespaceRequested
-          ? (signal) =>
-              requestNestedNamespaceConsent({
-                pendingApprovals,
-                sessionId,
-                emit,
-                signal,
-                ttlMs: readApprovalTtlMs(sendOptions.approvalTtlMs),
-                remoteExecutionContext: sendOptions.remoteExecutionContext,
-              })
-          : undefined,
-        maxWaitMs: retryPolicy?.maxWaitMs,
-        abortOnInterrupt: policyInvocation,
-        create: async (controller) => {
-          await (runtime.ensurePolicyCompatibility ?? ensureClaudeRuntimePolicyCompatibility)(
-            options,
-            controller.signal
-          )
-          if (controller.signal.aborted) throw controller.signal.reason
-          if (policyInvocation) options.abortController = controller
-          return spawnQuery()
-        },
-        onAbort: (reason) => {
-          inputStream.close()
-          // The host can be waiting on a wedged interrupt RPC. Abort all local
-          // renderer round trips without waiting for that subprocess to answer.
-          drainRuntimePending(reason)
-        },
-      })
-    : undefined
-  const rawQuery = protectedQuery?.q ?? spawnQuery()
+  const protectedQuery =
+    protectedInvocation || (prewarmEnabled && options.resume)
+      ? createProtectedClaudeQuery({
+          beforeStart: namespaceRequested
+            ? (signal) =>
+                requestNestedNamespaceConsent({
+                  pendingApprovals,
+                  sessionId,
+                  emit,
+                  signal,
+                  ttlMs: readApprovalTtlMs(sendOptions.approvalTtlMs),
+                  remoteExecutionContext: sendOptions.remoteExecutionContext,
+                })
+            : undefined,
+          maxWaitMs: retryPolicy?.maxWaitMs,
+          abortOnInterrupt: policyInvocation,
+          create: async (controller) => {
+            if (verifyCli)
+              await (runtime.ensurePolicyCompatibility ?? ensureClaudeRuntimePolicyCompatibility)(
+                options,
+                controller.signal
+              )
+            if (hasExtensions) await admitClaudeExtensions(options, sendOptions, controller.signal)
+            if (controller.signal.aborted) throw controller.signal.reason
+            if (policyInvocation) options.abortController = controller
+            const prepared = claim()
+            if (prepared?.isCurrent) {
+              const current = await prepared.isCurrent()
+              if (!current || controller.signal.aborted) {
+                prepared.close()
+                controller.signal.throwIfAborted()
+                log("info", "Claude SDK prepared resume discarded")
+                return spawnQuery(null)
+              }
+              log("info", "Claude SDK prepared resume claimed")
+            }
+            return spawnQuery(prepared)
+          },
+          onAbort: (reason, code) => {
+            if (code) state.stopCause ??= { error: reason, code }
+            inputStream.close()
+            // The host can be waiting on a wedged interrupt RPC. Abort all local
+            // renderer round trips without waiting for that subprocess to answer.
+            drainRuntimePending(reason)
+          },
+        })
+      : undefined
+  const rawQuery = protectedQuery?.q ?? spawnQuery(claim())
   // Warm the NEXT subprocess of this shape. Deliberately after the claim and
   // fire-and-forget: the options are only fully known at send time, so a pool
   // entry can only ever be built from a previous send just like this one.
-  if (prewarmEnabled) {
+  if (prewarmEnabled && !options.resume) {
     void pool.prewarm(sendOptions, options).then((declined) => {
       if (declined) {
         log("warn", `prewarm skipped: ${declined}`)
         emit({ type: "sdk_option_warning", sessionId, message: `Prewarm skipped: ${declined}` })
-      }
+      } else log("info", "Claude SDK prewarm ready")
     })
   }
   const q = traceAsyncIterable(
@@ -250,10 +294,12 @@ export function dispatchAnthropic(
     finishRuntime: protectedQuery?.finish,
   })
   drainRuntimePending = (reason) => session.drainPending(reason)
-  session.pushUserMessage(firstPrompt)
+  session.pushUserMessage(withClaudeHistory(firstPrompt, sendOptions))
   let loadedPlugins: readonly { path: string; name?: string; source?: string }[] | undefined
+  let resumable: string | undefined
   startAnthropicPump({
     sessionId,
+    waitForOutput,
     sendOptions,
     emit: (frame) => {
       if (frame.type === "event" && frame.event && typeof frame.event === "object") {
@@ -264,6 +310,30 @@ export function dispatchAnthropic(
             event.plugins.every((plugin) => plugin && typeof plugin.path === "string")
               ? event.plugins
               : undefined
+        }
+      }
+      if (prewarmEnabled && sendOptions.toolSurface === "none") {
+        if (frame.type === "session_ended" && !frame.error && !frame.interrupted) {
+          const result = frame.result as Record<string, unknown> | undefined
+          if (
+            typeof result?.session_id === "string" &&
+            classifyTurnResult(result).kind === "completed"
+          )
+            resumable = result.session_id
+        }
+        // Prepare only after the previous CLI has closed its transcript.
+        if (frame.type === "turn_settled" && !frame.backgroundProcessesRunning && resumable) {
+          void pool
+            .prewarm(
+              { ...sendOptions, resumeSessionId: resumable },
+              { ...options, resume: resumable }
+            )
+            .then((reason) =>
+              log(
+                "info",
+                reason ? `Claude SDK resume skipped: ${reason}` : "Claude SDK resume ready"
+              )
+            )
         }
       }
       emit(frame)

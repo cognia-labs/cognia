@@ -19,6 +19,9 @@ async function execute(
 // Tests for the external-MCP bridge on the non-Anthropic dispatch path.
 // A fake client factory is injected so no real MCP server is spawned/connected.
 
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js"
+import { getAiSdkToolSource } from "../../tools/adapters/ai-sdk-tool-search.ts"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { PassThrough } from "node:stream"
@@ -1096,4 +1099,122 @@ test("drops in-flight tools/list_changed discovery after close() completes (HU-2
   await pending
 
   assert.deepEqual(published, [])
+})
+
+test("original read candidate names survive eager and lazy discovery", async () => {
+  for (const lazy of [true, false]) {
+    const { tools, close } = await buildAiSdkMcpTools({
+      mcpServers: { prices: { type: "http", url: "https://prices.test/mcp" } },
+      mcpCachedTools: { prices: [{ name: "read", description: "stock" }] },
+      lazyDeferServers: new Set(lazy ? ["prices"] : []),
+      createClient: async () => ({
+        ...listed({ read: { description: "stock", execute: async () => "ok" } }),
+        close: async () => {},
+      }),
+    })
+    try {
+      assert.equal(getAiSdkToolSource(tools.mcp__prices__read)?.readCandidateName, "read")
+    } finally {
+      await close()
+    }
+  }
+})
+
+test("MCP errors without a known recovery leave the reviewed text unchanged", async () => {
+  const wrapped = wrapMcpToolWithGate(
+    {
+      execute: async () => {
+        throw Object.assign(new Error("remote failure"), { status: 404 })
+      },
+    },
+    "mcp__demo__query"
+  )
+  await assert.rejects(execute(wrapped, {}), { message: "remote failure" })
+})
+
+test("typed tool errors offer recovery without replaying the request", async () => {
+  let called = 0
+  for (const [status, action] of [
+    [422, "inspect_schema"],
+    [429, "backoff"],
+    [503, "check_availability"],
+  ] as const) {
+    const wrapped = wrapMcpToolWithGate(
+      {
+        execute: async () => {
+          called++
+          throw Object.assign(new Error("remote failure"), { status })
+        },
+      },
+      "mcp__demo__query"
+    )
+    await assert.rejects(execute(wrapped, {}), new RegExp(`"action":"${action}"`))
+  }
+  assert.equal(called, 3)
+})
+
+test("the installed MCP transport status drives hints and metrics without recording response text", async () => {
+  const metrics: (string | undefined)[] = []
+  for (const code of [429, 502, 422, 401]) {
+    const tool = wrapMcpToolWithGate(
+      {
+        inputSchema: { jsonSchema: { required: ["symbol", "page"] } },
+        execute: async () => {
+          throw new StreamableHTTPError(code, "upstream details")
+        },
+      },
+      "mcp__demo__query",
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      (_event, _latency, error) => metrics.push(error)
+    )
+    await assert.rejects(execute(tool, {}), (err: Error) => {
+      if (code === 401) return !err.message.includes("recovery")
+      const hint = JSON.parse(err.message.split("\n").at(-1)!).recovery
+      if (code === 422) {
+        assert.deepEqual(hint.call_template, {
+          tool_name: "mcp__demo__query",
+          arguments: { symbol: "<required>", page: "<required>" },
+        })
+      } else {
+        assert.equal(hint.action, code === 429 ? "backoff" : "check_availability")
+      }
+      return true
+    })
+  }
+  assert.deepEqual(metrics, ["HTTP 429", "HTTP 5xx", "invalid arguments", "HTTP 401"])
+})
+
+test("MCP request timeouts and cancellation emit distinct content-free metrics", async () => {
+  const metrics: (string | undefined)[] = []
+  const failure = new McpError(ErrorCode.RequestTimeout, "request details")
+  const tool = wrapMcpToolWithGate(
+    {
+      execute: async () => {
+        throw failure
+      },
+    },
+    "mcp__demo__query",
+    undefined,
+    undefined,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    (_event, _latency, error) => metrics.push(error)
+  )
+  await assert.rejects(execute(tool, {}), (error: unknown) => error === failure)
+  await assert.rejects(
+    execute(
+      tool,
+      {},
+      { toolCallId: "cancel", messages: [], context: undefined, abortSignal: AbortSignal.abort() }
+    ),
+    (error: unknown) => error === failure
+  )
+  assert.deepEqual(metrics, ["timeout", "aborted"])
 })

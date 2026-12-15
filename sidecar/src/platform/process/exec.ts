@@ -6,7 +6,7 @@
 // exit) import `execFileAsync` directly; callers that just want the
 // stringified output of a successful run use `runCapped`.
 
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import type {
   ChildProcess,
   ExecFileException,
@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { HostRpcClient } from "../host-rpc.ts"
 import { ENV_ALLOWLIST, isStrippedName } from "./env.ts"
+import { trackChildProcessGroup } from "./process-group.ts"
 
 /**
  * The OS sandbox a session's native tool processes run in. `undefined` means
@@ -259,24 +260,110 @@ async function execFileWithPipedStdio(
     command = target.command
     argv = target.args
   }
-  return execFile(
-    command,
-    argv,
-    {
-      ...options,
-      cwd: options.cwd ?? context?.cwd,
-      // NODE_ENV under Next's globals: see spawnInProcessSandbox above.
-      env: sandboxedProcessEnv(
-        options.env ?? process.env,
-        context?.scope,
-        {},
-        await resolveProcessPortEnv(options.cwd)
-      ) as NodeJS.ProcessEnv,
-      // Node forwards `stdio` to the spawned child even though ExecFileOptions omits it.
-      ...({ stdio: options.stdio ?? ["pipe", "pipe", "pipe"] } as ExecFileOptions),
-    },
-    callback
-  )
+  // execFile does not pass detached through to spawn. Create the process group
+  // here so a timeout or abort stops workers inheriting the capture pipes too.
+  const { signal, timeout, maxBuffer = 1024 * 1024, encoding = "utf8", ...capture } = options
+  const env = sandboxedProcessEnv(
+    options.env ?? process.env,
+    context?.scope,
+    {},
+    await resolveProcessPortEnv(options.cwd)
+  ) as NodeJS.ProcessEnv
+  const aborted = () =>
+    Object.assign(new Error("Process execution aborted"), {
+      name: "AbortError",
+      code: "ABORT_ERR",
+      cmd: command,
+    })
+  if (signal?.aborted) throw aborted()
+  const detached = process.platform !== "win32"
+  const child = spawn(command, argv, {
+    ...capture,
+    cwd: options.cwd ?? context?.cwd,
+    env,
+    detached,
+    stdio: options.stdio ?? ["pipe", "pipe", "pipe"],
+  })
+  const group = detached && child.pid ? trackChildProcessGroup(child) : undefined
+  const terminate = (sig: NodeJS.Signals | number) => {
+    if (group) return group.signal(sig)
+    return child.pid && child.exitCode === null && child.signalCode === null && child.kill(sig)
+  }
+  let stopped: ExecFileException | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  let escalation: ReturnType<typeof setTimeout> | undefined
+  const stop = (reason: ExecFileException) => {
+    if (stopped) return
+    stopped = reason
+    stopped.killed = Boolean(terminate(options.killSignal ?? "SIGTERM"))
+    escalation = setTimeout(() => {
+      terminate("SIGKILL")
+      // A descendant may still have copies of the pipes open.
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }, 2_000)
+  }
+  const onAbort = () => stop(aborted())
+  const captureStream = (name: "stdout" | "stderr") => {
+    const chunks: Buffer[] = []
+    let size = 0
+    child[name]?.on("data", (chunk: Buffer) => {
+      const keep = Math.min(chunk.length, maxBuffer - size)
+      if (keep > 0) chunks.push(chunk.subarray(0, keep))
+      size += keep
+      if (keep < chunk.length) {
+        stop(
+          Object.assign(new Error(`${name} maxBuffer length exceeded`), {
+            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+            cmd: command,
+          })
+        )
+      }
+    })
+    return () => {
+      const bytes = Buffer.concat(chunks, size)
+      return encoding && Buffer.isEncoding(encoding) ? bytes.toString(encoding) : bytes
+    }
+  }
+  const stdout = captureStream("stdout")
+  const stderr = captureStream("stderr")
+  child.once("error", (err) => {
+    stopped ??= Object.assign(err, { cmd: command })
+  })
+  child.once("close", (code, exitSignal) => {
+    clearTimeout(deadline)
+    clearTimeout(escalation)
+    signal?.removeEventListener("abort", onAbort)
+    // An interrupted leader may close the pipes before its whole group exits.
+    if (stopped?.killed) group?.signal("SIGKILL")
+    group?.retire()
+    const out = stdout()
+    const err = stderr()
+    if (!stopped && (code !== 0 || exitSignal)) {
+      stopped = Object.assign(new Error(`Command failed: ${command}\n${err}`), {
+        cmd: command,
+        code: code ?? undefined,
+        killed: false,
+      })
+    }
+    if (stopped) stopped.signal = exitSignal ?? undefined
+    callback(stopped ?? null, out, err)
+  })
+  child.stdin?.end()
+  signal?.addEventListener("abort", onAbort, { once: true })
+  if (timeout && timeout > 0) {
+    deadline = setTimeout(
+      () =>
+        stop(
+          Object.assign(new Error(`Process timed out after ${timeout} ms`), {
+            code: "ETIMEDOUT",
+            cmd: command,
+          })
+        ),
+      timeout
+    )
+  }
+  return child
 }
 
 /** Promisified `execFile`. Rejects with `{ stdout, stderr, code, signal, killed }`
@@ -307,11 +394,22 @@ export function execFileAsync(
 export async function runCapped(
   file: string,
   args: readonly string[],
-  { cwd, timeoutMs, maxBuffer }: { cwd?: string; timeoutMs?: number; maxBuffer?: number } = {}
+  {
+    cwd,
+    timeoutMs,
+    maxBuffer,
+    signal,
+  }: {
+    cwd?: string
+    timeoutMs?: number
+    maxBuffer?: number
+    signal?: AbortSignal | undefined
+  } = {}
 ): Promise<{ stdout: string; stderr: string }> {
   const { stdout, stderr } = await execFileAsync(file, args, {
     cwd,
     timeout: timeoutMs,
+    signal,
     maxBuffer,
     windowsHide: true,
   })

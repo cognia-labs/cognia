@@ -42,7 +42,11 @@ import type {
 import { randomUUID } from "node:crypto"
 import { normalizeUsageBlock } from "../../providers/usage-normalize.ts"
 import { restoreToolName } from "../../policy/tool-catalog/model-names.ts"
-import { AI_SDK_CALL_DEFERRED_TOOL_NAME } from "../../tools/adapters/ai-sdk-tool-search.ts"
+import {
+  AI_SDK_CALL_DEFERRED_TOOL_NAME,
+  AI_SDK_TOOL_SEARCH_NAME,
+  isDeferredProxyEnvelope,
+} from "../../tools/adapters/ai-sdk-tool-search.ts"
 
 function isRawAnalysis(event: AiStreamEvent) {
   return event?.providerMetadata?.cognia?.reasoningSource === "raw-analysis"
@@ -163,7 +167,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
         ? (input as Record<string, unknown>)
         : {}
     if (
-      name === AI_SDK_CALL_DEFERRED_TOOL_NAME &&
+      (name === AI_SDK_CALL_DEFERRED_TOOL_NAME || name === AI_SDK_TOOL_SEARCH_NAME) &&
       typeof obj.tool_name === "string" &&
       obj.tool_name.trim().length > 0
     ) {
@@ -177,6 +181,15 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       }
     }
     return { name, input: obj }
+  }
+
+  function toolResultPayload(event: AiStreamEvent) {
+    const name = getToolName(event, "")
+    const payload = event.output ?? event.result
+    return (name === AI_SDK_CALL_DEFERRED_TOOL_NAME || name === AI_SDK_TOOL_SEARCH_NAME) &&
+      isDeferredProxyEnvelope(payload)
+      ? payload.output
+      : payload
   }
 
   function upsertToolUse(block: EventBlock) {
@@ -536,8 +549,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       // payload in `output`; v4 used `result`. Image results keep their
       // structured blocks (see `shapeToolResultContent`) so the TUI renders
       // them inline instead of dumping a base64 wall.
-      const payload = event.output ?? event.result
-      const shaped = shapeToolResultContent(payload)
+      const shaped = shapeToolResultContent(toolResultPayload(event))
       const id = getToolCallId(event)
       finalizeToolUseState(id)
       // Use the same tolerant id extraction as the finalizer — a v4/nested
@@ -567,7 +579,7 @@ export function createEventAdapter(ctx: EventAdapterContext) {
       return out
     },
     "tool-output-available": (event, out) => {
-      const payload = event.output ?? event.result
+      const payload = toolResultPayload(event)
       finalizeToolUseState(getToolCallId(event))
       out.push(buildToolResultMessage(getToolCallId(event), shapeToolResultContent(payload), false))
       return out

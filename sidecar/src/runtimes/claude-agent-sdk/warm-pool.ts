@@ -1,24 +1,9 @@
-import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { HookCallback, Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { RuntimeQuery } from "./runtime-types.ts"
 import { createClaudeProcessTracker } from "./runtime-policy.ts"
-// Warm-subprocess pool for `startup()` (ADR-0090 plan Stage 4).
-//
-// `startup({ options, initializeTimeoutMs })` spawns a Claude Code subprocess
-// and runs its initialize handshake WITHOUT a prompt, returning a `WarmQuery`.
-// The first turn on a warm query skips spawn + handshake, which is most of the
-// latency a user notices before the first token.
-//
-// A `WarmQuery` is single-use: `query(prompt)` may be called ONCE, or `close()`
-// discards it. So this is a pool of one-shot claims, not a connection pool.
-//
-// The fingerprint is the whole design. A warm subprocess has already read
-// settings, resolved credentials, and fixed its cwd, so handing one to a
-// session that differs in ANY of those would silently run that session under
-// another's configuration. Cross-tenant reuse would be a data leak; the rest
-// would be a correctness bug that looks like a caching flake. So the key
-// includes every input that changes what the subprocess became, and anything
-// unrecognised makes the entry unpoolable rather than merged into a bucket.
+// The SDK's prewarm() parks a single-use process without binding a session.
+// Claim supplies the working directory. Every other startup input must match.
 
 /** How long an unclaimed warm subprocess is kept before being closed. */
 export const DEFAULT_WARM_TTL_MS = 60_000
@@ -36,6 +21,18 @@ export const DEFAULT_WARM_CAPACITY = 2
  * silently disable pooling.
  */
 const REBINDABLE_CALLBACKS = new Set(["canUseTool", "stderr"])
+
+// Only the dispatcher's mandatory tool guards can be rebound. Never infer
+// this from the hook names: a user hook may share one of those names.
+const guardHooks = new WeakSet<NonNullable<Options["hooks"]>>()
+export function markTextOnlyGuards(hooks: NonNullable<Options["hooks"]>) {
+  guardHooks.add(hooks)
+}
+
+function startupData(options: Options) {
+  if (!options.hooks || !guardHooks.has(options.hooks)) return options
+  return { ...options, hooks: "text-only tool guards" }
+}
 
 function immutableValue(
   value: unknown,
@@ -77,7 +74,7 @@ export function warmFingerprint(sendOptions: SendOptions | undefined, options: O
   const { identity: _identity, ...executionPolicy } = execution ?? {}
   return JSON.stringify([
     immutableValue({ ...policy, execution: executionPolicy }),
-    immutableValue(options),
+    immutableValue(startupData(options)),
   ])
 }
 
@@ -98,14 +95,22 @@ export function unpoolableReason(sendOptions: SendOptions | undefined, options: 
     nested?.sessionId ||
     nested?.continue ||
     sendOptions?.resume ||
-    sendOptions?.resumeSessionId ||
-    options.resume ||
+    sendOptions.resumeSessionId !== options.resume ||
     options.continue ||
     options.sessionId
   ) {
-    // A resumed session's subprocess is spawned with `--resume`, so a warm one
-    // started without it is a different process entirely.
-    return "resuming an existing session"
+    return "resuming an existing session without an exact transcript binding"
+  }
+  if (options.resume) {
+    // getSessionInfo reads the host's config root. Only a local, persisted
+    // text transcript under that same root can be checked before claiming.
+    if (
+      sendOptions.toolSurface !== "none" ||
+      options.persistSession === false ||
+      options.env?.CLAUDE_CONFIG_DIR !== process.env.CLAUDE_CONFIG_DIR ||
+      (!process.env.CLAUDE_CONFIG_DIR && options.env?.HOME && options.env.HOME !== process.env.HOME)
+    )
+      return "resuming outside the local text session store"
   }
   if (nested?.enableFileCheckpointing) {
     // Checkpointing tracks files from process start; a subprocess warmed
@@ -126,7 +131,12 @@ export function unpoolableReason(sendOptions: SendOptions | undefined, options: 
   if (sendOptions?.forkSession || sendOptions?.forkFromSessionId || options.forkSession)
     return "forking a session"
   if (options.sessionStore) return "session-bound persistence store"
-  if (options.hooks && Object.values(options.hooks).some((entries) => entries?.length))
+  if (options.settingSources?.length) return "native settings are enabled"
+  if (
+    options.hooks &&
+    !guardHooks.has(options.hooks) &&
+    Object.values(options.hooks).some((entries) => entries?.length)
+  )
     return "session-bound lifecycle hooks"
   if (
     Object.values(options.mcpServers ?? {}).some(
@@ -149,6 +159,9 @@ export function unpoolableReason(sendOptions: SendOptions | undefined, options: 
  *
  */
 export interface WarmHandle<T = RuntimeQuery> {
+  readonly claimed?: Promise<unknown>
+  readonly exited?: Promise<void>
+  isCurrent?(): Promise<boolean>
   query(prompt: string | AsyncIterable<SDKUserMessage>): T
   close(): void
 }
@@ -217,7 +230,23 @@ export function createWarmPool<T = RuntimeQuery>({
       const startingGeneration = generation
       const bindings: WarmEntry<T>["bindings"] = { current: undefined }
       // Clone all data so the caller cannot mutate a warm process's options.
-      const bound = immutableValue(options) as Options
+      const bound = immutableValue(startupData(options)) as Options
+      if (options.hooks && guardHooks.has(options.hooks)) {
+        // The parked process retains no closures from the session warming it.
+        const guard =
+          (event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure"): HookCallback =>
+          async (...args) => {
+            const current = bindings.current?.hooks?.[event]?.[0]?.hooks[0]
+            return current
+              ? current(...args)
+              : { continue: false, stopReason: "Unclaimed prewarm query" }
+          }
+        bound.hooks = {
+          PreToolUse: [{ hooks: [guard("PreToolUse")] }],
+          PostToolUse: [{ hooks: [guard("PostToolUse")] }],
+          PostToolUseFailure: [{ hooks: [guard("PostToolUseFailure")] }],
+        }
+      }
       if (typeof options.canUseTool === "function")
         bound.canUseTool = (...args) =>
           bindings.current?.canUseTool?.(...args) ??
@@ -239,6 +268,9 @@ export function createWarmPool<T = RuntimeQuery>({
           if (remove(key, entry)) discard(entry)
         }, ttlMs)
         entry.timer.unref?.()
+        void warm.exited?.then(() => {
+          if (remove(key, entry)) discard(entry)
+        })
         return null
       } catch (error) {
         if (startingGeneration === generation) size--
@@ -271,9 +303,8 @@ export function createWarmPool<T = RuntimeQuery>({
 /**
  * Whether a turn's result says it actually consumed a warm subprocess.
  *
- * `warm_spare_claimed` is the SDK's own signal, and it is the only honest way
- * to verify the pool: a claim that silently fell back to a cold spawn looks
- * identical from this side.
+ * A result can omit this optional flag. The live path observes the SDK's
+ * SpareProcess.claimed acknowledgement directly.
  */
 export function claimedWarmSpare(result: { warm_spare_claimed?: unknown } | null | undefined) {
   return result?.warm_spare_claimed === true
@@ -296,13 +327,57 @@ export function warmPool(deps: Pick<WarmPoolDeps, "log"> = {}) {
   if (!sharedPool) {
     sharedPool = createWarmPool({
       startup: async (params) => {
-        const { startup } = await import("@anthropic-ai/claude-agent-sdk")
+        const { prewarm, startup, getSessionInfo } = await import("@anthropic-ai/claude-agent-sdk")
         const processes = createClaudeProcessTracker()
-        const warm = await startup({ ...params, options: processes.options(params.options) })
+        const { resume } = params.options
+        if (resume) {
+          // startup loads the transcript before the first prompt. A parallel
+          // writer can append while the process is parked. Check the local
+          // JSONL revision again at claim, before handing over any input.
+          const revision = () =>
+            getSessionInfo(resume, { dir: params.options.cwd ?? process.cwd() }).catch(
+              () => undefined
+            )
+          const before = await revision()
+          if (before?.fileSize === undefined)
+            throw new Error("No local transcript revision available")
+          const ready = await startup({ ...params, options: processes.options(params.options) })
+          // The CLI touches mtime on resume, before receiving a prompt.
+          // A size change across initialization means someone wrote to it.
+          const loaded = await revision()
+          if (loaded?.fileSize !== before.fileSize) {
+            ready.close()
+            throw new Error("Transcript changed during resume")
+          }
+          return {
+            async isCurrent() {
+              const current = await revision()
+              return (
+                current?.lastModified === loaded.lastModified &&
+                current.fileSize === loaded.fileSize
+              )
+            },
+            exited: processes.waitForLeaderExit(),
+            close: () => ready.close(),
+            query(prompt) {
+              return Object.assign(ready.query(prompt), {
+                waitForProcessExit: () => processes.waitForExit(),
+                waitForLeaderExit: () => processes.waitForLeaderExit(),
+              })
+            },
+          }
+        }
+        const { cwd = process.cwd(), ...hostOptions } = params.options
+        const spare = await prewarm({ ...params, options: processes.options(hostOptions) })
+        // The query streams the rejection as a not_claimed result. Never retry a
+        // consumed stream: option_not_applied can mean the prompt already ran.
+        void spare.claimed.catch(() => {})
         return {
-          close: () => warm.close(),
+          claimed: spare.claimed,
+          exited: spare.exited,
+          close: () => spare.close(),
           query(prompt) {
-            return Object.assign(warm.query(prompt), {
+            return Object.assign(spare.claim({ prompt, options: { cwd } }), {
               waitForProcessExit: () => processes.waitForExit(),
               waitForLeaderExit: () => processes.waitForLeaderExit(),
             })

@@ -21,6 +21,8 @@
 //     batch, so two appends for the same session are routinely in flight at
 //     once. Without the chain their folds would race and one would be lost.
 
+import { realpath } from "node:fs/promises"
+import { resolve } from "node:path"
 import type {
   SessionKey,
   SessionStoreEntry,
@@ -76,12 +78,16 @@ export function serialize<T>(
  *
  */
 export interface SessionStoreDeps {
+  /** The stored project, only when the new query executes in a different directory. */
+  originalDir?: string | null
   hostRpc: HostRpcCaller
   scope?: { tenant?: string; workspace?: string }
   log?: (level: "warn", message: string) => void
   foldSummary?: typeof foldSessionSummary
 }
 interface StoreReply {
+  removed?: number
+  inserted?: number
   summary?: (SessionSummaryEntry & { version?: number }) | null
   ok?: boolean
   entries?: SessionStoreEntry[] | null
@@ -97,14 +103,37 @@ export interface StoreSendOptions {
     sessionStore?: { backend?: string; workspace?: string | null }
   }
 }
+// Every query and every management frame builds its own adapter. The write
+// queue has to follow the actual database key across those instances.
+const writes = new Map<string, Promise<unknown>>()
+
+// The SDK exposes no project-key function. Match its SessionKey encoding
+// (including long paths) only for cross-directory resume. A contract test
+// compares this mapping with the actual SDK's listSessions for both forms.
+async function originalProjectKey(dir: string | null) {
+  const path = resolve(dir ?? ".")
+  const resolved = await realpath(path).catch(() => path)
+  const canonical = process.platform === "darwin" ? resolved.normalize("NFC") : resolved
+  const sanitized = canonical.replace(/[^a-zA-Z0-9]/g, "-")
+  if (sanitized.length <= 200) return sanitized
+  let hash = 0
+  for (let i = 0; i < canonical.length; i++) hash = (31 * hash + canonical.charCodeAt(i)) | 0
+  return sanitized.slice(0, 200) + "-" + Math.abs(hash).toString(36)
+}
+
 export function createHostSessionStore({
+  originalDir,
   hostRpc,
   scope = {},
   log = () => {},
   foldSummary,
 }: SessionStoreDeps) {
   const fold = foldSummary ?? foldSessionSummary
-  const chains = new Map<string, Promise<unknown>>()
+  const original = originalDir === undefined ? undefined : originalProjectKey(originalDir)
+  const scopedKey = async (key: SessionKey) =>
+    original ? { ...key, projectKey: await original } : key
+  const writeKey = (key: SessionKey) =>
+    JSON.stringify([scope.tenant, scope.workspace, sessionChainKey(key)])
 
   const call = async (method: string, params: Record<string, unknown>): Promise<StoreReply> =>
     (await hostRpc.call(`sessionStore.${method}`, { scope, ...params })) as StoreReply
@@ -154,24 +183,33 @@ export function createHostSessionStore({
      */
     async append(key: SessionKey, entries: SessionStoreEntry[] | null) {
       if (!Array.isArray(entries) || entries.length === 0) return
-      await serialize(chains, sessionChainKey(key), async () => {
-        await call("append", { key, entries })
+      key = await scopedKey(key)
+      await serialize(writes, writeKey(key), async () => {
+        const { inserted } = await call("append", { key, entries })
         // Subagent transcripts are deliberately excluded from the summary: the
         // SDK's fold describes the MAIN conversation, and folding a subagent's
         // entries into it would inflate the parent's counts with turns the user
         // never sees in that thread.
-        if (!key?.subpath) await maintainSummary(key, entries)
+        if (key.subpath || inserted === 0) return
+        try {
+          await maintainSummary(key, entries)
+        } catch (error) {
+          // listSessions fills missing/stale summaries from the committed rows.
+          log("warn", `sessionStore: summary unavailable for ${key.sessionId}: ${String(error)}`)
+        }
       })
     },
 
     /** Load a full transcript for resume. `null` = never written. */
     async load(key: SessionKey) {
-      const { entries } = await call("load", { key })
+      const { entries } = await call("load", { key: await scopedKey(key) })
       return entries ?? null
     },
 
     async listSessions(projectKey: string) {
-      const { sessions } = await call("listSessions", { projectKey })
+      const { sessions } = await call("listSessions", {
+        projectKey: (await original) ?? projectKey,
+      })
       return sessions ?? []
     },
 
@@ -181,15 +219,22 @@ export function createHostSessionStore({
      * is stripped here rather than leaking into SDK state.
      */
     async listSessionSummaries(projectKey: string) {
-      const { summaries } = await call("listSummaries", { projectKey })
+      const { summaries } = await call("listSummaries", {
+        projectKey: (await original) ?? projectKey,
+      })
       return (summaries ?? []).map(({ sessionId, mtime, data }) => ({ sessionId, mtime, data }))
     },
 
     async delete(key: SessionKey) {
-      await serialize(chains, sessionChainKey(key), () => call("delete", { key }))
+      key = await scopedKey(key)
+      const { removed } = await serialize(writes, writeKey(key), () => call("delete", { key }))
+      if (removed === 0) throw new Error("session_not_found")
+      if (!Number.isSafeInteger(removed) || (removed ?? 0) < 1)
+        throw new Error("delete_unconfirmed")
     },
 
     async listSubkeys(key: SessionKey) {
+      key = await scopedKey(key)
       const { subkeys } = await call("listSubkeys", {
         projectKey: key.projectKey,
         sessionId: key.sessionId,
@@ -227,6 +272,7 @@ export function sessionStoreFromSendOptions(
   return createHostSessionStore({
     hostRpc,
     scope: storeScope(sendOptions),
+    originalDir: descriptor.workspace !== sendOptions?.cwd ? descriptor.workspace : undefined,
     log,
   })
 }

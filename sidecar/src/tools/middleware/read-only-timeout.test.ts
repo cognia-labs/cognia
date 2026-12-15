@@ -47,24 +47,25 @@ test("a read-only tool that finishes in time passes its result through", async (
   assert.equal(res.isError, undefined)
 })
 
-test("a wrapped handler receives the original arguments, context and cancellation signal", async () => {
+test("a wrapped handler keeps arguments, context values and caller cancellation", async () => {
   const args = { path: "/workspace/report.md", options: { encoding: "utf8" } }
   const controller = new AbortController()
-  const extra = { signal: controller.signal }
+  const extra = { signal: controller.signal, toolCallId: "read-1" }
   const result = { content: [{ type: "text", text: "report contents" }] }
   let forwardedSignal: AbortSignal | undefined
   const def = {
     name: "read",
     handler: (receivedArgs: unknown, receivedExtra?: ToolHandlerExtra) => {
       assert.equal(receivedArgs, args)
-      assert.equal(receivedExtra, extra)
+      assert.equal(receivedExtra?.toolCallId, extra.toolCallId)
       forwardedSignal = receivedExtra?.signal
       return result
     },
   }
   const wrapped = wrapHandlerWithReadOnlyTimeout(def, 1000, READ_ONLY)
   assert.equal(await wrapped.handler(args, extra), result)
-  assert.equal(forwardedSignal, controller.signal)
+  assert.notEqual(forwardedSignal, controller.signal)
+  assert.equal(forwardedSignal?.aborted, false)
   const reason = new Error("read cancelled")
   controller.abort(reason)
   assert.equal(forwardedSignal!.aborted, true)
@@ -109,4 +110,24 @@ test("wrapDefsWithReadOnlyTimeout returns the same array when disabled, wraps wh
   assert.equal(guarded[1], defs[1]) // bash untouched
   const res = asResult(await guarded[0]!.handler({}, {}))
   assert.equal(res.isError, true)
+})
+
+test("timing out interrupts the underlying work but leaves the parent live", async () => {
+  const parent = new AbortController()
+  let child: AbortSignal | undefined
+  const wrapped = wrapHandlerWithReadOnlyTimeout(
+    {
+      name: "read",
+      handler: (_args: unknown, extra?: ToolHandlerExtra) => {
+        child = extra?.signal
+        return new Promise(() => {})
+      },
+    },
+    5,
+    READ_ONLY
+  )
+  const result = asResult(await wrapped.handler({}, { signal: parent.signal }))
+  assert.equal(result.isError, true)
+  assert.equal(child?.aborted, true)
+  assert.equal(parent.signal.aborted, false)
 })

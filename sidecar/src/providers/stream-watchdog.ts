@@ -26,6 +26,8 @@ export class StreamIdleTimeoutError extends Error {
 }
 
 export interface IdleTimeoutOptions {
+  /** Stop and absolute run deadlines remain active while a tool is executing. */
+  signal?: AbortSignal
   /**
    * Read before each wait. While it answers true the gap is not bounded: the
    * stream is silent on purpose (a tool is executing, or waiting on a
@@ -48,22 +50,21 @@ export async function* withIdleTimeout<T>(
 ): AsyncGenerator<T, void, undefined> {
   const iterator = stream[Symbol.asyncIterator]()
   let timer: ReturnType<typeof setTimeout> | undefined
+  const { signal } = options
+  let rejectWait: ((reason: unknown) => void) | undefined
+  const abort = () => rejectWait?.(signal?.reason)
+  signal?.addEventListener("abort", abort, { once: true })
   try {
     for (;;) {
-      const next = iterator.next()
-      // Give the pending `next` a handled rejection branch so a stream that
-      // fails right as the watchdog fires is not an unhandled rejection.
-      next.catch(() => {})
-      const result = options.suspended?.()
-        ? await next
-        : await Promise.race([
-            next,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new StreamIdleTimeoutError(timeoutMs)), timeoutMs)
-              // A watchdog must never keep the process alive on its own.
-              timer.unref?.()
-            }),
-          ])
+      signal?.throwIfAborted()
+      const stop = new Promise<never>((_, reject) => {
+        rejectWait = reject
+        if (options.suspended?.()) return
+        timer = setTimeout(() => reject(new StreamIdleTimeoutError(timeoutMs)), timeoutMs)
+        timer.unref?.()
+      })
+      const result = await Promise.race([iterator.next(), stop])
+      rejectWait = undefined
       clearTimeout(timer)
       timer = undefined
       if (result.done) return
@@ -76,6 +77,7 @@ export async function* withIdleTimeout<T>(
     iterator.return?.().catch(() => {})
     throw err
   } finally {
+    signal?.removeEventListener("abort", abort)
     clearTimeout(timer)
   }
 }

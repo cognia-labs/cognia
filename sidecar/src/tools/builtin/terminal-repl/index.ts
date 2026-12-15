@@ -126,8 +126,10 @@ interface ReplSession {
   groupProofSupported: boolean
   group: ProcessGroup
   buffer: Buffer
+  buffered: number
+  writeOffset: number
   truncated: boolean
-  exited: boolean
+  stopping: boolean
   processExited: boolean
   closed: Promise<void>
   exitCode: number | null
@@ -146,6 +148,7 @@ export interface TerminalReplContext {
 
 /** Per-session in-memory state. */
 const sessions = new Map<string, ReplSession>()
+const starting = new Map<string, number>()
 
 /**
  * Lazy node-pty loader. Returns null on failure so `spawn` can surface
@@ -286,14 +289,32 @@ export function __setNodePtyForTesting(
 
 function appendToRing(session: ReplSession, chunk: Buffer): void {
   const max = OUTPUT_RING_BYTES
-  if (session.buffer.length + chunk.length <= max) {
-    session.buffer = Buffer.concat([session.buffer, chunk])
-    return
+  if (!chunk.length) return
+  if (!session.buffer.length) session.buffer = Buffer.alloc(max)
+  if (session.buffered + chunk.length > max) session.truncated = true
+  const tail = chunk.length > max ? chunk.subarray(-max) : chunk
+  const written = tail.copy(session.buffer, session.writeOffset)
+  if (written < tail.length) tail.copy(session.buffer, 0, written)
+  session.writeOffset = (session.writeOffset + tail.length) % max
+  session.buffered = Math.min(max, session.buffered + tail.length)
+}
+
+/** Keep the last few completed REPLs readable without retiring live groups. */
+function pruneCompleted(agentId: string, now: number) {
+  const completed = [...sessions.values()]
+    .reverse()
+    .filter(
+      (s) =>
+        s.agentId === agentId &&
+        s.processExited &&
+        (!s.groupProofSupported || !terminalGroupIsLive(s))
+    )
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt || b.createdAt - a.createdAt)
+  for (const [index, session] of completed.entries()) {
+    if (index >= MAX_SESSIONS_PER_AGENT || now - session.lastActivityAt >= IDLE_TIMEOUT_MS) {
+      sessions.delete(session.id)
+    }
   }
-  // Keep the most-recent bytes — drop the oldest.
-  const combined = Buffer.concat([session.buffer, chunk])
-  session.buffer = combined.subarray(combined.length - max)
-  session.truncated = true
 }
 
 function ensureOwner(
@@ -306,9 +327,13 @@ function ensureOwner(
 }
 
 function countSessionsForAgent(agentId: string): number {
-  let n = 0
+  let n = starting.get(agentId) ?? 0
   for (const session of sessions.values()) {
-    if (session.agentId === agentId && !session.exited) n++
+    if (
+      session.agentId === agentId &&
+      (!session.processExited || (session.groupProofSupported && terminalGroupIsLive(session)))
+    )
+      n++
   }
   return n
 }
@@ -320,15 +345,18 @@ function countSessionsForAgent(agentId: string): number {
  */
 function reapIdleSessions(now: number = Date.now()): void {
   for (const session of sessions.values()) {
-    if (session.exited) continue
     if (now - session.lastActivityAt < IDLE_TIMEOUT_MS) continue
+    if (session.processExited) {
+      if (!session.groupProofSupported || !terminalGroupIsLive(session)) sessions.delete(session.id)
+      continue
+    }
     try {
-      session.pty?.kill?.()
+      session.pty.kill()
+      session.stopping = !session.processExited
+      session.lastActivityAt = now
     } catch {
       // ignore
     }
-    session.exited = true
-    session.exitCode = null
   }
 }
 
@@ -378,6 +406,17 @@ async function execSpawn(args: ToolArgs<typeof spawnShape>, extra: unknown = {})
     )
   }
 
+  starting.set(args.agentId, (starting.get(args.agentId) ?? 0) + 1)
+  try {
+    return await spawnReserved(args, ctx)
+  } finally {
+    const remaining = starting.get(args.agentId)! - 1
+    if (remaining) starting.set(args.agentId, remaining)
+    else starting.delete(args.agentId)
+  }
+}
+
+async function spawnReserved(args: ToolArgs<typeof spawnShape>, ctx: TerminalReplContext) {
   const { mod, error } = await loadNodePty()
   if (!mod) {
     return toolError(
@@ -426,8 +465,10 @@ async function execSpawn(args: ToolArgs<typeof spawnShape>, extra: unknown = {})
       (ctx.groupProofSupported ?? process.platform !== "win32") && Boolean(pty.pid),
     group: createProcessGroup(pty.pid, ctx.groupProofSupported),
     buffer: Buffer.alloc(0),
+    buffered: 0,
+    writeOffset: 0,
     truncated: false,
-    exited: false,
+    stopping: false,
     processExited: false,
     closed,
     exitCode: null,
@@ -446,7 +487,7 @@ async function execSpawn(args: ToolArgs<typeof spawnShape>, extra: unknown = {})
     session.lastActivityAt = Date.now()
   })
   pty.onExit?.(({ exitCode, signal }: PtyExit) => {
-    session.exited = true
+    session.stopping = false
     session.processExited = true
     session.group.leaderExited()
     resolveExit()
@@ -457,6 +498,7 @@ async function execSpawn(args: ToolArgs<typeof spawnShape>, extra: unknown = {})
       appendToRing(session, Buffer.from(`\n[terminal_repl exit: signal ${signal}]\n`))
     }
     session.lastActivityAt = Date.now()
+    pruneCompleted(session.agentId, session.lastActivityAt)
   })
 
   return toolText({ sessionId: id, shell: args.shell })
@@ -473,9 +515,10 @@ async function execWrite(args: ToolArgs<typeof writeShape>) {
   const owns = ensureOwner(sessions.get(args.sessionId), args.agentId)
   if (!owns.ok) return toolError(owns.reason, "terminal_repl_write")
   const { session } = owns
-  if (session.exited) {
+  if (session.processExited) {
     return toolError("session has exited", "terminal_repl_write")
   }
+  if (session.stopping) return toolError("session is stopping", "terminal_repl_write")
   try {
     session.pty.write(args.data)
     session.lastActivityAt = Date.now()
@@ -511,21 +554,29 @@ async function execRead(args: ToolArgs<typeof readShape>) {
   const owns = ensureOwner(sessions.get(args.sessionId), args.agentId)
   if (!owns.ok) return toolError(owns.reason, "terminal_repl_read")
   const { session } = owns
+  const size = Math.min(session.buffered, args.maxBytes)
+  const from = (session.writeOffset - size + OUTPUT_RING_BYTES) % OUTPUT_RING_BYTES
   const slice =
-    session.buffer.length <= args.maxBytes
-      ? session.buffer
-      : session.buffer.subarray(session.buffer.length - args.maxBytes)
+    from + size <= OUTPUT_RING_BYTES
+      ? session.buffer.subarray(from, from + size)
+      : Buffer.concat([
+          session.buffer.subarray(from),
+          session.buffer.subarray(0, session.writeOffset),
+        ])
   const out = slice.toString("utf8")
-  const truncated = session.truncated || session.buffer.length > args.maxBytes
+  const truncated = session.truncated || session.buffered > args.maxBytes
   if (args.drain) {
     session.buffer = Buffer.alloc(0)
+    session.buffered = 0
+    session.writeOffset = 0
     session.truncated = false
   }
   session.lastActivityAt = Date.now()
   return toolText({
     data: out,
     truncated,
-    exited: session.exited,
+    exited: session.processExited,
+    stopping: session.stopping,
     exitCode: session.exitCode,
   })
 }
@@ -544,7 +595,7 @@ async function execKill(args: ToolArgs<typeof killShape>) {
   const owns = ensureOwner(sessions.get(args.sessionId), args.agentId)
   if (!owns.ok) return toolError(owns.reason, "terminal_repl_kill")
   const { session } = owns
-  if (!session.exited) {
+  if (!session.processExited) {
     try {
       session.pty.kill(args.signal)
     } catch (err) {
@@ -554,9 +605,14 @@ async function execKill(args: ToolArgs<typeof killShape>) {
       )
     }
   }
-  session.exited = true
+  session.stopping = !session.processExited
   session.lastActivityAt = Date.now()
-  return toolText({ ok: true, exitCode: session.exitCode })
+  return toolText({
+    ok: true,
+    exited: session.processExited,
+    stopping: session.stopping,
+    exitCode: session.exitCode,
+  })
 }
 
 const terminal_repl_spawn = tool(
@@ -575,14 +631,14 @@ const terminal_repl_write = tool(
 
 const terminal_repl_read = tool(
   "terminal_repl_read",
-  "Read accumulated PTY output. Destructive by default (drain=true). Returns {data, truncated, exited, exitCode}.",
+  "Read accumulated PTY output. Destructive by default (drain=true). Returns {data, truncated, stopping, exited, exitCode}. The latest eight completed sessions are retained for up to ten idle minutes.",
   readShape,
   execRead
 )
 
 const terminal_repl_kill = tool(
   "terminal_repl_kill",
-  "Signal-terminate a REPL session. Idempotent; safe to call on already-exited sessions.",
+  "Request REPL termination. Check exited for confirmation. A stopping session can be signalled again.",
   killShape,
   execKill
 )
@@ -708,6 +764,7 @@ export const __testExports = {
   execKill,
   reset: () => {
     sessions.clear()
+    starting.clear()
     unconfirmedTerminalSessions.clear()
   },
   sessions,

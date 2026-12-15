@@ -19,14 +19,15 @@ import type { Stats } from "node:fs"
 
 import { tool, type ToolArgs } from "../../kernel/define.ts"
 import { toolError, toolText } from "../../kernel/result.ts"
+import { patchTarget } from "../../../policy/confinement/classify.ts"
 import { assertNotSecretEscape } from "../../../policy/confinement/enforce.ts"
 import { canonicalKey } from "../../state/read-tracker.ts"
 import type { ReadTracker } from "../../state/read-tracker.ts"
-import { decodeText, encodeText, withFileLocks } from "./text-io.ts"
+import { decodeText, encodeText } from "./text-io.ts"
+import { withFileLocks } from "../../state/file-lock.ts"
 import type { DecodedText } from "./text-io.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
-import { diagnosticsAfterWrite } from "./write.ts"
-import { replaceWithFallback, ReplaceError } from "./fuzzy-replace.ts"
+import { diagnosticsForPatch } from "./write.ts"
 import type { CoreFileToolContext } from "./context.ts"
 
 export const applyPatchShape = {
@@ -53,7 +54,6 @@ export const applyPatchShape = {
     ),
 }
 
-const DEV_NULL = "/dev/null"
 const ABSENT_VERSION = "absent"
 const MAX_STORED_RECOVERIES = 32
 
@@ -352,21 +352,6 @@ export async function restorePartialPatchForSession(
   return { ok: true, recoveryId, report, outcomes }
 }
 
-/** A diff header naming /dev/null means the file is being created or deleted. */
-function isDevNull(name: string | undefined): boolean {
-  return !name || name === DEV_NULL
-}
-
-/**
- * Strip the leading `a/` or `b/` prefix git adds to diff headers so the path
- * resolves against the session cwd. `parsePatch` already removes the trailing
- * tab+timestamp some tools append.
- */
-function stripGitPrefix(name: string | undefined): string | undefined {
-  if (!name || isDevNull(name)) return name
-  return name.replace(/^[ab]\//, "")
-}
-
 /** Count added and removed lines carried by a file patch's hunks. */
 function countPatchLineDeltas(fp: StructuredPatch): { added: number; removed: number } {
   let added = 0
@@ -427,10 +412,7 @@ function groupFilePatches(
   const order: string[] = []
 
   for (const fp of parsed) {
-    const creation = isDevNull(fp.oldFileName)
-    const deletion = isDevNull(fp.newFileName)
-    const rel = deletion ? stripGitPrefix(fp.oldFileName) : stripGitPrefix(fp.newFileName)
-    if (!rel || isDevNull(rel)) throw new Error("patch is missing a target file path")
+    const { creation, deletion, rel } = patchTarget(fp)
     const abs = resolveToolPath(cwd, rel)
     assertNotSecretEscape(cwd, abs)
 
@@ -502,65 +484,6 @@ function groupFilePatches(
 }
 
 /**
- * Reconstruct a hunk's old (context + removed) and new (context + added) text
- * blocks from its unified-diff lines. `\` "No newline at end of file" markers
- * are skipped. Returns null when the hunk has no usable old block (pure
- * insertion against unknown context — let strict applyPatch own that case).
- */
-function hunkBlocks(hunk: StructuredPatchHunk): { oldBlock: string; newBlock: string } | null {
-  const oldLines: string[] = []
-  const newLines: string[] = []
-  for (const line of hunk.lines ?? []) {
-    const tag = line[0]
-    const body = line.slice(1)
-    if (tag === " ") {
-      oldLines.push(body)
-      newLines.push(body)
-    } else if (tag === "-") {
-      oldLines.push(body)
-    } else if (tag === "+") {
-      newLines.push(body)
-    }
-    // tag === "\" → "No newline" marker, ignore.
-  }
-  if (oldLines.length === 0) return null
-  return { oldBlock: oldLines.join("\n"), newBlock: newLines.join("\n") }
-}
-
-/**
- * Conservative rescue for a modification hunk set that strict `applyPatch`
- * rejected (context drifted past the diff library's fuzz factor). Each hunk's
- * old block is located via the shared fuzzy-replace cascade (exact →
- * line-trimmed → whitespace → indentation → block-anchor) and swapped for its
- * new block. Reuses `edit`'s matcher so behaviour is consistent across tools.
- *
- * Returns the rewritten content on success, or null when ANY hunk fails to
- * match UNIQUELY — ambiguity is never guessed; the caller then throws as
- * before. Applies hunks in reverse file order so earlier edits don't shift
- * later anchors.
- */
-function tryFuzzyRescue(sourceContent: string, fp: StructuredPatch): string | null {
-  const hunks = Array.isArray(fp.hunks) ? [...fp.hunks] : []
-  if (hunks.length === 0) return null
-  hunks.sort((a, b) => (b.oldStart ?? 0) - (a.oldStart ?? 0))
-
-  let content = sourceContent
-  for (const hunk of hunks) {
-    const blocks = hunkBlocks(hunk)
-    if (!blocks) return null
-    if (blocks.oldBlock === blocks.newBlock) continue // pure-context hunk, no-op
-    try {
-      content = replaceWithFallback(content, blocks.oldBlock, blocks.newBlock, false).content
-    } catch (err) {
-      // not_found / not_unique → refuse to guess.
-      if (err instanceof ReplaceError) return null
-      throw err
-    }
-  }
-  return content
-}
-
-/**
  * Resolve one grouped file patch into a planned action (create / modify / delete)
  * against current locked disk content. Throws (aborting the whole patch) on any
  * mismatch — read-before-edit violation, version conflict, missing file, or a
@@ -596,6 +519,18 @@ async function planFilePatch(
         `version conflict for ${abs}: expected ${expected}, found ${beforeVersion} — re-read the file and regenerate the patch`
       )
     }
+    // A header-only delete is an explicit whole-file request. A supplied
+    // preimage must consume the entire file, including any trailing lines.
+    if (
+      fp.hunks.length &&
+      (deltas.added || applyPatch(decodeText(beforeRaw.toString("utf8")).content, fp) !== "")
+    ) {
+      throw new Error(
+        "Deletion does not match the full contents of " +
+          abs +
+          ". Re-read the file and regenerate the patch"
+      )
+    }
     return {
       key,
       abs,
@@ -609,13 +544,11 @@ async function planFilePatch(
   }
 
   if (action === "create") {
-    let exists = false
-    try {
-      exists = (await fsp.stat(abs)).isFile()
-    } catch {
-      exists = false
-    }
-    if (exists) {
+    const existing = await fsp.lstat(abs).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err
+      return null
+    })
+    if (existing) {
       throw new Error(`refusing to create over an existing file: ${abs} (use a modification hunk)`)
     }
     if (expected !== undefined && expected !== "" && expected !== ABSENT_VERSION) {
@@ -661,17 +594,16 @@ async function planFilePatch(
   const traits = decodeText(beforeRaw.toString("utf-8"))
   // applyPatch compares against LF-normalized source so CRLF files still match;
   // the original traits are re-applied on write to preserve EOL/BOM.
-  let out: string | false | null = applyPatch(traits.content, fp)
+  // Keep the original context lines verbatim. Removed lines always need
+  // an exact full-line match, even when the surrounding indentation drifted.
+  const out = applyPatch(traits.content, fp, {
+    compareLine: (_, line, op, expected) =>
+      line === expected || (op === " " && line?.trim() === expected.trim()),
+  })
   if (out === false) {
-    // Strict apply failed (context drifted past the diff fuzz factor). Try a
-    // bounded, unique-match-only fuzzy rescue before giving up — but never
-    // guess: an ambiguous or unfound hunk still aborts the whole patch.
-    out = tryFuzzyRescue(traits.content, fp)
-    if (out === null) {
-      throw new Error(
-        `patch does not apply cleanly: ${abs} — re-read the file and regenerate the diff`
-      )
-    }
+    throw new Error(
+      `patch does not apply cleanly: ${abs} — re-read the file and regenerate the diff`
+    )
   }
   // A hunk of pure context (or one whose `-`/`+` lines are identical) applies
   // but changes nothing; reporting it as "updated" would hide that from the model.
@@ -810,7 +742,7 @@ export function createApplyPatchTool({
 
       // Commit phase — executes while still holding every target file lock.
       const summary: string[] = []
-      const touched: string[] = []
+      const touched: { path: string; version: Stats }[] = []
       const written: PatchRecoveryRecord[] = []
       let target = ""
       let failedIndex = 0
@@ -845,7 +777,7 @@ export function createApplyPatchTool({
             sha256: p.nextVersion,
           })
           summary.push(`${p.action === "create" ? "created" : "updated"} ${p.abs}`)
-          touched.push(p.abs)
+          touched.push({ path: p.abs, version: st })
           written.push({
             path: p.abs,
             action: p.action,
@@ -918,10 +850,7 @@ export function createApplyPatchTool({
     if (lockedOutcome.dryRun) return lockedOutcome.result
 
     // Best-effort LSP diagnostics across every created/modified file (outside locks).
-    let diag = ""
-    for (const abs of lockedOutcome.touched) {
-      diag += await diagnosticsAfterWrite(lspResolver, abs)
-    }
+    const diag = await diagnosticsForPatch(lspResolver, lockedOutcome.touched)
 
     return toolText(
       `Applied patch to ${lockedOutcome.plansCount} file${lockedOutcome.plansCount === 1 ? "" : "s"}:\n` +

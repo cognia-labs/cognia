@@ -95,6 +95,7 @@ function fixture(
     state,
     conversation,
     sendOptions: {
+      preCompactPluginHook: true,
       agentKind: "subagent",
       agentRef: "Plan",
       ...(options.effort ? { effort: options.effort } : {}),
@@ -427,8 +428,12 @@ test("parent abort cancels preparation even before the model request completes",
   assert.equal(f.events.length, 0)
 })
 
-test("disabled and manual triggers do not start speculative preparation", async () => {
-  for (const compaction of [{ enabled: false }, { trigger: "manual" }]) {
+test("disabled, manual and overflow-only triggers do not start speculative preparation", async () => {
+  for (const compaction of [
+    { enabled: false },
+    { trigger: "manual" },
+    { trigger: "overflow-only" },
+  ]) {
     const f = fixture({ compaction })
     await f.compact({}, {})
     assert.equal(f.calls(), 0)
@@ -526,8 +531,9 @@ test("an aborted reserved summary is accounted as unknown on its original ledger
     },
   })
   f.state.turnLedgerGate = ledger
-  await f.compact({}, {})
+  await f.compact({}, { maxRetries: 1 })
   await waitFor(f.summaryStarted)
+  assert.equal(f.starts[0]?.maxRetries, 0)
   f.state.turnLedgerGate = null
   await f.compact.settle()
   const reports = frames.filter((event) => event.type === "call_attempt_result")

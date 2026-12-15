@@ -4,11 +4,11 @@
 // matching is line-based regex in JS. Deterministic ordering throughout so
 // repeated identical calls serialize identically (prompt-cache stability).
 
+import { assertPatternLength, boundedRegexScan } from "../../kernel/regex-scan.ts"
 import path from "node:path"
 import fsp from "node:fs/promises"
-import fastGlob from "fast-glob"
 
-import { loadIgnoreGlobs } from "../../../platform/fs/gitignore.ts"
+import { searchFiles } from "../../../platform/fs/gitignore.ts"
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024 // skip files >4 MB in the JS engine
 const BINARY_SNIFF_BYTES = 8 * 1024
@@ -115,23 +115,24 @@ export async function jsGlob({
   pattern,
   cwd,
   cap = 1000,
+  signal,
 }: {
   pattern: string
   cwd: string
   cap?: number
+  signal?: AbortSignal | undefined
 }): Promise<{ files: string[]; truncated: boolean }> {
-  const ignore = await loadIgnoreGlobs(cwd)
-  const files = await fastGlob(pattern, {
-    cwd,
-    ignore,
-    onlyFiles: true,
-    dot: true,
-    suppressErrors: true,
-    followSymbolicLinks: false,
-  })
+  const files: string[] = []
+  let truncated = false
+  for await (const file of searchFiles(cwd, pattern, { signal })) {
+    if (files.length === cap) {
+      truncated = true
+      break
+    }
+    files.push(file)
+  }
   files.sort()
-  const truncated = files.length > cap
-  return { files: truncated ? files.slice(0, cap) : files, truncated }
+  return { files, truncated }
 }
 
 /**
@@ -148,6 +149,7 @@ export async function jsGrep({
   ignoreCase,
   multiline,
   cap = 2000,
+  signal,
 }: {
   pattern: string
   root: string
@@ -155,16 +157,25 @@ export async function jsGrep({
   ignoreCase?: boolean | undefined
   multiline?: boolean | undefined
   cap?: number
-}): Promise<{ matches: GrepMatch[]; truncated: boolean; fileCount: number }> {
+  signal?: AbortSignal | undefined
+}): Promise<{ matches: GrepMatch[]; truncated: boolean; fileCount: number; note?: string }> {
   const flags = `${ignoreCase ? "i" : ""}${multiline ? "ms" : ""}`
   // Validate the pattern once up front so a bad regex fails loudly.
+  assertPatternLength(pattern)
   const re = new RegExp(pattern, flags)
 
-  const { files } = await jsGlob({ pattern: glob ?? "**/*", cwd: root, cap: 50_000 })
+  const { files, truncated: fileLimit } = await jsGlob({
+    pattern: glob ?? "**/*",
+    cwd: root,
+    cap: 50_000,
+    signal,
+  })
   // Drop known-binary files by extension up front so we never read them.
   const candidates = files.filter((rel) => !hasBinaryExtension(rel))
   const matches: GrepMatch[] = []
   let truncated = false
+  let large = 0,
+    unreadable = 0
 
   // Read in bounded-concurrency chunks (I/O overlap) while preserving the
   // original file order for scanning, so output and the cap short-circuit stay
@@ -174,14 +185,21 @@ export async function jsGrep({
       truncated = true
       break
     }
+    signal?.throwIfAborted()
     const chunk = candidates.slice(start, start + READ_CONCURRENCY)
     const bufs = await Promise.all(
       chunk.map(async (rel) => {
         try {
           const st = await fsp.stat(path.join(root, rel))
-          if (!st.isFile() || st.size > MAX_FILE_BYTES) return null
-          return await fsp.readFile(path.join(root, rel))
+          if (!st.isFile()) return null
+          if (st.size > MAX_FILE_BYTES) {
+            large++
+            return null
+          }
+          return await fsp.readFile(path.join(root, rel), { signal })
         } catch {
+          signal?.throwIfAborted()
+          unreadable++
           return null
         }
       })
@@ -197,44 +215,56 @@ export async function jsGrep({
       if (!buf || looksBinary(buf)) continue
       const content = buf.toString("utf-8")
 
-      if (multiline) {
-        // Multiline: run against the whole content, report the start line of
-        // each match. Split into lines ONCE and track the line number with a
-        // monotonic newline counter — exec() yields matches in non-decreasing
-        // index order, so we never rescan from the start (the previous
-        // slice(0,index).split() per match was O(matches × fileSize)).
-        const g = new RegExp(pattern, flags.includes("g") ? flags : `g${flags}`)
-        const fileLines = content.split("\n")
-        let scanPos = 0
-        let scanLine = 1
-        let m: RegExpExecArray | null
-        while ((m = g.exec(content)) !== null) {
-          while (scanPos < m.index) {
-            if (content.charCodeAt(scanPos) === 10 /* \n */) scanLine++
-            scanPos++
-          }
-          matches.push({ file: rel, line: scanLine, text: fileLines[scanLine - 1] ?? "" })
-          if (matches.length >= cap) {
-            truncated = true
-            break
-          }
-          if (m.index === g.lastIndex) g.lastIndex++ // zero-width safety
-        }
-      } else {
-        const lines = content.split("\n")
-        for (let li = 0; li < lines.length; li++) {
-          if (re.test(lines[li]!)) {
-            matches.push({ file: rel, line: li + 1, text: lines[li]! })
+      boundedRegexScan(() => {
+        if (multiline) {
+          // Multiline: run against the whole content, report the start line of
+          // each match. Split into lines ONCE and track the line number with a
+          // monotonic newline counter — exec() yields matches in non-decreasing
+          // index order, so we never rescan from the start (the previous
+          // slice(0,index).split() per match was O(matches × fileSize)).
+          const g = new RegExp(pattern, flags.includes("g") ? flags : `g${flags}`)
+          const fileLines = content.split("\n")
+          let scanPos = 0
+          let scanLine = 1
+          let m: RegExpExecArray | null
+          while ((m = g.exec(content)) !== null) {
+            while (scanPos < m.index) {
+              if (content.charCodeAt(scanPos) === 10 /* \n */) scanLine++
+              scanPos++
+            }
+            matches.push({ file: rel, line: scanLine, text: fileLines[scanLine - 1] ?? "" })
             if (matches.length >= cap) {
               truncated = true
               break
             }
+            if (m.index === g.lastIndex) g.lastIndex++ // zero-width safety
+          }
+        } else {
+          const lines = content.split("\n")
+          for (let li = 0; li < lines.length; li++) {
+            if (re.test(lines[li]!)) {
+              matches.push({ file: rel, line: li + 1, text: lines[li]! })
+              if (matches.length >= cap) {
+                truncated = true
+                break
+              }
+            }
           }
         }
-      }
+      })
     }
   }
 
   matches.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1))
-  return { matches, truncated, fileCount: new Set(matches.map((m) => m.file)).size }
+  const notes = []
+  if (fileLimit) notes.push("File limit reached (50000). Narrow the path or glob.")
+  if (large) notes.push(large + " files larger than 4 MiB skipped. Use read for a specific file.")
+  if (unreadable) notes.push(unreadable + " files could not be read.")
+  if (truncated) notes.push("Match limit reached. Narrow the pattern.")
+  return {
+    matches,
+    truncated: notes.length > 0,
+    fileCount: new Set(matches.map((m) => m.file)).size,
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+  }
 }

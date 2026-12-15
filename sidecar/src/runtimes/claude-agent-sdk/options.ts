@@ -32,6 +32,7 @@ import {
   type DelegatingSdkOptions,
 } from "../../policy/permission/delegated-approval.ts"
 
+import { markTextOnlyGuards } from "./warm-pool.ts"
 import { buildLspHooks } from "../../hooks/lsp-diagnostics.ts"
 import { buildAgentHooks, mergeHookMaps } from "../../hooks/agent-hooks.ts"
 import { buildProfileToolHooks } from "./profile-hooks.ts"
@@ -76,6 +77,40 @@ function authorityToolMatches(pattern: string, candidate: string): boolean {
 /** Pattern denies remain SDK argument rules, never blanket base-tool denials. */
 function authorityToolDenied(pattern: string, candidate: string): boolean {
   return !pattern.includes("(") && authorityToolMatches(pattern, candidate)
+}
+
+function withholdLocalContent(sendOptions: SendOptions) {
+  if (!sendOptions.inheritedRunAuthority?.skills?.only) return false
+  const trustedRoots = intersectTrustedWorkspaceRoots(sendOptions.trustedWorkspaceRoots, [
+    sendOptions.cwd,
+    ...(sendOptions.additionalDirectories ?? []),
+  ])
+  return (
+    trustedRoots.length === 0 ||
+    [sendOptions.cwd, ...(sendOptions.additionalDirectories ?? [])].some(
+      (root) => !root || !trustedRoots.includes(root)
+    )
+  )
+}
+
+/** Run the same content scan as live reload before the CLI opens any plugins. */
+export async function admitClaudeExtensions(
+  options: Options,
+  sendOptions: SendOptions,
+  signal: AbortSignal
+) {
+  if (withholdLocalContent(sendOptions)) return
+  const plugins = await resolveClaudeRuntimeExtensions(
+    sendOptions,
+    sendOptions.runtimeExtensions,
+    signal
+  )
+  const byPath = new Map((options.plugins ?? []).map((plugin) => [plugin.path, plugin]))
+  for (const plugin of plugins) byPath.set(plugin.path, plugin)
+  options.plugins = enforceNativeRunAuthority(
+    { plugins: [...byPath.values()] },
+    sendOptions
+  ).plugins
 }
 
 /** Runs after SDK overlays so native subagents cannot reopen parent authority. */
@@ -260,6 +295,25 @@ export function buildAnthropicOptions({
   // was inert without the attach; the renderer now warns at resolve time
   // instead of silently dropping (see `lib/claude/build-options.ts`).
   const baseEnv = buildSubprocessEnv(sendOptions)
+  // The CLI reads these per process and caps max output at the model limit.
+  // Sampling options have no equivalent on the Claude Agent SDK query.
+  const { maxOutputTokens, maxRetries, ...otherParams } = sendOptions.modelParams ?? {}
+  const parameterWarnings: string[] = []
+  for (const [name, value, variable, minimum] of [
+    ["maxOutputTokens", maxOutputTokens, "CLAUDE_CODE_MAX_OUTPUT_TOKENS", 1],
+    ["maxRetries", maxRetries, "CLAUDE_CODE_MAX_RETRIES", 0],
+  ] as const) {
+    if (value === undefined) continue
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= minimum)
+      baseEnv[variable] = String(value)
+    else
+      parameterWarnings.push(`modelParams.${name} must be an integer >= ${minimum} and was ignored`)
+  }
+  const unsupported = Object.keys(otherParams).filter((name) => otherParams[name] !== undefined)
+  if (unsupported.length)
+    parameterWarnings.push(
+      `Claude Agent SDK does not support these model parameters: ${unsupported.join(", ")}`
+    )
   // SDK 0.3.302 enables fork subagents by default. Keep Cognia's existing
   // subagent behavior unless the portable context policy explicitly enables it.
   baseEnv.CLAUDE_CODE_FORK_SUBAGENT =
@@ -340,6 +394,7 @@ export function buildAnthropicOptions({
   // PostToolUse hook does not report them twice (ADR-0239).
   const explicitSeen = new Set<string>()
   const sessionCanUseTool = createAnthropicCanUseTool({
+    nativeRegistry: BUILTIN_TOOL_NAMES,
     sendOptions,
     sessionId,
     emit,
@@ -411,7 +466,8 @@ export function buildAnthropicOptions({
     // The ai-sdk path still consumes `sendOptions.maxThinkingTokens` directly,
     // so the translation is localized here to the Anthropic dispatcher.
     thinking: thinkingFromBudget(sendOptions.maxThinkingTokens),
-    includePartialMessages: sendOptions.includePartialMessages,
+    includePartialMessages:
+      sendOptions.runBudget?.tokens !== undefined ? true : sendOptions.includePartialMessages,
     settingSources: sendOptions.settingSources,
     agents: sendOptions.agents
       ? Object.fromEntries(
@@ -521,16 +577,7 @@ export function buildAnthropicOptions({
   // precedence (nested > flat > SDK default) holds, and BEFORE the strip pass so
   // an explicit `undefined` in the block still means "use the SDK default".
   const hostCanUseTool = options.canUseTool as ReturnType<typeof createAnthropicCanUseTool>
-  const trustedRoots = intersectTrustedWorkspaceRoots(sendOptions.trustedWorkspaceRoots, [
-    sendOptions.cwd,
-    ...(sendOptions.additionalDirectories ?? []),
-  ])
-  const withholdNativeContent =
-    Boolean(sendOptions.inheritedRunAuthority?.skills?.only) &&
-    (trustedRoots.length === 0 ||
-      [sendOptions.cwd, ...(sendOptions.additionalDirectories ?? [])].some(
-        (root) => !root || !trustedRoots.includes(root)
-      ))
+  const withholdNativeContent = withholdLocalContent(sendOptions)
   const nestedSdk = withholdNativeContent
     ? { ...sendOptions.claudeAgentSdk, version: 1 as const, skills: [] }
     : sendOptions.claudeAgentSdk
@@ -550,12 +597,6 @@ export function buildAnthropicOptions({
     activeWorkspaceRoots: [sendOptions.cwd, ...(sendOptions.additionalDirectories ?? [])],
     engineSettingSources: engineLayers,
   })
-  if (!withholdNativeContent && sendOptions.runtimeExtensions?.length) {
-    const plugins = new Map((options.plugins ?? []).map((plugin) => [plugin.path, plugin]))
-    for (const plugin of resolveClaudeRuntimeExtensions(sendOptions, sendOptions.runtimeExtensions))
-      plugins.set(plugin.path, plugin)
-    options.plugins = [...plugins.values()]
-  }
   options.systemPrompt = sendSystemPrompt(sendOptions)
   Object.assign(
     options,
@@ -563,7 +604,7 @@ export function buildAnthropicOptions({
       hostCanUseTool(toolName, input, ctx)
     )
   )
-  for (const warning of [...nativeSettingWarnings, ...sdkOverlay.warnings]) {
+  for (const warning of [...parameterWarnings, ...nativeSettingWarnings, ...sdkOverlay.warnings]) {
     // Surfaced, not swallowed: every one of these is a setting that did not take
     // effect, and the caller cannot tell that from behaviour alone.
     log("warn", `[claudeAgentSdk] ${warning}`)
@@ -596,7 +637,8 @@ export function buildAnthropicOptions({
   options = enforceAnthropicPermissionChannel(
     options as unknown as DelegatingSdkOptions,
     sendOptions,
-    pluginToolNameAliases
+    pluginToolNameAliases,
+    BUILTIN_TOOL_NAMES
   ) as unknown as Options & Record<string, unknown>
   options.allowedTools = normalizeClaudeToolNames(options.allowedTools)
   options.disallowedTools = normalizeClaudeToolNames(options.disallowedTools)
@@ -698,6 +740,8 @@ export function buildAnthropicOptions({
     inFlight.delete(id)
     return {}
   }
+  const onlyMandatoryGuards =
+    sendOptions.toolSurface === "none" && !options.hooks && !workerAdmission
   options.hooks = {
     ...options.hooks,
     PreToolUse: [
@@ -727,6 +771,8 @@ export function buildAnthropicOptions({
       ...(options.hooks?.PostToolUseFailure ?? []),
     ],
   }
+
+  if (onlyMandatoryGuards) markTextOnlyGuards(options.hooks)
 
   const authorize = options.canUseTool
   if (authorize)

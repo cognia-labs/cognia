@@ -316,3 +316,18 @@ test("a protected send admits a tool manifest the size of a real session's", () 
     /\(tool 1 module_tool_1\): instruction_override/
   )
 })
+
+test("admission checks SDK and dynamic prompt surfaces", () => {
+  const text = "contact alice@example.com"
+  for (const options of [
+    { dynamicSystemPrompt: text },
+    { dynamicTurnContext: text },
+    {
+      claudeAgentSdk: {
+        version: 1 as const,
+        systemPrompt: { type: "custom" as const, prompt: text },
+      },
+    },
+  ])
+    assert.equal(providerVisibleSendPayloadIsSafe({ options }), false)
+})

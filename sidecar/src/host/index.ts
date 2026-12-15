@@ -50,6 +50,11 @@ import { capabilityError } from "../runtimes/registry.ts"
 import { createEnvelopeEmitter } from "./events/envelope.ts"
 import { enginesFromEnv, loadEngines, loadedEngine } from "../runtimes/engines.ts"
 import { buildSessionApiResponse } from "../shared/wire/session-api.ts"
+import {
+  checkpointLocation,
+  recoverCheckpoint,
+} from "../runtimes/claude-agent-sdk/checkpoint-recovery.ts"
+import { randomUUID } from "node:crypto"
 import { resetWarmPool } from "../runtimes/claude-agent-sdk/warm-pool.ts"
 import { controlArgs, buildControlResponse } from "./control/control.ts"
 import { createFeatureCallHandler } from "./feature-call/index.ts"
@@ -119,9 +124,11 @@ export async function loadConfiguredEngines(
 export function createAgentHost({
   shutdownHostTelemetry = async () => {},
   telemetryAdmissionWaitMs = TELEMETRY_ADMISSION_WAIT_MS,
+  output = process.stdout,
 }: {
   shutdownHostTelemetry?: () => Promise<unknown>
   telemetryAdmissionWaitMs?: number
+  output?: NodeJS.WritableStream
 } = {}) {
   const VERBOSE = (() => {
     const raw = process.env.COGNIA_SIDECAR_VERBOSE
@@ -139,6 +146,31 @@ export function createAgentHost({
     emit(payload)
   }
 
+  // SDK, permission callbacks and Host RPC replies share one ordered pipe.
+  // Pause the pump on a full pipe and queue only concurrent callbacks until
+  // the reader catches up.
+  let draining: Promise<void> | undefined
+  function reportWriteError(err: unknown) {
+    process.stderr.write(`[sidecar] failed to emit: ${errorMessage(err)}\n`)
+  }
+  function writeLine(line: string) {
+    if (!output.writable || output.write(line) || !output.writable) return
+    return new Promise<void>((resolve, reject) => {
+      function done(error?: Error) {
+        output.off("drain", done)
+        output.off("close", done)
+        output.off("finish", done)
+        output.off("error", done)
+        if (error) reject(error)
+        else resolve()
+      }
+      output.once("drain", done)
+      output.once("close", done)
+      output.once("finish", done)
+      output.once("error", done)
+    })
+  }
+
   function emit(payload: unknown) {
     if (emitObservers.size > 0) {
       for (const observe of emitObservers) {
@@ -150,10 +182,16 @@ export function createAgentHost({
       }
     }
     try {
-      process.stdout.write(JSON.stringify(payload) + "\n")
+      const line = JSON.stringify(payload) + "\n"
+      const next = draining ? draining.then(() => writeLine(line)) : writeLine(line)
+      if (next) {
+        const pending = next.catch(reportWriteError).finally(() => {
+          if (draining === pending) draining = undefined
+        })
+        draining = pending
+      }
     } catch (err) {
-      // Last-resort logging — stderr is captured by Tauri but not used as a protocol channel.
-      process.stderr.write(`[sidecar] failed to emit: ${errorMessage(err)}\n`)
+      reportWriteError(err)
     }
   }
 
@@ -200,12 +238,32 @@ export function createAgentHost({
   const featureCalls = createFeatureCallHandler({ emit, hostRpc })
 
   const sessions = new Map<string, HostSession>()
+  const checkpoints = new Map<string, ReturnType<typeof checkpointLocation>>()
+  const recovery = new Map<string, AbortController>()
   const closingSessions = new Set<Promise<void>>()
   let sessionCleanupFailed = false
   const commandLedger = new Map<string, Map<string, boolean>>()
   const prepareSessionSend = createSessionSendQueue()
+  // A stop applies to sends already received, including those queued behind
+  // another send or awaiting telemetry. A later send gets its own admission.
+  const preparing = new Set<HostMessage>()
+  function cancelPreparing(sessionId: string | undefined) {
+    let cancelled = false
+    for (const send of preparing) {
+      if (send.sessionId === sessionId) {
+        preparing.delete(send)
+        cancelled = true
+      }
+    }
+    return cancelled
+  }
 
-  function startSession(sessionId: string, firstPrompt: Prompt, sendOptions: SendOptions = {}) {
+  function startSession(
+    sessionId: string,
+    firstPrompt: Prompt,
+    sendOptions: SendOptions = {},
+    eventStream?: "raw" | "canonical"
+  ) {
     // Wired after `dispatch` returns so the wrapped emitter can verify it still
     // owns the map entry before retiring it (defends against a superseded old
     // loop evicting this replacement — see `makeWrappedEmit`).
@@ -216,9 +274,22 @@ export function createAgentHost({
     // ADR-0090: every session carries a frozen execution spec and ALSO emits
     // canonical `agent_event` envelopes alongside the raw wire messages.
     const emitterParams = envelopeEmitterParams({ sessionId, sendOptions, turnRef, emit })
-    const baseEmit = emitterParams ? createEnvelopeEmitter(emitterParams) : emit
+    const baseEmit = emitterParams ? createEnvelopeEmitter({ ...emitterParams, eventStream }) : emit
+    checkpoints.delete(sessionId)
+    recovery.get(sessionId)?.abort()
     const wrappedEmit = makeWrappedEmit(
-      baseEmit,
+      (frame) => {
+        if (
+          frame.type === "sdk_session_id" &&
+          typeof frame.sdkSessionId === "string" &&
+          frame.runtimeAdapter === "claude-agent-sdk" &&
+          sendOptions.claudeAgentSdk?.enableFileCheckpointing &&
+          sessions.get(sessionId) === ownerRef.session
+        ) {
+          checkpoints.set(sessionId, checkpointLocation(frame.sdkSessionId, sendOptions))
+        }
+        baseEmit(frame)
+      },
       sessions,
       sessionId,
       () => ownerRef.session,
@@ -232,6 +303,7 @@ export function createAgentHost({
       firstPrompt,
       sendOptions,
       emit: wrappedEmit,
+      waitForOutput: () => draining,
       log,
       hostRpc,
     }
@@ -250,6 +322,7 @@ export function createAgentHost({
   function handleSend(msg: HostMessage) {
     if (!msg.sessionId) return handlePreparedSend(msg)
     const sessionId = msg.sessionId
+    preparing.add(msg)
     return prepareSessionSend(sessionId, async () => {
       const owner = sessions.get(sessionId)
       try {
@@ -270,16 +343,44 @@ export function createAgentHost({
             : {}),
           error: `send failed: ${reason}`,
         })
+      } finally {
+        preparing.delete(msg)
       }
     })
   }
 
   async function handlePreparedSend(msg: HostMessage) {
     const { sessionId, prompt, options } = msg
+    const eventStream =
+      options?.execution?.runtimeAdapter === "claude-agent-sdk" &&
+      (msg.eventStream === "raw" || msg.eventStream === "canonical")
+        ? msg.eventStream
+        : undefined
     if (!sessionId) {
       log("error", "send: sessionId required")
       return
     }
+    const cancelled = () => {
+      if (preparing.has(msg)) return false
+      const params = envelopeEmitterParams({
+        sessionId,
+        sendOptions: options,
+        turnRef: turnRefOf(options),
+        emit,
+      })
+      const respond = params ? createEnvelopeEmitter({ ...params, eventStream }) : emit
+      respond({
+        type: "session_ended",
+        sessionId,
+        sendRefused: true,
+        interrupted: true,
+        turnId: options?.turnId,
+        attemptId: options?.execution?.identity?.attemptId,
+        transcriptInvalidationId: options?.transcriptInvalidationId,
+      })
+      return true
+    }
+    if (cancelled()) return
     if (typeof prompt !== "string" && !Array.isArray(prompt)) {
       log("error", "send: prompt must be string or content-block array")
       return
@@ -318,6 +419,7 @@ export function createAgentHost({
       return
     }
     await awaitTelemetryConfig()
+    if (cancelled()) return
     const existing = sessions.get(sessionId!)
     if (!retainedRuntimeSendIsSafe(existing, options)) {
       emit({
@@ -341,16 +443,17 @@ export function createAgentHost({
       if (reason) {
         log("warn", `send: restarting session ${sessionId} (${reason})`)
         handleClose({ sessionId })
-        startSession(sessionId, prompt, options)
+        startSession(sessionId, prompt, options, eventStream)
         return
       }
       const admitted = await routeSendIntoLiveLoop(
         existing,
         options,
         prompt,
-        () => sessions.get(sessionId) === existing
+        () => preparing.has(msg) && sessions.get(sessionId) === existing
       )
       if (!admitted) {
+        if (cancelled()) return
         emit({
           type: "session_ended",
           sessionId,
@@ -364,46 +467,59 @@ export function createAgentHost({
         })
       }
     } else {
-      startSession(sessionId, prompt, options)
+      startSession(sessionId, prompt, options, eventStream)
     }
   }
 
   async function handleInterrupt(msg: HostMessage) {
     const { sessionId } = msg
+    const cancelled = cancelPreparing(sessionId)
     const s = sessions.get(sessionId!)
     if (!s) {
-      log("warn", `interrupt: no session ${sessionId}`)
+      if (!cancelled) log("warn", `interrupt: no session ${sessionId}`)
       return
+    }
+    // Record the local cause and release pending tools before the SDK can
+    // report an abort, even when its interrupt RPC never acknowledges.
+    try {
+      s.drainPending?.("interrupted")
+    } catch (err) {
+      log("error", `drainPending (interrupt) failed: ${errorMessage(err)}`)
     }
     try {
       await s.q!.interrupt!()
     } catch (err) {
       log("error", `interrupt failed: ${errorMessage(err)}`)
     }
-    // Anthropic path: settle tool/approval round-trips the SDK interrupt doesn't
-    // drain (`pendingPluginToolCalls` has no signal wiring). The ai-sdk path
-    // already drains inside `q.interrupt()`, so this is a no-op there.
-    try {
-      s.drainPending?.("interrupted")
-    } catch (err) {
-      log("error", `drainPending (interrupt) failed: ${errorMessage(err)}`)
-    }
   }
 
   async function handleCompact(msg: HostMessage) {
     const { sessionId, focus } = msg
     const s = sessions.get(sessionId!)
-    if (!s) {
-      log("warn", `compact: no session ${sessionId}`)
+    const failed = (content: string) =>
+      emit({
+        type: "event",
+        sessionId,
+        event: {
+          type: "system",
+          subtype: "informational",
+          uuid: randomUUID(),
+          session_id: s?.sdkSessionId ?? sessionId,
+          level: "warning",
+          content,
+          compact_outcome: "failed",
+        },
+      })
+    if (!s?.requestCompact) {
+      failed("No active session to compact. Run /compact as the next message.")
       return
     }
-    if (typeof s.requestCompact !== "function") return
     try {
       if (!hasNoLeakingPiiDeep(focus)) throw new Error("compact rejected by the PII gate")
       assertSafeModelInput(focus, s.sendOptions?.contentSafety?.injectionProtection === true)
       await s.requestCompact(focus)
     } catch (err) {
-      log("error", `compact failed: ${errorMessage(err)}`)
+      failed(errorMessage(err))
     }
   }
 
@@ -482,6 +598,27 @@ export function createAgentHost({
       return
     }
     const s = sessions.get(sessionId!)
+    const location = checkpoints.get(sessionId!)
+    if (!s && method === "rewindFiles" && location) {
+      if (recovery.has(sessionId!)) return respond({ ok: false, error: "checkpoint_in_progress" })
+      const controller = new AbortController()
+      recovery.set(sessionId!, controller)
+      try {
+        const dryRun = (params?.options as { dryRun?: boolean } | undefined)?.dryRun !== false
+        respond(
+          await runControlWithTimeout(recoverCheckpoint, undefined, [
+            location,
+            String(params?.userMessageId),
+            dryRun,
+            controller,
+          ])
+        )
+      } finally {
+        controller.abort()
+        recovery.delete(sessionId!)
+      }
+      return
+    }
     if (!s) {
       respond({ ok: false, error: "no_active_session" })
       return
@@ -521,7 +658,7 @@ export function createAgentHost({
     s.pendingApprovals!.delete(requestId!)
 
     pending.resolve(
-      buildPermissionResult(decision!, {
+      buildPermissionResult(decision, {
         updatedInput,
         message,
         input: pending.input as Record<string, unknown> | undefined,
@@ -592,6 +729,8 @@ export function createAgentHost({
   }
 
   function handleClose(msg: { sessionId?: string }) {
+    checkpoints.delete(msg.sessionId!)
+    recovery.get(msg.sessionId!)?.abort()
     const closed = sessions.get(msg.sessionId!)?.closed
     routeClose(sessions, msg, log)
     if (closed) {
@@ -734,7 +873,10 @@ export function createAgentHost({
           protocol_adapter_error: (m) => {
             if (!featureCalls.handleProtocolAdapterMessage(m)) handleProtocolAdapterError(m)
           },
-          close: handleClose,
+          close: (m) => {
+            cancelPreparing(m.sessionId)
+            handleClose(m)
+          },
         },
       })
     })
@@ -742,13 +884,17 @@ export function createAgentHost({
       // Parent closed our stdin — shut down all sessions gracefully.
       // Fail in-flight host RPCs first: their replies can never arrive now, and
       // a tool awaiting one would otherwise hang until its own timeout.
+      preparing.clear()
+      for (const controller of recovery.values()) controller.abort()
       hostRpc.rejectAll("sidecar stdin closed")
       await featureCalls.close()
       for (const id of Array.from(sessions.keys())) {
         handleClose({ sessionId: id })
       }
       await Promise.allSettled([...closingSessions])
+      resetWarmPool()
       await finishTelemetry()
+      await draining
       process.exit(sessionCleanupFailed ? 1 : 0)
     })
 

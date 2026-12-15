@@ -2,7 +2,7 @@ import {
   quiescePersonalEgress,
   releasePersonalEgressOperations,
 } from "../../policy/personal-egress.ts"
-import type { PumpContext } from "./runtime-types.ts"
+import type { AnthropicTurnState, PumpContext, RuntimeEvent } from "./runtime-types.ts"
 import { randomUUID } from "node:crypto"
 import { runBudgetGuardFor, RunBudgetSpentError } from "../common/run-budget.ts"
 import type { StepUsage } from "../../shared/usage-tokens.ts"
@@ -14,9 +14,67 @@ import { restorePluginToolNamesInSdkMessage } from "../../policy/tool-catalog/pl
 
 import { extractHttpErrorMeta } from "../../providers/http-error-meta.ts"
 import { sessionEndedFromResult } from "./result-terminal.ts"
-import type { AnthropicTurnState } from "./runtime-types.ts"
+import { sendExpectsStructuredOutput } from "./sdk-options.ts"
+import { normalizeClaudeResultUsage } from "./usage.ts"
 import { createProviderStreamLogger } from "../../providers/stream-log.ts"
 import { createClaudeStepSpanRecorder } from "./step-spans.ts"
+
+function hasPendingSteer(state: AnthropicTurnState, result: RuntimeEvent) {
+  const pending = state.pendingPromptIds
+  if (Array.isArray(result.user_message_uuids) && result.user_message_uuids.length) {
+    for (const id of result.user_message_uuids) pending.delete(id)
+  } else if (typeof result.user_message_uuid === "string") {
+    pending.delete(result.user_message_uuid)
+  } else {
+    // A result without an echo can acknowledge only the current prompt.
+    const first = pending.values().next().value
+    if (first) pending.delete(first)
+  }
+  return pending.size > 0 && !state.stopCause && classifyTurnResult(result).kind !== "failed"
+}
+
+// The Agent SDK owns the in-flight generation. This is a between-step token
+// budget, so charge each API message as soon as its final usage arrives.
+function observeClaudeUsage(budget: NonNullable<ReturnType<typeof runBudgetGuardFor>>) {
+  const streams = new Map<string, string>()
+  const byId = new Map<string, StepUsage>()
+  return (evt: RuntimeEvent) => {
+    const parent = typeof evt.parent_tool_use_id === "string" ? evt.parent_tool_use_id : ""
+    const part = evt.type === "stream_event" ? (evt.event as RuntimeEvent) : undefined
+    const message = (evt.type === "assistant" ? evt.message : part?.message) as
+      { id?: string; usage?: StepUsage } | undefined
+    if (message?.id && (part?.type === "message_start" || evt.type === "assistant"))
+      streams.set(parent, message.id)
+    if (part?.type === "message_stop") streams.delete(parent)
+    const delta = part?.type === "message_delta"
+    const id = delta ? streams.get(parent) : message?.id
+    const usage = delta ? (part.usage as StepUsage | undefined) : message?.usage
+    if (!usage || (!id && evt.type !== "assistant")) return
+    if (!id) return budget.observe(usage)
+    const previous = byId.get(id)
+    // Later assistant snapshots may still carry the initial token counts.
+    const merged: StepUsage = {
+      input_tokens: Math.max(
+        previous?.input_tokens ?? 0,
+        usage.input_tokens ?? usage.inputTokens ?? 0
+      ),
+      output_tokens: Math.max(
+        previous?.output_tokens ?? 0,
+        usage.output_tokens ?? usage.outputTokens ?? 0
+      ),
+      cache_read_input_tokens: Math.max(
+        previous?.cache_read_input_tokens ?? 0,
+        usage.cache_read_input_tokens ?? 0
+      ),
+      cache_creation_input_tokens: Math.max(
+        previous?.cache_creation_input_tokens ?? 0,
+        usage.cache_creation_input_tokens ?? 0
+      ),
+    }
+    byId.set(id, merged)
+    budget.observe(merged, id)
+  }
+}
 
 export function startAnthropicPump({
   sessionId,
@@ -32,6 +90,7 @@ export function startAnthropicPump({
   toolSession,
   waitForProcessExit,
   waitForLeaderExit,
+  waitForOutput,
 }: PumpContext) {
   const closeInput = session.closeInput
   const executorId = randomUUID()
@@ -74,11 +133,14 @@ export function startAnthropicPump({
   // ADR-0243 hold: the SDK sizes its own requests, so a spent hold or a passed
   // deadline interrupts the query before it takes another step.
   const budget = runBudgetGuardFor(sendOptions)
+  const observeUsage = budget && observeClaudeUsage(budget)
+  const expectStructuredOutput = sendExpectsStructuredOutput(sendOptions)
   // The SDK answers this interrupt with the same `aborted_*` frame as a Stop,
   // so the reason is recorded first: the turn then ends on the spent budget,
   // as the AI SDK rail's `RunBudgetSpentError` ends it.
   const stopForBudget = (reason: "budget_exhausted" | "deadline_exceeded") => {
-    state.stopCause ??= { error: new RunBudgetSpentError(reason).message }
+    if (state.stopCause || turnEnded) return
+    state.stopCause = { error: new RunBudgetSpentError(reason).message, code: reason }
     void Promise.resolve()
       .then(() => q.interrupt())
       .catch((error: unknown) => log("warn", `budget interrupt failed: ${String(error)}`))
@@ -90,21 +152,35 @@ export function startAnthropicPump({
           () => stopForBudget("deadline_exceeded"),
           Math.max(0, sendOptions.runBudget.deadlineAt - Date.now())
         )
+  const settleWithoutResult = (error?: unknown) => {
+    if (turnEnded) return
+    const cause = state.stopCause
+    const failure =
+      cause && cause !== "interrupted"
+        ? Object.assign(new Error(cause.error), { code: cause.code })
+        : error
+    stepSpans.settle({ cancelled: cause === "interrupted", error: failure })
+    if (cause === "interrupted" || failure === undefined) streamLog.onEnd()
+    else streamLog.onError(failure)
+    endTurn(endedWithoutResult(sessionId, state, error))
+  }
   void (async () => {
     try {
       for await (const evt of q) {
-        if (evt.type === "assistant") {
-          const message = evt.message as
-            { id?: string; model?: unknown; usage?: StepUsage } | undefined
+        if (evt.type === "assistant" && !evt.parent_tool_use_id && !evt.agent_id) {
+          const message = evt.message as { model?: unknown } | undefined
           if (typeof message?.model === "string" && message.model.trim()) {
             lastAssistantModel = message.model.trim()
           }
-          if (budget) {
-            // The SDK emits one assistant frame per content block, each
-            // carrying its API message's usage.
-            budget.observe(message?.usage ?? {}, message?.id)
-            if (budget.spent()) stopForBudget("budget_exhausted")
-          }
+        }
+        if (budget && !state.stopCause) {
+          observeUsage?.(evt)
+          if (budget.spent())
+            stopForBudget(
+              budget.deadlineAt !== undefined && Date.now() >= budget.deadlineAt
+                ? "deadline_exceeded"
+                : "budget_exhausted"
+            )
         }
         stepSpans.observe(evt)
         streamLog.onEvent()
@@ -126,29 +202,39 @@ export function startAnthropicPump({
             liveSdkTasks = new Set(tasks.map((task) => String(task.task_id)))
         }
         const isResult = evt?.type === "result"
-        let intermediateSteerResult = false
-        if (isResult) {
-          state.outstandingPrompts -= 1
-          // A live steer pushed another prompt into this query; its `result` is
-          // still pending, so mark this intermediate result so the renderer
-          // does not prematurely seal the logical turn (audit UI19).
-          intermediateSteerResult = state.outstandingPrompts > 0
-        }
+        if (
+          evt.type === "stream_event" &&
+          sendOptions.runBudget?.tokens !== undefined &&
+          !sendOptions.includePartialMessages
+        )
+          continue
+        const intermediateSteerResult = isResult && hasPendingSteer(state, evt)
         const restoredEvent = restorePluginToolNamesInSdkMessage(
           pluginToolNameAliases,
           PLUGIN_TOOLS_SERVER_NAME,
           evt
         )
-        let emittedEvent = restoredEvent
-        if (isResult && restoredEvent && typeof restoredEvent === "object") {
-          const record = restoredEvent as Record<string, unknown>
+        let emittedEvent: RuntimeEvent = restoredEvent
+        if (evt.type === "assistant") emittedEvent = { ...restoredEvent, __cogniaClaudeBlock: true }
+        if (isResult) {
+          const record = normalizeClaudeResultUsage(
+            {
+              ...restoredEvent,
+              ...(intermediateSteerResult
+                ? { __cogniaIntermediateSteerResult: true }
+                : expectStructuredOutput
+                  ? { __cogniaExpectStructuredOutput: true }
+                  : {}),
+            },
+            sendOptions
+          )
+          emittedEvent = record
           const modelUsageKeys =
             record.modelUsage && typeof record.modelUsage === "object"
               ? Object.keys(record.modelUsage as Record<string, unknown>).filter(Boolean)
               : []
           const reportedModel =
-            lastAssistantModel ??
-            (modelUsageKeys.length === 1 ? modelUsageKeys[0] : modelUsageKeys.at(-1))
+            lastAssistantModel ?? (modelUsageKeys.length === 1 ? modelUsageKeys[0] : undefined)
           if (reportedModel && !record.served_by) {
             emittedEvent = {
               ...record,
@@ -159,14 +245,7 @@ export function startAnthropicPump({
             }
           }
         }
-        emit({
-          type: "event",
-          sessionId,
-          event:
-            intermediateSteerResult && emittedEvent && typeof emittedEvent === "object"
-              ? { ...emittedEvent, __cogniaIntermediateSteerResult: true }
-              : emittedEvent,
-        })
+        emit({ type: "event", sessionId, event: emittedEvent })
         // THE turn boundary. `query()` is driven by a streaming input iterable,
         // so the SDK keeps the query open for another prompt after the `result`
         // frame and this `for await` does not end on its own — it ends when the
@@ -180,45 +259,23 @@ export function startAnthropicPump({
         // The desktop adapter has always treated `result` as the end of the
         // turn (`turnComplete: true` in `lib/chat/sdk-message-adapter.ts`); this makes
         // the sidecar say the same thing to everyone else.
-        if (isResult) {
-          if (intermediateSteerResult) continue
+        if (isResult && !intermediateSteerResult) {
           streamLog.onEnd()
-          endTurn(endedByResult(sessionId, evt, state))
+          endTurn(endedByResult(sessionId, emittedEvent, state))
           // Every prompt has been answered. Context is rebuilt next turn via
           // SDK `resume` (see `restartReason` in agent-host.mjs, which retires
           // an Anthropic session on every `session_ended`), so close the input
           // and let the subprocess exit instead of idling until teardown.
           closeInput()
         }
+        const drain = waitForOutput?.()
+        if (drain) await drain
       }
       // Reached when the iterator drained without a `result` frame (input
       // closed, or the query was torn down). Already-ended turns skip it.
-      if (!turnEnded) {
-        stepSpans.settle({
-          cancelled: state.stopCause === "interrupted",
-          ...(state.stopCause && state.stopCause !== "interrupted"
-            ? {
-                error: Object.assign(new Error(state.stopCause.error), {
-                  code: state.stopCause.code ?? "budget_stop",
-                }),
-              }
-            : {}),
-        })
-        streamLog.onEnd()
-        endTurn(endedWithoutResult(sessionId, state))
-      }
+      settleWithoutResult()
     } catch (err) {
-      stepSpans.settle({ cancelled: state.stopCause === "interrupted", error: err })
-      streamLog.onError(err)
-      endTurn({
-        type: "session_ended",
-        sessionId,
-        error: err instanceof Error ? err.message : String(err),
-        // Forward the real HTTP status + Retry-After so the renderer classifies
-        // the failure and times the breaker cooldown off authoritative data
-        // instead of string-matching the message.
-        ...extractHttpErrorMeta(err),
-      })
+      settleWithoutResult(err)
     } finally {
       session.finishRuntime?.()
       session.drainPending("Claude invocation ended")
@@ -304,11 +361,19 @@ export function endedByResult(
  */
 export function endedWithoutResult(
   sessionId: string,
-  state: AnthropicTurnState
+  state: AnthropicTurnState,
+  error?: unknown
 ): Record<string, unknown> {
   const cause = state.stopCause
   if (cause === "interrupted") return { type: "session_ended", sessionId, interrupted: true }
   if (cause) return { type: "session_ended", sessionId, ...cause }
+  if (error !== undefined)
+    return {
+      type: "session_ended",
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+      ...extractHttpErrorMeta(error),
+    }
   return {
     type: "session_ended",
     sessionId,

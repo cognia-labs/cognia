@@ -23,6 +23,7 @@
 
 import path from "node:path"
 import fsp from "node:fs/promises"
+import { addAbortSignal } from "node:stream"
 import fastGlob from "fast-glob"
 
 export const ALWAYS_IGNORE = Object.freeze(["**/.git", "**/.git/**"])
@@ -80,19 +81,21 @@ function anchorGlob(glob: string, relDir: string): string {
  * For full fidelity (negation, `**` edge cases) ripgrep remains the primary
  * engine; this is the deterministic JS fallback that covers the common cases.
  */
-export async function loadIgnoreGlobs(root: string): Promise<string[]> {
+export async function loadIgnoreGlobs(root: string, signal?: AbortSignal): Promise<string[]> {
   const patterns: string[] = [...ALWAYS_IGNORE]
-  let files: string[]
-  try {
-    files = await fastGlob("**/.gitignore", {
-      cwd: root,
-      dot: true,
-      ignore: [...DISCOVERY_PRUNE],
-      followSymbolicLinks: false,
-      suppressErrors: true,
-    })
-  } catch {
-    files = []
+  const files: string[] = []
+  signal?.throwIfAborted()
+  const discovery = fastGlob.stream("**/.gitignore", {
+    cwd: root,
+    dot: true,
+    ignore: [...DISCOVERY_PRUNE],
+    followSymbolicLinks: false,
+    suppressErrors: true,
+  })
+  if (signal) addAbortSignal(signal, discovery)
+  for await (const file of discovery) {
+    signal?.throwIfAborted()
+    files.push(String(file))
   }
   // Deterministic, shallow-first order so identical trees serialize identically.
   files.sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1))
@@ -101,8 +104,9 @@ export async function loadIgnoreGlobs(root: string): Promise<string[]> {
     const relDir = dir === "." ? "" : dir
     let raw
     try {
-      raw = await fsp.readFile(path.join(root, rel), "utf-8")
+      raw = await fsp.readFile(path.join(root, rel), { encoding: "utf8", signal })
     } catch {
+      signal?.throwIfAborted()
       continue
     }
     for (const line of raw.split(/\r?\n/)) {
@@ -112,4 +116,40 @@ export async function loadIgnoreGlobs(root: string): Promise<string[]> {
     }
   }
   return patterns
+}
+
+/** Yield paths as the walker discovers them. Breaking the async loop closes
+ * the stream, so listing a page doesn't keep a background walk alive. */
+export async function* searchFiles(
+  root: string,
+  pattern: string,
+  opts: {
+    respectGitignore?: boolean | undefined
+    recursive?: boolean | undefined
+    extensions?: string[] | undefined
+    includeHidden?: boolean | undefined
+    signal?: AbortSignal | undefined
+  } = {}
+): AsyncGenerator<string> {
+  const { signal } = opts
+  signal?.throwIfAborted()
+  const ignore = opts.respectGitignore === false ? [] : await loadIgnoreGlobs(root, signal)
+  signal?.throwIfAborted()
+  const extensions = new Set(opts.extensions?.map((e) => e.replace(/^\./, "").toLowerCase()))
+  const files = fastGlob.stream(pattern, {
+    cwd: root,
+    onlyFiles: true,
+    ignore,
+    dot: opts.includeHidden ?? true,
+    followSymbolicLinks: false,
+    deep: opts.recursive === false ? 1 : Infinity,
+    concurrency: 1,
+  })
+  if (signal) addAbortSignal(signal, files)
+  for await (const file of files) {
+    signal?.throwIfAborted()
+    const rel = String(file)
+    if (!extensions.size || extensions.has(path.extname(rel).slice(1).toLowerCase())) yield rel
+  }
+  signal?.throwIfAborted()
 }

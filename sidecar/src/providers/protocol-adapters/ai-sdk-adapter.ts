@@ -772,16 +772,30 @@ export function makeAiSdkAdapter(protocol: string, nativeCall?: SiwcNativeCall):
       // run to completion and keep billing).
       if (req.abortSignal) streamArgs.abortSignal = req.abortSignal
       if (req.prepareStep) streamArgs.prepareStep = req.prepareStep
+      const observe = req.observeTools
+      if (observe) {
+        // A step can have multiple provider attempts. Pair its prepared
+        // definitions with the single start-step emitted to the span recorder.
+        streamArgs.onStepStart = ({
+          stepTools,
+        }: {
+          stepTools?: readonly Record<string, unknown>[]
+        }) => observe(stepTools ?? [])
+      }
       if (req.captureRequestMessages)
         streamArgs.include = {
           ...(streamArgs.include as Record<string, unknown> | undefined),
           requestMessages: true,
         }
-      // Router + Fusion ledgered call (ADR-0188): one reservation, one request.
-      // Only set by the dispatcher for a reserved call, so it overrides a
-      // provider-configured `modelParams.maxRetries` exactly then and never else.
+      // A reserved call or a caller-managed retry loop owns its transport budget.
+      const completedMessages: unknown[] = []
       if (typeof req.maxRetries === "number") streamArgs.maxRetries = req.maxRetries
       if (req.tools && Object.keys(req.tools).length > 0) {
+        // v7 supplies only this step's new assistant/tool messages. Keep the
+        // references through a later failed step without reading lazy getters.
+        streamArgs.onStepEnd = ({ response }: { response: { messages: unknown[] } }) => {
+          completedMessages.push(...response.messages)
+        }
         streamArgs.tools =
           protocol === SIWC_PROTOCOL
             ? Object.fromEntries(
@@ -828,6 +842,7 @@ export function makeAiSdkAdapter(protocol: string, nativeCall?: SiwcNativeCall):
       // `openai-compatible-variant-adapter.ts` all produce that field, and
       // `runtimes/ai-sdk/events.ts` consumes it. This is the one place the SDK's name
       // and the internal name have to meet.
+      req.abortSignal?.throwIfAborted()
       const result = (await withTraceparent(req.traceparent, () =>
         streamTextFn(streamArgs)
       )) as StreamTextResultLike
@@ -836,6 +851,7 @@ export function makeAiSdkAdapter(protocol: string, nativeCall?: SiwcNativeCall):
       // promises on interrupted streams. Preserve the adapter contract lazily.
       return {
         fullStream: (result.stream ?? result.fullStream)!,
+        completedMessages,
         get responseMessages() {
           return result.responseMessages
         },

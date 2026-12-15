@@ -19,6 +19,7 @@ after(() => {
 interface SearchResult {
   results: string[]
   total: number
+  totalExact?: boolean
   truncated: boolean
   note?: string
 }
@@ -109,4 +110,18 @@ test("file_search rejects non-directory roots", async () => {
     maxResults: 10,
   })
   assert.equal(r.isError, true)
+})
+
+test("file_search stops at the first unseen entry unless an exact total is requested", async () => {
+  const directory = path.join(TMP, "many")
+  fs.mkdirSync(directory)
+  for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(directory, String(i)), "")
+  const args = { directory, recursive: true, respectGitignore: false, maxResults: 1 }
+  const quick = decode(await execFileSearch(args))
+  assert.equal(quick.total, 2)
+  assert.equal(quick.totalExact, false)
+  const full = decode(await execFileSearch({ ...args, exactTotal: true }))
+  assert.equal(full.total, 20)
+  assert.equal(full.totalExact, true)
+  assert.deepEqual(full.results, quick.results)
 })

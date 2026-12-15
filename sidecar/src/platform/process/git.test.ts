@@ -36,3 +36,10 @@ test("runGit rejects on a failing git command", async () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("runGit propagates cancellation to the subprocess boundary", async () => {
+  await assert.rejects(
+    runGit(["--version"], os.tmpdir(), { signal: AbortSignal.abort() }),
+    /abort/i
+  )
+})

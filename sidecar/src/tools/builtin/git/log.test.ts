@@ -41,3 +41,9 @@ test("git_history limits to a pathspec", async () => {
   const data = decodeJSON(r)
   assert.equal(data.commits.length, 1)
 })
+
+test("git log stops before spawning when cancelled", async () => {
+  const result = await execGitLog({ cwd: REPO, limit: 1 }, { signal: AbortSignal.abort() })
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result.content), /abort/i)
+})

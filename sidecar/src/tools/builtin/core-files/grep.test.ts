@@ -220,3 +220,13 @@ test("pageLines applies offset then head_limit", () => {
   })
   assert.equal(DEFAULT_HEAD_LIMIT, 250)
 })
+
+test("fallback does not turn a skipped file into a clean negative result", async (t) => {
+  const dir = await fixture()
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  await fsp.writeFile(path.join(dir, "big.txt"), "x".repeat(4 * 1024 * 1024 + 1))
+  const tool = asCallable(createGrepTool({ cwd: dir }, async () => null))
+  const text = textOf(await tool.handler({ pattern: "absent", glob: "*.txt" }, {}))
+  assert.match(text, /4 MiB/)
+  assert.doesNotMatch(text, /No matches found/)
+})

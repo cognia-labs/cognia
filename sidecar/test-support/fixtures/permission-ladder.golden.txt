@@ -520,7 +520,7 @@ ai reply allow-updated-credential             reject denied: "mcp__cognia-tools_
 ai reply allow-updated-pii                    {file_path:"<root>/src/a.ts",content:"bob@example.com"} | frames request(mcp__cognia-tools__write) | doom 1
 ai reply deny-message                         reject nope | frames request(mcp__cognia-tools__write) | doom 1
 ai reply deny-bare                            reject denied: mcp__cognia-tools__write | frames request(mcp__cognia-tools__write) | doom 1
-ai reply abort-while-pending                  reject aborted | frames request(mcp__cognia-tools__write) | doom 1
+ai reply abort-while-pending                  reject aborted | frames request(mcp__cognia-tools__write) {type:"permission_interrupted",sessionId:"s1",requestId:"<id>",reason:"aborted"} | doom 1
 ai abort-listener                             added 1 removed 1
 ai live mode default→plan b.write             reject plan mode: tool "mcp__cognia-tools__write" is not permitted (read-only tools only) | frames - | doom 1
 ai live ruleset added b.write                 input | frames request(mcp__cognia-tools__write) | doom 1

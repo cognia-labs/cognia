@@ -206,3 +206,61 @@ test("content_search rejects non-directory roots", async () => {
   })
   assert.equal(r.isError, true)
 })
+
+test("only one extra observed match proves truncation and snippets center long matches", async () => {
+  const directory = path.join(TMP, "caps")
+  fs.mkdirSync(directory)
+  const args = {
+    directory,
+    pattern: "needle",
+    regex: false,
+    caseSensitive: true,
+    respectGitignore: true,
+    recursive: true,
+    maxResults: 2,
+  }
+  for (const n of [0, 1, 2, 3]) {
+    fs.writeFileSync(path.join(directory, "f"), ("数".repeat(4000) + "needle\n").repeat(n))
+    const data = decode(await execContentSearch(args))
+    assert.equal(data.matches.length, Math.min(n, 2))
+    assert.equal(data.truncated, n > 2)
+    for (const m of data.matches) assert.match(m.text, /needle/)
+  }
+  const cancelled = await execContentSearch(args, { signal: AbortSignal.abort() })
+  assert.equal(cancelled.isError, true)
+})
+
+test("oversized files explicitly mark the scan partial and hidden files have an opt-in", async () => {
+  const directory = path.join(TMP, "partial")
+  fs.mkdirSync(directory)
+  fs.writeFileSync(path.join(directory, "big"), "x".repeat(5 * 1024 * 1024 + 1))
+  fs.writeFileSync(path.join(directory, ".hidden"), "needle")
+  const args = {
+    directory,
+    pattern: "needle",
+    regex: false,
+    caseSensitive: true,
+    respectGitignore: true,
+    recursive: true,
+    maxResults: 2,
+  }
+  const data = decode(await execContentSearch(args))
+  assert.equal(data.truncated, true)
+  assert.match(data.note ?? "", /5 MiB/)
+  assert.equal(data.matches.length, 0)
+  const withHidden = decode(await execContentSearch({ ...args, includeHidden: true }))
+  assert.equal(withHidden.matches[0]?.file, ".hidden")
+})
+
+test("regex content search rejects unbounded patterns", async () => {
+  const result = await execContentSearch({
+    directory: TMP,
+    pattern: "x".repeat(8193),
+    regex: true,
+    caseSensitive: false,
+    recursive: true,
+    respectGitignore: true,
+    maxResults: 5,
+  })
+  assert.match(JSON.stringify(result), /pattern too long/)
+})

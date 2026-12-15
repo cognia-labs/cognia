@@ -10,7 +10,7 @@
 //   3. Static-proxy mode (`strategy: "static-proxy"`, default for all other
 //      AI SDK providers and capped providers): keeps the top-level `activeTools`
 //      array 100% STATIC (`[...resident, ToolSearch, call_deferred_tool]`).
-//      `ToolSearch` returns matched tools' full JSON Schema + description in
+//      `ToolSearch` returns summaries or a single paged schema in
 //      the conversation tail; `call_deferred_tool` executes the real deferred
 //      tool through its validator, permission gate, hooks, and multimodal
 //      `toModelOutput`. Provider KV prompt caches stay warm across every
@@ -22,10 +22,38 @@ import { asSchema, tool } from "ai"
 import type { Tool, ToolSet } from "ai"
 import { z } from "zod"
 import { modelToolName, restoreToolName } from "../../policy/tool-catalog/model-names.ts"
+import { resolveToolSearchMode, type ToolSearchOptions } from "../../policy/tool-search.ts"
+import { PLUGIN_TOOLS_SERVER_NAME, splitToolName } from "../../policy/tool-catalog/names.ts"
+import { BUILTIN_SERVER_NAME } from "../../policy/tool-catalog/catalog.ts"
+import type { SendOptions, ReviewedReadRoute } from "../../shared/wire/inbound.ts"
 import type { ConversationMessage } from "../../shared/wire/conversation.ts"
 
 export const AI_SDK_TOOL_SEARCH_NAME = "ToolSearch"
 export const AI_SDK_CALL_DEFERRED_TOOL_NAME = "call_deferred_tool"
+
+// Order matters on capped providers. The adapters have already removed tools
+// that this run cannot use. Sandbox and Code surfaces replace their local peers.
+const ENHANCED_CORE = [
+  "read",
+  "sandbox_text_editor",
+  "bash",
+  "sandbox_bash",
+  "run_code",
+  "edit",
+  "sandbox_edit",
+  "write",
+  "sandbox_write",
+  "grep",
+  "glob",
+  "ask_user",
+  "bash_output",
+  "TodoWrite",
+  "web_fetch",
+  "web_search",
+  "load_skill",
+  "dispatch_agent",
+  "prune_context",
+]
 
 /** Auto-deferral thresholds when `toolSearchMode === "auto"`. */
 export const AUTO_DEFER_TOOL_COUNT_THRESHOLD = 30
@@ -39,14 +67,16 @@ export type AiSdkToolSearchStrategy =
 export interface AiSdkToolSource {
   serverName?: string | undefined
   alwaysLoad?: boolean | undefined
+  searchHint?: string | undefined
+  /** Original name before model aliasing. Destructive tools omit this field. */
+  readCandidateName?: string | undefined
 }
 
 /** The send options the controller reads. */
-export interface ToolSearchSendOptions {
-  toolSearchMode?: unknown
-  toolSearchEnabled?: unknown
-  alwaysLoadServers?: unknown
-  alwaysLoadTools?: unknown
+export interface ToolSearchSendOptions extends ToolSearchOptions {
+  mcpCachedTools?: SendOptions["mcpCachedTools"]
+  compaction?:
+    { enabled?: boolean | undefined; maxToolResultTokens?: number | undefined } | undefined
 }
 
 export interface AiSdkToolSearchController {
@@ -68,12 +98,6 @@ export interface AiSdkToolSearchController {
   setMaxActiveTools(limit: number): void
   /** Restore successful discoveries without executing tools or reviving denied tools. */
   restoreConversation(messages: ConversationMessage[]): void
-  /**
-   * Hot-refresh a server's deferred tools in memory (e.g. on MCP
-   * `notifications/tools/list_changed`) without mutating the static top-level
-   * `activeTools` prefix.
-   */
-  updateDeferredServerTools(serverName: string, nextServerTools: ToolSet): void
 }
 
 const TOOL_SOURCE = new WeakMap<object, AiSdkToolSource>()
@@ -94,18 +118,113 @@ export function getAiSdkToolSource(aiTool: unknown): AiSdkToolSource | undefined
   return undefined
 }
 
+/** Refresh the original map before sanitizing it as a whole so aliases stay unique. */
+export function replaceServerTools(tools: ToolSet, server: string, next: ToolSet) {
+  const prefix = `mcp__${server}__`
+  for (const [name, definition] of Object.entries(tools)) {
+    const owner = getAiSdkToolSource(definition)?.serverName
+    if (owner ? owner === server : name.startsWith(prefix)) delete tools[name]
+  }
+  for (const [name, definition] of Object.entries(next)) {
+    tools[name] = markAiSdkToolSource(definition, {
+      ...getAiSdkToolSource(definition),
+      serverName: server,
+    })
+  }
+}
+
 function inferredServerName(toolName: string): string | undefined {
   const match = /^mcp__(.+?)__/.exec(toolName)
   return match?.[1]
 }
 
-function configuredToolMatches(
-  configured: ReadonlySet<string>,
-  name: string,
-  source: AiSdkToolSource | undefined
-): boolean {
-  if (configured.has(name)) return true
-  return source?.serverName ? configured.has(`mcp__${source.serverName}__${name}`) : false
+// Short task phrases derived from the Chinese tool settings. Keep the index
+// local to the sidecar so standalone bundles do not depend on renderer i18n.
+// The actual English descriptions and tool-specific search hints stay live.
+const taskPhrases: Readonly<Record<string, string>> = {
+  file_hash: "文件哈希 校验和",
+  file_diff: "比较文件 文件差异",
+  file_info: "文件信息 元数据 文件大小",
+  file_search: "查找文件 搜索文件 文件名 扩展名 find files",
+  content_search: "搜索文本 搜索内容 文件内容 search text",
+  file_exists: "文件是否存在 路径是否存在",
+  file_append: "追加文本 追加文件",
+  file_binary_write: "写入二进制文件",
+  file_copy: "复制文件",
+  file_rename: "重命名文件",
+  file_move: "移动文件",
+  directory_create: "新建目录 创建文件夹",
+  directory_delete: "删除目录 删除文件夹",
+  grep: "正则搜索 匹配文本",
+  glob: "通配符 文件匹配",
+  read: "读取文件 查看文本",
+  ls: "列出目录 文件列表",
+  edit: "编辑文件 替换文本",
+  multi_edit: "批量替换 多处编辑",
+  write: "写入文件 创建文件",
+  bash: "执行命令 运行脚本",
+  verification_batch: "批量验证 批量测试",
+  TodoWrite: "待办清单",
+  bash_output: "后台输出",
+  kill_shell: "终止后台命令",
+  NotebookEdit: "编辑笔记本 单元格",
+  apply_patch: "应用补丁",
+  TaskCreate: "创建任务",
+  TaskGet: "任务详情",
+  TaskList: "任务列表",
+  TaskUpdate: "更新任务",
+  list_shells: "后台命令列表",
+  Monitor: "后台监视 等待任务",
+  monitor_cancel: "取消监视",
+  monitor_list: "监视列表",
+  git_status: "工作区状态",
+  git_diff: "工作区差异 暂存区差异",
+  git_log: "近期提交",
+  git_branch: "分支列表",
+  git_remote: "远程仓库",
+  git_tag: "标签列表",
+  git_repo_inspect: "仓库信息",
+  git_changes: "变更文件",
+  git_history: "查看提交历史 提交记录 commit history",
+  git_stage: "暂存文件",
+  git_commit: "提交改动",
+  list_processes: "进程列表",
+  get_process: "进程详情",
+  search_processes: "查找进程",
+  top_memory_processes: "内存占用排名",
+  check_program_allowed: "程序许可",
+  get_process_manager_status: "进程管理器状态",
+  get_tracked_processes: "已跟踪进程",
+  start_process: "启动进程",
+  terminate_process: "终止进程",
+  list_env: "环境变量列表",
+  get_env: "读取环境变量",
+  system_info: "系统信息",
+  current_time: "当前时间 日期时区",
+  shell_execute_advanced: "执行程序",
+  terminal_repl_spawn: "打开交互终端",
+  terminal_repl_write: "终端输入",
+  terminal_repl_read: "终端输出",
+  terminal_repl_kill: "关闭终端",
+  lsp_goto_definition: "代码定义 跳转到定义 go to definition",
+  lsp_find_references: "查找引用",
+  lsp_hover: "类型签名 悬停文档",
+  lsp_document_symbols: "文档符号",
+  lsp_diagnostics: "编译诊断",
+  codegraph_status: "索引状态",
+  codegraph_node: "索引节点",
+  codegraph_callers: "调用者 谁调用",
+  codegraph_callees: "被调用者",
+  codegraph_impact: "影响范围",
+  codegraph_files: "索引文件",
+  ast_grep_search: "结构搜索 语法树搜索",
+  ast_grep_replace: "结构替换 语法树重写",
+  clone_dep_source: "克隆依赖源码",
+  list_cloned_deps: "依赖源码列表",
+  web_clone: "网页快照 克隆网页",
+  web_clone_convert: "快照转换 组件提取",
+  create_plan: "创建计划",
+  update_plan: "修改计划 更新计划",
 }
 
 const CJK_RUN_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
@@ -138,17 +257,22 @@ function tokenizeQueryTerms(normalized: string): string[] {
   return [...tokens]
 }
 
-function scoreCandidate(name: string, description: unknown, query: string): number {
-  const normalized = query.trim().toLowerCase()
-  if (!normalized) return 0
+function scoreCandidate(name: string, value: Tool, normalized: string, terms: string[]): number {
   const lowerName = name.toLowerCase()
-  const lowerDesc = String(description ?? "").toLowerCase()
+  const source = getAiSdkToolSource(value)
+  const phrases =
+    (!source?.serverName || source.serverName === BUILTIN_SERVER_NAME) &&
+    Object.hasOwn(taskPhrases, name)
+      ? taskPhrases[name]!
+      : ""
+  const lowerDesc =
+    `${value.description ?? ""} ${source?.searchHint ?? ""} ${phrases}`.toLowerCase()
   const haystack = `${lowerName} ${lowerDesc}`
   if (lowerName === normalized) return 1_000
+  if (lowerName.replaceAll("_", " ") === normalized || phrases.includes(normalized)) return 900
   if (lowerName.includes(normalized)) return 500
 
   const phraseBonus = lowerDesc.includes(normalized) ? 150 : 0
-  const terms = tokenizeQueryTerms(normalized)
   const hits = terms.filter((term) => haystack.includes(term))
   if (hits.length === 0) return phraseBonus
   const nameHits = hits.filter((term) => lowerName.includes(term)).length
@@ -163,21 +287,79 @@ function discoveryHeadroom(cap: number): number {
   return Math.min(8, Math.floor((cap - 1) / 2))
 }
 
+interface SearchMatch {
+  name: string
+  description: string
+  alternatives?: string[]
+}
+
 function searchCandidates(
   tools: ToolSet,
   query: string,
-  limit: number
-): { name: string; description: string; score: number }[] {
-  return Object.entries(tools)
+  limit: number,
+  cached: SendOptions["mcpCachedTools"]
+): SearchMatch[] {
+  const normalized = query.trim().toLowerCase()
+  if (!normalized) return []
+  const terms = tokenizeQueryTerms(normalized)
+  // The Host refreshes quality and eligibility each turn. Resolve by the
+  // source name so aliases and a retained transport never freeze old hints.
+  const routes = new Map<string, Map<string, ReviewedReadRoute>>()
+  for (const [server, entries] of Object.entries(cached ?? {})) {
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries) {
+      if (!entry?.reviewedRead || entry.annotations?.destructiveHint) continue
+      const byName = routes.get(server) ?? new Map<string, ReviewedReadRoute>()
+      byName.set(entry.name, entry.reviewedRead)
+      routes.set(server, byName)
+    }
+  }
+  function routeFor(value: Tool) {
+    const source = getAiSdkToolSource(value)
+    return source?.serverName && source.readCandidateName
+      ? routes.get(source.serverName)?.get(source.readCandidateName)
+      : undefined
+  }
+  const candidates = Object.entries(tools)
     .filter(([name]) => name !== AI_SDK_TOOL_SEARCH_NAME && name !== AI_SDK_CALL_DEFERRED_TOOL_NAME)
     .map(([name, value]) => ({
       name,
       description: String(value?.description ?? ""),
-      score: scoreCandidate(name, value?.description, query),
+      score: scoreCandidate(name, value, normalized, terms),
+      route: routeFor(value),
     }))
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-    .slice(0, limit)
+  // Preserve each group's best lexical position. Within a group exact names
+  // win, then the Host's reliability bucket and provider preference.
+  const grouped = new Map<string, typeof candidates>()
+  const rows: (typeof candidates)[] = []
+  for (const candidate of candidates) {
+    const group = candidate.route?.group
+    const seen = group && grouped.get(group)
+    if (seen) {
+      seen.push(candidate)
+    } else if (rows.length < limit) {
+      const row = [candidate]
+      rows.push(row)
+      if (group) grouped.set(group, row)
+    }
+  }
+  return rows.map((row) => {
+    row.sort(
+      (left, right) =>
+        Number(right.name.toLowerCase() === normalized) -
+          Number(left.name.toLowerCase() === normalized) ||
+        (right.route?.quality ?? 0) - (left.route?.quality ?? 0) ||
+        Number(Boolean(right.route?.preferred)) - Number(Boolean(left.route?.preferred))
+    )
+    const { name, description } = row[0]!
+    return {
+      name,
+      description,
+      ...(row.length > 1 ? { alternatives: row.slice(1, 4).map((tool) => tool.name) } : {}),
+    }
+  })
 }
 
 async function resolveJsonSchema(value: unknown): Promise<Record<string, unknown>> {
@@ -199,7 +381,7 @@ async function resolveJsonSchema(value: unknown): Promise<Record<string, unknown
  * it (name, description, JSON Schema), or null when its schema cannot be
  * rendered.
  */
-async function definitionSize(name: string, value: unknown): Promise<number | null> {
+export async function definitionSize(name: string, value: unknown): Promise<number | null> {
   const definition = value as { description?: unknown; inputSchema?: unknown } | undefined
   try {
     const schema =
@@ -287,11 +469,13 @@ interface DeferredProxyEnvelope {
   output: unknown
 }
 
-function isDeferredProxyEnvelope(value: unknown): value is DeferredProxyEnvelope {
+export function isDeferredProxyEnvelope(value: unknown): value is DeferredProxyEnvelope {
   return (
-    Boolean(value) &&
+    value !== null &&
     typeof value === "object" &&
-    (value as { __cogniaDeferredProxyResult?: unknown }).__cogniaDeferredProxyResult === true
+    (value as Partial<DeferredProxyEnvelope>).__cogniaDeferredProxyResult === true &&
+    typeof (value as Partial<DeferredProxyEnvelope>).targetToolName === "string" &&
+    Object.hasOwn(value, "output")
   )
 }
 
@@ -308,6 +492,7 @@ export function createAiSdkToolSearchController({
   residentTools = [],
   strategy = "static-proxy",
   nativeToolSearch = undefined,
+  onWarning,
 }: {
   tools?: ToolSet | null | undefined
   sendOptions?: ToolSearchSendOptions
@@ -326,12 +511,15 @@ export function createAiSdkToolSearchController({
   strategy?: AiSdkToolSearchStrategy
   /** Provider-native toolSearch tool instance when using `"native-anthropic"` or `"native-openai"`. */
   nativeToolSearch?: Tool | undefined
+  onWarning?: ((message: string) => void) | undefined
 }): AiSdkToolSearchController | null {
-  if (sendOptions.toolSearchEnabled !== true && !force) return null
+  if (resolveToolSearchMode(sendOptions) !== "on" && !force) return null
   // Native strategies require the caller to supply the provider-native tool;
   // fall back safely to static-proxy if absent.
   const effectiveStrategy: AiSdkToolSearchStrategy =
-    (strategy === "native-anthropic" || strategy === "native-openai") && !nativeToolSearch
+    (strategy === "native-anthropic" || strategy === "native-openai") &&
+    (!nativeToolSearch ||
+      (maxActiveTools !== null && Object.keys(tools ?? {}).length + 1 > maxActiveTools))
       ? "static-proxy"
       : strategy
 
@@ -342,46 +530,88 @@ export function createAiSdkToolSearchController({
   delete available[AI_SDK_TOOL_SEARCH_NAME]
   delete available[AI_SDK_CALL_DEFERRED_TOOL_NAME]
 
+  const minimal = sendOptions.engineMode === "minimal"
+  const enhanced =
+    sendOptions.engineMode === "enhanced" && resolveToolSearchMode(sendOptions, "auto") !== "off"
   const alwaysLoadServers = new Set<string>(
-    Array.isArray(sendOptions.alwaysLoadServers) ? sendOptions.alwaysLoadServers : []
+    !minimal && Array.isArray(sendOptions.alwaysLoadServers) ? sendOptions.alwaysLoadServers : []
   )
   const alwaysLoadTools = new Set<string>(
-    Array.isArray(sendOptions.alwaysLoadTools) ? sendOptions.alwaysLoadTools : []
+    !minimal && Array.isArray(sendOptions.alwaysLoadTools) ? sendOptions.alwaysLoadTools : []
   )
+  const availableNames = Object.keys(available).sort()
+  const candidates = new Map<string, string[]>()
+  for (const name of availableNames) {
+    const original = restoreToolName(aliases, name)
+    const bare = original.startsWith("mcp__") ? splitToolName(original).bare : original
+    if (alwaysLoadTools.has(bare)) candidates.set(bare, [...(candidates.get(bare) ?? []), original])
+  }
+  for (const [bare, names] of candidates) {
+    if (names.length === 1) alwaysLoadTools.add(names[0]!)
+    else {
+      alwaysLoadTools.delete(bare)
+      onWarning?.(`Ambiguous alwaysLoadTools entry "${bare}". Use one of ${names.join(", ")}.`)
+    }
+  }
 
   // Resident candidates in priority order: always-load tools first, then the
   // caller's resident list. Under a cap only a prefix of this stays resident.
-  const residentOrder: string[] = []
-  for (const name of Object.keys(available).sort()) {
+  // Minimal pins are an exact list of local L1 names from the Host. Never
+  // expand a pin to a similarly named external MCP tool, even if L1 is absent.
+  let resident = new Set<string>()
+  if (minimal || enhanced) {
+    const requested: string[] = minimal
+      ? Array.isArray(sendOptions.alwaysLoadTools)
+        ? sendOptions.alwaysLoadTools
+        : []
+      : ENHANCED_CORE
+    const candidates =
+      sendOptions.permissionMode === "plan" ? ["exit_plan_mode", ...requested] : requested
+    for (const name of candidates) {
+      if (typeof name !== "string" || !Object.hasOwn(available, name) || name.startsWith("mcp__"))
+        continue
+      const server = getAiSdkToolSource(available[name])?.serverName
+      if (!server || server === BUILTIN_SERVER_NAME || server === PLUGIN_TOOLS_SERVER_NAME) {
+        resident.add(name)
+      }
+    }
+  }
+  for (const name of availableNames) {
+    if (minimal || resident.has(name)) continue
     const value = available[name]!
     const restored = restoreToolName(aliases, name)
     const source = TOOL_SOURCE.get(value) ?? {
       serverName: inferredServerName(restored) ?? inferredServerName(name),
     }
     if (
-      source.alwaysLoad === true ||
+      (!enhanced && source.alwaysLoad === true) ||
       (source.serverName && alwaysLoadServers.has(source.serverName)) ||
-      configuredToolMatches(alwaysLoadTools, name, source) ||
-      configuredToolMatches(alwaysLoadTools, restored, source)
+      alwaysLoadTools.has(name) ||
+      alwaysLoadTools.has(restored) ||
+      (source.serverName &&
+        !restored.startsWith("mcp__") &&
+        alwaysLoadTools.has(`mcp__${source.serverName}__${restored}`))
     ) {
-      residentOrder.push(name)
+      resident.add(name)
     }
   }
   const extraResident = new Set<string>()
-  for (const requested of residentTools) {
+  for (const requested of minimal || enhanced ? [] : residentTools) {
     const name = Object.hasOwn(available, requested) ? requested : modelToolName(aliases, requested)
-    if (Object.hasOwn(available, name) && !residentOrder.includes(name)) extraResident.add(name)
+    if (Object.hasOwn(available, name) && !resident.has(name)) extraResident.add(name)
   }
-  residentOrder.push(...extraResident)
+  for (const name of extraResident) resident.add(name)
+  const residentOrder = [...resident]
 
   let cap: number | null = null
-  let resident = new Set<string>(residentOrder)
   // Tracked discoveries (used for `active-tools` mode and introspection).
   const discovered: string[] = []
 
   const helperSlotCount = () => {
     if (effectiveStrategy === "static-proxy") {
-      return Object.keys(available).some((name) => !resident.has(name)) ? 2 : 1
+      return (cap !== null && resident.size + 1 > cap) || resident.size < availableNames.length
+        ? 2
+        : 1
     }
     return 1
   }
@@ -395,6 +625,7 @@ export function createAiSdkToolSearchController({
       return []
     }
     const residentCap = cap <= 1 ? 0 : Math.max(0, cap - 1 - discoveryHeadroom(cap))
+    if (effectiveStrategy === "native-anthropic" || effectiveStrategy === "native-openai") return []
     if (resident.size > residentCap) resident = new Set(residentOrder.slice(0, residentCap))
     const unloaded: string[] = []
     const maxDiscovered = cap === 1 ? 1 : Math.max(0, cap - 1 - resident.size)
@@ -411,16 +642,38 @@ export function createAiSdkToolSearchController({
   }
   setCap(maxActiveTools)
 
-  const deferredToolNames = () =>
-    Object.keys(available)
-      .sort()
-      .filter((name) => !resident.has(name))
+  function tighten(this: AiSdkToolSearchController, limit: number) {
+    setCap(limit)
+    // Native providers count every definition. A single slot also needs a
+    // combined schema, so changing this boundary requires new helper objects.
+    if (
+      (effectiveStrategy.startsWith("native-") &&
+        cap !== null &&
+        this.activeToolNames().length > cap) ||
+      (effectiveStrategy === "static-proxy" && cap === 1 && maxActiveTools !== 1)
+    ) {
+      Object.assign(
+        this,
+        createAiSdkToolSearchController({
+          tools: available,
+          sendOptions,
+          force: true,
+          toolNameAliases: aliases,
+          maxActiveTools: cap,
+          residentTools: extraResident,
+          onWarning,
+        })
+      )
+    }
+  }
+
+  const deferredToolNames = () => availableNames.filter((name) => !resident.has(name))
 
   // ── Tier 1 & 2: Native Provider Deferral (`@ai-sdk/anthropic` / `@ai-sdk/openai`) ──
   if (effectiveStrategy === "native-anthropic" || effectiveStrategy === "native-openai") {
     const providerKey = effectiveStrategy === "native-anthropic" ? "anthropic" : "openai"
     const nativeTools: ToolSet = {}
-    for (const name of Object.keys(available).sort()) {
+    for (const name of availableNames) {
       const base = available[name]!
       if (resident.has(name)) {
         nativeTools[name] = base
@@ -440,7 +693,7 @@ export function createAiSdkToolSearchController({
         } as Tool
       }
     }
-    const searchName = effectiveStrategy === "native-anthropic" ? "tool_search" : "tool_search"
+    const searchName = "tool_search"
     const sortedNative = Object.fromEntries(
       [[searchName, nativeToolSearch!], ...Object.entries(nativeTools)].sort(([a], [b]) =>
         a < b ? -1 : a > b ? 1 : 0
@@ -454,35 +707,55 @@ export function createAiSdkToolSearchController({
       deferredToolNames,
       deferredToolsPrompt: () => null,
       maxActiveTools: () => cap,
-      setMaxActiveTools: (limit) => setCap(limit),
+      setMaxActiveTools: tighten,
       restoreConversation: () => {},
-      updateDeferredServerTools: () => {},
     }
   }
 
   // ── Tier 3 (default): Static-Proxy Mode & Legacy Active-Tools Mode ────────
+  const singleSlot = effectiveStrategy === "static-proxy" && cap === 1
+  const invokeVia = singleSlot ? AI_SDK_TOOL_SEARCH_NAME : AI_SDK_CALL_DEFERRED_TOOL_NAME
+  const configuredTokens =
+    sendOptions.compaction?.enabled === false ? 0 : sendOptions.compaction?.maxToolResultTokens
+  // Keep enough room for a schema cursor and invocation route even when
+  // discovery is the only available slot. Match the archive's byte floor.
+  const maxBytes =
+    typeof configuredTokens === "number" &&
+    Number.isFinite(configuredTokens) &&
+    configuredTokens > 0
+      ? Math.max(256, Math.floor(configuredTokens * 4))
+      : 16_000
+  const fits = (value: string) => Buffer.byteLength(value) <= maxBytes
+  const searchInput = z.object({
+    query: z
+      .string()
+      .min(1)
+      .describe('Capability query or exact selector such as "select:write,git_commit".'),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(8)
+      .optional()
+      .describe("Maximum matches to return (default 5, max 8)."),
+    schemaOffset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("Resume a single schema at nextSchemaOffset."),
+  })
   const searchTool = tool({
     description:
       effectiveStrategy === "static-proxy"
-        ? `Search tools that are available to this Agent session but deferred from the top-level tool list. Returns each matching tool's description and full JSON inputSchema. Use "select:<tool_name>[,<tool_name>]" for exact lookup or a short capability query, then invoke any deferred tool via ${AI_SDK_CALL_DEFERRED_TOOL_NAME}.`
+        ? `Search tools by capability or "select:<name>[,<name>]". Multiple matches return summaries. Request one name for its inputSchema, joining schemaFragment pages using nextSchemaOffset. Repeat select with remaining names. Invoke via ${invokeVia} with tool_name and arguments.`
         : "Search tools that are available to this Agent session but deferred from the current prompt. Calling ToolSearch activates the returned tools for later steps in this session. Use select:<tool_name>[,<tool_name>] for exact activation, or a short capability query for ranked discovery.",
-    inputSchema: z.object({
-      query: z
-        .string()
-        .min(1)
-        .describe('Capability query or exact selector such as "select:write,git_commit".'),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(8)
-        .optional()
-        .describe("Maximum matches to return (default 5, max 8)."),
-    }),
-    execute: async ({ query, limit = 5 }) => {
+    inputSchema: searchInput,
+    execute: async ({ query, limit = 5, schemaOffset = 0 }) => {
       const exact = /^select\s*:/i.test(query)
-      let rawMatches: { name: string; description: string }[]
+      let rawMatches: SearchMatch[]
       let missing: string[] = []
+      let remaining: string[] = []
       if (exact) {
         const requested = [
           ...new Set(
@@ -494,28 +767,90 @@ export function createAiSdkToolSearchController({
               .map((name) => (Object.hasOwn(available, name) ? name : modelToolName(aliases, name)))
           ),
         ]
-        rawMatches = requested
-          .filter((name) => Object.hasOwn(available, name))
-          .sort()
+        const found = requested.filter((name) => Object.hasOwn(available, name))
+        remaining = found.slice(limit)
+        rawMatches = found
           .slice(0, limit)
           .map((name) => ({ name, description: String(available[name]?.description ?? "") }))
-        missing = requested.filter((name) => !Object.hasOwn(available, name)).sort()
+        missing = requested.filter((name) => !Object.hasOwn(available, name))
       } else {
-        rawMatches = searchCandidates(available, query, limit).map(
-          ({ score: _score, ...entry }) => entry
-        )
+        rawMatches = searchCandidates(available, query, limit, sendOptions.mcpCachedTools)
       }
 
-      const matches =
-        effectiveStrategy === "static-proxy"
-          ? await Promise.all(
-              rawMatches.map(async (entry) => ({
-                ...entry,
-                inputSchema: await resolveJsonSchema(available[entry.name]),
-              }))
-            )
-          : rawMatches
-
+      if (effectiveStrategy === "static-proxy") {
+        const matches = rawMatches.map(({ description, ...entry }) => ({
+          ...entry,
+          description: description.slice(0, 180),
+        }))
+        const names = matches.map((m) => m.name)
+        const result = {
+          query,
+          matches,
+          activated: names,
+          invokeVia,
+          ...(missing.length ? { missing } : {}),
+          ...(remaining.length ? { remaining } : {}),
+        }
+        const compact = {
+          ...result,
+          query: undefined,
+          matches: matches.map(({ name, alternatives }) => ({ name, alternatives })),
+        }
+        // Discard descriptions first. If even the compact form cannot fit,
+        // trim optional alternatives from the lowest-ranked matches first.
+        const trimAlternative = () => {
+          const entry = compact.matches.findLast((match) => match.alternatives?.length)
+          if (!entry?.alternatives) return false
+          entry.alternatives =
+            entry.alternatives.length === 1 ? undefined : entry.alternatives.slice(0, -1)
+          return true
+        }
+        if (matches.length === 1) {
+          const entry = matches[0]!
+          const inputSchema = await resolveJsonSchema(available[entry.name])
+          if (!schemaOffset) {
+            const full = JSON.stringify({ ...result, matches: [{ ...entry, inputSchema }] })
+            if (fits(full)) return full
+          }
+          const schema = JSON.stringify(inputSchema)
+          if (schemaOffset >= schema.length || /[\uDC00-\uDFFF]/.test(schema[schemaOffset]!)) {
+            return JSON.stringify({
+              error: "Invalid schemaOffset. Restart the schema at offset 0.",
+            })
+          }
+          // Size the final JSON, since quotes and control characters expand.
+          const page = (end: number) =>
+            JSON.stringify({
+              ...compact,
+              schemaFragment: schema.slice(schemaOffset, end),
+              ...(end < schema.length ? { nextSchemaOffset: end } : {}),
+            })
+          do {
+            let low = schemaOffset,
+              high = Math.min(schema.length, schemaOffset + maxBytes)
+            const rest = page(high)
+            if (fits(rest)) return rest
+            while (low < high) {
+              const mid = Math.ceil((low + high) / 2)
+              if (fits(page(mid))) low = mid
+              else high = mid - 1
+            }
+            if (/[\uDC00-\uDFFF]/.test(schema[low]!)) low--
+            if (low > schemaOffset) return page(low)
+          } while (trimAlternative())
+        } else {
+          const summary = JSON.stringify(result)
+          if (fits(summary)) return summary
+          do {
+            const brief = JSON.stringify(compact)
+            if (fits(brief)) return brief
+          } while (trimAlternative())
+        }
+        return JSON.stringify({
+          error: "Request one tool name with select:<name> within this result budget.",
+        })
+      }
+      const matches = rawMatches
       const requested = matches.map((entry) => entry.name)
       const previouslyActive = new Set(discovered)
       for (const name of [...requested].reverse()) {
@@ -526,34 +861,30 @@ export function createAiSdkToolSearchController({
       }
       const evicted = applyCap()
       const unloaded = evicted.filter((name) => previouslyActive.has(name))
-      const activated =
-        effectiveStrategy === "static-proxy"
-          ? requested
-          : requested.filter((name) => resident.has(name) || discovered.includes(name))
+      const activated = requested.filter((name) => resident.has(name) || discovered.includes(name))
       return JSON.stringify({
         query,
         matches,
         activated,
-        ...(effectiveStrategy === "static-proxy"
-          ? { invokeVia: AI_SDK_CALL_DEFERRED_TOOL_NAME }
-          : {}),
+        ...(remaining.length ? { remaining } : {}),
         ...(missing.length ? { missing } : {}),
         ...(unloaded.length ? { unloaded: unloaded.sort() } : {}),
       })
     },
   })
 
+  const invokeInput = z.object({
+    tool_name: z.string().min(1).describe("Exact name of the deferred tool to invoke."),
+    arguments: z
+      .record(z.string(), z.unknown())
+      .default({})
+      .describe("Arguments object matching the target tool's inputSchema."),
+  })
   const callDeferredTool =
     effectiveStrategy === "static-proxy"
       ? tool({
           description: `Invoke a deferred tool discovered via ${AI_SDK_TOOL_SEARCH_NAME}. Pass the exact tool_name and its JSON arguments object matching the inputSchema returned by ${AI_SDK_TOOL_SEARCH_NAME}.`,
-          inputSchema: z.object({
-            tool_name: z.string().min(1).describe("Exact name of the deferred tool to invoke."),
-            arguments: z
-              .record(z.string(), z.unknown())
-              .default({})
-              .describe("Arguments object matching the target tool's inputSchema."),
-          }),
+          inputSchema: invokeInput,
           execute: async ({ tool_name, arguments: args }, options) => {
             const resolvedName = Object.hasOwn(available, tool_name)
               ? tool_name
@@ -603,20 +934,42 @@ export function createAiSdkToolSearchController({
         })
       : undefined
 
+  const discoveryTool =
+    singleSlot && callDeferredTool
+      ? tool({
+          description: searchTool.description!,
+          inputSchema: z.object({
+            ...searchInput.shape,
+            query: z.string().min(1).optional(),
+            ...invokeInput.shape,
+            tool_name: z.string().min(1).optional(),
+          }),
+          execute: async (input, context) => {
+            if (input.tool_name)
+              return callDeferredTool.execute!({ ...input, tool_name: input.tool_name }, context)
+            if (!input.query)
+              throw new Error("Provide query to search or tool_name to invoke a tool.")
+            return searchTool.execute!({ ...input, query: input.query }, context)
+          },
+          toModelOutput: ({ toolCallId, input, output }) =>
+            callDeferredTool.toModelOutput!({ toolCallId, input, output } as never),
+        })
+      : searchTool
   const allTools: ToolSet = Object.fromEntries(
     [
-      [AI_SDK_TOOL_SEARCH_NAME, searchTool],
+      [AI_SDK_TOOL_SEARCH_NAME, discoveryTool],
       ...(callDeferredTool ? [[AI_SDK_CALL_DEFERRED_TOOL_NAME, callDeferredTool]] : []),
       ...Object.entries(available),
     ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   )
 
+  const allNames = Object.keys(allTools)
   const activeToolNames = () => {
     if (effectiveStrategy === "static-proxy") {
-      const hasDeferred = deferredToolNames().length > 0
+      const hasDeferred = resident.size < availableNames.length
       const includeProxy = hasDeferred && (cap === null || cap >= 2)
       const keepToolSearch = cap !== 1 || resident.size === 0
-      return Object.keys(allTools).filter(
+      return allNames.filter(
         (name) =>
           (name === AI_SDK_TOOL_SEARCH_NAME && keepToolSearch) ||
           (name === AI_SDK_CALL_DEFERRED_TOOL_NAME && includeProxy) ||
@@ -624,7 +977,7 @@ export function createAiSdkToolSearchController({
       )
     }
     const keepToolSearch = cap !== 1 || (resident.size === 0 && discovered.length === 0)
-    return Object.keys(allTools).filter(
+    return allNames.filter(
       (name) =>
         (name === AI_SDK_TOOL_SEARCH_NAME && keepToolSearch) ||
         resident.has(name) ||
@@ -673,6 +1026,9 @@ export function createAiSdkToolSearchController({
     prepareStep: () => ({ activeTools: activeToolNames() }),
     deferredToolNames,
     deferredToolsPrompt: () => {
+      // The helper's own description explains lookup. Printing a full catalog
+      // here would charge a growing prefix for every enabled MCP server.
+      if (minimal) return null
       const names = deferredToolNames()
       if (names.length === 0) return null
       const why =
@@ -681,7 +1037,7 @@ export function createAiSdkToolSearchController({
           : `This provider accepts at most ${cap} tool definitions per request, so some tools are not loaded up front.`
       const how =
         effectiveStrategy === "static-proxy"
-          ? `Before calling one of them, inspect its schema with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>[,<name>]" or a short capability query, then invoke it via ${AI_SDK_CALL_DEFERRED_TOOL_NAME}({ tool_name, arguments }).`
+          ? `Before calling one of them, inspect its schema with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>" or a short capability query, then invoke it via ${invokeVia}({ tool_name, arguments }).`
           : `Before calling one of them, load it with ${AI_SDK_TOOL_SEARCH_NAME} using "select:<name>[,<name>]", or search by capability with a short query.`
       return [
         why,
@@ -690,27 +1046,6 @@ export function createAiSdkToolSearchController({
       ].join(" ")
     },
     maxActiveTools: () => cap,
-    setMaxActiveTools: (limit) => setCap(limit),
-    updateDeferredServerTools: (serverName, nextServerTools) => {
-      // Remove stale non-resident tools belonging to `serverName` and insert
-      // the refreshed deferred set without altering static `resident`/`activeTools`.
-      const prefix = `mcp__${serverName}__`
-      for (const existingName of Object.keys(available)) {
-        if (resident.has(existingName)) continue
-        const source = TOOL_SOURCE.get(available[existingName]!)
-        const restored = restoreToolName(aliases, existingName)
-        if (
-          source?.serverName === serverName ||
-          existingName.startsWith(prefix) ||
-          restored.startsWith(prefix)
-        ) {
-          delete available[existingName]
-        }
-      }
-      for (const [toolName, toolDef] of Object.entries(nextServerTools)) {
-        if (resident.has(toolName)) continue
-        available[toolName] = markAiSdkToolSource(toolDef, { serverName })
-      }
-    },
+    setMaxActiveTools: tighten,
   }
 }

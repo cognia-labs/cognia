@@ -110,11 +110,11 @@ const STOP = {
   ],
 }
 
-test("[ACC:OFF-04] a turn without a ledger stamp keeps the legacy leg size and SDK retries", async () => {
+test("[ACC:OFF-04] a turn without a ledger stamp keeps the legacy leg size with dispatcher-owned retries", async () => {
   const { events, stream, session } = harness({ script: [STOP] })
   await waitFor(events, ended)
   const call = stream.calls[0]
-  assert.equal("maxRetries" in call!, false)
+  assert.equal(call!.maxRetries, 0)
   assert.equal(call!.stopWhen({ steps: new Array(15) }), false)
   assert.equal(call!.stopWhen({ steps: new Array(16) }), true)
   assert.equal(
@@ -255,7 +255,7 @@ test("[ACC:ISO-01] a renderer bypass continues the turn unledgered with default 
   })
   await waitFor(events, ended)
   assert.equal(stream.calls.length, 1)
-  assert.equal("maxRetries" in stream.calls[0]!, false)
+  assert.equal(stream.calls[0]!.maxRetries, 0)
   assert.equal(events.filter((e) => e.type === "ledger_bypassed").length, 1)
   assert.equal(
     events.some((e) => e.type === "call_attempt_result"),
@@ -319,7 +319,7 @@ test("each send brings its own ledger stamp into the live session", async () => 
   session.pushUserMessage("again")
   await waitFor(events, ended, 2)
   assert.equal(events.filter((e) => e.type === "call_reserve_request").length, 1)
-  assert.equal("maxRetries" in stream.calls[1]!, false)
+  assert.equal(stream.calls[1]!.maxRetries, 0)
   // Third send: on again, a new run.
   session.setNextTurnLedger({ ...STAMP, runId: "run-2" })
   session.pushUserMessage("third")
@@ -330,4 +330,32 @@ test("each send brings its own ledger stamp into the live session", async () => 
     ["run-1", "run-2"]
   )
   session.closeInput()
+})
+
+test("ledger retains abnormal provider finish reasons without reporting a normal stop", async () => {
+  for (const finishReason of ["error", "other"]) {
+    const { session, events } = harness({
+      sendOptions: { ledger: STAMP },
+      script: [
+        {
+          events: [
+            { type: "text-delta", text: "partial" },
+            { type: "finish", finishReason },
+          ],
+        },
+      ],
+    })
+    try {
+      await waitFor(events, ended)
+      const reports = events.filter((e) => e.type === "call_attempt_result")
+      assert.equal(reports.length, finishReason === "error" ? 1 : 4)
+      for (const report of reports) {
+        assert.equal(report.finishReason, finishReason)
+        assert.equal(report.status, "failed")
+      }
+      assert.ok(events.find(ended)?.error)
+    } finally {
+      session.closeInput()
+    }
+  }
 })

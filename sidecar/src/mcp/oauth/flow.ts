@@ -1,3 +1,4 @@
+import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import { buildProvider, randomState } from "./provider.ts"
 import { startCallbackServer } from "./callback.ts"
@@ -69,7 +70,7 @@ export async function runFlow(
   try {
     const provider = buildProvider(state, {
       redirectUrl: callback.redirectUrl,
-      scope: server.config?.scope,
+      scope: mcpOAuthScopes(server.config).join(" ") || undefined,
       state: csrf,
       onRedirect: async (url) => {
         const authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork)
@@ -108,7 +109,7 @@ export async function runFlow(
     } catch (err) {
       return { result: { ok: false, status: "denied", message: msg(err) }, entry: state }
     }
-    if (redirect.state && redirect.state !== csrf) {
+    if (redirect.code && redirect.state !== csrf) {
       return {
         result: { ok: false, status: "error", message: "OAuth state mismatch (CSRF)" },
         entry: state,

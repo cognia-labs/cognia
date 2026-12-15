@@ -4,6 +4,7 @@ export interface SdkMappingState {
   sawStreamEvents: boolean
   activeStreamMessageId?: string
   streamedMessageIds?: Set<string>
+  childStreams?: Map<string, SdkMappingState>
   emittedToolCallIds?: Set<string>
   expectStructuredOutput?: boolean
 }

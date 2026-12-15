@@ -71,17 +71,29 @@ function withCappedRows(
   payload: Record<string, unknown>,
   key: string,
   rows: unknown[],
-  { limit = MAX_ROWS, hint }: { limit?: number; hint?: string } = {}
+  {
+    limit = MAX_ROWS,
+    hint,
+    incomplete,
+  }: { limit?: number; hint?: string; incomplete?: boolean | undefined } = {}
 ) {
   const { rows: shown, total, truncated } = capRows(rows, limit)
   const out: Record<string, unknown> = { ...payload, [key]: shown }
   if (truncated) {
     out.truncated = true
+    out.totalExact = !incomplete
     out.total = total
     out.shown = shown.length
-    out.note = `… showing first ${shown.length} of ${total}; ${total - shown.length} more not shown${
-      hint ? ` (${hint})` : ""
-    }.`
+    out.note = incomplete
+      ? "Traversal limited. Showing " +
+        shown.length +
+        " of at least " +
+        total +
+        " results. " +
+        (hint ?? "")
+      : `… showing first ${shown.length} of ${total}; ${total - shown.length} more not shown${
+          hint ? ` (${hint})` : ""
+        }.`
   }
   return withBanner(resolver, out)
 }
@@ -174,10 +186,10 @@ export function createCodeGraphTools(
       async (args) =>
         run(resolver, "codegraph_callers", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
-          const callers = resolver
-            .callers(node.id, args.depth)
-            .map((r) => ({ ...row(r.node), distance: r.distance }))
+          const reached = resolver.callers(node.id, args.depth)
+          const callers = reached.map((r) => ({ ...row(r.node), distance: r.distance }))
           return withCappedRows(resolver, { target: node.qualified_name }, "callers", callers, {
+            incomplete: reached.incomplete,
             hint: "lower depth or inspect specific callers",
           })
         })
@@ -192,10 +204,10 @@ export function createCodeGraphTools(
       async (args) =>
         run(resolver, "codegraph_callees", waitMs, async () => {
           const node = resolveTarget(resolver, args.target)
-          const callees = resolver
-            .callees(node.id, args.depth)
-            .map((r) => ({ ...row(r.node), distance: r.distance }))
+          const reached = resolver.callees(node.id, args.depth)
+          const callees = reached.map((r) => ({ ...row(r.node), distance: r.distance }))
           return withCappedRows(resolver, { target: node.qualified_name }, "callees", callees, {
+            incomplete: reached.incomplete,
             hint: "lower depth or inspect specific callees",
           })
         })
@@ -212,10 +224,7 @@ export function createCodeGraphTools(
           const node = resolveTarget(resolver, args.target)
           const reached = resolver.impact(node.id, args.depth)
           const impacted = reached.map((r) => ({ ...row(r.node), distance: r.distance }))
-          // The BFS stops at GRAPH_TRAVERSAL_MAX with no internal signal, so a
-          // saturated traversal makes `impactCount` a FLOOR, not a total. Say so
-          // — this is the number an agent uses to judge whether a change is safe.
-          const traversalSaturated = reached.length >= GRAPH_TRAVERSAL_MAX
+          const traversalSaturated = reached.incomplete === true
           return withCappedRows(
             resolver,
             {
@@ -230,7 +239,7 @@ export function createCodeGraphTools(
             },
             "impacted",
             impacted,
-            { hint: "lower depth to focus the blast radius" }
+            { incomplete: traversalSaturated, hint: "lower depth to focus the blast radius" }
           )
         })
     ),

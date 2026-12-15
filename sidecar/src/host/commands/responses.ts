@@ -62,15 +62,15 @@ export function buildPermissionResult(
   options?: PermissionResponseOptions
 ): DenyResult
 export function buildPermissionResult(
-  decision: "allow" | "allow_always",
+  decision: "allow",
   options?: PermissionResponseOptions
 ): AllowResult
 export function buildPermissionResult(
-  decision: string,
+  decision: unknown,
   options?: PermissionResponseOptions
 ): AllowResult | DenyResult
 export function buildPermissionResult(
-  decision: string,
+  decision: unknown,
   {
     updatedInput,
     message,
@@ -81,7 +81,7 @@ export function buildPermissionResult(
     requiresExplicitConsent = false,
   }: PermissionResponseOptions = {}
 ): AllowResult | DenyResult {
-  if (decision === "deny" || (requiresExplicitConsent && decision !== "allow")) {
+  if (decision !== "allow" && (requiresExplicitConsent || decision !== "allow_always")) {
     return {
       behavior: "deny",
       message: message ?? "denied by user",

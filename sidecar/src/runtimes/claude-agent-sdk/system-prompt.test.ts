@@ -1,7 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { SYSTEM_PROMPT_DYNAMIC_BOUNDARY } from "@anthropic-ai/claude-agent-sdk"
-import { foldSystemPrompt, sendSystemPrompt, thinkingFromBudget } from "./system-prompt.ts"
+import {
+  withClaudeHistory,
+  foldSystemPrompt,
+  sendSystemPrompt,
+  thinkingFromBudget,
+} from "./system-prompt.ts"
 
 test("foldSystemPrompt: neither part → undefined", () => {
   assert.equal(foldSystemPrompt(undefined, undefined), undefined)
@@ -203,4 +208,17 @@ test("a caller's SDK prompt wins, and a turn without a mode keeps Cognia's", () 
     prompt: ["base", "more"],
     snapshot: false,
   })
+})
+
+test("pure recovery prepends gated history only to the initial user input", () => {
+  const opts = {
+    engineMode: "pure" as const,
+    initialConversation: [{ role: "user", content: "previous question" }],
+  }
+  assert.equal(withClaudeHistory("new", opts), "[Conversation history]\n\nprevious question\n\nnew")
+  assert.deepEqual(withClaudeHistory([{ type: "text", text: "new" }], opts), [
+    { type: "text", text: "[Conversation history]\n\nprevious question\n\n" },
+    { type: "text", text: "new" },
+  ])
+  assert.equal(withClaudeHistory("new", { ...opts, resumeSessionId: "existing" }), "new")
 })

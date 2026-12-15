@@ -369,7 +369,9 @@ async function snapshotInternal(
  * without re-fetching the URL. Reads index.html, assets/css/*.css, and
  * assets/js/*.js from the local directory, then runs the full conversion pipeline.
  */
-export async function convertLocalSnapshot(options: SnapshotOptions): Promise<SnapshotResult> {
+export async function convertLocalSnapshot(
+  options: SnapshotOptions
+): Promise<SnapshotResult & { componentOutputDir: string }> {
   if (!options.convertLocal) {
     throw new Error("convertLocal option is required")
   }
@@ -452,14 +454,12 @@ export async function convertLocalSnapshot(options: SnapshotOptions): Promise<Sn
   // Build stats from conversion result
   const componentList = Array.from(converted.components.values())
 
-  // Use dummy assets to satisfy SnapshotResult type
-  const assets: Asset[] = []
-
   return {
+    componentOutputDir,
     sourceUrl: localPath,
     timestamp,
     html,
-    assets,
+    assets: [],
     stats: {
       total: componentList.length,
       fetched: 0,
@@ -470,7 +470,7 @@ export async function convertLocalSnapshot(options: SnapshotOptions): Promise<Sn
       stateful: componentList.filter((c) => c.type === "stateful").length,
       presentational: componentList.filter((c) => c.type === "presentational").length,
     },
-  } as SnapshotResult
+  }
 }
 
 function readFilesRecursively(dir: string, ext: string): string {

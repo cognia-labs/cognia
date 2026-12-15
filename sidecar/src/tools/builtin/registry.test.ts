@@ -12,6 +12,16 @@ test("collectCogniaToolDefs returns [] for missing / empty enabled", () => {
   assert.deepEqual(collectCogniaToolDefs({ enabled: {} }), [])
 })
 
+test("collectCogniaToolDefs carries the run's timeout ceiling to Bash", () => {
+  const defs = collectCogniaToolDefs({
+    enabled: { coreFiles: true },
+    readTracker: fakeTracker,
+    dispatchPath: "ai-sdk",
+    bashPolicy: { maxTimeoutMs: 41_000 },
+  })
+  assert.match(defs.find((definition) => definition.name === "bash")!.description!, /41000 ms/)
+})
+
 test("disposed session tools cannot start a late terminal process", async () => {
   const { createToolSessionContext } = await import("../session.ts")
   const context = createToolSessionContext({ sessionId: "disposed", sendOptions: {} })
@@ -180,9 +190,9 @@ test("plan tools acknowledge without side effects (the renderer owns the write)"
   const created = body(
     await create.handler({ title: "Ship", steps: [{ title: "a" }, { title: "b" }] })
   )
-  assert.deepEqual(created, { created: true, title: "Ship", steps: 2 })
+  assert.deepEqual(created, { received: true, persisted: false })
   const updated = body(await update.handler({ stepUpdates: [{ step: 0, status: "completed" }] }))
-  assert.deepEqual(updated, { updated: true, stepUpdates: 1 })
+  assert.deepEqual(updated, { received: true, persisted: false })
 })
 
 test("collected native process tools all fail closed when the launcher is missing", async () => {
@@ -319,5 +329,34 @@ test("registry filters native definitions before generating the Code SDK declara
     )
   } finally {
     delete process.env.COGNIA_CODE_SANDBOX_LAUNCHER
+  }
+})
+
+test("both file tool surfaces register Monitor once with the conversation and workspace", async () => {
+  const { createReadTracker } = await import("../state/read-tracker.ts")
+  for (const dispatchPath of ["ai-sdk", "anthropic"] as const) {
+    const cwd = process.cwd() + "/" + dispatchPath
+    const delivery = { sessionId: "conversation", runId: "run" }
+    const registered: unknown[] = []
+    const defs = collectCogniaToolDefs({
+      enabled: { coreFiles: true },
+      dispatchPath,
+      readTracker: createReadTracker(),
+      cwd,
+      sessionId: "executor",
+      delivery,
+      hostRpc: {
+        async call(method, params) {
+          if (method === "monitors.register") registered.push(params)
+          return { id: "monitor", status: method === "monitors.wait" ? "fired" : "waiting" }
+        },
+      },
+    })
+    const result = await findTool(defs, "Monitor").handler({ condition: "shell", command: "pwd" })
+    assert.match(firstText(result), /condition met/)
+    assert.equal(registered.length, 1)
+    const params = registered[0] as { delivery: unknown; condition: { cwd: string } }
+    assert.deepEqual(params.delivery, delivery)
+    assert.equal(params.condition.cwd, cwd)
   }
 })

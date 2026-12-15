@@ -1,3 +1,4 @@
+import { createCredentialEchoMask, hasNoLeakingPiiDeep } from "@cognia/redact"
 import type {
   LanguageModelV2CallOptions,
   LanguageModelV3CallOptions,
@@ -81,6 +82,7 @@ import {
 import { toLanguageModelUsage } from "../../providers/usage-normalize.ts"
 import { createToolHostManager } from "../../mcp/servers/tool-host.ts"
 import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
+import { canonicalHookAudit } from "../events/canonical/system.ts"
 import type { HooksConfig } from "../../hooks/kernel/types.ts"
 import { createWorkspaceTrustGate } from "../../policy/workspace-trust.ts"
 import type { ToolHostSettingsHooksFactory } from "../../shared/tool-lifecycle-hooks.ts"
@@ -199,14 +201,28 @@ export async function discoverOpenCodeV2Service({
 }
 
 function scrubError(error: unknown, credentials: Partial<ModelSettings> = {}) {
-  let message = error instanceof Error ? error.message : String(error)
+  const message = error instanceof Error ? error.message : String(error)
+  const secrets = new Set<string>()
   for (const key of ["apiKey", "accessKeyId", "secretAccessKey", "sessionToken"]) {
     const secret = credentials[key as keyof ModelSettings]
-    if (typeof secret === "string" && secret.length > 0) {
-      message = message.split(secret).join("[REDACTED]")
+    if (typeof secret === "string" && secret) secrets.add(secret)
+  }
+  for (const value of Object.values(credentials.headers ?? {})) {
+    if (typeof value !== "string") continue
+    secrets.add(value)
+    secrets.add(value.replace(/^(?:Bearer|Basic)\s+/i, ""))
+  }
+  if (credentials.baseURL) {
+    try {
+      const url = new URL(credentials.baseURL)
+      for (const value of [url.username, url.password]) {
+        if (value) secrets.add(decodeURIComponent(value))
+      }
+    } catch {
+      return "Invalid provider endpoint"
     }
   }
-  return message
+  return createCredentialEchoMask(secrets).hideText(message)
 }
 
 // The alias table this used to carry inline now lives in
@@ -217,11 +233,20 @@ const adapterUsageToLanguageModelUsage = toLanguageModelUsage
 
 function languageModelFinishReason(value: unknown) {
   const raw = typeof value === "string" && value ? value : "stop"
-  const unified =
-    raw === "length" || raw === "content-filter" || raw === "tool-calls" || raw === "error"
-      ? raw
-      : "stop"
-  return { unified, raw }
+  switch (raw) {
+    case "stop":
+    case "length":
+    case "content-filter":
+    case "tool-calls":
+    case "error":
+      return { unified: raw, raw }
+    case "content_filter":
+      return { unified: "content-filter", raw }
+    case "tool_calls":
+      return { unified: "tool-calls", raw }
+    default:
+      return { unified: "other", raw }
+  }
 }
 
 function adapterRequest(
@@ -239,56 +264,57 @@ function adapterRequest(
   }
 }
 
-async function streamProtocolAdapter(
+/** Both operations consume the same adapter. Only doGenerate buffers content. */
+async function runProtocolAdapter(
   adapter: ProtocolAdapter,
   request: NormalizedRequest,
-  emitPart: (part: Record<string, unknown>) => void
+  emitPart?: (part: Record<string, unknown>) => void
 ) {
   const result = await adapter.start(request)
-  let textStarted = false
-  let reasoningStarted = false
+  const started = new Set<"text" | "reasoning">()
+  const content: { type: "text" | "reasoning"; text: string }[] = []
+  let finish: Record<string, unknown> | undefined
   for await (const value of result.fullStream) {
     const chunk = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
     request.abortSignal?.throwIfAborted()
-    if (chunk?.type === "text-delta") {
-      if (!textStarted) {
-        emitPart({ type: "text-start", id: "0" })
-        textStarted = true
+    if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") {
+      const type = chunk.type === "text-delta" ? "text" : "reasoning"
+      const delta = chunk.text ?? chunk.textDelta ?? chunk.delta ?? ""
+      if (typeof delta !== "string") throw new Error("Invalid protocol adapter text delta")
+      if (emitPart) {
+        const id = type === "text" ? "0" : "r0"
+        if (!started.has(type)) {
+          started.add(type)
+          emitPart({ type: `${type}-start`, id })
+        }
+        emitPart({ type: chunk.type, id, delta })
+      } else {
+        const previous = content.at(-1)
+        if (previous?.type === type) previous.text += delta
+        else content.push({ type, text: delta })
       }
-      emitPart({
-        type: "text-delta",
-        id: "0",
-        delta: chunk.text ?? chunk.textDelta ?? chunk.delta ?? "",
-      })
-      continue
-    }
-    if (chunk?.type === "reasoning-delta") {
-      if (!reasoningStarted) {
-        emitPart({ type: "reasoning-start", id: "r0" })
-        reasoningStarted = true
-      }
-      emitPart({
-        type: "reasoning-delta",
-        id: "r0",
-        delta: chunk.text ?? chunk.textDelta ?? chunk.delta ?? "",
-      })
-      continue
-    }
-    if (chunk?.type === "error") {
-      throw new Error(chunk.error instanceof Error ? chunk.error.message : String(chunk.error))
-    }
-    if (chunk?.type === "finish") {
-      if (reasoningStarted) emitPart({ type: "reasoning-end", id: "r0" })
-      if (textStarted) emitPart({ type: "text-end", id: "0" })
-      emitPart({
-        type: "finish",
-        finishReason: languageModelFinishReason(chunk.finishReason),
-        usage: adapterUsageToLanguageModelUsage(chunk.usage),
-        providerMetadata: chunk.providerMetadata,
-      })
+    } else if (chunk.type === "error") {
+      throw chunk.error instanceof Error ? chunk.error : new Error(String(chunk.error))
+    } else if (chunk.type === "finish") {
+      finish = chunk
     }
   }
+  // A renderer code adapter may send protocol_adapter_done with its usage
+  // instead of a separate finish chunk.
   request.abortSignal?.throwIfAborted()
+  const usage = finish?.usage ?? finish?.totalUsage ?? (await result.usage)
+  request.abortSignal?.throwIfAborted()
+  const terminal = {
+    finishReason: languageModelFinishReason(finish?.finishReason),
+    usage: adapterUsageToLanguageModelUsage(usage),
+    ...(finish?.providerMetadata ? { providerMetadata: finish.providerMetadata } : {}),
+  }
+  if (emitPart) {
+    if (started.has("reasoning")) emitPart({ type: "reasoning-end", id: "r0" })
+    if (started.has("text")) emitPart({ type: "text-end", id: "0" })
+    emitPart({ type: "finish", ...terminal })
+  }
+  return { content, ...terminal, warnings: [] }
 }
 
 export function createFeatureCallHandler({
@@ -432,40 +458,57 @@ export function createFeatureCallHandler({
         return
       }
 
+      if (
+        (operation === "embedding" ||
+          operation === "language-stream" ||
+          operation === "language-generate") &&
+        !hasNoLeakingPiiDeep(message.options)
+      )
+        throw new Error("Feature call blocked by PII protection")
+
       if (operation === "embedding") {
         const model = await buildEmbeddingModel(message)
+        controller.signal.throwIfAborted()
         const result = await model.doEmbed({
           ...(message.options ?? {}),
           abortSignal: controller.signal,
         })
+        controller.signal.throwIfAborted()
         emit({ type: "feature_call_result", requestId, result })
         return
       }
 
-      if (operation === "language-stream") {
-        if (message.protocolAdapterSpec) {
-          const adapter = resolveProtocolAdapter(
-            message.credentials?.protocol,
-            message.protocolAdapterSpec,
-            {
-              emit,
-              sessionId,
-              pendingProtocolExecs,
-              onCancel: (execId, reason) =>
-                emit({ type: "protocol_adapter_cancel", sessionId, execId, reason }),
-            }
-          )
-          if (!adapter) {
-            throw new Error(
-              `no resolvable protocol adapter for ${message.credentials?.protocol ?? "unknown"}`
-            )
+      if (
+        message.protocolAdapterSpec &&
+        (operation === "language-stream" || operation === "language-generate")
+      ) {
+        const adapter = resolveProtocolAdapter(
+          message.credentials?.protocol,
+          message.protocolAdapterSpec,
+          {
+            emit,
+            sessionId,
+            pendingProtocolExecs,
+            onCancel: (execId, reason) =>
+              emit({ type: "protocol_adapter_cancel", sessionId, execId, reason }),
           }
-          await streamProtocolAdapter(adapter, adapterRequest(message, controller), (part) => {
-            emit({ type: "feature_call_stream", requestId, part })
-          })
-          emit({ type: "feature_call_stream_end", requestId })
-          return
+        )
+        if (!adapter) {
+          throw new Error(
+            `no resolvable protocol adapter for ${message.credentials?.protocol ?? "unknown"}`
+          )
         }
+        const result = await runProtocolAdapter(
+          adapter,
+          adapterRequest(message, controller),
+          operation === "language-stream"
+            ? (part) => emit({ type: "feature_call_stream", requestId, part })
+            : undefined
+        )
+        controller.signal.throwIfAborted()
+        if (operation === "language-stream") emit({ type: "feature_call_stream_end", requestId })
+        else emit({ type: "feature_call_result", requestId, result })
+        return
       }
 
       const model = await buildModel(modelInput(message))
@@ -476,21 +519,22 @@ export function createFeatureCallHandler({
       }
       if (operation === "language-generate") {
         const result = await model!.doGenerate!(options)
+        controller.signal.throwIfAborted()
         emit({ type: "feature_call_result", requestId, result })
         return
       }
       if (operation === "language-stream") {
         const result = await model!.doStream!(options)
-        const reader = result.stream.getReader()
-        try {
-          while (true) {
-            const next = await reader.read()
-            if (next.done) break
-            emit({ type: "feature_call_stream", requestId, part: next.value })
-          }
-        } finally {
-          reader.releaseLock()
-        }
+        await result.stream.pipeTo(
+          new WritableStream({
+            write(part) {
+              controller.signal.throwIfAborted()
+              emit({ type: "feature_call_stream", requestId, part })
+            },
+          }),
+          { signal: controller.signal }
+        )
+        controller.signal.throwIfAborted()
         emit({ type: "feature_call_stream_end", requestId })
         return
       }
@@ -568,7 +612,7 @@ export function createFeatureCallHandler({
 export function toolHostSettingsHooks(
   hostRpc: FeatureCallOptions["hostRpc"]
 ): ToolHostSettingsHooksFactory {
-  return ({ hooks, sessionId, cwd, sendOptions }) => {
+  return ({ hooks, sessionId, cwd, sendOptions, emitAudit }) => {
     const trust = createWorkspaceTrustGate({ hostRpc, sendOptions })
     return createAiSdkSettingsHooks(hooks as HooksConfig | undefined, {
       sdkSessionId: sessionId,
@@ -576,6 +620,10 @@ export function toolHostSettingsHooks(
       ...(cwd ? { cwd } : {}),
       provider: "tool-host",
       agentKind: "external",
+      agentRef: sendOptions.agentRef,
+      pluginTools: Array.isArray(sendOptions.pluginTools) ? sendOptions.pluginTools : undefined,
+      mcpDeclaredBy: sendOptions.mcpDeclaredBy,
+      emitAudit: emitAudit ? ({ event }) => emitAudit(canonicalHookAudit(event)) : undefined,
       permissionMode: () =>
         typeof sendOptions.permissionMode === "string" ? sendOptions.permissionMode : undefined,
       ...(trust ? { projectContentAllowed: () => trust.projectContentAllowed() } : {}),

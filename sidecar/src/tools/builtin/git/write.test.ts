@@ -49,3 +49,15 @@ test("git_commit errors with nothing staged", async () => {
   assert.equal(r.isError, true)
   rm(dir)
 })
+
+test("git_stage uses literal repo-root paths from a nested cwd, including dot", async (t) => {
+  const dir = initRepo()
+  t.after(() => rm(dir))
+  const cwd = path.join(dir, "sub")
+  fs.mkdirSync(cwd)
+  for (const p of ["a[1]", "a1", "sub/a[1]"]) fs.writeFileSync(path.join(dir, p), p)
+  const first = decodeJSON(await execGitStage({ cwd, paths: ["a[1]"] }))
+  assert.deepEqual(first.staged, ["a[1]"])
+  const all = decodeJSON(await execGitStage({ cwd, paths: ["."] }))
+  assert.deepEqual(all.staged, ["a1", "a[1]", "sub/a[1]"])
+})

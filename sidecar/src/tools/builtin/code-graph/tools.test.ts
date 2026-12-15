@@ -27,6 +27,7 @@ interface GraphOutput {
   is_exported: boolean
   truncated?: boolean
   total?: number
+  totalExact?: boolean
   note?: string
 }
 
@@ -269,4 +270,18 @@ test("a build that fails after the wait is reported to the next call, never unha
   fail(new Error("late failure"))
   await new Promise((resolve) => setImmediate(resolve))
   assert.match(firstText(await tools.get("codegraph_status").handler({})), /EIO while indexing/)
+})
+
+test("traversal limits mark all counts as lower bounds", async () => {
+  const resolver = fakeResolver()
+  resolver.callers =
+    resolver.callees =
+    resolver.impact =
+      () => Object.assign(manyNodes(500, resolver._node), { incomplete: true })
+  const tools = byName(createCodeGraphTools(resolver))
+  for (const name of ["callers", "callees", "impact"]) {
+    const output = parse(await tools.get("codegraph_" + name).handler({ target: "foo", depth: 1 }))
+    assert.equal(output.totalExact, false)
+    assert.match(output.note ?? "", /at least 500/)
+  }
 })

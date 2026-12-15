@@ -1,3 +1,4 @@
+import { withMcpRegistrationScope } from "@cognia/agent-contracts/mcp-oauth"
 import { validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
 import type { OAuthSdk, RemoteServer, OAuthTransport, TransportOptions } from "./types.ts"
@@ -27,7 +28,7 @@ export function buildTransport(
       ? server.config.headers
       : undefined
   const opts: TransportOptions = {
-    fetch: guardedFetch,
+    fetch: withMcpRegistrationScope(guardedFetch, authProvider),
     requestInit: { ...(headers ? { headers } : {}), redirect: "error" },
   }
   if (authProvider) opts.authProvider = authProvider

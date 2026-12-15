@@ -11,7 +11,7 @@
 // (src/policy/permission/ai-sdk-gate.ts), so a local model can't silently run
 // shell/process tools.
 
-import { tool, jsonSchema } from "ai"
+import { asSchema, tool, jsonSchema } from "ai"
 import type { Tool } from "ai"
 import { z } from "zod"
 import { randomUUID } from "node:crypto"
@@ -21,29 +21,46 @@ import {
   BUILTIN_SERVER_NAME as SERVER_NAME,
   READ_ONLY_TOOL_NAMES,
 } from "../../policy/tool-catalog/catalog.ts"
-import { PLUGIN_TOOLS_SERVER_NAME } from "../../policy/tool-catalog/names.ts"
+import {
+  EXIT_PLAN_TOOL_NAME,
+  PLUGIN_TOOLS_SERVER_NAME,
+  qualifiedToolName,
+} from "../../policy/tool-catalog/names.ts"
 import {
   DEFAULT_BUILTIN_TOOL_TIMEOUT_MS,
-  toolBudgetMessage,
+  runWithReadDeadline,
 } from "../middleware/read-only-timeout.ts"
 
-import { awaitPluginToolResponse } from "../plugin/proxy.ts"
+import { createPlanRelay, relayPluginCall } from "../plugin/proxy.ts"
+import { MAX_TIMEOUT_MS, type BashPolicy } from "../builtin/core-files/bash.ts"
+import { SESSION_TASK_TOOL_NAMES } from "../builtin/core-files/tasks.ts"
 import { jsonSchemaPropToZod } from "../plugin/json-schema-zod.ts"
 import { parseToolArgs } from "../kernel/args.ts"
-import { createToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts"
+import {
+  createToolPermissionGate,
+  hasBoundSandboxTool,
+} from "../../policy/permission/ai-sdk-gate.ts"
+import { isAiSdkPlanTool } from "../../policy/permission/ladder.ts"
+import {
+  SANDBOXED_TOOLS_PLUGIN_ID,
+  SANDBOX_EXECUTED_TOOL_NAMES,
+} from "../../policy/permission/permission-classes.ts"
 import type { ToolLifecycleHooks } from "../../shared/tool-lifecycle-hooks.ts"
 import { createPreMutationReporter } from "../middleware/file-checkpoint.ts"
 import { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import { prepareModelToolOutput as assertModelSafeToolOutput } from "../../policy/content-safety.ts"
 import { assertSafeToolDefinitions } from "@cognia/content-safety"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { markAiSdkToolSource } from "./ai-sdk-tool-search.ts"
 import { CORE_ALWAYS_LOAD_HOST_TOOLS } from "../../policy/tool-search.ts"
 import { builtinToModelOutput, callToolResultToText, hasRichContentBlock } from "./ai-sdk-output.ts"
 import { passesToolLists } from "./allow-list.ts"
-import type { ToolDefinition } from "../kernel/define.ts"
+import { tool as builtinTool, type ToolArgs, type ToolDefinition } from "../kernel/define.ts"
+import { toolError, toolText } from "../kernel/result.ts"
 import type { ReadTracker } from "../state/read-tracker.ts"
 import type { SessionTaskStore } from "../state/tasks.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../state/host-background-shells.ts"
+import type { BackgroundDelivery } from "../state/background-shells.ts"
 import type { PendingPluginToolCalls, PluginToolManifestEntry } from "../plugin/proxy.ts"
 import type { ToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
@@ -57,6 +74,49 @@ import type { WorkerToolAdmission } from "../../policy/fence/admission.ts"
 
 /** An AI SDK tool as this adapter builds it. */
 type AiSdkTool = Tool
+
+type ModelSchema = Awaited<ReturnType<typeof asSchema>["jsonSchema"]>
+
+// Self-describing fields on the first-party core account for several hundred
+// tokens. Keep units, paging, scope and lifetime hints. Walk schemas only:
+// "description" is itself a valid property name on Bash and ask_user options.
+const KEEP_FIELD_HINTS = new Set([
+  "column",
+  "offset",
+  "limit",
+  "timeout",
+  "timeoutSeconds",
+  "viewRange",
+  "detach",
+  "readable",
+  "writable",
+  "network",
+  "networkHosts",
+])
+function conciseFields(schema: ModelSchema, field?: string): ModelSchema {
+  const result = { ...schema }
+  if (field && !KEEP_FIELD_HINTS.has(field)) delete result.description
+  if (schema.properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([name, value]) => [
+        name,
+        typeof value === "boolean" ? value : conciseFields(value, name),
+      ])
+    )
+  }
+  if (typeof schema.items === "object" && !Array.isArray(schema.items)) {
+    result.items = conciseFields(schema.items)
+  }
+  return result
+}
+
+function compactFirstPartySchema(definition: AiSdkTool) {
+  const original = asSchema(definition.inputSchema)
+  definition.inputSchema = jsonSchema(
+    async () => conciseFields(await original.jsonSchema),
+    original.validate ? { validate: original.validate } : {}
+  )
+}
 
 // Runtime classification uses the adapter's actual registered object, never a
 // model-facing name or self-declared tool metadata.
@@ -95,7 +155,9 @@ export interface AiSdkToolSendOptions extends PermissionSendOptions {
   model?: string
   provider?: string
   planTools?: unknown
-  sandboxRuntimeRef?: unknown
+  bashMaxTimeoutMs?: unknown
+  contextPruneEnabled?: unknown
+  alwaysLoadTools?: unknown
   turnId?: string
   /** Snapshot files before a mutating call runs (see `file-checkpoint.ts`). */
   fileCheckpointFrames?: boolean
@@ -104,6 +166,37 @@ export interface AiSdkToolSendOptions extends PermissionSendOptions {
     composition?: { toolPresentation?: string }
     identity?: { attemptId?: string }
   }
+}
+
+const pruneContextShape = {
+  action: z.enum(["inspect", "prune"]),
+  top_n: z.number().int().min(1).max(30).optional(),
+  targets: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        summary: z.string().trim().min(1).max(1200),
+      })
+    )
+    .min(1)
+    .max(30)
+    .optional(),
+}
+
+type PruneContext = (input: ToolArgs<typeof pruneContextShape>) => string | Promise<string>
+
+function createPruneContextTool(pruneContext: PruneContext) {
+  return builtinTool(
+    "prune_context",
+    "Inspect large context entries or prune them using targets with the inspected id and a concise summary. Only the model's view changes. Preserve key facts and file paths.",
+    pruneContextShape,
+    async (input, extra) => {
+      extra?.signal?.throwIfAborted()
+      if (input.action === "prune" && !input.targets) return toolError("prune requires targets")
+      if (!hasNoLeakingPiiDeep(input)) return toolError("Context summary blocked by the PII gate")
+      return toolText(await pruneContext(input))
+    }
+  )
 }
 
 // Per-tool execution deadline for READ-ONLY built-ins on the ai-sdk path. The
@@ -119,8 +212,7 @@ export interface AiSdkToolSendOptions extends PermissionSendOptions {
  * Run a built-in tool handler under an optional execution deadline. Only
  * read-only tools are bounded (see {@link DEFAULT_BUILTIN_TOOL_TIMEOUT_MS});
  * everything else runs unbounded exactly as before. On timeout we reject so the
- * AI SDK surfaces a `tool-error`; the orphaned handler is left to settle and be
- * GC'd (read-only tools have no side effects to unwind). The gate runs BEFORE
+ * AI SDK surfaces a tool error and the handler receives cancellation. The gate runs BEFORE
  * this, so a slow human approval is never counted against the budget.
  *
  * `effective` is the gated/validated args; a `timeoutMs` of 0 / non-finite means
@@ -137,26 +229,12 @@ function runBuiltinHandler(
   signal?: AbortSignal,
   toolCallId?: string
 ): Promise<unknown> {
-  const net = READ_ONLY_TOOL_NAMES.has(def.name) ? timeoutMs : 0
-  const call = () =>
-    Promise.resolve(def.handler(effective, { signal, ...(toolCallId ? { toolCallId } : {}) }))
-  if (!Number.isFinite(net) || net <= 0) return call()
-  let timer: ReturnType<typeof setTimeout> | null = null
-  const deadline = new Promise<never>((_, reject) => {
-    // Keep the timer REF'd: while a read-only handler is in flight we owe the AI
-    // SDK a result, so the deadline must hold the event loop open until it fires
-    // (or `call()` settles and we clearTimeout). An unref'd timer let the loop
-    // drain mid-wait — the process could exit before the budget rejection was
-    // ever surfaced, defeating the backstop. The timer is always cleared on
-    // settle (the .finally below), so it never lingers; graceful shutdown is
-    // driven by stdin-close → process.exit(), not timer GC.
-    timer = setTimeout(() => {
-      reject(new Error(toolBudgetMessage(def.name, net)))
-    }, net)
-  })
-  return Promise.race([call(), deadline]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
+  return runWithReadDeadline(
+    def,
+    effective,
+    { signal, toolCallId },
+    READ_ONLY_TOOL_NAMES.has(def.name) ? timeoutMs : 0
+  )
 }
 
 /**
@@ -282,6 +360,75 @@ function builtinDefToAiSdkTool(
   })
 }
 
+// The pinned first-party sandbox speaks whole seconds and has a 600 s Host
+// ceiling, independent of the native Bash ceiling. Never extend its manifest.
+function sandboxToolSurface(
+  manifest: PluginToolManifestEntry,
+  policy: BashPolicy | undefined,
+  viewOnly: boolean
+) {
+  if (manifest.pluginId !== SANDBOXED_TOOLS_PLUGIN_ID) return { manifest }
+  const schema = manifest.jsonSchema as
+    { properties?: Record<string, Record<string, unknown>> } | undefined
+  const properties = schema?.properties ?? {}
+  if (viewOnly && manifest.name === "sandbox_text_editor") {
+    const { path, viewRange, readable, timeoutSeconds } = properties
+    return {
+      manifest: {
+        ...manifest,
+        description: "Read a sandbox file with command view. Optionally select a line range.",
+        jsonSchema: {
+          ...schema,
+          type: "object",
+          required: ["command", "path"],
+          additionalProperties: false,
+          properties: {
+            command: { type: "string", enum: ["view"] },
+            path: path ?? { type: "string" },
+            ...(viewRange ? { viewRange } : {}),
+            ...(readable ? { readable } : {}),
+            ...(timeoutSeconds ? { timeoutSeconds } : {}),
+          },
+        },
+      },
+    }
+  }
+  if (!policy || manifest.name !== "sandbox_bash") return { manifest }
+  const timeout = properties.timeoutSeconds
+  const maxSeconds = Math.floor(
+    Math.min(
+      600,
+      typeof timeout?.maximum === "number" ? timeout.maximum : Infinity,
+      typeof manifest.timeoutMs === "number" && manifest.timeoutMs > 0
+        ? manifest.timeoutMs / 1000
+        : Infinity,
+      policy.maxTimeoutMs / 1000
+    )
+  )
+  const defaultSeconds = Math.min(300, maxSeconds)
+  const description = `Timeout in seconds (default ${defaultSeconds}, maximum ${maxSeconds}), subject to the remaining run deadline.`
+  return {
+    defaultSeconds,
+    manifest: {
+      ...manifest,
+      description: `Run a command in the bound sandbox. Network is off by default. ${description}`,
+      jsonSchema: {
+        ...schema,
+        properties: {
+          ...properties,
+          timeoutSeconds: {
+            ...timeout,
+            type: "integer",
+            minimum: 1,
+            maximum: maxSeconds,
+            description,
+          },
+        },
+      },
+    },
+  }
+}
+
 /**
  * Convert a plugin tool manifest entry into an AI SDK tool whose `execute`
  * round-trips through the renderer over stdio: it emits `plugin_tool_exec` and
@@ -289,7 +436,7 @@ function builtinDefToAiSdkTool(
  * same Map claude-host populates for the Anthropic path). Execution is gated.
  */
 function pluginToolToAiSdkTool(
-  manifest: PluginToolManifestEntry,
+  original: PluginToolManifestEntry,
   context: {
     emit: (frame: Record<string, unknown>) => void
     sessionId: string
@@ -299,6 +446,8 @@ function pluginToolToAiSdkTool(
     injectionProtection?: boolean
     remoteExecutionContext?: unknown
     sandboxRuntimeRef?: unknown
+    bashPolicy?: BashPolicy | undefined
+    viewOnly?: boolean
     /**
      * The turn and attempt the call belongs to, read when the call runs: a
      * retained loop builds its tools once and serves several turns.
@@ -316,8 +465,13 @@ function pluginToolToAiSdkTool(
     sandboxRuntimeRef,
     injectionProtection = true,
   } = context
+  assertSafeToolDefinitions([original], injectionProtection)
+  const { manifest, defaultSeconds } = sandboxToolSurface(
+    original,
+    context.bashPolicy,
+    context.viewOnly === true
+  )
   const namespaced = `mcp__${PLUGIN_TOOLS_SERVER_NAME}__${manifest.name}`
-  assertSafeToolDefinitions([manifest], injectionProtection)
   const validator = jsonSchemaPropToZod(manifest.jsonSchema ?? { type: "object" }, true)
   return tool({
     description: manifest.description ?? "",
@@ -358,25 +512,32 @@ function pluginToolToAiSdkTool(
       // dispatch_agent/ask_user declare `timeoutMs: 0`: the child run or human
       // interaction owns its own bounds, so the generic 120s relay timeout must
       // not sever a still-live round-trip while the renderer keeps working.
-      const pending = awaitPluginToolResponse(
-        pendingPluginToolCalls,
-        toolUseId,
-        manifest.name,
-        typeof manifest.timeoutMs === "number" ? manifest.timeoutMs : undefined
+      let timeoutMs = typeof manifest.timeoutMs === "number" ? manifest.timeoutMs : undefined
+      let dispatched = validated
+      if (defaultSeconds !== undefined) {
+        const deadline = context.bashPolicy?.deadlineAt?.()
+        const remaining = deadline === undefined ? Infinity : deadline - Date.now()
+        if (!(remaining >= 1000)) throw new Error("Insufficient run deadline for sandbox execution")
+        const input = validated as { timeoutSeconds?: number }
+        const timeoutSeconds = Math.min(
+          input.timeoutSeconds ?? defaultSeconds,
+          Math.floor(remaining / 1000)
+        )
+        dispatched = { ...input, timeoutSeconds }
+        timeoutMs = Math.min(timeoutMs && timeoutMs > 0 ? timeoutMs : 600_000, remaining)
+      }
+      const response = await relayPluginCall(
+        {
+          emit,
+          sessionId,
+          pendingPluginToolCalls,
+          remoteExecutionContext,
+          sandboxRuntimeRef,
+          identity: context.turnIdentity ?? (() => ({})),
+        },
+        { toolUseId, name: manifest.name, args: dispatched, timeoutMs },
+        options?.abortSignal
       )
-      const { turnId, attemptId } = context.turnIdentity?.() ?? {}
-      emit({
-        type: "plugin_tool_exec",
-        sessionId,
-        toolUseId,
-        name: manifest.name,
-        args: validated,
-        ...(turnId ? { turnId } : {}),
-        ...(attemptId ? { attemptId } : {}),
-        ...(sandboxRuntimeRef ? { sandboxRuntimeRef } : {}),
-        ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
-      })
-      const response = await pending
       const payload = response ? response.result : null
       const mcpError =
         payload &&
@@ -430,7 +591,8 @@ function pluginToolToAiSdkTool(
 export function buildAiSdkTools({
   sendOptions,
   emit,
-  sessionId,
+  sessionId: executorId,
+  delivery,
   processSignal,
   groupProofSupported,
   pendingApprovals,
@@ -447,10 +609,13 @@ export function buildAiSdkTools({
   workerToolAdmission,
   lifecycleHooks,
   turnIdentity,
+  deadlineAt,
+  pruneContext,
 }: {
   sendOptions: AiSdkToolSendOptions
   emit: (frame: Record<string, unknown>) => void
   sessionId: string
+  delivery?: BackgroundDelivery | undefined
   processSignal?: AbortSignal | undefined
   groupProofSupported?: boolean | undefined
   pendingApprovals?: Map<string, PendingApproval> | undefined
@@ -473,12 +638,18 @@ export function buildAiSdkTools({
    * and keeps them across turns. Without it they are read from `sendOptions`.
    */
   turnIdentity?: (() => TurnIdentity) | undefined
+  /** Read at execution, since a retained loop can cross turns and approval waits. */
+  deadlineAt?: (() => number | undefined) | undefined
+  pruneContext?: PruneContext | undefined
 }): Record<string, AiSdkTool> {
   // An empty `allowedTools` array means "no filtering" on this path. Honor the
   // explicit runtime-wide deny-all contract before collecting any built-in or
   // plugin definitions so Support sessions cannot inherit a tool accidentally.
   if (sendOptions.toolSurface === "none") return {}
 
+  // ToolSession owns processes by executor. Host frames (approval, checkpoint,
+  // plan and plugin calls) must route to the conversation that owns the turn.
+  const sessionId = delivery?.sessionId ?? executorId
   const tools: Record<string, AiSdkTool> = {}
   // Accept a caller-owned guard so the session can `reset()` it per turn (the
   // guard counts identical-call repetition WITHIN a turn — matching the
@@ -549,11 +720,51 @@ export function buildAiSdkTools({
       ? sendOptions.toolExecutionTimeoutMs
       : DEFAULT_BUILTIN_TOOL_TIMEOUT_MS
 
-  const isToolAllowed = (name: string, server = SERVER_NAME) =>
-    passesToolLists(name, server, allowSet, disallowed)
+  const minimal = sendOptions.engineMode === "minimal"
+  const direct = minimal || sendOptions.engineMode === "enhanced"
+  const plan = sendOptions.permissionMode === "plan"
+  const sandboxView = hasBoundSandboxTool(sendOptions, "sandbox_text_editor")
+  const pins = new Set(
+    Array.isArray(sendOptions.alwaysLoadTools) ? sendOptions.alwaysLoadTools : []
+  )
+  const isToolAllowed = (name: string, server = SERVER_NAME) => {
+    if (!passesToolLists(name, server, allowSet, disallowed)) return false
+    if (!direct) return true
+    if (plan && !isAiSdkPlanTool(qualifiedToolName(server, name), sandboxView)) return false
+    if (server === SERVER_NAME) {
+      if (name === EXIT_PLAN_TOOL_NAME) return plan
+      // Only TodoWrite is offered by default. Preserve explicit task grants.
+      if (
+        !allowSet &&
+        SESSION_TASK_TOOL_NAMES.includes(name) &&
+        !pins.has(name) &&
+        !pins.has(qualifiedToolName(server, name))
+      )
+        return false
+    }
+    return true
+  }
   const bashVisible = () => isToolAllowed("bash")
+  const configured = sendOptions.bashMaxTimeoutMs
+  const maxTimeoutMs =
+    typeof configured === "number" && Number.isFinite(configured)
+      ? Math.max(1_000, Math.min(Math.floor(configured), 86_400_000))
+      : minimal
+        ? 3_600_000
+        : MAX_TIMEOUT_MS
+  const bashPolicy: BashPolicy = {
+    deadlineAt,
+    maxTimeoutMs,
+    hasBashOutput: !minimal && isToolAllowed("bash_output"),
+    hasKillShell: !direct && isToolAllowed("kill_shell"),
+    hasTerminalRepl:
+      !direct &&
+      sendOptions.builtinTools?.terminalRepl === true &&
+      isToolAllowed("terminal_repl_spawn"),
+  }
 
-  for (const def of collectCogniaToolDefs({
+  const definitions = collectCogniaToolDefs({
+    bashPolicy,
     ...(bashVisible() && verificationBudget
       ? {
           verificationBudget,
@@ -610,7 +821,8 @@ export function buildAiSdkTools({
     dispatchPath: "ai-sdk",
     bgShells,
     hostRpc,
-    sessionId,
+    sessionId: executorId,
+    delivery,
     processSignal,
     groupProofSupported,
     taskStore,
@@ -620,9 +832,28 @@ export function buildAiSdkTools({
     // sees. Read from the send spec rather than re-derived here, so renderer
     // and sidecar cannot disagree about what this turn is.
     toolPresentation: sendOptions.execution?.composition?.toolPresentation,
-    // ADR-0045 plan authoring — same default as the Anthropic path.
-    planTools: sendOptions.planTools !== false,
-  })) {
+    // Direct AI SDK turns opt into authoring. Older clients retain their default.
+    planTools: direct ? sendOptions.planTools === true : sendOptions.planTools !== false,
+    planRelay: pendingPluginToolCalls
+      ? createPlanRelay({
+          sessionId,
+          emit,
+          pendingPluginToolCalls,
+          identity:
+            turnIdentity ??
+            (() => ({
+              turnId: sendOptions.turnId,
+              attemptId: sendOptions.execution?.identity?.attemptId,
+            })),
+          remoteExecutionContext: sendOptions.remoteExecutionContext,
+          sandboxRuntimeRef: sendOptions.sandboxRuntimeRef,
+        })
+      : undefined,
+  })
+  if (sendOptions.contextPruneEnabled === true && pruneContext && isToolAllowed("prune_context")) {
+    definitions.push(createPruneContextTool(pruneContext))
+  }
+  for (const def of definitions) {
     // The registry already applied the allow and deny lists (and admitted the
     // Code entry by its own rule); filtering again here dropped `run_code`.
     if (!def || !def.name) continue
@@ -639,15 +870,27 @@ export function buildAiSdkTools({
       {
         serverName: SERVER_NAME,
         alwaysLoad: def.alwaysLoad === true,
+        searchHint: def.searchHint,
       }
     )
     toolPolicyNames.set(tools[def.name]!, `mcp__${SERVER_NAME}__${def.name}`)
+    if (minimal && pins.has(def.name)) compactFirstPartySchema(tools[def.name]!)
   }
 
   if (Array.isArray(sendOptions.pluginTools) && pendingPluginToolCalls) {
     for (const manifest of sendOptions.pluginTools as (PluginToolManifestEntry | null)[]) {
       if (!manifest || !manifest.name) continue
+      // A module or a plugin cannot replace an already registered native
+      // definition. The model schema and the executable must have one owner.
+      if (Object.hasOwn(tools, manifest.name)) continue
       if (!isToolAllowed(manifest.name, PLUGIN_TOOLS_SERVER_NAME)) continue
+      if (direct && manifest.name === "prune_context") continue
+      if (
+        minimal &&
+        SANDBOX_EXECUTED_TOOL_NAMES.has(manifest.name) &&
+        !hasBoundSandboxTool(sendOptions, manifest.name)
+      )
+        continue
       tools[manifest.name] = markAiSdkToolSource(
         pluginToolToAiSdkTool(manifest, {
           emit,
@@ -655,6 +898,8 @@ export function buildAiSdkTools({
           pendingPluginToolCalls,
           gate,
           workerToolAdmission,
+          bashPolicy,
+          viewOnly: sandboxView,
           reviewToolOutput,
           injectionProtection: sendOptions.contentSafety?.injectionProtection,
           get remoteExecutionContext() {
@@ -677,6 +922,13 @@ export function buildAiSdkTools({
         tools[manifest.name]!,
         `mcp__${PLUGIN_TOOLS_SERVER_NAME}__${manifest.name}`
       )
+      if (
+        minimal &&
+        pins.has(manifest.name) &&
+        (manifest.pluginId === "cognia-ask-user" || manifest.pluginId === SANDBOXED_TOOLS_PLUGIN_ID)
+      ) {
+        compactFirstPartySchema(tools[manifest.name]!)
+      }
     }
   }
 

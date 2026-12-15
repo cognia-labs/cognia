@@ -24,6 +24,7 @@
 // Tool calls are not repatriated here: the renderer derives an `execute_tool`
 // span for every tool call of every engine from the chat stream itself.
 
+import { createHash } from "node:crypto"
 import {
   SPAN_ACCOUNTING_SCOPE_ATTRIBUTE,
   SPAN_LOCAL_ATTRIBUTE,
@@ -53,6 +54,7 @@ export interface StepSpanRecorderOptions {
 }
 
 export interface StepSpanRecorder {
+  observeTools?: (tools: readonly Record<string, unknown>[]) => void
   /** Feed every `fullStream` part of a leg, in order. */
   observe(part: unknown): void
   /**
@@ -75,6 +77,7 @@ interface OpenStep {
   index: number
   requestModel: string
   failure?: Failure
+  toolDigest?: string
 }
 
 const NOOP: StepSpanRecorder = { observe() {}, settle() {} }
@@ -131,6 +134,8 @@ export function createStepSpanRecorder(options: StepSpanRecorderOptions): StepSp
   const now = options.now ?? Date.now
   let open: OpenStep | null = null
   let steps = 0
+  // The SDK prepares each call before its start-step part reaches the reader.
+  const prepared: string[] = []
 
   const start = (): OpenStep => {
     steps += 1
@@ -139,6 +144,7 @@ export function createStepSpanRecorder(options: StepSpanRecorderOptions): StepSp
       startTime: now(),
       index: steps,
       requestModel: options.requestModel(),
+      toolDigest: prepared.shift(),
     }
   }
 
@@ -168,6 +174,7 @@ export function createStepSpanRecorder(options: StepSpanRecorderOptions): StepSp
             : {}),
           ...(httpStatus !== undefined ? { "http.response.status_code": httpStatus } : {}),
           "cognia.step.index": step.index,
+          ...(step.toolDigest ? { "cognia.tools.digest": step.toolDigest } : {}),
           ...(detail.usage ? { [SPAN_USAGE_ATTRIBUTE]: detail.usage } : {}),
           [SPAN_ACCOUNTING_SCOPE_ATTRIBUTE]: "component",
           [SPAN_LOCAL_ATTRIBUTE]: true,
@@ -183,6 +190,15 @@ export function createStepSpanRecorder(options: StepSpanRecorderOptions): StepSp
   })
 
   return {
+    observeTools(tools) {
+      const surface = tools.map(({ type, name, id, inputSchema }) => ({
+        type,
+        name,
+        id,
+        inputSchema,
+      }))
+      prepared.push("sha256:" + createHash("sha256").update(JSON.stringify(surface)).digest("hex"))
+    },
     observe(part) {
       const event = record(part)
       switch (event.type) {
@@ -223,6 +239,7 @@ export function createStepSpanRecorder(options: StepSpanRecorderOptions): StepSp
       }
     },
     settle({ cancelled, error }) {
+      prepared.length = 0
       if (!open) return
       const step = open
       open = null

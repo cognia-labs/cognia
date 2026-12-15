@@ -32,16 +32,30 @@ export function contentBlocks(message: unknown): Record<string, unknown>[] {
   return []
 }
 
+/** Parallel Task streams have independent message_start and delta sequences. */
+function streamState(state: SdkMappingState, parent: string | undefined) {
+  if (!parent) return state
+  const children = (state.childStreams ??= new Map<string, SdkMappingState>())
+  let child = children.get(parent)
+  if (!child) {
+    child = { sawStreamEvents: false, streamedMessageIds: new Set() }
+    children.set(parent, child)
+  }
+  return child
+}
+
 /** Assistant turn: tool calls always, text only when nothing streamed it. */
 export function fromAssistant(
   evt: Record<string, unknown>,
   state: SdkMappingState
 ): CanonicalEvent[] {
   const events: CanonicalEvent[] = []
+  const parentToolCallId = asString(evt.parent_tool_use_id)
+  const stream = streamState(state, parentToolCallId)
   const messageId = asString(record(evt.message).id)
   const streamedThisMessage = messageId
-    ? state.streamedMessageIds instanceof Set && state.streamedMessageIds.has(messageId)
-    : state.sawStreamEvents
+    ? stream.streamedMessageIds?.has(messageId)
+    : stream.sawStreamEvents
   for (const block of contentBlocks(evt.message)) {
     if (block?.type === "tool_use") {
       // One `tool-call` per call, carrying the input the model actually sent:
@@ -57,9 +71,11 @@ export function fromAssistant(
         })
       )
     } else if (!streamedThisMessage && block?.type === "text" && block.text) {
-      events.push({ kind: "text-delta", delta: String(block.text) })
+      events.push(compact({ kind: "text-delta", delta: String(block.text), parentToolCallId }))
     } else if (!streamedThisMessage && block?.type === "thinking" && block.thinking) {
-      events.push({ kind: "thinking-delta", delta: String(block.thinking) })
+      events.push(
+        compact({ kind: "thinking-delta", delta: String(block.thinking), parentToolCallId })
+      )
     }
   }
   return events
@@ -130,25 +146,27 @@ export function fromStreamEvent(
   state: SdkMappingState
 ): CanonicalEvent[] {
   const streamEvent = record(evt.event)
+  const parentToolCallId = asString(evt.parent_tool_use_id)
+  const stream = streamState(state, parentToolCallId)
   if (streamEvent?.type === "message_start") {
-    state.activeStreamMessageId = asString(record(streamEvent.message).id)
+    stream.activeStreamMessageId = asString(record(streamEvent.message).id)
   }
-  const delta = record(record(evt.event).delta)
-  if (delta?.type === "text_delta" && delta.text) {
-    if (state.activeStreamMessageId && state.streamedMessageIds instanceof Set) {
-      state.streamedMessageIds.add(state.activeStreamMessageId)
+  const delta = record(streamEvent.delta)
+  const text = delta.type === "text_delta" ? delta.text : undefined
+  const thinking = delta.type === "thinking_delta" ? delta.thinking : undefined
+  if (text || thinking) {
+    if (stream.activeStreamMessageId && stream.streamedMessageIds) {
+      stream.streamedMessageIds.add(stream.activeStreamMessageId)
     } else {
-      state.sawStreamEvents = true
+      stream.sawStreamEvents = true
     }
-    return [{ kind: "text-delta", delta: String(delta.text) }]
-  }
-  if (delta?.type === "thinking_delta" && delta.thinking) {
-    if (state.activeStreamMessageId && state.streamedMessageIds instanceof Set) {
-      state.streamedMessageIds.add(state.activeStreamMessageId)
-    } else {
-      state.sawStreamEvents = true
-    }
-    return [{ kind: "thinking-delta", delta: String(delta.thinking) }]
+    return [
+      compact({
+        kind: text ? "text-delta" : "thinking-delta",
+        delta: String(text || thinking),
+        parentToolCallId,
+      }),
+    ]
   }
   // A `content_block_start` for a `tool_use` block deliberately yields nothing.
   // The Anthropic API streams the arguments as `input_json_delta` frames after

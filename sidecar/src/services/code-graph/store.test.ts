@@ -651,3 +651,45 @@ test("toFtsQuery builds OR-of-prefix tokens and rejects empties", () => {
   assert.equal(toFtsQuery("   "), null)
   assert.equal(toFtsQuery(null), null)
 })
+
+test(
+  "search binds only declared parameters and filters literal fallback before limit",
+  { skip: !Database },
+  () => {
+    let fallback = false
+    class Strict extends Database! {
+      override prepare(sql: string) {
+        const statement = super.prepare(sql)
+        if (!sql.includes("nodes_fts MATCH")) return statement
+        const all = statement.all.bind(statement)
+        statement.all = (args: object) => {
+          if (fallback || Object.keys(args).some((k) => !sql.includes("@" + k)))
+            throw Error("invalid search")
+          return all(args)
+        }
+        return statement
+      }
+    }
+    const store = createSqliteStore(":memory:", Strict)
+    try {
+      store.replaceFileGraph("a.ts", {
+        nodes: [
+          node({ id: "first", name: "parse_config" }),
+          node({ id: "second", name: "parseXconfig", kind: "class" }),
+          node({ id: "third", name: "parse_config", kind: "class" }),
+        ],
+        edges: [],
+        unresolved: [],
+        file: fileRec("a.ts", { node_count: 3 }),
+      })
+      assert.ok(store.searchNodes("parse").some((hit) => hit.score > 0))
+      fallback = true
+      assert.equal(
+        store.searchNodes("parse_config", { kind: "class", limit: 1 })[0]?.node.id,
+        "third"
+      )
+    } finally {
+      store.close()
+    }
+  }
+)

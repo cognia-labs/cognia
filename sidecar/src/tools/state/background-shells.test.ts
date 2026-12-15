@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import os from "node:os"
 
-import { createBgShellRegistry, MAX_RING_BYTES } from "./background-shells.ts"
+import { createBgShellRegistry, createOutputScanner, MAX_RING_BYTES } from "./background-shells.ts"
 import type {
   BackgroundJobSettlement,
   BgShellRegistry,
@@ -356,4 +356,81 @@ test("Windows-shaped background lifecycle exits while proof remains unavailable"
   await registry.killAll()
   assert.deepEqual(registry.list(), [])
   assert.equal(registry.hasLiveProcesses?.(), true)
+})
+
+test("local pages count Unicode codepoints while look-backs preserve the byte cursor", async (t) => {
+  const reg = fixtureRegistry(t)
+  const text = "A中🙂éZ"
+  const entry = reg.spawnBackground({
+    command: "unicode",
+    shell: process.execPath,
+    shellArgs: ["-e", `process.stdout.write('${text}')`],
+  })
+  await new Promise((resolve) => entry.child.once("close", resolve))
+  assert.equal(reg.list()[0]?.pid, entry.pid)
+  let seen = ""
+  for (const char of text) {
+    const page = expectOk(reg.read(entry.id, { maxChars: 1 }))
+    assert.equal(page.data, char)
+    seen += char
+    assert.equal(page.nextOffset, Buffer.byteLength(seen))
+    assert.equal(page.hasMore, seen !== text)
+    assert.equal(expectOk(reg.read(entry.id, { fromOffset: 1, maxChars: 1 })).data, "中")
+  }
+})
+
+test("local filtered waits survive noise and match across writes within the character cap", async (t) => {
+  const reg = fixtureRegistry(t)
+  const entry = reg.spawnBackground({
+    command: "ready",
+    shell: process.execPath,
+    shellArgs: [
+      "-e",
+      "console.log('noise'); setTimeout(()=>process.stdout.write('x'.repeat(100)+'RE'),50); setTimeout(()=>process.stdout.write('ADY'),100)",
+    ],
+  })
+  const result = expectOk(
+    await reg.waitForOutput(entry.id, { filter: "READY", maxChars: 10, waitMs: 5000 })
+  )
+  assert.match(result.data, /READY/)
+  assert.ok(result.data.length <= 10)
+  assert.equal(result.nextOffset, 111)
+  assert.equal(entry.waiters.size, 0)
+})
+
+test("local filtered waits time out and release their waiter after unrelated output", async (t) => {
+  const reg = fixtureRegistry(t)
+  const entry = reg.spawnBackground({
+    command: "quiet",
+    shell: process.execPath,
+    shellArgs: ["-e", "console.log('noise'); setInterval(()=>{},1000)"],
+  })
+  const start = Date.now()
+  const result = expectOk(await reg.waitForOutput(entry.id, { filter: "READY", waitMs: 150 }))
+  assert.equal(result.data, "")
+  assert.ok(Date.now() - start >= 130)
+  assert.equal(entry.waiters.size, 0)
+})
+
+test("eviction keeps local look-back offsets absolute on UTF-8 boundaries", async (t) => {
+  const reg = fixtureRegistry(t)
+  const count = Math.ceil(MAX_RING_BYTES / 3) + 100
+  const entry = reg.spawnBackground({
+    command: "large",
+    shell: process.execPath,
+    shellArgs: ["-e", `process.stdout.write('中'.repeat(${count})+'Z')`],
+  })
+  await new Promise((resolve) => entry.child.once("close", resolve))
+  const result = expectOk(reg.read(entry.id, { maxChars: 1 }))
+  assert.equal(result.data, "中")
+  assert.ok(Buffer.byteLength(entry.buffer) <= MAX_RING_BYTES)
+  assert.ok(result.nextOffset! > 300)
+  assert.equal(expectOk(reg.read(entry.id, { fromOffset: 3 * count })).data, "Z")
+  const next = expectOk(reg.read(entry.id, { maxChars: 1 }))
+  assert.equal(next.data, "中")
+  assert.equal(next.nextOffset, result.nextOffset! + 3)
+})
+
+test("oversized filters cannot be compiled for the output ring", () => {
+  assert.throws(() => createOutputScanner({ filter: "x".repeat(8193) }), /pattern too long/)
 })

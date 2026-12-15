@@ -4,7 +4,11 @@ import { streamText, stepCountIs, tool } from "ai"
 import type { PrepareStepFunction, ToolSet } from "ai"
 import { createOpenAI } from "@ai-sdk/openai"
 import { z } from "zod"
-import { createVerificationBudget, withVerificationFeedback } from "./verification-budget.ts"
+import {
+  createVerificationBudget,
+  withVerificationFeedback,
+  verificationBudgetFeedback,
+} from "./verification-budget.ts"
 
 function fixture() {
   let mono = 0
@@ -235,4 +239,10 @@ test("actual SDK keeps system and prior history stable while refreshing only the
   }
   assert.equal(JSON.stringify(initialMessages), initialBefore)
   assert.doesNotMatch(JSON.stringify((await result.response).messages), /Runtime execution budget/)
+})
+
+test("without metering the original verification instructions still follow host facts once", () => {
+  const feedback = verificationBudgetFeedback(fixture().budget)
+  assert.equal(feedback.split("Use verification_batch").length, 2)
+  assert.match(feedback, /remaining 360s/)
 })

@@ -139,3 +139,12 @@ test("AI SDK v7 inclusive input reaches the result block as its uncached part", 
   // Anthropic's own spelling already excludes the cache and is left alone.
   assert.equal(uncachedInputTokens({ input_tokens: 650, cache_read_input_tokens: 300 }), 650)
 })
+
+test("carries the runtime compaction threshold separately from token counts", () => {
+  assert.equal(normalizeUsageBlock({ autoCompactThreshold: 0.97 }).auto_compact_threshold, 0.97)
+})
+
+test("only forwards explicit partial accounting", () => {
+  assert.equal(normalizeUsageBlock({ incomplete: true }).incomplete, true)
+  assert.equal(normalizeUsageBlock({ incomplete: "false" }).incomplete, undefined)
+})

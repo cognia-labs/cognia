@@ -180,6 +180,7 @@ export function buildJob(args: WebcloneArgs): WebcloneJob {
 
 /** The runner's side effects; each is injectable for tests. */
 export interface EngineDeps {
+  signal?: AbortSignal | undefined
   spawn: (
     command: string,
     args: string[],
@@ -261,6 +262,7 @@ export async function runEngine(
   await deps.fs.writeFile(jobPath, JSON.stringify(job))
 
   try {
+    deps.signal?.throwIfAborted()
     const { code, stdout, stderr } = await new Promise<{
       code: number | null
       stdout: string
@@ -280,14 +282,18 @@ export async function runEngine(
       let out = ""
       let err = ""
       let killed = false
-      const timer = setTimeout(() => {
-        killed = true
+      const terminate = () => {
         try {
           child.kill("SIGKILL")
         } catch {
           /* already gone */
         }
+      }
+      const timer = setTimeout(() => {
+        killed = true
+        terminate()
       }, timeoutMs)
+      deps.signal?.addEventListener("abort", terminate, { once: true })
       child.stdout?.on("data", (d: Buffer | string) => {
         out += String(d)
       })
@@ -296,6 +302,7 @@ export async function runEngine(
       })
       child.on("error", (e: unknown) => {
         clearTimeout(timer)
+        deps.signal?.removeEventListener("abort", terminate)
         resolve({
           code: -1,
           stdout: out,
@@ -304,10 +311,12 @@ export async function runEngine(
       })
       child.on("close", (c: number | null) => {
         clearTimeout(timer)
+        deps.signal?.removeEventListener("abort", terminate)
         resolve({ code: killed ? 124 : c, stdout: out, stderr: err })
       })
     })
 
+    deps.signal?.throwIfAborted()
     if (code === 124) {
       throw new Error(`web-clone runner timed out after ${timeoutMs}ms`)
     }

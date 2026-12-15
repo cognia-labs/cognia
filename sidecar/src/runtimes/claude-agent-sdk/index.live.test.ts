@@ -19,8 +19,9 @@ import {
   assistantText,
 } from "../../../test-support/live-harness.ts"
 
-test("latest SDK controls reload styles, persist local settings and report summary context", async () => {
+test("latest SDK controls reload styles, persist local settings and report summary context", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "cognia-sdk-controls-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }))
   const plugin = join(cwd, "portable-controls")
   mkdirSync(join(plugin, ".claude-plugin"), { recursive: true })
   mkdirSync(join(plugin, "commands"))
@@ -48,6 +49,11 @@ test("latest SDK controls reload styles, persist local settings and report summa
       },
     })
     await sidecar.waitFor((m) => m.type === "sdk_session_id", { label: "sdk_session_id" })
+    // A command_lifecycle event may carry the session id before system/init.
+    await sidecar.waitFor(
+      (m) => m.event?.type === "system" && (m.event as { subtype?: string }).subtype === "init",
+      { label: "plugin inventory" }
+    )
     writeFileSync(command, "Contact private@example.com before continuing.")
     sidecar.send({
       type: "control",
@@ -97,7 +103,6 @@ test("latest SDK controls reload styles, persist local settings and report summa
   } finally {
     await sidecar.close()
     await mock.close()
-    rmSync(cwd, { recursive: true, force: true })
   }
 })
 
@@ -109,7 +114,12 @@ test("anthropic dispatch streams a real assistant reply + success result", async
   try {
     await sidecar.waitFor((m) => m.type === "ready", { timeoutMs: 15_000, label: "ready" })
 
-    sidecar.send({ type: "send", sessionId: "live-1", prompt: "Reply with the single word PONG." })
+    sidecar.send({
+      type: "send",
+      sessionId: "live-1",
+      prompt: "Reply with the single word PONG.",
+      options: { modelParams: { maxOutputTokens: 1234, temperature: 0.27 } },
+    })
 
     const assistant = await sidecar.waitFor(
       (m) => m.type === "event" && m.event?.type === "assistant",
@@ -131,7 +141,16 @@ test("anthropic dispatch streams a real assistant reply + success result", async
     // hermetic and the base-URL enabler actually reaches the SDK.
     assert.ok(mock.messagesCalls.length >= 1, "mock /v1/messages was called at least once")
     // The user's prompt must be present in the request the SDK sent upstream.
-    const lastReq = mock.messagesCalls[mock.messagesCalls.length - 1]
+    const lastReq = mock.messagesCalls.find((body) =>
+      JSON.stringify(body.messages).includes("PONG")
+    )
+    assert.equal(lastReq?.max_tokens, 1234)
+    assert.equal(lastReq?.temperature, undefined)
+    assert.ok(
+      sidecar.events.some(
+        (m) => m.type === "sdk_option_warning" && String(m.message).includes("temperature")
+      )
+    )
     const flat = JSON.stringify(lastReq?.messages ?? [])
     assert.match(flat, /PONG/, "request to upstream should carry the user prompt")
   } finally {
@@ -207,5 +226,73 @@ test("anthropic dispatch accepts a correlated live steer into the same query", a
   } finally {
     await sidecar.close()
     await mock.close()
+  }
+})
+
+test("live harness closes the child before callers remove its working directory", async () => {
+  const sidecar = spawnSidecar({ baseUrl: "http://127.0.0.1:1" })
+  try {
+    await sidecar.waitFor((m) => m.type === "ready")
+  } finally {
+    await sidecar.close()
+  }
+  assert.equal(sidecar.child.exitCode, 0)
+  assert.equal(sidecar.child.stdout.closed, true)
+  await sidecar.close()
+})
+
+test("a prepared resume includes prior messages and discards an out-of-date transcript", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "cognia-sdk-resume-"))
+  const mock = startMockAnthropic({ chunks: ["PONG"] })
+  await mock.listen()
+  const host = spawnSidecar({ baseUrl: mock.baseUrl })
+  let resumeSessionId: string | undefined
+  async function ask(prompt: string, enabled = true) {
+    const sinceIndex = host.mark()
+    host.send({
+      type: "send",
+      sessionId: "warm",
+      prompt,
+      options: {
+        cwd,
+        toolSurface: "none",
+        resumeSessionId,
+        claudeAgentSdk: { version: 1, prewarm: { enabled } },
+      },
+    })
+    const frame = await host.waitFor((m) => m.event?.type === "result", { sinceIndex })
+    const result = frame.event as { session_id: string; is_error: boolean }
+    assert.equal(result.is_error, false)
+    if (resumeSessionId) assert.equal(result.session_id, resumeSessionId)
+    resumeSessionId = result.session_id
+    await host.waitFor((m) => m.type === "turn_settled", { sinceIndex })
+    return (message: string) =>
+      host.waitFor((m) => m.type === "log" && m.message === message, {
+        sinceIndex,
+        label: message,
+        timeoutMs: 5000,
+      })
+  }
+  try {
+    await host.waitFor((m) => m.type === "ready")
+    const first = await ask("first prompt")
+    await first("Claude SDK resume ready")
+    const next = await ask("second prompt")
+    await next("Claude SDK prepared resume claimed")
+    await next("Claude SDK resume ready")
+    await ask("intervening prompt", false)
+    const last = await ask("last prompt")
+    await last("Claude SDK prepared resume discarded")
+    const request = mock.messagesCalls.find((body) =>
+      JSON.stringify(body.messages).includes("last prompt")
+    )
+    assert.ok(request)
+    for (const prompt of ["first prompt", "second prompt", "intervening prompt"]) {
+      assert.ok(JSON.stringify(request.messages).includes(prompt), prompt)
+    }
+  } finally {
+    await host.close()
+    await mock.close()
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
   }
 })

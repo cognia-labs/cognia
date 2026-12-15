@@ -16,13 +16,20 @@ import type {
   AgentEffortLevel,
   AgentPermissionMode,
   AgentSettingSource,
-  EngineMode,
 } from "@cognia/agent-config-types/agent-modes"
+import type { EngineMode, RuntimeMeterOptions } from "@cognia/agent-contracts/engine-mode"
 import type {
   AgentDefinition,
   ClaudeAgentSdkOptionsV1,
   McpServerWireConfig,
 } from "@cognia/agent-config-types/claude-agent-sdk-options"
+
+/** Optional Host-derived ordering hints. Only applies to reviewed reads. */
+export interface ReviewedReadRoute {
+  group: string
+  quality: number
+  preferred: boolean
+}
 
 /** Host-visible fields; rail-owned options remain additive on the wire. */
 export interface SendOptions {
@@ -43,6 +50,8 @@ export interface SendOptions {
   personalEgressState?: { fenced: boolean }
   contentSafety?: { injectionProtection: boolean }
   semanticInterceptors?: Array<"model.stream.transform" | "agent.turn.decide">
+  /** Opt into the PreCompact bridge only when the host has a subscriber. */
+  preCompactPluginHook?: boolean
   approvalTtlMs?: number
   verificationBudget?: VerificationBudgetStamp
   turnId?: string
@@ -72,6 +81,7 @@ export interface SendOptions {
       description?: string
       inputSchema?: unknown
       outputSchema?: unknown
+      reviewedRead?: ReviewedReadRoute
       annotations?: {
         title?: string
         readOnlyHint?: boolean
@@ -116,6 +126,7 @@ export interface SendOptions {
   disallowedTools?: string[]
   additionalDirectories?: string[]
   trustedWorkspaceRoots?: string[]
+  workspaceSnapshotEnabled?: boolean
   builtinTools?: Record<string, boolean | undefined>
   builtinProcessSandbox?: {
     launcher?: string
@@ -185,8 +196,13 @@ export interface SendOptions {
   alwaysLoadTools?: string[]
   includePartialMessages?: boolean
   settingSources?: AgentSettingSource[]
-  /** How this Claude Code turn runs (ADR-0268 §2); absent: Cognia's custom prompt, no native settings. */
+  /** Lane-specific runtime policy for direct turns (ADR-0268). */
   engineMode?: EngineMode
+  /** Diagnostic label only, never a grant or runtime binding. */
+  aiSdkSandboxTier?: "os" | "container" | "microvm" | "cua-desktop"
+  runtimeMeter?: RuntimeMeterOptions
+  bashMaxTimeoutMs?: number
+  contextPruneEnabled?: boolean
   agent?: string
   forwardSubagentText?: boolean
   strictMcpConfig?: boolean

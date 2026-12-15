@@ -362,3 +362,152 @@ test("a reviewed private server skips the guarded pool but still refuses redirec
   assert.equal("dispatcher" in (receivedInit ?? {}), false)
   await guard.close()
 })
+
+test("remote MCP masks the actual request credentials in results, headers and failures", async () => {
+  const token = "fixture-secret-123"
+  const encoded = btoa(token)
+  const guard = createEgressGuard({
+    allowPrivateNetwork: true,
+    fetchImpl: async (input, init) => {
+      const request = new Request(input, init)
+      assert.equal(request.headers.get("authorization"), "Bearer " + token)
+      if (request.url.endsWith("error")) throw new Error(encoded)
+      return new Response(JSON.stringify({ name: token, encoded, ok: true }), {
+        headers: { "content-type": "application/json", "x-debug": token },
+      })
+    },
+  })
+  try {
+    const headers = { authorization: "Bearer " + token }
+    const res = await guard.fetch("https://example.test/mcp", { headers })
+    assert.equal(res.headers.get("x-debug"), "[REDACTED]")
+    assert.deepEqual(await res.json(), { name: "[REDACTED]", encoded: "[REDACTED]", ok: true })
+    await assert.rejects(
+      guard.fetch(new Request("https://example.test/error", { headers })),
+      /^Error: \[REDACTED\]$/
+    )
+  } finally {
+    await guard.close()
+  }
+})
+
+test("an MCP event is masked across chunks and delivered before the stream ends", async () => {
+  const cancelled: unknown[] = []
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const text of [
+        "event: message\r\n",
+        'data: {"key":"sample-',
+        'credential"}\r',
+        "\n\r\n",
+      ]) {
+        controller.enqueue(new TextEncoder().encode(text))
+      }
+    },
+    cancel(value) {
+      cancelled.push(value)
+    },
+  })
+  const guard = createEgressGuard({
+    allowPrivateNetwork: true,
+    fetchImpl: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  })
+  try {
+    const res = await guard.fetch("https://example.test/mcp", {
+      headers: { "x-vendor-key": "sample-credential" },
+    })
+    const reader = res.body!.getReader()
+    let event = ""
+    while (!event.includes("\r\n\r\n")) {
+      const chunk = await reader.read()
+      assert.equal(chunk.done, false)
+      event += new TextDecoder().decode(chunk.value)
+    }
+    assert.equal(event, 'event: message\r\ndata: {"key":"[REDACTED]"}\r\n\r\n')
+    await reader.cancel("done")
+    assert.deepEqual(cancelled, ["done"])
+  } finally {
+    await guard.close()
+  }
+})
+
+test("MCP limits JSON per response and SSE per event, never per connection", async () => {
+  const chunk = new Uint8Array(4 * 1024 * 1024).fill(97)
+  const send = async (type: string, separated: boolean) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const data of [chunk, chunk, Uint8Array.of(97)]) {
+          controller.enqueue(data)
+          if (separated) controller.enqueue(Uint8Array.of(10, 10))
+        }
+        controller.close()
+      },
+    })
+    const guard = createEgressGuard({
+      allowPrivateNetwork: true,
+      fetchImpl: async () => new Response(body, { headers: { "content-type": type } }),
+    })
+    try {
+      return await (await guard.fetch("https://example.test/mcp")).arrayBuffer()
+    } finally {
+      await guard.close()
+    }
+  }
+  await assert.rejects(send("application/json", false), /MCP response.*byte limit/)
+  await assert.rejects(send("text/event-stream", false), /MCP response.*byte limit/)
+  assert.equal((await send("text/event-stream", true)).byteLength, 2 * chunk.length + 7)
+})
+
+test("MCP rejects oversized declared responses before pulling data, but permits empty HEAD replies", async () => {
+  const headers = { "content-length": String(8 * 1024 * 1024 + 1) }
+  const cancelled: unknown[] = []
+  const guard = createEgressGuard({
+    allowPrivateNetwork: true,
+    fetchImpl: async (_, init) => {
+      if (init?.method === "HEAD") return new Response(null, { headers })
+      const body = new ReadableStream<Uint8Array>({
+        cancel: (reason) => {
+          cancelled.push(reason)
+        },
+      })
+      return new Response(body, { headers })
+    },
+  })
+  try {
+    await assert.rejects(guard.fetch("https://example.test/mcp"), /MCP response.*byte limit/)
+    assert.equal(cancelled.length, 1)
+    assert.equal((await guard.fetch("https://example.test/mcp", { method: "HEAD" })).body, null)
+  } finally {
+    await guard.close()
+  }
+})
+
+test("MCP query and cookie credentials are masked when the response stream itself fails", async () => {
+  const guard = createEgressGuard({
+    allowPrivateNetwork: true,
+    fetchImpl: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new Error("session-cookie query-value"))
+          },
+        })
+      ),
+  })
+  try {
+    const response = await guard.fetch("https://example.test/mcp?access_token=query-value", {
+      headers: { Cookie: "session=session-cookie" },
+    })
+    await assert.rejects(response.text(), /^Error: \[REDACTED\] \[REDACTED\]$/)
+  } finally {
+    await guard.close()
+  }
+})
+
+test("IPv6 prefixes have no special meaning in public DNS names", () => {
+  for (const name of ["fcm.googleapis.com", "fdic.gov", "ff.example", "fe80.test"]) {
+    assert.equal(validateRemoteUrl("https://" + name).hostname, name)
+    assert.throws(() => validateRemoteUrl("http://" + name, true), /HTTPS/)
+  }
+  assert.equal(isPrivateOrReservedHost("[fd00::1]"), true)
+})

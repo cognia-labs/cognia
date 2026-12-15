@@ -851,6 +851,7 @@ test("AI SDK dispatch wires cache-preserving static-proxy ToolSearch + call_defe
     sessionId: "tool-search-session",
     firstPrompt: "update a file",
     sendOptions: {
+      traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
       model: "gpt-x",
       providerCredentials: { apiKey: "k", protocol: "openai", baseURL: "https://relay.example/v1" },
       builtinTools: { coreFiles: true },
@@ -865,6 +866,7 @@ test("AI SDK dispatch wires cache-preserving static-proxy ToolSearch + call_defe
   const call = captured.calls[0]
   assert.ok(call!.tools.ToolSearch)
   assert.ok(call!.tools.call_deferred_tool)
+  assert.equal(typeof (call as unknown as Record<string, unknown>).onStepStart, "function")
   assert.equal(typeof call!.prepareStep, "function")
   const beforeActive = call!.prepareStep().activeTools
   assert.ok(beforeActive.includes("write"), "core writing remains resident")
@@ -891,6 +893,123 @@ test("AI SDK dispatch wires cache-preserving static-proxy ToolSearch + call_defe
     beforeActive,
     "static-proxy mode never mutates top-level activeTools after ToolSearch (preserves KV cache)"
   )
+})
+
+test("native discovery includes helper slots in its first and retried provider requests", async () => {
+  for (const [mcpCount, limit] of [
+    [104, 128],
+    [0, 8],
+  ] as const) {
+    const { events, emit } = captureEmit()
+    const active: string[][] = []
+    const session = startSession({
+      provider: "openai",
+      sessionId: "native-limit",
+      firstPrompt: "test",
+      emit,
+      log() {},
+      sendOptions: {
+        model: "gpt-5.4",
+        providerCredentials: { apiKey: "k", protocol: "openai", apiFlavor: "responses" },
+        builtinTools: { coreFiles: true },
+        toolSearchMode: "on",
+        toolSearchEnabled: true,
+        mcpServers: { big: { command: "fixture" } },
+      },
+      buildMcpTools: bigMcpServer(mcpCount),
+      streamText: (args) => {
+        const call = streamArgs(args)
+        const names = call.prepareStep?.()?.activeTools ?? Object.keys(call.tools)
+        active.push(names)
+        return makeFakeStream(
+          active.length === 1 && names.length > limit
+            ? [
+                {
+                  type: "error",
+                  error: {
+                    message: "tools must contain at most " + limit + " function definitions.",
+                  },
+                },
+              ]
+            : [{ type: "finish", finishReason: "stop" }]
+        )()
+      },
+    })
+    await waitForEvent(events, (e) => e.type === "session_ended")
+    session.closeInput()
+    await session.closed
+    assert.equal(active.length, limit === 128 ? 1 : 2)
+    assert.ok(active.at(-1)!.length <= limit)
+    assert.ok(active.at(-1)!.includes("call_deferred_tool"))
+  }
+})
+
+test("refresh publishes a coherent tool map, instructions, aliases and model strategy on the next turn", async () => {
+  for (const mode of ["native", "proxy", "inline"] as const) {
+    const { events, emit } = captureEmit()
+    const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+    let refresh!: () => void
+    const stub = { description: "lookup", execute: async () => "ok" }
+    const session = startSession({
+      provider: "openai",
+      sessionId: "refresh-" + mode,
+      firstPrompt: "test",
+      emit,
+      log() {},
+      sendOptions: {
+        model: mode === "native" ? "gpt-5.4" : "gpt-4.1",
+        providerCredentials: { apiKey: "k", protocol: "openai", apiFlavor: "responses" },
+        builtinTools: { coreFiles: true },
+        toolSearchMode: mode === "inline" ? "off" : "on",
+        mcpServers: { docs: { command: "fixture" } },
+      },
+      buildMcpTools: async (options) => {
+        refresh = () =>
+          options.onServerToolsChanged?.("docs", { "mcp__docs__fresh.one": stub } as never)
+        return { tools: { mcp__docs__old: stub }, close: async () => {} } as never
+      },
+      streamText: captured.fn,
+    })
+    const wait = async (n: number) => {
+      for (let i = 0; i < 400 && events.filter((e) => e.type === "session_ended").length < n; i++)
+        await new Promise((r) => setTimeout(r, 5))
+      assert.equal(captured.calls.length, n)
+    }
+    try {
+      await wait(1)
+      refresh()
+      session.pushUserMessage("next")
+      await wait(2)
+      const updated = captured.calls[1]!
+      assert.ok(!updated.tools.mcp__docs__old)
+      assert.ok(updated.tools.mcp__docs__fresh_one)
+      if (mode === "native") {
+        assert.ok(updated.tools.tool_search)
+        session.q.setModel("gpt-4.1")
+        session.pushUserMessage("next")
+        await wait(3)
+      }
+      const current = captured.calls.at(-1)!
+      if (mode === "inline") assert.equal(current.tools.ToolSearch, undefined)
+      else {
+        assert.ok(!current.tools.tool_search)
+        assert.match(JSON.stringify(current.instructions), /mcp__docs__fresh_one/)
+        assert.doesNotMatch(JSON.stringify(current.instructions), /mcp__docs__old/)
+        const found = JSON.parse(
+          String(await current.tools.ToolSearch!.execute({ query: "select:mcp__docs__fresh.one" }))
+        )
+        assert.deepEqual(found.activated, ["mcp__docs__fresh_one"])
+        // Switching within one capability class keeps the same tool definitions.
+        session.q.setModel("gpt-4.2")
+        session.pushUserMessage("same capability")
+        await wait(mode === "native" ? 4 : 3)
+        assert.equal(captured.calls.at(-1)!.tools.ToolSearch, current.tools.ToolSearch)
+      }
+    } finally {
+      session.closeInput()
+      await session.closed
+    }
+  }
 })
 
 test("AI SDK dispatch keeps static-proxy ToolSearch active across restored conversations", async () => {
@@ -4201,7 +4320,10 @@ test("a failing external MCP setup degrades to built-in tools without breaking t
   let captured: TestStreamArgs = {} as TestStreamArgs
   const fakeStream = (args: Record<string, unknown>) => {
     captured = streamArgs(args)
-    return makeFakeStream([{ type: "finish", finishReason: "stop" }])()
+    return makeFakeStream([
+      { type: "text-delta", id: "answer", text: "ok" },
+      { type: "finish", finishReason: "stop" },
+    ])()
   }
   const buildMcpTools = async () => {
     throw new Error("mcp module blew up")
@@ -5387,7 +5509,10 @@ function bigMcpServer(count: number) {
 
 test("an OpenAI session over the 128-tool cap defers the rest behind ToolSearch and says so", async () => {
   const { events, emit } = captureEmit()
-  const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+  const captured = capturingStream([
+    { type: "text-delta", id: "answer", text: "ok" },
+    { type: "finish", finishReason: "stop" },
+  ])
   dispatchAiSdk({
     provider: "openai",
     sessionId: "tool-cap-session",
@@ -6200,6 +6325,282 @@ test("retained multi-turn AI SDK delivers Turn-2 dynamicSystemPrompt delta and d
     assert.match(turn2User.content, /Memory turn 2/)
     assert.match(turn2User.content, /<contextual-skills>skill-a<\/contextual-skills>/)
     assert.match(turn2User.content, /Second question/)
+  } finally {
+    session.closeInput()
+    await session.closed
+  }
+})
+
+test("@agent overlay intersects the active mode, including a disjoint tool list", async () => {
+  for (const tools of [["Read", "git_status"], ["git_status"]]) {
+    const { events, emit } = captureEmit()
+    const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+    dispatchAiSdk({
+      provider: "openai",
+      sessionId: "minimal-" + tools.length,
+      firstPrompt: "hi",
+      sendOptions: {
+        model: "gpt-x",
+        providerCredentials: { apiKey: "k", protocol: "openai" },
+        builtinTools: { coreFiles: true, git: true },
+        permissionMode: "plan",
+        allowedTools: ["Glob", "Grep", "Read"],
+        agent: "project",
+        agents: { project: { description: "test", prompt: "test", tools } },
+      },
+      emit,
+      log: () => {},
+      streamText: captured.fn,
+    })
+    await waitForEvent(events, (event) => event.type === "session_ended")
+    assert.equal(captured.calls.length, 1)
+    assert.deepEqual(
+      Object.keys(captured.calls[0]!.tools ?? {}),
+      tools.includes("Read") ? ["read"] : []
+    )
+  }
+})
+
+test("AI SDK exposes recoverable MCP JSON only within the active session and reader grant", async () => {
+  for (const mode of ["inline", "deferred", "disabled", "denied"]) {
+    const { events, emit } = captureEmit()
+    let calls = 0
+    let exposed!: import("ai").ToolSet
+    let revoke!: () => void
+    const original = { rows: [{ large: "休".repeat(3200), tail: "needle" }] }
+    const content = [{ type: "text", text: JSON.stringify(original) }]
+    const raw = { content, structuredContent: original }
+    const session = startSession({
+      provider: "openai",
+      sessionId: "archive-" + mode,
+      firstPrompt: "test",
+      emit,
+      log() {},
+      sendOptions: {
+        model: "gpt-test",
+        providerCredentials: { apiKey: "k", protocol: "openai" },
+        compaction: { maxToolResultTokens: mode === "disabled" ? 0 : 256 },
+        permissionMode: "bypassPermissions",
+        toolSearchMode: mode === "deferred" ? "on" : "off",
+        disallowedTools: mode === "denied" ? ["read_tool_result"] : [],
+        mcpServers: { docs: { command: "fixture" } },
+      },
+      buildMcpTools: async (options) => {
+        revoke = () => options.onServerToolsChanged?.("docs", {})
+        return {
+          tools: {
+            mcp__docs__fetch: {
+              description: "Lookup records " + "look up ".repeat(1500),
+              inputSchema: { type: "object" },
+              execute: async () => {
+                calls++
+                return raw
+              },
+              toModelOutput: builtinToModelOutput,
+            },
+          },
+          close: async () => {},
+        } as never
+      },
+      streamText: (args) => {
+        exposed = args.tools as import("ai").ToolSet
+        return makeFakeStream([{ type: "finish", finishReason: "stop" }])()
+      },
+    })
+    try {
+      await waitForEvent(events, (event) => event.type === "session_ended")
+      assert.ok(exposed)
+      const enabled = mode === "inline" || mode === "deferred"
+      assert.equal(Boolean(exposed.read_tool_result), enabled, mode)
+      const target = exposed[mode === "deferred" ? "call_deferred_tool" : "mcp__docs__fetch"]!
+      const input = mode === "deferred" ? { tool_name: "mcp__docs__fetch", arguments: {} } : {}
+      const options = { toolCallId: "fixture", messages: [], context: undefined }
+      const output = await target.execute!(input as never, options)
+      assert.equal(mode === "deferred" ? (output as { output: unknown }).output : output, raw)
+      const model = await target.toModelOutput!({ toolCallId: "fixture", input, output } as never)
+      if (!enabled) {
+        assert.deepEqual(model, builtinToModelOutput({ output: raw }))
+        continue
+      }
+      const rendered = JSON.stringify(model)
+      assert.ok(Buffer.byteLength(rendered) <= 1024)
+      assert.ok(!rendered.includes("needle"))
+      const result_id = rendered.match(/[a-f0-9-]{36}/)?.[0]
+      assert.ok(result_id)
+      const read = async () =>
+        exposed.read_tool_result!.execute!(
+          {
+            result_id,
+            fields: ["rows[].tail"],
+          } as never,
+          { ...options, toolCallId: "read" }
+        )
+      assert.match(JSON.stringify(await read()), /needle/)
+      assert.equal(calls, 1)
+      revoke()
+      await assert.rejects(read, /unavailable/)
+    } finally {
+      session.closeInput()
+      await session.closed
+    }
+  }
+})
+
+test("result handles persist across Host turns but only within a paired device request", async () => {
+  const { events, emit } = captureEmit()
+  const device = { originDeviceId: "device-a", generation: 1 }
+  const previousReadable: boolean[] = []
+  let readLast: (() => Promise<unknown>) | undefined
+  const session = startSession({
+    provider: "openai",
+    sessionId: "remote-archive",
+    firstPrompt: "host",
+    emit,
+    log() {},
+    sendOptions: {
+      model: "gpt-test",
+      providerCredentials: { apiKey: "k", protocol: "openai" },
+      permissionMode: "bypassPermissions",
+      toolSearchMode: "off",
+      compaction: { maxToolResultTokens: 128 },
+      mcpServers: { docs: { command: "fixture" } },
+    },
+    buildMcpTools: async () =>
+      ({
+        tools: {
+          mcp__docs__fetch: {
+            inputSchema: { type: "object" },
+            execute: async () => JSON.stringify({ name: "needle", padding: "x".repeat(1000) }),
+            toModelOutput: builtinToModelOutput,
+          },
+        },
+        close: async () => {},
+      }) as never,
+    streamText: (args) => ({
+      fullStream: (async function* () {
+        const tools = args.tools as import("ai").ToolSet
+        if (readLast) {
+          try {
+            await readLast()
+            previousReadable.push(true)
+          } catch (error) {
+            assert.match(String(error), /unavailable/)
+            previousReadable.push(false)
+          }
+        }
+        const target = tools.mcp__docs__fetch!
+        const ctx = { toolCallId: "fetch", messages: [], context: undefined }
+        const output = await target.execute!({} as never, ctx)
+        const model = await target.toModelOutput!({ ...ctx, input: {}, output } as never)
+        const result_id = JSON.stringify(model).match(/[a-f0-9-]{36}/)?.[0]
+        assert.ok(result_id)
+        readLast = async () =>
+          tools.read_tool_result!.execute!({ result_id, fields: ["name"] } as never, {
+            ...ctx,
+            toolCallId: "read",
+          })
+        assert.match(String(await readLast()), /needle/)
+        yield { type: "text-delta", id: "1", text: "done" }
+        yield { type: "finish", finishReason: "stop" }
+      })(),
+    }),
+  })
+  try {
+    const waitForTurns = waitForTurnsFactory(events)
+    await waitForTurns(1)
+    let turn = 1
+    for (const context of [undefined, device, device, { ...device }, undefined, undefined]) {
+      session.setNextTurnLedger(undefined, context)
+      session.pushUserMessage("next")
+      await waitForTurns(++turn)
+      if (context) await assert.rejects(readLast!, /unavailable/)
+    }
+    for (const end of events.filter((event) => event.type === "session_ended")) {
+      assert.equal(end.error, undefined)
+    }
+    assert.deepEqual(previousReadable, [true, false, false, false, false, true])
+  } finally {
+    session.closeInput()
+    await session.closed
+  }
+})
+
+test("retained ToolSearch uses each turn's reviewed routes without reconnecting", async () => {
+  const { markAiSdkToolSource } = await import("../../tools/adapters/ai-sdk-tool-search.ts")
+  const { events, emit } = captureEmit()
+  let connects = 0
+  let exposed!: import("ai").ToolSet
+  const cache = (best: string) =>
+    Object.fromEntries(
+      ["a", "b"].map((server) => [
+        server,
+        [
+          {
+            name: "fetch",
+            reviewedRead: {
+              group: "quotes",
+              quality: server === best ? 1 : 0,
+              preferred: server === best,
+            },
+          },
+        ],
+      ])
+    )
+  const session = startSession({
+    provider: "openai",
+    sessionId: "retained-search",
+    firstPrompt: "find",
+    emit,
+    log() {},
+    sendOptions: {
+      model: "gpt-test",
+      providerCredentials: { apiKey: "k", protocol: "openai" },
+      toolSearchMode: "on",
+      mcpServers: { a: { command: "fixture" }, b: { command: "fixture" } },
+      mcpCachedTools: cache("a"),
+    },
+    buildMcpTools: async () => {
+      connects++
+      const tools = Object.fromEntries(
+        ["a", "b"].map((server) => [
+          "mcp__" + server + "__fetch",
+          markAiSdkToolSource(
+            {
+              description: "Lookup quotes",
+              inputSchema: { type: "object" },
+              execute: async () => "ok",
+            },
+            { serverName: server, readCandidateName: "fetch" }
+          ),
+        ])
+      )
+      return { tools, close: async () => {} } as never
+    },
+    streamText: (args) => {
+      exposed = args.tools as import("ai").ToolSet
+      return makeFakeStream([{ type: "finish", finishReason: "stop" }])()
+    },
+  })
+  try {
+    for (const best of ["a", "b", ""]) {
+      if (best !== "a") {
+        events.length = 0
+        session.setNextTurnDynamicContext(best ? { mcpCachedTools: cache(best) } : {})
+        session.pushUserMessage("again")
+      }
+      await waitForEvent(events, (event) => event.type === "turn_settled")
+      const reply = await exposed.ToolSearch!.execute!({ query: "quotes" } as never, {
+        toolCallId: "search",
+        messages: [],
+        context: undefined,
+      })
+      const matches = JSON.parse(String(reply)).matches as Array<{ name: string }>
+      assert.deepEqual(
+        matches.map((row) => row.name),
+        best ? ["mcp__" + best + "__fetch"] : ["mcp__a__fetch", "mcp__b__fetch"]
+      )
+    }
+    assert.equal(connects, 1)
   } finally {
     session.closeInput()
     await session.closed

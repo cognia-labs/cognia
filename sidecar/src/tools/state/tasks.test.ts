@@ -123,3 +123,22 @@ test("returned tasks are copies; mutating one does not change the store", () => 
   assert.deepEqual(store.get(a.id)?.metadata, { k: 1 })
   assert.throws(() => store.update({ taskId: "404" }), /task 404 not found/)
 })
+
+test("completion uses the projected graph and failed mutations preserve every task", () => {
+  const store = createSessionTaskStore()
+  const first = store.create({ subject: "first", description: "" })
+  const second = store.create({ subject: "second", description: "" })
+  const before = store.list()
+  assert.throws(
+    () => store.update({ taskId: second.id, addBlockedBy: [first.id], status: "completed" }),
+    /still blocked/
+  )
+  assert.deepEqual(store.list(), before)
+  store.update({ taskId: second.id, addBlockedBy: [first.id] })
+  const done = expectTask(
+    store.update({ taskId: second.id, removeBlockedBy: [first.id], status: "completed" })
+  )
+  assert.equal(done.status, "completed")
+  assert.deepEqual(done.blockedBy, [])
+  assert.deepEqual(store.get(first.id)?.blocks, [])
+})

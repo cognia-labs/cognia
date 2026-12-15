@@ -224,3 +224,12 @@ test("edit on a missing file errors cleanly", async () => {
   assert.equal(res.isError, true)
   assert.match(textOf(res), /not found/)
 })
+
+test("context clipping never reports omitted changes when the whole insertion fits", () => {
+  const prefix = "before\n".repeat(6)
+  const insert = "line\n".repeat(44)
+  assert.doesNotMatch(
+    renderEditSnippet(prefix + insert + "after\n".repeat(8), prefix.length, insert),
+    /more changed/
+  )
+})

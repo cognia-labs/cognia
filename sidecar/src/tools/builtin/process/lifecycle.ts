@@ -1,8 +1,7 @@
 // Process lifecycle WRITE tools: start_process / terminate_process.
 //
-// Approval gates live with the parent (canUseTool), not here. Spawned PIDs are
-// recorded in the shared `trackedPids` registry so terminate_process can refuse
-// to kill processes the agent didn't start (unless allowUntracked=true).
+// Approval gates live with the parent (canUseTool). The session supervisor
+// owns process identity, including natural exits and explicit stops.
 //
 // When a background-job supervisor is available (`ctx.bgShells`), `detached`
 // starts route through it instead of `spawn({detached:true, stdio:"ignore"})`
@@ -25,7 +24,7 @@ import { headTruncate } from "../../../shared/text/truncate.ts"
 import type { ProcessSandboxScope } from "../../../platform/process/exec.ts"
 import { tool, type ToolArgs } from "../../kernel/define.ts"
 import type { SessionBgShellRegistry } from "../../state/host-background-shells.ts"
-import { isProgramAllowed, trackedPids, MAX_OUTPUT_BYTES } from "./inventory.ts"
+import { isProgramAllowed, MAX_OUTPUT_BYTES } from "./inventory.ts"
 
 /** The session state the lifecycle tools use when the host supplies it. */
 export interface ProcessToolContext {
@@ -34,6 +33,7 @@ export interface ProcessToolContext {
   /** The session working directory, the default `cwd`. */
   cwd?: string | undefined
   builtinProcessSandbox?: ProcessSandboxScope | undefined
+  processSignal?: AbortSignal | undefined
 }
 
 /** What a failed `execFile` rejects with. */
@@ -42,6 +42,7 @@ type ExecFailure = Error & {
   stdout?: unknown
   stderr?: unknown
   killed?: boolean
+  signal?: string
 }
 
 // Per-stream display cap for captured output. The 1 MB `maxBuffer` bounds what
@@ -73,9 +74,14 @@ const startProcessShape = {
 
 async function execStartProcess(
   args: ToolArgs<typeof startProcessShape>,
-  ctx: ProcessToolContext = {}
+  ctx: ProcessToolContext = {},
+  callSignal?: AbortSignal
 ) {
   const { bgShells } = ctx
+  const signal =
+    ctx.processSignal && callSignal
+      ? AbortSignal.any([ctx.processSignal, callSignal])
+      : (ctx.processSignal ?? callSignal)
   try {
     if (!isProgramAllowed(args.program)) {
       return toolError(`program not on allowlist: ${args.program}`)
@@ -88,6 +94,11 @@ async function execStartProcess(
       await resolveProcessPortEnv(cwd)
     )
     const target = sandboxedProcessTarget(args.program, args.args, cwd, ctx.builtinProcessSandbox)
+    if (signal?.aborted)
+      return toolError("Interrupted before process start", "start_process", {
+        kind: "aborted",
+        effects: "none",
+      })
     if (args.detached) {
       // Preferred path: a supervised background job. `detached` here means
       // "return immediately" (the tool's documented contract), NOT "outlive
@@ -101,14 +112,6 @@ async function execStartProcess(
           label: args.program,
           env,
         })
-        // Record the pid here too. This is the path that actually runs in every
-        // production wiring (`collectCogniaToolDefs` always supplies bgShells),
-        // and it used to return without touching `trackedPids` — so
-        // `get_tracked_processes` was permanently empty,
-        // `get_process_manager_status` reported `enabled: true` for a registry
-        // that could never be non-empty, and `terminate_process` refused pids
-        // this very call had just spawned.
-        if (entry.pid) trackedPids.add(entry.pid)
         return toolText({
           pid: entry.pid ?? null,
           jobId: entry.id,
@@ -117,21 +120,10 @@ async function execStartProcess(
           note: `Output is captured — read it with bash_output({ shellId: "${entry.id}" }) and stop it with kill_shell or terminate_process.`,
         })
       }
-      // Fallback (no supervisor, e.g. the standalone tool bridge): the legacy
-      // fire-and-forget spawn. Output is lost and the child is unsupervised.
-      if (ctx.builtinProcessSandbox)
-        return toolError("Background process supervisor is unavailable", "start_process")
-      const { spawn } = await import("node:child_process")
-      const child = spawn(args.program, args.args, {
-        cwd,
-        env,
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-      })
-      child.unref()
-      if (child.pid) trackedPids.add(child.pid)
-      return toolText({ pid: child.pid ?? null, detached: true, program: args.program })
+      return toolError(
+        "Background process supervisor is unavailable. Use detached=false.",
+        "start_process"
+      )
     }
     // Synchronous-ish: capture output up to timeout.
     try {
@@ -139,6 +131,7 @@ async function execStartProcess(
         cwd,
         env,
         timeout: args.timeoutSecs * 1000,
+        signal,
         maxBuffer: MAX_OUTPUT_BYTES,
         windowsHide: true,
       })
@@ -155,13 +148,22 @@ async function execStartProcess(
       // Surfacing them (instead of a bare error) lets the model see WHY the
       // command failed — same philosophy as the bash tool. Only a genuine
       // spawn failure (ENOENT, EACCES — no numeric `code`) is a tool error.
-      if (err && typeof err.code === "number") {
+      if (err?.code === "ABORT_ERR") {
+        return toolError(
+          `Process aborted.\n${clipStream(err.stdout ?? "")}\n${clipStream(err.stderr ?? "")}`,
+          "start_process",
+          { kind: "aborted", effects: "unknown" }
+        )
+      }
+      if (err && (typeof err.code === "number" || err.code === "ETIMEDOUT" || err.signal)) {
         return toolText({
           program: args.program,
           stdout: clipStream(err.stdout ?? ""),
           stderr: clipStream(err.stderr ?? ""),
-          exitCode: err.code,
-          ...(err.killed ? { killed: true, timedOut: true } : {}),
+          exitCode: typeof err.code === "number" ? err.code : null,
+          signal: err.signal,
+          killed: Boolean(err.killed),
+          timedOut: err.code === "ETIMEDOUT",
         })
       }
       throw err
@@ -178,7 +180,7 @@ export function createStartProcessTool(ctx: ProcessToolContext = {}) {
     "start_process",
     "Start a process. Program must be on the allowlist. HIGH-RISK — requires user approval.",
     startProcessShape,
-    (args) => execStartProcess(args, ctx)
+    (args, extra) => execStartProcess(args, ctx, extra?.signal)
   )
 }
 
@@ -219,14 +221,13 @@ async function execTerminateProcess(
       }
       // Not a supervised job — fall through to the raw-signal path below.
     }
-    if (!trackedPids.has(args.pid) && !args.allowUntracked) {
+    if (!args.allowUntracked) {
       return toolError(
         `pid ${args.pid} was not started by this session — pass allowUntracked=true to override`
       )
     }
     const signal = args.force ? "SIGKILL" : "SIGTERM"
     process.kill(args.pid, signal)
-    trackedPids.delete(args.pid)
     return toolText({ pid: args.pid, signal, terminated: true })
   } catch (err) {
     return toolError(err, "terminate_process")

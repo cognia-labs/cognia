@@ -1,8 +1,4 @@
 import {
-  parseSandboxLauncher,
-  SANDBOX_LAUNCHER_ENV,
-} from "../../tools/builtin/run-code/supervisor.ts"
-import {
   errorMessage,
   fencedHookOutcome,
   gateHookPayload,
@@ -13,6 +9,7 @@ import {
   runCommandHandler,
   runHttpHandler,
 } from "@cognia/hooks-kernel"
+import { parseSandboxLauncher, SANDBOX_LAUNCHER_ENV } from "../../platform/process/env.ts"
 import type { HookHandler, HookOutcome, HookDeps } from "../kernel/types.ts"
 import { runPluginHookHandler } from "./plugin.ts"
 
@@ -65,6 +62,7 @@ function runHandlerUnchecked(
     if (!launcher || process.platform === "win32")
       return Promise.resolve(fencedHookOutcome(deps.eventName, handler.type))
     return runCommandHandler(handler.command, {
+      timings: deps.timings,
       timeout: handler.timeout,
       payloadJson,
       signal,
@@ -86,8 +84,10 @@ function runHandlerUnchecked(
       // its own deadline.
       return Promise.resolve(
         runCommandDetached(handler.command, {
+          timings: deps.timings,
           payloadJson,
           timeout: handler.timeout,
+          signal,
           cwd,
           onFailure: reportDetachedFailure(deps),
           onSettled: deps.finishDetachedPersonalEgress,
@@ -95,6 +95,7 @@ function runHandlerUnchecked(
       )
     }
     return runCommandHandler(handler.command, {
+      timings: deps.timings,
       timeout: handler.timeout,
       payloadJson,
       signal,
@@ -115,6 +116,7 @@ function runHandlerUnchecked(
     const gated = gateHookPayload(payloadJson)
     if ("block" in gated) return Promise.resolve({ block: gated.block })
     return runPluginHookHandler(handler, gated.body, {
+      timings: deps.timings,
       emit: deps.emitRaw,
       sessionId: deps.sessionId,
       pendingPluginHookCalls: deps.pendingPluginHookCalls,
@@ -131,6 +133,7 @@ function runHandlerUnchecked(
     return Promise.resolve()
       .then(() =>
         deps.executeNativeHandler!(handler, gated.body, {
+          timings: deps.timings,
           signal,
           depth: deps.hookDepth ?? 0,
           eventName: deps.eventName,
@@ -142,10 +145,17 @@ function runHandlerUnchecked(
       })
       .catch((error) => hookFailure.crash(`${handler.type} adapter: ${errorMessage(error)}`))
   }
-  if (handler.type === "prompt" || handler.type === "agent" || handler.type === "mcp_tool") {
+  if (
+    handler.type === "prompt" ||
+    handler.type === "agent" ||
+    handler.type === "mcp_tool" ||
+    deps.handlerPolicy?.policyClass === "managed" ||
+    deps.handlerPolicy?.failClosed
+  ) {
     return Promise.resolve(hookFailure.unavailable(handler.type))
   }
-  return Promise.resolve({})
+  // Unknown user entries round-trip silently, but the group audit must show a skip.
+  return Promise.resolve(deps.handlerPolicy ? { failure: "unavailable" } : {})
 }
 
 export function runHandler(
@@ -166,7 +176,7 @@ export function runHandler(
   }
   const finish = deps.beginPersonalEgress?.(handler.type === "command", toolUseId)
   try {
-    if (handler.type === "command" && handler.async === true)
+    if (handler.type === "command" && typeof handler.command === "string" && handler.async === true)
       return runHandlerUnchecked(handler, payloadJson, signal, cwd, {
         ...deps,
         finishDetachedPersonalEgress: finish,

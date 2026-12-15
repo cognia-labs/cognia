@@ -3,6 +3,7 @@ import test from "node:test"
 
 import {
   buildCondition,
+  createMonitorTool,
   createMonitorTools,
   describeOutcome,
   MONITOR_FIRE_DELIVERY,
@@ -256,4 +257,64 @@ test("Monitor without a conversation promises no delivery and points at monitor_
   assert.match(degraded, /monitor_list/)
   const register = calls.find((call) => call.method === "monitors.register")!
   assert.equal("delivery" in register.params, false)
+})
+
+test("Monitor cancels only the current inline watch on abort before or during wait", async () => {
+  for (const phase of ["before", "register", "wait"]) {
+    const controller = new AbortController()
+    if (phase === "before") controller.abort()
+    const { hostRpc, calls } = fakeHost({
+      "monitors.register": () => {
+        if (phase === "register") controller.abort()
+        return { id: "active", status: "waiting" }
+      },
+      "monitors.wait": async () => {
+        controller.abort()
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        return { id: "active", status: "fired" }
+      },
+      "monitors.cancel": () => ({ id: "active", status: "cancelled" }),
+    })
+    const monitor = findTool(createMonitorTools({ hostRpc, sessionId: "owner" }), "Monitor")
+    const result = await monitor.handler(
+      { condition: "job_exit", shellId: "job" },
+      { signal: controller.signal }
+    )
+    assert.equal(result.isError, true)
+    assert.match(firstText(result), /aborted/)
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      phase === "before"
+        ? []
+        : ["monitors.register", ...(phase === "wait" ? ["monitors.wait"] : []), "monitors.cancel"]
+    )
+    if (calls.length)
+      assert.deepEqual(calls.at(-1)!.params, {
+        monitorId: "active",
+        requester: { kind: "session", sessionId: "owner" },
+      })
+  }
+})
+
+test("a Monitor handle already handed to the session survives a later call abort", async () => {
+  const controller = new AbortController()
+  const { hostRpc, calls } = fakeHost({
+    "monitors.register": () => ({ id: "watch", status: "waiting" }),
+  })
+  const monitor = createMonitorTool({
+    hostRpc,
+    sessionId: "owner",
+    blockingThresholdMs: 0,
+    delivery: { sessionId: "chat" },
+  })
+  const result = await monitor.handler(
+    { condition: "job_exit", shellId: "job", timeout_ms: 60_000 },
+    { signal: controller.signal }
+  )
+  controller.abort()
+  assert.match(firstText(result), /watch/)
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["monitors.register"]
+  )
 })

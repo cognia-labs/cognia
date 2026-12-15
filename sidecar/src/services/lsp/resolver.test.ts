@@ -407,3 +407,26 @@ test("LSP child receives its root lease after configured env and refuses host er
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("diagnostics report missing servers even when another returned an error", async () => {
+  const { root, file } = tsProject()
+  const resolver = createLspResolver({
+    service: makeFakeService(),
+    cwd: root,
+    diagnosticsWaitMs: 1,
+    ensureCommand: (c) => c,
+    servers: [...TS_SERVERS, { ...TS_SERVERS[0]!, id: "lint" }],
+  })
+  const [first, second] = await resolver.touchFile(file)
+  assert.ok(first && second)
+  const uri = pathToFileURL(file).href
+  resolver.ingestDiagnostics({ serverId: first, uri, diagnostics: [{ message: "boom" }] })
+  const pending: string[] = []
+  assert.equal(
+    (await resolver.getDiagnostics(file, { onPending: (ids) => pending.push(...ids) })).length,
+    1
+  )
+  assert.deepEqual(pending, [second])
+  resolver.ingestDiagnostics({ serverId: second, uri, diagnostics: [] })
+  assert.equal((await resolver.getDiagnostics(file, { onPending: () => assert.fail() })).length, 1)
+})

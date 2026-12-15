@@ -14,7 +14,8 @@ import { toolError, toolText } from "../../kernel/result.ts"
 import { assertNotSecretEscape } from "../../../policy/confinement/enforce.ts"
 import { canonicalKey } from "../../state/read-tracker.ts"
 import type { ReadTracker } from "../../state/read-tracker.ts"
-import { decodeText, encodeText, withFileLock } from "./text-io.ts"
+import { decodeText, encodeText } from "./text-io.ts"
+import { withFileLock } from "../../state/file-lock.ts"
 import type { DecodedText } from "./text-io.ts"
 import { replaceWithFallback } from "./fuzzy-replace.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
@@ -48,15 +49,10 @@ export function renderEditSnippet(content: string, anchorIndex: number, newText:
   const insertedLines = newText.length === 0 ? 0 : newText.split("\n").length - 1
   const endLine = startLine + insertedLines
   const from = Math.max(0, startLine - SNIPPET_CONTEXT)
-  let to = Math.min(lines.length - 1, endLine + SNIPPET_CONTEXT)
-  let clipped = false
-  if (to - from + 1 > SNIPPET_MAX_LINES) {
-    to = from + SNIPPET_MAX_LINES - 1
-    clipped = true
-  }
+  const to = Math.min(lines.length - 1, endLine + SNIPPET_CONTEXT, from + SNIPPET_MAX_LINES - 1)
   const window = lines.slice(from, to + 1)
   const body = formatCatN(window, from + 1)
-  const note = clipped ? `\n… (${endLine - to} more changed line(s) not shown)` : ""
+  const note = endLine > to ? `\n… (${endLine - to} more changed line(s) not shown)` : ""
   return `\n\n${body}${note}`
 }
 
@@ -122,12 +118,13 @@ async function saveEdited(
   content: string,
   traits: DecodedText,
   readTracker: ReadTracker | undefined
-): Promise<void> {
+): Promise<Stats> {
   const encoded = encodeText(content, traits)
   await fsp.writeFile(abs, encoded, "utf-8")
   const st = await fsp.stat(abs)
   const sha256 = createHash("sha256").update(Buffer.from(encoded, "utf-8")).digest("hex")
   readTracker?.record(abs, { mtimeMs: st.mtimeMs, size: st.size, sha256 })
+  return st
 }
 
 export function createEditTool({ cwd, readTracker, lspResolver }: CoreFileToolContext) {
@@ -135,21 +132,22 @@ export function createEditTool({ cwd, readTracker, lspResolver }: CoreFileToolCo
     try {
       const abs = resolveToolPath(cwd, args.file_path)
       assertNotSecretEscape(cwd, abs)
-      return await withFileLock(canonicalKey(abs), async () => {
+      const saved = await withFileLock(canonicalKey(abs), async () => {
         const traits = await loadForEdit(abs, readTracker)
         // fuzzy-replace operates on LF-normalized text; the model's strings
         // are normalized the same way so CRLF drift never blocks a match.
         const oldLf = decodeText(args.old_string).content
         const newLf = decodeText(args.new_string).content
         const r = replaceWithFallback(traits.content, oldLf, newLf, args.replace_all === true)
-        await saveEdited(abs, r.content, traits, readTracker)
+        const st = await saveEdited(abs, r.content, traits, readTracker)
         const via = r.matched === "exact" ? "" : ` (matched via ${r.matched})`
         const snippet = renderEditSnippet(r.content, r.firstIndex, newLf)
-        const diag = await diagnosticsAfterWrite(lspResolver, abs)
-        return toolText(
-          `Edited ${abs}: ${r.count} replacement${r.count === 1 ? "" : "s"}${via}.${snippet}${diag}`
-        )
+        return {
+          message: `Edited ${abs}: ${r.count} replacement${r.count === 1 ? "" : "s"}${via}.${snippet}`,
+          st,
+        }
       })
+      return toolText(saved.message + (await diagnosticsAfterWrite(lspResolver, abs, saved.st)))
     } catch (err) {
       return toolError(err, "edit")
     }
@@ -169,7 +167,7 @@ export function createMultiEditTool({ cwd, readTracker, lspResolver }: CoreFileT
     try {
       const abs = resolveToolPath(cwd, args.file_path)
       assertNotSecretEscape(cwd, abs)
-      return await withFileLock(canonicalKey(abs), async () => {
+      const saved = await withFileLock(canonicalKey(abs), async () => {
         const traits = await loadForEdit(abs, readTracker)
         let content = traits.content
         // Anchor the post-edit snippet on the FIRST edit, tracking how later
@@ -190,10 +188,16 @@ export function createMultiEditTool({ cwd, readTracker, lspResolver }: CoreFileT
               // r.targets are in the same coordinate space as the current
               // anchor (the buffer before this edit). Shift the anchor past
               // every replacement that ends at or before it.
+              let shift = 0
               for (const t of r.targets) {
-                if (t.start + t.oldLen <= anchorIndex) anchorIndex += r.newLen - t.oldLen
-                else if (t.start < anchorIndex) anchorIndex = t.start
+                if (t.start >= anchorIndex) break
+                if (t.start + t.oldLen > anchorIndex) {
+                  anchorIndex = t.start
+                  break
+                }
+                shift += r.newLen - t.oldLen
               }
+              anchorIndex += shift
             }
             content = r.content
             applied.push(
@@ -207,13 +211,15 @@ export function createMultiEditTool({ cwd, readTracker, lspResolver }: CoreFileT
             )
           }
         }
-        await saveEdited(abs, content, traits, readTracker)
+        const st = await saveEdited(abs, content, traits, readTracker)
         const snippet = renderEditSnippet(content, anchorIndex ?? -1, anchorNewText)
-        const diag = await diagnosticsAfterWrite(lspResolver, abs)
-        return toolText(
-          `Edited ${abs} with ${args.edits.length} edits:\n${applied.join("\n")}${snippet}${diag}`
-        )
+        return {
+          message: `Edited ${abs} with ${args.edits.length} edits:\n${applied.join("\n")}${snippet}`,
+          st,
+        }
       })
+      if (!("st" in saved)) return saved
+      return toolText(saved.message + (await diagnosticsAfterWrite(lspResolver, abs, saved.st)))
     } catch (err) {
       return toolError(err, "multi_edit")
     }

@@ -206,9 +206,16 @@ export function createLspTools(resolver: LazyLspResolver) {
       },
       async (args) => {
         return runLspTool("lsp_diagnostics", async () => {
-          const diags = await resolver.getDiagnostics(args.file)
+          let pending = ""
+          const diags = await resolver.getDiagnostics(args.file, {
+            onPending: (ids) => {
+              pending = "Partial diagnostics, pending servers: " + ids.join(", ")
+            },
+          })
           const block = formatDiagnostics(args.file, diags, { minSeverity: 4 })
-          return block ?? "No diagnostics."
+          return pending
+            ? [block, pending].filter(Boolean).join("\n")
+            : (block ?? "No diagnostics.")
         })
       }
     ),

@@ -7,7 +7,7 @@ import {
   BASH_TOOLS,
   READ_TOOLS,
   WRITE_TOOLS,
-  bareToolName,
+  confinementToolName,
   classifyPathForConfinement,
   collectPathTargets,
   pluginAccessFor,
@@ -29,14 +29,7 @@ export function assertToolCallWithinRoots(
   pluginAccess?: PluginAccessMap | null
 ): void {
   if (!policy) return
-  const command = (input as { command?: unknown } | null | undefined)?.command
-  const sandboxAliases: Record<string, string> = {
-    "mcp__cognia-plugin-tools__sandbox_write": "write",
-    "mcp__cognia-plugin-tools__sandbox_edit": "edit",
-    "mcp__cognia-plugin-tools__sandbox_text_editor": command === "view" ? "read" : "edit",
-    "mcp__cognia-plugin-tools__sandbox_bash": "bash",
-  }
-  const bare = sandboxAliases[toolName] ?? bareToolName(toolName)
+  const bare = confinementToolName(toolName, input)
   let isWrite = WRITE_TOOLS.has(bare)
   let isRead = READ_TOOLS.has(bare)
   const isBash = BASH_TOOLS.has(bare)

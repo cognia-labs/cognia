@@ -37,11 +37,20 @@ function makeFakeFs(initial: Record<string, string> = {}): FakeFs {
 /** Fake git: answers rev-parse with ROOT; records clone and "creates" the target dir. */
 function makeFakeGit(fs: FakeFs, { failClone = false }: { failClone?: boolean } = {}) {
   const calls: string[][] = []
-  const runGit = async (args: string[]) => {
+  const origins = new Map<string, string>()
+  const runGit = async (args: string[], cwd: string) => {
     calls.push(args)
+    if (args[0] === "remote")
+      return {
+        stdout: origins.get(cwd) ?? "https://github.com/opencode-ai/opencode.git",
+        stderr: "",
+      }
+    if (args[0] === "rev-parse" && args[1] === "--verify")
+      return { stdout: "a".repeat(40), stderr: "" }
     if (args[0] === "rev-parse") return { stdout: `${ROOT}\n`, stderr: "" }
     if (args[0] === "clone") {
       if (failClone) throw new Error("fatal: repository not found")
+      origins.set(args.at(-1)!, args.at(-2)!)
       fs.dirs.add(args[args.length - 1]!) // the absolute target
       return { stdout: "", stderr: "" }
     }
@@ -165,4 +174,31 @@ test("listClonedDeps returns empty when no manifest exists", async () => {
   const git = makeFakeGit(fs)
   const res = await listClonedDeps({ cwd: ROOT }, { ...git, fs })
   assert.deepEqual(res.dependencies, [])
+})
+
+test("different refs and hosts do not relabel the checkout and full manifests reject before clone", async () => {
+  const fs = makeFakeFs()
+  const git = makeFakeGit(fs)
+  const clone = (ref: string, host = "github.com") =>
+    cloneDependencySource(
+      {
+        cwd: ROOT,
+        repoUrl: "https://" + host + "/owner/library.git",
+        ref,
+      },
+      { ...git, fs }
+    )
+  const a = await clone("one")
+  const b = await clone("two")
+  const c = await clone("one", "example.org")
+  assert.equal(new Set([a.path, b.path, c.path]).size, 3)
+  await clone("three")
+  await clone("four")
+  await assert.rejects(clone("five"), /safety cap/)
+  assert.equal((await clone("one")).reused, true)
+  assert.equal(git.calls.filter((c) => c[0] === "clone").length, 5)
+  assert.equal(
+    parseManifest(fs.files.get(manifestPath)).dependencies[0]?.resolvedVersion,
+    "a".repeat(40)
+  )
 })

@@ -116,3 +116,44 @@ test("diagnosticsAfterWrite is best-effort: slow or broken resolvers yield empty
   assert.equal(await diagnosticsAfterWrite(broken, "/tmp/x.ts"), "")
   assert.equal(await diagnosticsAfterWrite(null, "/tmp/x.ts"), "")
 })
+
+test("diagnostics do not hold the write lock or report an obsolete file version", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "wr-"))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const tracker = createReadTracker()
+  const writer = asCallable(createWriteTool({ cwd: dir, readTracker: tracker }))
+  const first = asCallable(
+    createWriteTool({
+      cwd: dir,
+      readTracker: tracker,
+      lspResolver: {
+        async getDiagnostics() {
+          const next = await writer.handler({ file_path: "a.ts", content: "corrected" }, {})
+          assert.ok(!next.isError)
+          return [
+            { severity: 1, message: "old diagnostic", range: { start: { line: 0, character: 0 } } },
+          ]
+        },
+      },
+    })
+  )
+  const result = await first.handler({ file_path: "a.ts", content: "bad" }, {})
+  assert.doesNotMatch(textOf(result), /old diagnostic/)
+  assert.equal(await fsp.readFile(path.join(dir, "a.ts"), "utf8"), "corrected")
+})
+
+test("post-write diagnostics identify servers still pending alongside returned issues", async () => {
+  const result = await diagnosticsAfterWrite(
+    {
+      async getDiagnostics(_path, options) {
+        options?.onPending?.(["eslint"])
+        return [
+          { severity: 1, message: "type mismatch", range: { start: { line: 0, character: 0 } } },
+        ]
+      },
+    },
+    "/tmp/sample.ts"
+  )
+  assert.match(result, /type mismatch/)
+  assert.match(result, /pending.*eslint/i)
+})

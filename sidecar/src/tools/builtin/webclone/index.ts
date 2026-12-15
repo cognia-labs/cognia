@@ -31,7 +31,7 @@ interface EnvelopeView {
 const injectedDeps = (extra: unknown): Partial<EngineDeps> | undefined =>
   extra && typeof extra === "object" && typeof (extra as EngineDeps).spawn === "function"
     ? (extra as Partial<EngineDeps>)
-    : undefined
+    : { signal: (extra as { signal?: AbortSignal } | undefined)?.signal }
 
 /** Shape a runner envelope into a compact tool result. */
 function envelopeToResult(value: unknown, label: string) {
@@ -44,6 +44,22 @@ function envelopeToResult(value: unknown, label: string) {
     return toolError(e.message || "web-clone failed", label)
   }
   const r = envelope.result || {}
+  if (r.mode === "convert") {
+    const componentCount = r.stats?.total ?? 0
+    return toolText({
+      message:
+        componentCount +
+        (componentCount === 1 ? " component" : " components") +
+        " written to " +
+        r.output +
+        ".",
+      sourceUrl: r.sourceUrl,
+      mode: r.mode,
+      output: r.output,
+      componentCount,
+      stats: r.stats,
+    })
+  }
   const fetched = r.stats?.fetched ?? 0
   const total = r.stats?.total ?? 0
   const failed = r.stats?.failed ?? 0

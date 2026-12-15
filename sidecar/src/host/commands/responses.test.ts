@@ -151,3 +151,9 @@ test("routes a reservation decision to the session's resolver", () => {
   assert.equal(routeCallReserveDecision(sessions, { sessionId: "gone", requestId: "r3" }), false)
   assert.equal(routeCallReserveDecision(sessions, null), false)
 })
+
+test("ordinary permission decisions must positively express approval", () => {
+  for (const decision of ["", "cancel", "timeout", "reject", undefined, null]) {
+    assert.equal(buildPermissionResult(decision).behavior, "deny")
+  }
+})

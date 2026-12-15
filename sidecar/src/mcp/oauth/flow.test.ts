@@ -100,7 +100,7 @@ test("runFlow completes the authorization-code exchange on UnauthorizedError", a
   let opened = false
   const callback = {
     redirectUrl: "http://127.0.0.1:1/callback",
-    waitForCode: async () => ({ code: "authcode", state: undefined }),
+    waitForCode: async () => ({ code: "authcode", state: "VALID" }),
     close: () => undefined,
   }
   const out = await runFlow(
@@ -111,6 +111,7 @@ test("runFlow completes the authorization-code exchange on UnauthorizedError", a
     },
     {
       sdk: fakeSdk,
+      randomState: () => "VALID",
       startCallbackServer: async () => callback,
       openBrowser: () => {
         opened = true
@@ -123,43 +124,109 @@ test("runFlow completes the authorization-code exchange on UnauthorizedError", a
   assert.equal(connects, 2) // initial (throws) + post-finishAuth reconnect
 })
 
-test("runFlow reports a CSRF state mismatch", async () => {
-  const fakeSdk = {
-    Client: class {
-      async connect() {
-        const err = new Error("unauthorized")
-        err.name = "UnauthorizedError"
-        throw err
-      }
-      async close() {}
-    },
-    StreamableHTTPClientTransport: class extends FakeOAuthTransport {
-      finishAuth: (code: string) => Promise<void>
-      constructor() {
-        super()
-        this.finishAuth = async () => undefined
-      }
-    },
-    SSEClientTransport: class extends FakeOAuthTransport {},
-  }
-  const out = await runFlow(
-    {
-      server: { transport: "http", config: { url: "https://x" } },
-      entry: {},
-      mode: "authenticate",
-    },
-    {
-      sdk: fakeSdk,
-      startCallbackServer: async () => ({
-        redirectUrl: "http://127.0.0.1:1/callback",
-        waitForCode: async () => ({ code: "c", state: "WRONG" }),
-        close: () => undefined,
-      }),
-      openBrowser: () => undefined,
-      onAuthUrl: () => undefined,
-      randomState: () => "EXPECTED",
+for (const returnedState of [undefined, "", "WRONG"]) {
+  test(`runFlow rejects callback state ${JSON.stringify(returnedState)}`, async () => {
+    const fakeSdk = {
+      Client: class {
+        async connect() {
+          const err = new Error("unauthorized")
+          err.name = "UnauthorizedError"
+          throw err
+        }
+        async close() {}
+      },
+      StreamableHTTPClientTransport: class extends FakeOAuthTransport {
+        finishAuth: (code: string) => Promise<void>
+        constructor() {
+          super()
+          this.finishAuth = async () => undefined
+        }
+      },
+      SSEClientTransport: class extends FakeOAuthTransport {},
     }
-  )
-  assert.equal(out.result.ok, false)
-  assert.match(out.result.message, /CSRF/)
-})
+    const out = await runFlow(
+      {
+        server: { transport: "http", config: { url: "https://x" } },
+        entry: {},
+        mode: "authenticate",
+      },
+      {
+        sdk: fakeSdk,
+        startCallbackServer: async () => ({
+          redirectUrl: "http://127.0.0.1:1/callback",
+          waitForCode: async () => ({ code: "c", state: returnedState }),
+          close: () => undefined,
+        }),
+        openBrowser: () => undefined,
+        onAuthUrl: () => undefined,
+        randomState: () => "EXPECTED",
+      }
+    )
+    assert.equal(out.result.ok, false)
+    assert.match(out.result.message, /CSRF/)
+  })
+}
+
+for (const challenge of [false, true]) {
+  test(`real MCP client keeps configured scope through discovery and registration (challenge=${challenge})`, async () => {
+    let registration: Record<string, unknown> | undefined
+    let consent: string | undefined
+    const server = {
+      transport: "http",
+      config: { url: "https://mcp.example/mcp", scope: "treg:catalog" },
+    }
+    const out = await runFlow(
+      { server, mode: "authenticate" },
+      {
+        startCallbackServer: async () => ({
+          redirectUrl: "http://127.0.0.1:1234/callback",
+          waitForCode: async () => ({ error: "access_denied" }),
+          close() {},
+        }),
+        onAuthUrl: () => undefined,
+        openBrowser(url) {
+          consent = url
+        },
+        createEgressGuard: () => ({
+          async close() {},
+          async fetch(input, init) {
+            const url = new URL(input instanceof Request ? input.url : input)
+            if (url.pathname === "/mcp")
+              return new Response(null, {
+                status: 401,
+                headers: {
+                  "WWW-Authenticate": challenge ? 'Bearer scope="treg:catalog extra"' : "Bearer",
+                },
+              })
+            if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
+              return Response.json({
+                resource: server.config.url,
+                authorization_servers: ["https://auth.example"],
+                scopes_supported: ["treg:catalog", "extra"],
+              })
+            if (url.pathname === "/.well-known/oauth-authorization-server")
+              return Response.json({
+                issuer: "https://auth.example",
+                authorization_endpoint: "https://auth.example/authorize",
+                token_endpoint: "https://auth.example/token",
+                registration_endpoint: "https://auth.example/clients/new",
+                response_types_supported: ["code"],
+                code_challenge_methods_supported: ["S256"],
+              })
+            if (url.pathname === "/clients/new") {
+              registration = JSON.parse(String(init?.body))
+              return Response.json({ ...registration, client_id: "local-test" }, { status: 201 })
+            }
+            throw new Error("Unexpected route " + url.pathname)
+          },
+        }),
+      }
+    )
+    assert.equal(out.result.status, "denied", out.result.message)
+    assert.equal(registration?.scope, "treg:catalog")
+    const params = new URL(consent!).searchParams
+    assert.deepEqual(params.getAll("scope"), ["treg:catalog"])
+    assert.equal(params.get("client_id"), "local-test")
+    assert.equal(params.get("code_challenge_method"), "S256")
+  })
+}

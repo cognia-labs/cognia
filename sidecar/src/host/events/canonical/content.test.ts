@@ -1,7 +1,54 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { fromAssistant, fromUser } from "./content.ts"
+import { fromAssistant, fromStreamEvent, fromUser } from "./content.ts"
 import { createSdkMappingState } from "./index.ts"
+
+test("interleaved main and subagent streams retain their own parent and snapshot identity", () => {
+  const state = createSdkMappingState()
+  for (const id of ["main", "B", "C"]) {
+    fromStreamEvent(
+      {
+        parent_tool_use_id: id === "main" ? null : id,
+        event: { type: "message_start", message: { id } },
+      },
+      state
+    )
+  }
+  for (const id of ["main", "C", "B"]) {
+    const parent = id === "main" ? null : id
+    const expected = parent ? { parentToolCallId: parent } : {}
+    assert.deepEqual(
+      fromStreamEvent(
+        {
+          parent_tool_use_id: parent,
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: id } },
+        },
+        state
+      ),
+      [{ kind: "text-delta", delta: id, ...expected }]
+    )
+    assert.deepEqual(
+      fromAssistant(
+        {
+          parent_tool_use_id: parent,
+          message: { id, content: id },
+        },
+        state
+      ),
+      []
+    )
+    assert.deepEqual(
+      fromAssistant(
+        {
+          parent_tool_use_id: parent,
+          message: { id: id + "-next", content: [{ type: "thinking", thinking: id }] },
+        },
+        state
+      ),
+      [{ kind: "thinking-delta", delta: id, ...expected }]
+    )
+  }
+})
 
 test("repeated tool snapshots retain only the first sealed call", () => {
   const state = createSdkMappingState()

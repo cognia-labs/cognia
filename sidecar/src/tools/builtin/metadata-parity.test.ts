@@ -38,13 +38,22 @@ const fakeCodeGraphResolver = {
   status: () => ({}),
 } as unknown as CodeGraphIndex
 
-function collectAll() {
+function collectAll(withBudget = false) {
   return collectCogniaToolDefs({
     enabled: ALL_ENABLED,
     readTracker: fakeReadTracker,
     lspResolver: fakeLspResolver,
     codeGraphResolver: fakeCodeGraphResolver,
     dispatchPath: "ai-sdk",
+    ...(withBudget
+      ? {
+          verificationBudget: {
+            snapshot: () => ({ enabled: true }),
+            reserveBatch: () => undefined,
+          } as never,
+          authorizeVerificationCommand: async (input: unknown) => input,
+        }
+      : {}),
   })
 }
 
@@ -56,7 +65,11 @@ const metadataNames = new Set(data.categories.flatMap((c) => c.tools.map((t) => 
 const NON_METADATA_DEFS = new Set(["exit_plan_mode"])
 
 test("every metadata tool name is actually emitted by collectCogniaToolDefs", () => {
-  const emitted = new Set(collectAll().map((t) => t.name))
+  const emitted = new Set(collectAll(true).map((t) => t.name))
+  assert.deepEqual(
+    collectAll().map((d) => d.name),
+    [...emitted].filter((name) => name !== "verification_batch")
+  )
   for (const name of metadataNames) {
     assert.ok(emitted.has(name), `metadata declares "${name}" but no implementation was collected`)
   }
@@ -72,18 +85,7 @@ test("every emitted def is either in metadata or a known non-metadata signal too
 })
 
 test("alwaysLoad flags in builtin-tools-data.json match runtime tool definitions with zero drift", () => {
-  const withOptional = collectCogniaToolDefs({
-    enabled: ALL_ENABLED,
-    readTracker: fakeReadTracker,
-    lspResolver: fakeLspResolver,
-    codeGraphResolver: fakeCodeGraphResolver,
-    dispatchPath: "ai-sdk",
-    verificationBudget: {
-      snapshot: () => ({ enabled: true }),
-      reserveBatch: () => undefined,
-    } as never,
-    authorizeVerificationCommand: async (input: unknown) => input,
-  })
+  const withOptional = collectAll(true)
   const byName = new Map(withOptional.map((def) => [def.name, def]))
   for (const category of data.categories) {
     for (const meta of category.tools) {
@@ -112,7 +114,7 @@ test("CORE_TOOL_NAMES matches the coreFiles metadata names in order", () => {
   assert.ok(coreMeta, "coreFiles category missing from metadata")
   assert.deepEqual(
     [...CORE_TOOL_NAMES],
-    coreMeta.tools.map((t) => t.name)
+    coreMeta.tools.map((t) => t.name).filter((name) => name !== "verification_batch")
   )
 })
 

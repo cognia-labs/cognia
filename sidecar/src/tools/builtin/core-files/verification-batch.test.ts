@@ -50,6 +50,10 @@ test("batch executes every declared check, separates toolStatus from conclusion,
   const result = decode(raw)
   assert.equal(raw.isError, undefined)
   assert.equal(calls.length, 2)
+  for (const row of result.results) assert.ok(Number.isInteger(row.elapsedMs))
+  for (const [key, value] of Object.entries(result.budget)) {
+    if (key.endsWith("Ms")) assert.ok(Number.isInteger(value), key)
+  }
   assert.equal(result.toolStatus, "ok")
   assert.equal(result.conclusion, "passed")
   assert.equal(result.status, "batch_passed")
@@ -69,6 +73,27 @@ test("batch executes every declared check, separates toolStatus from conclusion,
   const meta = raw._meta?.["cognia/verification"] as VerificationBatchMeta | undefined
   assert.equal(meta?.conclusion, "passed")
   assert.equal(meta?.toolStatus, "ok")
+})
+
+test("nested Bash uses the same timeout ceiling and deadline even if an approval consumed the turn", async () => {
+  const { budget } = fixture()
+  let deadlineAt = Date.now() + 60_000
+  const calls: unknown[] = []
+  const batch = createVerificationBatchTool({
+    cwd: os.tmpdir(),
+    verificationBudget: budget,
+    bashPolicy: { maxTimeoutMs: 1_400, deadlineAt: () => deadlineAt },
+    authorizeVerificationCommand: async (args) => {
+      calls.push(args)
+      deadlineAt = Date.now() - 1
+      return args
+    },
+  })
+  const result = decode(
+    await batch.handler({ commands: [{ label: "check", command: "echo unexpected" }] })
+  )
+  assert.deepEqual(calls, [{ command: "echo unexpected", description: "check", timeout: 1_400 }])
+  assert.equal(result.results[0].status, "timed_out")
 })
 
 test("batch_failed is a successful tool result carrying a failed verification conclusion", async () => {

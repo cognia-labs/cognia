@@ -28,6 +28,7 @@ test("builds a concise budgeted snapshot for a git/manifest workspace and distin
   try {
     await fsp.writeFile(path.join(dir, "package.json"), "{}")
     await fsp.writeFile(path.join(dir, "AGENTS.md"), "# rules")
+    await fsp.mkdir(path.join(dir, ".git"))
     await fsp.mkdir(path.join(dir, "src"))
     await fsp.mkdir(path.join(dir, "node_modules"))
     const runGit = async (_cwd: string, args: string[]) => {
@@ -56,6 +57,7 @@ test("builds a concise budgeted snapshot for a git/manifest workspace and distin
 test("enforces maxChars budget and degrades cleanly when git times out", async () => {
   const dir = await tmpDir()
   try {
+    await fsp.mkdir(path.join(dir, ".git"))
     await fsp.writeFile(path.join(dir, "Cargo.toml"), "[package]")
     for (let i = 0; i < 30; i++) {
       await fsp.writeFile(path.join(dir, `very-long-workspace-file-name-${i}.txt`), "x")
@@ -70,5 +72,28 @@ test("enforces maxChars budget and degrades cleanly when git times out", async (
     assert.match(snap!.text, /truncated to budget/)
   } finally {
     await fsp.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("a nested project never inspects Git metadata outside the workspace", async () => {
+  const parent = await tmpDir()
+  try {
+    const dir = path.join(parent, "child")
+    await fsp.mkdir(path.join(parent, ".git"))
+    await fsp.mkdir(dir)
+    await fsp.writeFile(path.join(dir, "package.json"), "{}")
+    let calls = 0
+    const snap = await buildWorkspaceStartupSnapshot(dir, {
+      runGit: async () => {
+        calls++
+        return "external"
+      },
+    })
+    assert.equal(calls, 0)
+    assert.equal(snap?.isGitRepo, false)
+    assert.match(snap!.text, /package.json/)
+    assert.doesNotMatch(snap!.text, /external/)
+  } finally {
+    await fsp.rm(parent, { recursive: true, force: true })
   }
 })

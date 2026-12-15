@@ -503,3 +503,16 @@ test("planCompaction reports nothing to compact when the pair reaches the start"
   ]
   assert.equal(planCompaction({ conversation, keepRecentMessages: 2 }), null)
 })
+
+test("overflow-only ignores speculative compaction including the updated Claude catalog tier", () => {
+  assert.equal(getContextWindow("claude-haiku-5-5"), 1_000_000)
+  assert.equal(getContextWindow("claude-fable-5"), 1_000_000)
+  assert.equal(
+    shouldCompact({
+      trigger: "overflow-only",
+      lastInputTokens: 990000,
+      modelId: "claude-haiku-5-5",
+    }),
+    false
+  )
+})

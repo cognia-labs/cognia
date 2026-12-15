@@ -1,4 +1,3 @@
-import { BUILTIN_TOOL_NAMES } from "@anthropic-ai/claude-agent-sdk"
 // The Claude Agent SDK rail's `canUseTool` callback.
 //
 // The SDK enforces plan, dontAsk and bypassPermissions over its own native
@@ -184,9 +183,10 @@ export function anthropicToolDenial(
   sendOptions: PermissionSendOptions,
   toolName: string,
   input: unknown,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  nativeRegistry: readonly string[] = []
 ): string | undefined {
-  if (personalToolDenied(toolName, sendOptions, BUILTIN_TOOL_NAMES)) return PERSONAL_EGRESS_DENIAL
+  if (personalToolDenied(toolName, sendOptions, nativeRegistry)) return PERSONAL_EGRESS_DENIAL
   const reason = firstHardDenial(CLAUDE_AGENT_SDK_RAIL, HARD_CHECKS, {
     toolName,
     input,
@@ -218,6 +218,8 @@ export interface CanUseToolContext {
 }
 
 export interface AnthropicCanUseToolOptions {
+  /** From the installed engine. Shared policy code cannot load the optional SDK at Host startup. */
+  nativeRegistry?: readonly string[]
   sendOptions: PermissionSendOptions
   sessionId: string
   emit: (frame: Record<string, unknown>) => void
@@ -248,6 +250,7 @@ export interface AnthropicCanUseToolOptions {
  * `query()`.
  */
 export function createAnthropicCanUseTool({
+  nativeRegistry = [],
   sendOptions,
   sessionId,
   emit,
@@ -276,7 +279,7 @@ export function createAnthropicCanUseTool({
     input: Record<string, unknown>,
     ctx: CanUseToolContext
   ): Promise<ApprovalAnswer> => {
-    if (personalToolDenied(modelToolName, sendOptions, BUILTIN_TOOL_NAMES))
+    if (personalToolDenied(modelToolName, sendOptions, nativeRegistry))
       return Promise.resolve({ behavior: "deny", message: PERSONAL_EGRESS_DENIAL })
     // The profile hook already asked a person about this very call and was
     // answered; the SDK consulting us afterwards must not ask again.
@@ -365,8 +368,7 @@ export function createAnthropicCanUseTool({
       toolUseID: ctx.toolUseID,
       toolName,
       input,
-      ...((BUILTIN_TOOL_NAMES as readonly string[]).includes(modelToolName) &&
-      modelToolName === toolName
+      ...(nativeRegistry.includes(modelToolName) && modelToolName === toolName
         ? { nativeTool: { engine: "claude-agent-sdk", name: modelToolName } }
         : {}),
       title: ctx.title,
@@ -438,7 +440,8 @@ export function createAnthropicCanUseTool({
             sendOptions,
             toolName,
             answer.updatedInput ?? input,
-            ctx?.signal
+            ctx?.signal,
+            nativeRegistry
           )
           if (reason) return { behavior: "deny", message: reason }
           // A person answered this call; it is no shortcut to report.

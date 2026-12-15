@@ -105,3 +105,31 @@ test("getEmptyResultHint returns null when nothing obvious is wrong", () => {
   assert.equal(getEmptyResultHint("foo", "rust"), null)
   assert.equal(getEmptyResultHint("def $F($$$)", "python"), null)
 })
+
+test("capped matches report total files and displayed rows separately", async () => {
+  const { parseSgJson } = await import("./run.ts")
+  const result = parseSgJson(
+    JSON.stringify(["a", "b", "c"].map((file) => match(file, 1, "x", "y"))),
+    1
+  )
+  for (const summary of [formatSearchResult(result), formatReplaceResult(result, true)]) {
+    assert.match(summary, /3 matches in 3 files/)
+    assert.match(summary, /showing 1 matches in 1 files/)
+  }
+})
+
+test("rewrite preview distinguishes unchanged matches and partial inputs", () => {
+  const same = formatReplaceResult({ matches: [], totalMatches: 0, unchanged: 1 }, false)
+  assert.match(same, /unchanged/)
+  assert.doesNotMatch(same, /APPLIED/)
+  const partial = formatReplaceResult(
+    {
+      matches: [match("a.ts", 0, "x", "y")],
+      totalMatches: 1,
+      warning: "missing.ts",
+    },
+    true
+  )
+  assert.match(partial, /missing.ts/)
+  assert.doesNotMatch(partial, /dry_run: false/)
+})

@@ -1,7 +1,7 @@
 // A pointer from a shortened tool output to where its complete text still lives.
 //
-// A tool that cannot inline its whole output (bash spilling a long log to a
-// temp file) states one reference on the output's first line, saying where the
+// A tool that cannot inline its whole output (a bash spill file or an archived
+// JSON result) states one reference on the output's first line, saying where the
 // rest is. Every later shortening — the compaction cap on retained tool
 // results, the clip on the summary model's transcript — keeps head and tail
 // and drops the middle, and a cut that rewrites or wraps the head (a header,
@@ -20,6 +20,12 @@ const REF_CLOSE_RETAINED = " — read this file with the read tool for the retai
 
 /** Longest reference honored: a real path and size fit well inside it. */
 const MAX_REF_CHARS = 1_024
+
+export const RESULT_READER = "read_tool_result"
+
+export function formatResultRef(id: string): string {
+  return `[${RESULT_READER} result_id=${id}]`
+}
 
 /**
  * One reference line: the file holding the spilled output, and either its full
@@ -45,6 +51,8 @@ export function formatRecoverableRef(
 export function leadingRecoverableRef(text: string): string | null {
   const lineEnd = text.indexOf("\n")
   const first = lineEnd < 0 ? text : text.slice(0, lineEnd)
+  if (/^\[read_tool_result result_id=[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\]$/.test(first))
+    return first
   const at = first.indexOf(REF_OPEN)
   if (at < 0) return null
   for (const closer of [REF_CLOSE_COMPLETE, REF_CLOSE_RETAINED]) {

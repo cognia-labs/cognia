@@ -9,6 +9,7 @@
 // appended since the previous poll (Claude Code's BashOutput semantics) and
 // advances a cursor, so repeated polls don't re-show old output.
 
+import { assertPatternLength, boundedRegexScan } from "../kernel/regex-scan.ts"
 import { spawn } from "node:child_process"
 import type { ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -80,8 +81,12 @@ export interface BgShellEntry {
   pid: number | undefined
   /** Combined stdout+stderr ring buffer. */
   buffer: string
-  /** Bytes already returned via read(). */
+  bufferBytes: number
+  /** Absolute byte offset of the retained log. */
+  bufferStart: number
+  /** Absolute byte cursor and corresponding index into the retained string. */
   cursor: number
+  cursorIndex: number
   status: BgShellStatus
   exitCode: number | null
   startedAt: number
@@ -109,10 +114,19 @@ export interface SpawnBackgroundOptions {
 export interface ReadOptions {
   filter?: string | undefined
   maxChars?: number | undefined
+  fromOffset?: number | undefined
 }
 
 export type ReadResult =
-  | { ok: true; data: string; status: BgShellStatus; exitCode: number | null }
+  | {
+      ok: true
+      data: string
+      status: BgShellStatus
+      exitCode: number | null
+      nextOffset?: number
+      hasMore?: boolean
+      truncated?: boolean
+    }
   | { ok: false; reason: "not_found" }
 
 export type KillResult = { ok: true; exitCode: number | null } | { ok: false; reason: "not_found" }
@@ -120,6 +134,7 @@ export type KillResult = { ok: true; exitCode: number | null } | { ok: false; re
 export type KillByPidResult = { matched: false } | { matched: true; ok: true; jobId: string }
 
 export interface BgShellSummary {
+  pid?: number | undefined
   id: string
   command: string
   status: BgShellStatus
@@ -139,6 +154,88 @@ export interface BgShellRegistry {
   killAll(): Promise<void>
   hasLiveProcesses?(): boolean
   list(): BgShellSummary[]
+}
+
+/** Count codepoints, without allocating an array for the entire log. */
+function prefix(text: string, limit: number) {
+  if (text.length <= limit) return text
+  let end = 0
+  for (const char of text) {
+    end += char.length
+    if (--limit === 0) break
+  }
+  return text.slice(0, end)
+}
+
+/**
+ * Both backends scan at most a ring's worth per call. A filter consumes the
+ * scanned log, while an ordinary read only consumes the returned codepoints.
+ * Retain only the open line across pages, never re-testing completed lines.
+ */
+export function createOutputScanner({ filter, maxChars }: ReadOptions) {
+  const limit =
+    maxChars !== undefined && Number.isFinite(maxChars)
+      ? Math.max(1, Math.floor(maxChars))
+      : MAX_RING_BYTES
+  let regex: RegExp | undefined
+  if (filter) {
+    assertPatternLength(filter)
+    try {
+      regex = new RegExp(filter)
+    } catch {
+      // Invalid regular expressions historically fall back to raw output.
+    }
+  }
+  let partial = ""
+  let remaining = MAX_RING_BYTES
+  let pages = 128
+  return {
+    get maxBytes() {
+      return regex ? remaining : Math.min(limit * 4, MAX_RING_BYTES)
+    },
+    get exhausted() {
+      return remaining <= 0 || pages <= 0
+    },
+    scan(text: string, hasMore = false) {
+      if (!regex) {
+        const data = prefix(text, limit)
+        return { data, consumed: data.length, truncated: false }
+      }
+      remaining -= Buffer.byteLength(text)
+      pages--
+      const lines = (partial + text).split("\n")
+      partial = lines.at(-1) ?? ""
+      // A buffered continuation can complete this line before we evaluate
+      // anchors like '$'. At the live tail a prompt need not end in a newline.
+      const deferPartial = hasMore && remaining > 0 && pages > 0
+      if (deferPartial) lines.pop()
+      const matches: string[] = []
+      let firstMatch = 0
+      boundedRegexScan(() => {
+        for (const line of lines) {
+          const match = regex.exec(line)
+          if (!match) continue
+          if (!matches.length) firstMatch = match.index
+          matches.push(line)
+        }
+      })
+      const matched = matches.join("\n")
+      let data = prefix(matched, limit)
+      // Keep a late readiness marker visible when its line is longer than
+      // the return budget. The caller can still look back at the full line.
+      if (firstMatch && data.length < matched.length) {
+        const start =
+          firstMatch > 0 && /[\uDC00-\uDFFF]/.test(matched[firstMatch]!)
+            ? firstMatch - 1
+            : firstMatch
+        data = prefix(matched.slice(start), limit)
+      }
+      // A match ends the scan. Leave any unexamined trailing fragment at
+      // the cursor so the next call can scan that line from the beginning.
+      const consumed = data && deferPartial ? text.length - partial.length : text.length
+      return { data, consumed, truncated: data.length < matched.length }
+    },
+  }
 }
 
 /** Create a fresh per-session background-shell registry. */
@@ -187,7 +284,10 @@ export function createBgShellRegistry({
       child,
       pid: child.pid,
       buffer: "",
+      bufferBytes: 0,
+      bufferStart: 0,
       cursor: 0,
+      cursorIndex: 0,
       status: "running",
       exitCode: null,
       startedAt: Date.now(),
@@ -217,12 +317,17 @@ export function createBgShellRegistry({
       }
       if (!s) return
       entry.buffer += s
-      if (entry.buffer.length > MAX_RING_BYTES) {
-        const drop = entry.buffer.length - MAX_RING_BYTES
-        entry.buffer = entry.buffer.slice(drop)
-        // Keep the cursor anchored to surviving bytes so the next read()
-        // returns a clean delta rather than re-emitting shifted output.
-        entry.cursor = Math.max(0, entry.cursor - drop)
+      entry.bufferBytes += Buffer.byteLength(s)
+      if (entry.bufferBytes > MAX_RING_BYTES) {
+        const bytes = Buffer.from(entry.buffer)
+        let drop = bytes.length - MAX_RING_BYTES
+        while ((bytes[drop]! & 0xc0) === 0x80) drop++
+        const tail = bytes.subarray(drop).toString()
+        entry.bufferBytes -= drop
+        entry.bufferStart += drop
+        entry.cursor = Math.max(entry.bufferStart, entry.cursor)
+        entry.cursorIndex = Math.max(0, entry.cursorIndex - (entry.buffer.length - tail.length))
+        entry.buffer = tail
       }
       notifyWaiters()
     }
@@ -288,56 +393,76 @@ export function createBgShellRegistry({
     return entry
   }
 
-  function read(id: string, { filter, maxChars }: ReadOptions = {}): ReadResult {
+  function readPage(
+    id: string,
+    scanner: ReturnType<typeof createOutputScanner>,
+    fromOffset?: number
+  ): ReadResult {
     const entry = shells.get(id)
     if (!entry) return { ok: false, reason: "not_found" }
-    const cap =
-      maxChars !== undefined && Number.isFinite(maxChars)
-        ? Math.max(1, Math.floor(maxChars))
-        : undefined
-    const end = cap ? Math.min(entry.buffer.length, entry.cursor + cap) : entry.buffer.length
-    let delta = entry.buffer.slice(entry.cursor, end)
-    entry.cursor = end
-    if (filter && delta) {
-      try {
-        const re = new RegExp(filter)
-        delta = delta
-          .split("\n")
-          .filter((line) => re.test(line))
-          .join("\n")
-      } catch {
-        // Invalid regex — ignore the filter and return the raw delta.
-      }
+    let start = entry.cursor
+    let text = entry.buffer.slice(entry.cursorIndex)
+    const lookBack = fromOffset !== undefined && Number.isFinite(fromOffset)
+    if (lookBack) {
+      const bytes = Buffer.from(entry.buffer)
+      let offset = Math.min(Math.max(0, Math.floor(fromOffset) - entry.bufferStart), bytes.length)
+      while (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) offset++
+      start = entry.bufferStart + offset
+      text = bytes.subarray(offset).toString()
     }
-    return { ok: true, data: delta, status: entry.status, exitCode: entry.exitCode }
+    const { data, consumed, truncated } = scanner.scan(text)
+    const nextOffset = start + Buffer.byteLength(text.slice(0, consumed))
+    if (!lookBack) {
+      entry.cursor = nextOffset
+      entry.cursorIndex += consumed
+    }
+    return {
+      ok: true,
+      data,
+      status: entry.status,
+      exitCode: entry.exitCode,
+      nextOffset,
+      hasMore: consumed < text.length,
+      truncated,
+    }
+  }
+
+  function read(id: string, opts: ReadOptions = {}): ReadResult {
+    return readPage(id, createOutputScanner(opts), opts.fromOffset)
   }
 
   async function waitForOutput(
     id: string,
-    { filter, maxChars, waitMs = 0 }: ReadOptions & { waitMs?: number } = {}
+    opts: ReadOptions & { waitMs?: number } = {}
   ): Promise<ReadResult> {
-    const immediate = read(id, { filter, maxChars })
-    if (!immediate.ok || immediate.data || immediate.status === "exited" || waitMs <= 0) {
-      return immediate
+    if (opts.fromOffset !== undefined) return read(id, opts)
+    const deadline = Date.now() + Math.min(Math.max(0, Math.floor(opts.waitMs ?? 0)), 30_000)
+    const scanner = createOutputScanner(opts)
+    for (;;) {
+      const result = readPage(id, scanner)
+      const remaining = deadline - Date.now()
+      if (
+        !result.ok ||
+        result.data ||
+        result.status === "exited" ||
+        remaining <= 0 ||
+        scanner.exhausted
+      )
+        return result
+      const entry = shells.get(id)
+      if (!entry) return { ok: false, reason: "not_found" }
+      // Registration is synchronous with the read. Every wake, including a
+      // quiet deadline, removes its timer and waiter before the next scan.
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer)
+          entry.waiters.delete(finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, remaining)
+        entry.waiters.add(finish)
+      })
     }
-    const entry = shells.get(id)
-    if (!entry) return { ok: false, reason: "not_found" }
-    const boundedWait = Math.min(Math.max(0, Math.floor(waitMs)), 30_000)
-    return new Promise<ReadResult>((resolve) => {
-      let settled = false
-      const finish = () => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        entry.waiters.delete(finish)
-        resolve(read(id, { filter, maxChars }))
-      }
-      const timer = setTimeout(finish, boundedWait)
-      entry.waiters.add(finish)
-      // Close/output may have landed between the immediate read and waiter
-      // registration. Re-check once to avoid sleeping through that race.
-      if (entry.status === "exited" || entry.buffer.length > entry.cursor) finish()
-    })
   }
 
   function signalEntry(entry: BgShellEntry, signal: NodeJS.Signals | number = "SIGTERM") {
@@ -424,6 +549,7 @@ export function createBgShellRegistry({
   function list(): BgShellSummary[] {
     return [...shells.values()].map((e) => ({
       id: e.id,
+      pid: e.pid,
       command: e.command,
       status: e.status,
       exitCode: e.exitCode,

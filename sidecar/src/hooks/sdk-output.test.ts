@@ -306,3 +306,65 @@ test("a skill's shell command hook can only block, in its own or the PreToolUse 
     deny("Hook output event does not match the invoked event")
   )
 })
+
+test("a tool or model denial discards a superseded structured rewrite and context", () => {
+  for (const hookEventName of ["PreToolUse", "PreModelSwitch"]) {
+    const decision = extractDecision({
+      systemMessage: "note",
+      hookSpecificOutput: {
+        hookEventName,
+        updatedInput: { value: 1 },
+        additionalContext: "unused",
+      },
+    })
+    assert.deepEqual(mapDecisionToOutput(hookEventName, { ...decision, block: "stop" }), {
+      systemMessage: "note",
+      hookSpecificOutput: {
+        hookEventName,
+        permissionDecision: "deny",
+        permissionDecisionReason: "stop",
+      },
+    })
+  }
+})
+
+test("a denial replaces earlier prompt context and legacy approval", () => {
+  const prompt = extractDecision({
+    hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "stale" },
+  })
+  assert.deepEqual(mapDecisionToOutput("UserPromptSubmit", { ...prompt, block: "stop" }), {
+    decision: "block",
+    reason: "stop",
+  })
+})
+test("a nested tool denial never returns a legacy approval", () => {
+  const approval = extractDecision({ decision: "approve", reason: "ok", systemMessage: "note" })
+  assert.deepEqual(mapDecisionToOutput("PreToolUse", { ...approval, block: "stop" }), {
+    systemMessage: "note",
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "stop",
+    },
+  })
+})
+
+test("a top-level ask keeps its reason across a losing structured allow", () => {
+  const ask = extractDecision({ permissionDecision: "ask", permissionDecisionReason: "review" })
+  const allow = extractDecision({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "ok",
+    },
+  })
+  for (const votes of [[ask], [ask, allow], [allow, ask]]) {
+    const decision: HookDecision = { warnings: [] }
+    for (const vote of votes) mergeOutcome(decision, vote)
+    assert.deepEqual(mapDecisionToOutput("PreToolUse", decision).hookSpecificOutput, {
+      hookEventName: "PreToolUse",
+      permissionDecision: "ask",
+      permissionDecisionReason: "review",
+    })
+  }
+})

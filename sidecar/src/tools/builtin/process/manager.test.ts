@@ -6,7 +6,7 @@ import {
   execGetProcessManagerStatus,
   execGetTrackedProcesses,
 } from "./manager.ts"
-import { trackedPids } from "./inventory.ts"
+import { createHostBgShellRegistry } from "../../state/host-background-shells.ts"
 import { firstJson } from "../../../../test-support/tool-result.ts"
 import type { ToolResult } from "../../kernel/result.ts"
 
@@ -38,7 +38,6 @@ test("check_program_allowed strips .exe", async () => {
 })
 
 test("get_process_manager_status reports tracked count", async () => {
-  trackedPids.clear()
   const r = await execGetProcessManagerStatus()
   const data = decode(r)
   assert.equal(data.trackedCount, 0)
@@ -46,18 +45,23 @@ test("get_process_manager_status reports tracked count", async () => {
 })
 
 test("get_tracked_processes with no tracked PIDs returns empty", async () => {
-  trackedPids.clear()
   const r = await execGetTrackedProcesses({ includeDetails: true })
   const data = decode(r)
   assert.equal(data.trackedCount, 0)
 })
 
 test("get_tracked_processes returns ids without details when includeDetails=false", async () => {
-  trackedPids.clear()
-  trackedPids.add(123456)
-  const r = await execGetTrackedProcesses({ includeDetails: false })
+  const registry = createHostBgShellRegistry({
+    sessionId: "executor",
+    hostRpc: {
+      async call() {
+        return { jobs: [{ id: "running", pid: 123456, status: "running" }] }
+      },
+    },
+  })
+  const r = await execGetTrackedProcesses({ includeDetails: false }, registry)
   const data = decode(r)
   assert.deepEqual(data.trackedPids, [123456])
   assert.equal(data.processes, undefined)
-  trackedPids.clear()
+  assert.deepEqual(decode(await execGetProcessManagerStatus(registry)).trackedPids, [123456])
 })

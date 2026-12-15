@@ -1,3 +1,4 @@
+import { hookTimingsOf } from "@cognia/hooks-kernel"
 import { record, asString, asNumber, compact, type CanonicalEvent } from "./common.ts"
 
 export const TASK_PHASE: Record<string, string> = {
@@ -307,39 +308,46 @@ function hookEntryStage(value: unknown): (typeof HOOK_ENTRY_STAGES)[number] | un
 }
 
 /** One entry's record for one fire (F09): `hookId` is the entry's stable id. */
-function map_hook_audit(evt: Record<string, unknown>): CanonicalEvent[] {
+export function canonicalHookAudit(evt: Record<string, unknown>): CanonicalEvent {
   const stage = asString(evt.stage)
-  return [
-    compact({
-      kind: "hook",
-      phase: "completed",
-      hookId: String(evt.entryId ?? ""),
-      hookName: String(evt.handlerType ?? "unknown"),
-      hookEvent: String(evt.hookEvent ?? ""),
-      // An entry whose group did not apply settled nothing.
-      outcome:
-        stage === "unmatched"
-          ? undefined
-          : evt.outcome === "blocked" || evt.outcome === "warning"
-            ? "error"
-            : "success",
-      blocked: evt.outcome === "blocked" ? true : undefined,
-      blockReason: asString(evt.blockReason),
-      provider: asString(evt.provider),
-      handlerType: asString(evt.handlerType),
-      policyClass: evt.policyClass === "managed" ? "managed" : "user",
-      latencyMs: asNumber(evt.latencyMs),
-      redacted: evt.redacted === true ? true : undefined,
-      error: asString(evt.error),
-      stage: hookEntryStage(stage),
-      source: asString(evt.source),
-      unmatchedBy: asString(evt.unmatchedBy),
-      skippedBecause: asString(evt.skippedBecause),
-      result: asString(evt.result),
-      failure: asString(evt.failure),
-      effect: asString(evt.effect),
-    }),
-  ]
+  const ids = evt.additionalEntryIds
+  return compact({
+    kind: "hook",
+    phase: "completed",
+    hookId: String(evt.entryId ?? ""),
+    additionalEntryIds:
+      stage === "unmatched" && Array.isArray(ids) && ids.every((id) => typeof id === "string")
+        ? ids
+        : undefined,
+    hookName: String(evt.handlerType ?? "unknown"),
+    hookEvent: String(evt.hookEvent ?? ""),
+    // An entry whose group did not apply settled nothing.
+    outcome:
+      stage === "unmatched"
+        ? undefined
+        : evt.outcome === "blocked" || evt.outcome === "warning"
+          ? "error"
+          : "success",
+    blocked: evt.outcome === "blocked" && evt.effect !== "observed" ? true : undefined,
+    blockReason: asString(evt.blockReason),
+    provider: asString(evt.provider),
+    handlerType: asString(evt.handlerType),
+    policyClass: evt.policyClass === "managed" ? "managed" : "user",
+    startedAt: asNumber(evt.startedAt),
+    latencyMs: asNumber(evt.latencyMs),
+    ...hookTimingsOf(evt),
+    redacted: evt.redacted === true ? true : undefined,
+    error: asString(evt.error),
+    stage: hookEntryStage(stage),
+    source: asString(evt.source),
+    unmatchedBy: asString(evt.unmatchedBy),
+    skippedBecause: asString(evt.skippedBecause),
+    handlerResult: asString(evt.handlerResult),
+    result: asString(evt.result),
+    finalResult: evt.finalResult === "blocked" ? "blocked" : undefined,
+    failure: asString(evt.failure),
+    effect: asString(evt.effect),
+  })
 }
 function map_hook_fire(evt: Record<string, unknown>): CanonicalEvent[] {
   return [
@@ -383,6 +391,7 @@ const SYSTEM_HANDLERS: Record<
 > = {
   init: map_init,
   compact_boundary: map_compact_boundary,
+  context_pruned: (payload) => [{ kind: "diagnostic", runtime: "ai-sdk", payload }],
   status: map_status,
   api_retry: map_api_retry,
   control_request_progress: map_control_request_progress,
@@ -410,7 +419,7 @@ const SYSTEM_HANDLERS: Record<
   mirror_error: map_mirror_error,
   session_writes_lost: map_session_writes_lost,
   informational: map_informational,
-  hook_audit: map_hook_audit,
+  hook_audit: (evt) => [canonicalHookAudit(evt)],
   hook_fire: map_hook_fire,
   code_run_call: map_code_run_call,
 }
