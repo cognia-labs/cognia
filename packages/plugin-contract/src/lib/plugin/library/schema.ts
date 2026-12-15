@@ -27,18 +27,18 @@ export function cloneLibraryJson<T>(value: T, maxBytes: number): T {
   let bytes = 0
   const active = new Set<object>()
   const encoder = new TextEncoder()
-  const charge = (text: string) => {
-    bytes += encoder.encode(text).byteLength
+  const charge = (size: number) => {
+    bytes += size
     if (bytes > maxBytes) throw new RangeError("Library JSON payload exceeds the byte limit")
   }
   const copy = (input: unknown, depth: number): unknown => {
     if (depth > 128) throw new RangeError("Library JSON payload exceeds the nesting limit")
     if (input === null || typeof input === "boolean" || typeof input === "string") {
-      charge(JSON.stringify(input))
+      charge(encoder.encode(JSON.stringify(input)).byteLength)
       return input
     }
     if (typeof input === "number" && Number.isFinite(input)) {
-      charge(JSON.stringify(input))
+      charge(JSON.stringify(input).length)
       return input
     }
     if (typeof input !== "object" || input === null)
@@ -57,15 +57,19 @@ export function cloneLibraryJson<T>(value: T, maxBytes: number): T {
     const keys = Reflect.ownKeys(input).filter((key) => !(array && key === "length"))
     if (array && keys.length !== input.length)
       throw new TypeError("Library JSON arrays cannot be sparse or have custom properties")
-    charge(array ? "[]" : "{}")
+    charge(2)
     keys.forEach((key, index) => {
       if (typeof key !== "string" || (array && key !== String(index)))
         throw new TypeError("Library JSON values cannot contain symbol or custom array properties")
       const descriptor = Object.getOwnPropertyDescriptor(input, key)!
       if (!descriptor.enumerable || !("value" in descriptor))
         throw new TypeError("Library JSON values cannot contain accessors or hidden properties")
-      if (index) charge(",")
-      if (!array) charge(`${JSON.stringify(key)}:`)
+      if (index) charge(1)
+      if (array) {
+        ;(output as unknown[]).push(copy(descriptor.value, depth + 1))
+        return
+      }
+      charge(encoder.encode(JSON.stringify(key)).byteLength + 1)
       Object.defineProperty(output, key, {
         value: copy(descriptor.value, depth + 1),
         enumerable: true,
@@ -170,11 +174,12 @@ export function validateLibrarySchema(schema: unknown): string | null {
   }
 }
 
-/** Does not coerce values, apply defaults, mutate payloads, or include payloads in errors. */
-export function validateLibraryValue(schema: PluginLibrarySchema, value: unknown): string | null {
-  try {
-    const prepared = prepareSchema(schema)
-    const clean = cloneLibraryJson(value, Number.MAX_SAFE_INTEGER)
+/** Bind a private schema snapshot to one registered method. Inputs are already copied by cloneLibraryJson. */
+export function prepareLibraryValidator(
+  schema: PluginLibrarySchema
+): (clean: unknown) => string | null {
+  const prepared = prepareSchema(schema)
+  return (clean) => {
     const result = prepared.validator.validate(clean, prepared.schema, {
       base: BASE_URI,
       required: true,
@@ -182,6 +187,13 @@ export function validateLibraryValue(schema: PluginLibrarySchema, value: unknown
     return result.valid
       ? null
       : `Library schema violation at ${result.errors[0].property} (${result.errors[0].name})`
+  }
+}
+
+/** Does not coerce values, apply defaults, mutate payloads, or include payloads in errors. */
+export function validateLibraryValue(schema: PluginLibrarySchema, value: unknown): string | null {
+  try {
+    return prepareLibraryValidator(schema)(cloneLibraryJson(value, Number.MAX_SAFE_INTEGER))
   } catch (error) {
     return error instanceof Error ? error.message : "Invalid library value"
   }

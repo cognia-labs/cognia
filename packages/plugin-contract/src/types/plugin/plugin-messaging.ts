@@ -61,9 +61,6 @@ export interface PluginEventAPI {
 // Inter-plugin IPC (ctx.events.ipc)
 // =============================================================================
 
-/**
- * Per-call cancellation / timeout knobs for {@link PluginIPCAPI.call}.
- */
 /** Runtime call metadata available to IPC / streaming RPC handlers. */
 export interface IpcCallContext {
   callerId: string
@@ -84,6 +81,7 @@ export interface IpcExposedStreamDescriptor<T = unknown> {
 
 export type IpcExposedStreamMethods = Record<string, IpcStreamHandler | IpcExposedStreamDescriptor>
 
+/** Cancellation is cooperative. A positive deadline aborts the handler signal. */
 export interface PluginIPCCallOptions {
   signal?: AbortSignal
   timeoutMs?: number
@@ -111,8 +109,17 @@ export interface IpcMethodSchema {
 }
 
 /** Handler plus optional discovery metadata + arg schema for an exposed method. */
-export interface IpcExposedMethodDescriptor {
-  handler: (...args: unknown[]) => unknown | Promise<unknown>
+export type IpcExposedMethodDescriptor = (
+  | {
+      /** Opt in to receiving the positional array and the per-call cancellation signal. */
+      withContext: true
+      handler: (args: unknown[], context: IpcCallContext) => unknown
+    }
+  | {
+      withContext?: false
+      handler: (...args: unknown[]) => unknown
+    }
+) & {
   schema?: IpcMethodSchema
   description?: string
   /**
@@ -132,6 +139,8 @@ export type IpcExposedMethods = Record<
 
 /** Discovery view of an exposed method (no handler), for service discovery / UI. */
 export interface IpcExposedMethodInfo {
+  /** Use callStream for this descriptor. A name may expose both modes. */
+  streaming?: true
   name: string
   description?: string
   schema?: IpcMethodSchema
@@ -150,6 +159,11 @@ export interface PluginIPCAPI {
   broadcast: (channel: string, data: unknown, options?: { to?: string[] }) => void
   on: (channel: string, handler: (data: unknown, senderId: string) => void) => () => void
   expose: (methods: IpcExposedMethods) => void
+  /**
+   * Declared library calls copy bounded JSON in both directions. Undeclared
+   * same-realm IPC preserves JavaScript references. Binary values are not a
+   * portable Library RPC payload.
+   */
   call: <T>(
     targetPluginId: string,
     method: string,

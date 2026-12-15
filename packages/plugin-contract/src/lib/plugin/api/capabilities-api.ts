@@ -7,6 +7,8 @@ import type { PluginSecretsBackend } from "../../../types/plugin/plugin"
 export interface PluginCapabilitiesAPI {
   /** True when the host is the Tauri desktop shell. */
   tauri: boolean
+  /** Only true when ctx.shell.spawn has a process backend. Older Hosts omit it. */
+  shellSpawn?: boolean
   /** True when the host is the Capacitor mobile shell. */
   mobile: boolean
   /** True when the host is a regular web browser (no Tauri, no Capacitor). */

@@ -108,7 +108,7 @@ export function evaluatePluginApiCall(input: {
   if (!(descriptor.runtimes ?? descriptor.namespace.runtimes).includes(input.runtime)) {
     return { allowed: false, mode, reason: "runtime", missingPermissions: [], descriptor }
   }
-  if (!descriptor.namespace.platforms.includes(input.platform)) {
+  if (!(descriptor.platforms ?? descriptor.namespace.platforms).includes(input.platform)) {
     return { allowed: false, mode, reason: "platform", missingPermissions: [], descriptor }
   }
   const missingPermissions = descriptor.requiredPermissions.filter(

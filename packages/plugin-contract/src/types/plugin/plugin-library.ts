@@ -112,7 +112,7 @@ export interface PluginLibraryModuleInstance<
   dispose?: () => void | Promise<void>
 }
 
-/** Receives the consumer's guarded, lifetime-fenced context, never the provider's. */
+/** Receives the consumer context by default. A shared module uses the provider context and lifetime. */
 export type PluginLibraryModuleFactory<
   T extends Record<string, unknown> = Record<string, unknown>,
 > = (ctx: PluginContext) => PluginLibraryModuleInstance<T> | Promise<PluginLibraryModuleInstance<T>>

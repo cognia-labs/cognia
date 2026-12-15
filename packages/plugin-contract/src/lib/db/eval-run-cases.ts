@@ -6,6 +6,22 @@ export interface EvalRunCaseRow {
   id: string
   runId: string
   caseId: string
+  caseDigest?: string
+  /** Ordered evidence for k trials. The first trial is mirrored on the legacy row. */
+  attempts?: Array<{
+    repetition: number
+    verdict: import("../../types/eval/eval").RepetitionVerdict
+    scores: EvalRunCaseRow["scores"]
+    output?: string
+    outputTruncated?: boolean
+    sampleError?: string
+    executionStatus?: import("../../types/eval/eval").EvalSample["executionStatus"]
+    metricAvailability?: import("../../types/eval/eval").EvalSample["metricAvailability"]
+    costUsd: number
+    latencyMs: number
+    traceCollectionMs?: number
+    usage: import("../../types/eval/eval").EvalSample["usage"]
+  }>
   /**
    * scorerId → verdict on repetition 1. `status` distinguishes a real verdict
    * from a not-applicable / errored / measurement observation, so the grid can
@@ -19,6 +35,8 @@ export interface EvalRunCaseRow {
       passed: boolean
       status?: import("../../types/eval/eval").ScoreStatus
       reasoning?: string
+      /** Redacted diagnostic for a scorer error, distinct from execution failure. */
+      error?: string
     }
   >
   /**

@@ -132,8 +132,17 @@ function validateConfigValueWithErrors(
       })
     }
     if (schema.pattern) {
-      const regex = new RegExp(schema.pattern)
-      if (!regex.test(value)) {
+      let regex: RegExp | undefined
+      try {
+        regex = new RegExp(schema.pattern)
+      } catch {
+        errors.push({
+          field: name,
+          code: "pattern",
+          message: `Config field "${name}" has an invalid schema pattern`,
+        })
+      }
+      if (regex && !regex.test(value)) {
         errors.push({
           field: name,
           code: "pattern",

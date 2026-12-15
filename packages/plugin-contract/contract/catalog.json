@@ -728,9 +728,63 @@
     "commands[].descriptionKey",
     "piPackages[].nameKey",
     "piPackages[].descriptionKey",
-    "cliTools[].descriptionKey"
+    "cliTools[].descriptionKey",
+    "subscriptionProviders[].nameKey",
+    "subscriptionProviders[].descriptionKey",
+    "subscriptionProviders[].credentials.titleKey",
+    "subscriptionProviders[].credentials.hintKey",
+    "subscriptionProviders[].credentials.missingHintKey",
+    "subscriptionProviders[].credentials.extra[].labelKey",
+    "subscriptionProviders[].credentials.extra[].placeholderKey",
+    "subscriptionProviders[].credentials.extra[].helpKey",
+    "subscriptionProviders[].credentials.extra[].options[].labelKey",
+    "subscriptionProviders[].variants[].nameKey",
+    "subscriptionProviders[].variants[].descriptionKey",
+    "subscriptionProviders[].variants[].credentials.titleKey",
+    "subscriptionProviders[].variants[].credentials.hintKey",
+    "subscriptionProviders[].variants[].credentials.missingHintKey",
+    "subscriptionProviders[].variants[].credentials.extra[].labelKey",
+    "subscriptionProviders[].variants[].credentials.extra[].placeholderKey",
+    "subscriptionProviders[].variants[].credentials.extra[].helpKey",
+    "subscriptionProviders[].variants[].credentials.extra[].options[].labelKey"
   ],
   "pathFields": [
+    {
+      "path": "subscriptionProviders[].icon",
+      "runtime": "asset",
+      "requiredFor": [],
+      "executable": false
+    },
+    {
+      "path": "subscriptionProviders[].iconDark",
+      "runtime": "asset",
+      "requiredFor": [],
+      "executable": false
+    },
+    {
+      "path": "subscriptionProviders[].usage.parser.entry",
+      "runtime": "javascript",
+      "requiredFor": [],
+      "executable": true
+    },
+    {
+      "path": "subscriptionProviders[].variants[].icon",
+      "runtime": "asset",
+      "requiredFor": [],
+      "executable": false
+    },
+    {
+      "path": "subscriptionProviders[].variants[].iconDark",
+      "runtime": "asset",
+      "requiredFor": [],
+      "executable": false
+    },
+    {
+      "path": "subscriptionProviders[].variants[].usage.parser.entry",
+      "runtime": "javascript",
+      "requiredFor": [],
+      "executable": true
+    },
     {
       "path": "main",
       "runtime": "javascript",
@@ -1626,7 +1680,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.a2ui",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -1636,7 +1690,7 @@
         {
           "id": "a2ui.createSurface",
           "name": "createSurface",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -1648,7 +1702,7 @@
         {
           "id": "a2ui.deleteSurface",
           "name": "deleteSurface",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -1660,7 +1714,7 @@
         {
           "id": "a2ui.getSurface",
           "name": "getSurface",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -1672,31 +1726,33 @@
         {
           "id": "a2ui.registerComponent",
           "name": "registerComponent",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
-          }
+            "kind": "host-owned"
+          },
+          "runtimes": ["frontend", "hybrid"]
         },
         {
           "id": "a2ui.registerTemplate",
           "name": "registerTemplate",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
-          }
+            "kind": "host-owned"
+          },
+          "runtimes": ["frontend", "hybrid"]
         },
         {
           "id": "a2ui.setReady",
           "name": "setReady",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -1708,7 +1764,7 @@
         {
           "id": "a2ui.updateComponents",
           "name": "updateComponents",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -1720,7 +1776,7 @@
         {
           "id": "a2ui.updateDataModel",
           "name": "updateDataModel",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -1805,7 +1861,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -1853,7 +1909,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -1925,7 +1981,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -1949,7 +2005,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -1961,7 +2017,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -2039,7 +2095,7 @@
         {
           "id": "agent.sessions.create",
           "name": "sessions.create",
-          "requiredPermissions": ["agent:control"],
+          "requiredPermissions": ["session:write"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -2051,7 +2107,7 @@
         {
           "id": "agent.sessions.resume",
           "name": "sessions.resume",
-          "requiredPermissions": ["agent:control"],
+          "requiredPermissions": ["session:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -2199,7 +2255,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.ai",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -2302,7 +2358,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.artifact",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -2465,7 +2521,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.auth",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "secret",
       "timeoutMs": null,
       "retry": "never",
@@ -2601,10 +2657,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.automation",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -2952,7 +3008,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.backup",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -3057,7 +3113,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.bots",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -3395,7 +3451,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.canvas",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -3429,7 +3485,7 @@
         {
           "id": "canvas.closeCollaborationSession",
           "name": "closeCollaborationSession",
-          "requiredPermissions": ["canvas:write"],
+          "requiredPermissions": ["canvas:collaborate"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -3441,7 +3497,7 @@
         {
           "id": "canvas.createCollaborationSession",
           "name": "createCollaborationSession",
-          "requiredPermissions": ["canvas:write"],
+          "requiredPermissions": ["canvas:collaborate"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -3489,7 +3545,7 @@
         {
           "id": "canvas.executeAction",
           "name": "executeAction",
-          "requiredPermissions": ["canvas:write"],
+          "requiredPermissions": ["canvas:run"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -3501,7 +3557,7 @@
         {
           "id": "canvas.executeActionStreaming",
           "name": "executeActionStreaming",
-          "requiredPermissions": ["canvas:write"],
+          "requiredPermissions": ["canvas:run"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -3513,14 +3569,15 @@
         {
           "id": "canvas.executePython",
           "name": "executePython",
-          "requiredPermissions": ["canvas:write"],
+          "requiredPermissions": ["canvas:run"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "canvas.getActiveCollaborationSession",
@@ -3621,7 +3678,7 @@
         {
           "id": "canvas.insertText",
           "name": "insertText",
-          "requiredPermissions": ["canvas:read"],
+          "requiredPermissions": ["canvas:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
@@ -3681,7 +3738,7 @@
         {
           "id": "canvas.replaceSelection",
           "name": "replaceSelection",
-          "requiredPermissions": ["canvas:read"],
+          "requiredPermissions": ["canvas:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
@@ -3693,7 +3750,7 @@
         {
           "id": "canvas.replyToComment",
           "name": "replyToComment",
-          "requiredPermissions": ["canvas:read"],
+          "requiredPermissions": ["canvas:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
@@ -3705,7 +3762,7 @@
         {
           "id": "canvas.resolveComment",
           "name": "resolveComment",
-          "requiredPermissions": ["canvas:read"],
+          "requiredPermissions": ["canvas:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
@@ -3798,7 +3855,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.capabilities",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -3816,7 +3873,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.characterPacks",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -3850,7 +3907,7 @@
         {
           "id": "characterPacks.register",
           "name": "register",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -3872,7 +3929,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.chat",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -3942,7 +3999,7 @@
         {
           "id": "chat.use",
           "name": "use",
-          "requiredPermissions": [],
+          "requiredPermissions": ["hooks:chat-intercept"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -3963,7 +4020,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.clipboard",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -4066,7 +4123,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.commands",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -4178,10 +4235,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.companion",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -4320,7 +4377,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.configuration",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -4399,7 +4456,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.connectors",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -5210,7 +5267,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.contextMenu",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5253,7 +5310,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.contextPanels",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5389,10 +5446,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "transport": "direct",
       "factory": "context.db",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5483,7 +5540,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.docsProviders",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -5515,7 +5572,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.decisions",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -5595,7 +5652,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.prompts",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5639,7 +5696,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.dexie",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5682,7 +5739,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.editor",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -5692,7 +5749,7 @@
         {
           "id": "editor.notify",
           "name": "notify",
-          "requiredPermissions": ["editor:read"],
+          "requiredPermissions": ["editor:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": false,
@@ -5764,7 +5821,7 @@
         {
           "id": "editor.runInTerminal",
           "name": "runInTerminal",
-          "requiredPermissions": ["editor:write"],
+          "requiredPermissions": ["terminal:write"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -5788,7 +5845,7 @@
         {
           "id": "editor.showDiff",
           "name": "showDiff",
-          "requiredPermissions": ["editor:read"],
+          "requiredPermissions": ["editor:write"],
           "consentTier": "policy",
           "risk": "medium",
           "idempotent": true,
@@ -5888,7 +5945,7 @@
       "platforms": ["desktop", "web", "mobile", "headless"],
       "transport": "direct",
       "factory": "context.events",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -6032,7 +6089,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           },
           "runtimes": ["frontend", "hybrid"]
         },
@@ -6137,7 +6194,7 @@
           "resourceEffect": {
             "kind": "none"
           },
-          "runtimes": ["frontend", "hybrid"]
+          "runtimes": ["frontend", "hybrid", "python"]
         }
       ]
     },
@@ -6151,7 +6208,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.export",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -6266,7 +6323,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.extensions",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -6382,7 +6439,7 @@
       "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.externalAgents",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -6650,10 +6707,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid", "python"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "transport": "direct",
       "factory": "context.fs",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -6885,10 +6942,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid", "python"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.git",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -6934,7 +6991,7 @@
         {
           "id": "git.commitFiles",
           "name": "commitFiles",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7042,7 +7099,7 @@
         {
           "id": "git.fileHistory",
           "name": "fileHistory",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7102,7 +7159,7 @@
         {
           "id": "git.onStatusChange",
           "name": "onStatusChange",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7138,7 +7195,7 @@
         {
           "id": "git.remotes",
           "name": "remotes",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7162,7 +7219,7 @@
         {
           "id": "git.repoState",
           "name": "repoState",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7222,7 +7279,7 @@
         {
           "id": "git.stashList",
           "name": "stashList",
-          "requiredPermissions": ["git:write"],
+          "requiredPermissions": ["git:read"],
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
@@ -7303,7 +7360,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.glance",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -7358,7 +7415,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.goals",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -7581,7 +7638,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.issues",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -7816,7 +7873,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.executionRoots",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -7919,13 +7976,25 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.deliveryDecisions",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
       "errorPolicy": "preserve",
       "lifecycle": "plugin",
       "methods": [
+        {
+          "id": "deliveryDecisions.expire",
+          "name": "expire",
+          "requiredPermissions": ["agent:control"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "host-owned"
+          }
+        },
         {
           "id": "deliveryDecisions.get",
           "name": "get",
@@ -7986,7 +8055,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.changesets",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -8125,7 +8194,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.i18n",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -8261,7 +8330,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -8288,7 +8357,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.import",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -8334,7 +8403,7 @@
         {
           "id": "import.registerImporter",
           "name": "registerImporter",
-          "requiredPermissions": [],
+          "requiredPermissions": ["filesystem:read"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -8367,7 +8436,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.integrations",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -8645,7 +8714,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.logger",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -8760,7 +8829,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.logs",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -8947,7 +9016,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.media",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -9084,7 +9153,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.getFrame",
@@ -9096,7 +9166,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.getMetadata",
@@ -9108,7 +9179,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.analyze",
@@ -9120,7 +9192,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.cleanupAnalysis",
@@ -9132,7 +9205,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.trim",
@@ -9144,7 +9218,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.concatenate",
@@ -9156,7 +9231,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.applyEffect",
@@ -9168,7 +9244,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.addTransition",
@@ -9180,7 +9257,8 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.video.export",
@@ -9189,10 +9267,11 @@
           "consentTier": "confirm",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "media.filters.register",
@@ -9203,7 +9282,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -9263,7 +9342,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -9311,7 +9390,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -9515,7 +9594,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         }
       ]
@@ -9530,7 +9609,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.memory",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -9633,7 +9712,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.messagePart",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -9664,7 +9743,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.modal",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -9674,7 +9753,7 @@
         {
           "id": "modal.closeAll",
           "name": "closeAll",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -9686,7 +9765,7 @@
         {
           "id": "modal.openById",
           "name": "openById",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -9699,7 +9778,7 @@
         {
           "id": "modal.openModal",
           "name": "openModal",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -9721,7 +9800,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.network",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -9836,7 +9915,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.notifications",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -9939,7 +10018,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.ocr",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -9968,7 +10047,8 @@
           "cancellable": true,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "ocr.extractScreen",
@@ -9985,7 +10065,8 @@
           "cancellable": true,
           "resourceEffect": {
             "kind": "none"
-          }
+          },
+          "platforms": ["desktop"]
         },
         {
           "id": "ocr.isReady",
@@ -10057,10 +10138,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.perf",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -10139,7 +10220,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.permissions",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -10218,7 +10299,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.pet",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -10321,7 +10402,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.project",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -10625,10 +10706,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "transport": "direct",
       "factory": "context.python",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -10638,7 +10719,7 @@
         {
           "id": "python.call",
           "name": "call",
-          "requiredPermissions": [],
+          "requiredPermissions": ["python:execute"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -10650,7 +10731,7 @@
         {
           "id": "python.eval",
           "name": "eval",
-          "requiredPermissions": [],
+          "requiredPermissions": ["python:execute"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -10662,7 +10743,7 @@
         {
           "id": "python.import",
           "name": "import",
-          "requiredPermissions": [],
+          "requiredPermissions": ["python:execute"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -10683,7 +10764,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.quickActions",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -10726,7 +10807,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.resources",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -10959,7 +11040,7 @@
         {
           "id": "recorder.publishAvailability",
           "name": "publishAvailability",
-          "requiredPermissions": [],
+          "requiredPermissions": ["native:input", "native:screen"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -11076,7 +11157,7 @@
       "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.remoteDesktop",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -11107,7 +11188,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.sandbox",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -11169,7 +11250,7 @@
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "none"
           }
@@ -11210,7 +11291,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.scheduler",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -11466,10 +11547,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid", "python"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web", "mobile", "headless"],
       "transport": "direct",
       "factory": "context.secrets",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "secret",
       "timeoutMs": null,
       "retry": "never",
@@ -11568,6 +11649,18 @@
       "lifecycle": "plugin",
       "methods": [
         {
+          "id": "services.describeExposedMethods",
+          "name": "describeExposedMethods",
+          "requiredPermissions": ["ipc:call"],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "services.getProvider",
           "name": "getProvider",
           "requiredPermissions": [],
@@ -11641,7 +11734,7 @@
           "resourceEffect": {
             "kind": "none"
           },
-          "runtimes": ["frontend", "hybrid"]
+          "runtimes": ["frontend", "hybrid", "python"]
         },
         {
           "id": "services.importModule",
@@ -11737,7 +11830,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.session",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -11948,7 +12041,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.settings",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -11958,7 +12051,7 @@
         {
           "id": "settings.get",
           "name": "get",
-          "requiredPermissions": [],
+          "requiredPermissions": ["settings:read"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -11970,7 +12063,7 @@
         {
           "id": "settings.onChange",
           "name": "onChange",
-          "requiredPermissions": [],
+          "requiredPermissions": ["settings:read"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -11982,7 +12075,7 @@
         {
           "id": "settings.set",
           "name": "set",
-          "requiredPermissions": [],
+          "requiredPermissions": ["settings:write"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -12003,7 +12096,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.share",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -12091,10 +12184,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "transport": "direct",
       "factory": "context.shell",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -12115,6 +12208,7 @@
         },
         {
           "id": "shell.open",
+          "platforms": ["desktop"],
           "name": "open",
           "requiredPermissions": ["shell:execute"],
           "consentTier": "policy",
@@ -12127,6 +12221,7 @@
         },
         {
           "id": "shell.showInFolder",
+          "platforms": ["desktop"],
           "name": "showInFolder",
           "requiredPermissions": ["shell:execute"],
           "consentTier": "policy",
@@ -12144,10 +12239,10 @@
           "consentTier": "policy",
           "risk": "high",
           "idempotent": false,
-          "cancellable": false,
+          "cancellable": true,
           "resourceEffect": {
             "kind": "returned-handle",
-            "disposeMethod": "kill"
+            "disposeMethod": "dispose"
           }
         }
       ]
@@ -12159,10 +12254,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web"],
       "transport": "direct",
       "factory": "context.shortcuts",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -12308,7 +12403,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.storage",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -12471,7 +12566,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.subscription",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -12515,6 +12610,18 @@
           }
         },
         {
+          "id": "subscription.getLimits",
+          "name": "getLimits",
+          "requiredPermissions": ["subscription:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "subscription.getUsage",
           "name": "getUsage",
           "requiredPermissions": ["subscription:read"],
@@ -12536,6 +12643,18 @@
           "cancellable": false,
           "resourceEffect": {
             "kind": "none"
+          }
+        },
+        {
+          "id": "subscription.onLimitsUpdate",
+          "name": "onLimitsUpdate",
+          "requiredPermissions": ["subscription:read"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "returned-disposer"
           }
         },
         {
@@ -12574,7 +12693,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.team",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "sensitive",
       "timeoutMs": null,
       "retry": "never",
@@ -12953,7 +13072,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.templates",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13185,10 +13304,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.terminal",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13339,7 +13458,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.theme",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13379,7 +13498,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "none"
+            "kind": "returned-disposer"
           }
         },
         {
@@ -13499,7 +13618,7 @@
           "idempotent": false,
           "cancellable": false,
           "resourceEffect": {
-            "kind": "returned-disposer"
+            "kind": "host-owned"
           }
         },
         {
@@ -13550,7 +13669,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.toolResult",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13578,10 +13697,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.tray",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13624,7 +13743,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.ui",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13634,7 +13753,7 @@
         {
           "id": "ui.showConfirmDialog",
           "name": "showConfirmDialog",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -13646,7 +13765,7 @@
         {
           "id": "ui.showDialog",
           "name": "showDialog",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -13658,7 +13777,7 @@
         {
           "id": "ui.showInputDialog",
           "name": "showInputDialog",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -13694,7 +13813,7 @@
         {
           "id": "ui.navigate",
           "name": "navigate",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -13915,7 +14034,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.uri",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -13946,7 +14065,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.vector",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -14121,7 +14240,7 @@
       "platforms": ["desktop", "web", "mobile"],
       "transport": "direct",
       "factory": "context.webview",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -14131,7 +14250,7 @@
         {
           "id": "webview.create",
           "name": "create",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -14150,10 +14269,10 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "transport": "direct",
       "factory": "context.window",
-      "enforcement": "shadow",
+      "enforcement": "active",
       "dataClassification": "internal",
       "timeoutMs": null,
       "retry": "never",
@@ -14163,7 +14282,7 @@
         {
           "id": "window.create",
           "name": "create",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -14176,7 +14295,7 @@
         {
           "id": "window.focus",
           "name": "focus",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": false,
@@ -14188,7 +14307,7 @@
         {
           "id": "window.getAll",
           "name": "getAll",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -14200,7 +14319,7 @@
         {
           "id": "window.getMain",
           "name": "getMain",
-          "requiredPermissions": [],
+          "requiredPermissions": ["extension:ui"],
           "consentTier": "none",
           "risk": "low",
           "idempotent": true,
@@ -14714,7 +14833,7 @@
       "stability": "stable",
       "introducedIn": "0.1.0",
       "runtimes": ["frontend", "hybrid", "python"],
-      "platforms": ["desktop", "web", "mobile", "headless"],
+      "platforms": ["desktop", "headless"],
       "transport": "gateway",
       "factory": "context.nodeRuntime",
       "enforcement": "active",
@@ -14871,7 +14990,7 @@
           "resourceEffect": {
             "kind": "none"
           },
-          "runtimes": ["frontend", "hybrid"]
+          "runtimes": ["frontend", "hybrid", "python"]
         },
         {
           "id": "libraries.createClient",
@@ -15302,6 +15421,72 @@
     }
   ],
   "wireOps": [
+    {
+      "id": "shell:spawn",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "host-owned"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "shell:read",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "shell:write",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "shell:wait",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "shell:kill",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "shell:release",
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["process:spawn"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
     {
       "id": "db:beginTransaction",
       "idempotent": false,

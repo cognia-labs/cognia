@@ -268,6 +268,8 @@ export interface AgentExecutionSendSpec {
    * behaviour and the safe default.
    */
   composition?: AgentCompositionProjection
+  /** No digest could be produced for a selected mode. */
+  compositionUnavailable?: boolean
   /**
    * v3+. Where an external-agent turn runs. Absent on a built-in sidecar turn.
    */
@@ -282,6 +284,11 @@ export interface AgentExecutionSendSpec {
  * envelope with strings the sidecar has no use for.
  */
 export interface AgentCompositionProjection {
+  presetName?: string
+  presetIcon?: string
+  presetSource?: import("./agent-composition").AgentPresetSource
+  warnings?: import("./agent-composition").AgentCompositionWarning[]
+  toolDigest?: string
   authority: AgentPermissionMode
   toolPresentation: ToolPresentationMode
   orchestration: AgentOrchestrationPolicy

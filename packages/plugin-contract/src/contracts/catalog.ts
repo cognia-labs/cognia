@@ -96,6 +96,8 @@ export type PluginApiResourceEffect =
 export interface PluginApiMethodContract {
   /** Optional runtime restriction; omission inherits the namespace. */
   runtimes?: readonly string[]
+  /** Omission inherits the platforms of the namespace. */
+  platforms?: readonly string[]
   id: string
   name: string
   requiredPermissions: readonly string[]

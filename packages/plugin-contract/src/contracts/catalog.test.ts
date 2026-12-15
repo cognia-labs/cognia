@@ -152,14 +152,31 @@ it("declares library packaging paths and runtime-specific RPC access", () => {
     execution: "javascript",
     pythonExecution: "supported",
   })
-  const events = PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === "events")!
-  expect(
-    events.methods
-      .filter((method) => (method.runtimes ?? events.runtimes).includes("python"))
+  function pythonMethods(id: string) {
+    const namespace = PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === id)!
+    return namespace.methods
+      .filter((method) => (method.runtimes ?? namespace.runtimes).includes("python"))
       .map((method) => method.name)
-  ).toEqual(["ipc.call", "ipc.describeExposedMethods", "ipc.getExposedMethods"])
+  }
+  expect(pythonMethods("events")).toEqual([
+    "bus.emit",
+    "ipc.call",
+    "ipc.describeExposedMethods",
+    "ipc.getExposedMethods",
+    "ipc.callStream",
+  ])
+  expect(pythonMethods("libraries")).toEqual(["call", "tryCall", "callStream"])
+  expect(pythonMethods("services")).toEqual([
+    "describeExposedMethods",
+    "getProvider",
+    "isAvailable",
+    "call",
+    "tryCall",
+    "callStream",
+  ])
   const libraries = PLUGIN_API_NAMESPACE_CONTRACTS.find((entry) => entry.id === "libraries")!
-  expect(libraries.runtimes).toEqual(["frontend", "hybrid"])
+  expect(libraries.runtimes).toEqual(["frontend", "hybrid", "python"])
+  expect(libraries.methods[0].runtimes).toEqual(["frontend", "hybrid"])
   expect(libraries.methods[0]).toMatchObject({
     requiredPermissions: ["ipc:call"],
     resourceEffect: { kind: "host-owned" },

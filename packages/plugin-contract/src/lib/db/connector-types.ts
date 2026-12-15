@@ -643,6 +643,9 @@ export interface OutboundJobWorkflowSource {
  * `[conversationKey+orderSeq]` order (stable FIFO per conversation lane).
  */
 export interface OutboundJobRow {
+  /** Ordered acknowledgements. Resume at the first unconfirmed part. */
+  slaReply?: { conversationKey: string; messageId: string }
+  deliveredParts?: Array<{ id?: string; chatId?: string }>
   /** Host receipt owning this exact disclosure delivery. Not authority by itself. */
   personalDisclosureReceiptId?: string
   /** Host-written fixed notice, released only after its narrowed delivery succeeds. Unindexed. */

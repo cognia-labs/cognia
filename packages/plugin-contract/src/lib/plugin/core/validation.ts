@@ -3,7 +3,11 @@ import { validateBackupDestinationDeclaration } from "../../../types/plugin/plug
 import { validatePluginIssueSyncProviderDef } from "../../issues/sync/resources"
 import { subset, validRange } from "semver"
 import { validateLibrarySchema } from "../library/schema"
-import { validateSubscriptionProvider } from "../../../types/subscription/provider-definition"
+import {
+  expandPluginSubscriptionProviders,
+  isDescriptorUsageDefinition,
+  validateSubscriptionProvider,
+} from "../../../types/subscription/provider-definition"
 import { isValidSubscriptionProviderId } from "../../../types/subscription/credential"
 import type { PluginSubscriptionProviderDefinition } from "../../../types/subscription/provider-definition"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
@@ -3280,24 +3284,42 @@ export function validatePluginManifest(
       )
     } else {
       const ids = new Set<string>()
+      const familyIds = new Set<string>()
       for (const [index, raw] of m.subscriptionProviders.entries()) {
         try {
           const definition = raw as PluginSubscriptionProviderDefinition
           validateSubscriptionProvider(definition)
           if (!isValidSubscriptionProviderId(`${m.id}:${definition.id}`))
             throw new Error("Invalid namespaced subscription provider id")
-          if (ids.has(definition.id)) throw new Error("Duplicate subscription provider id")
-          if (
-            Array.isArray(m.aiProviders) &&
-            m.aiProviders.some(
-              (provider) =>
-                provider &&
-                typeof provider === "object" &&
-                (provider as { id?: unknown }).id === definition.id
+          if (familyIds.has(definition.id)) throw new Error("Duplicate subscription provider id")
+          familyIds.add(definition.id)
+          const expanded = expandPluginSubscriptionProviders(definition)
+          for (const entry of expanded) {
+            if (!isValidSubscriptionProviderId(`${m.id}:${entry.id}`))
+              throw new Error("Invalid namespaced subscription provider id")
+            if (
+              isDescriptorUsageDefinition(entry.usage) &&
+              entry.usage.parser &&
+              m.type !== "frontend" &&
+              m.type !== "hybrid"
+            ) {
+              throw new Error(
+                "Subscription usage.parser requires a JavaScript-capable plugin type (frontend or hybrid)"
+              )
+            }
+            if (ids.has(entry.id)) throw new Error("Duplicate subscription provider id")
+            if (
+              Array.isArray(m.aiProviders) &&
+              m.aiProviders.some(
+                (provider) =>
+                  provider &&
+                  typeof provider === "object" &&
+                  (provider as { id?: unknown }).id === entry.id
+              )
             )
-          )
-            throw new Error("Subscription provider id collides with an AI provider contribution")
-          ids.add(definition.id)
+              throw new Error("Subscription provider id collides with an AI provider contribution")
+            ids.add(entry.id)
+          }
         } catch (error) {
           pushError(
             `subscriptionProviders[${index}]`,

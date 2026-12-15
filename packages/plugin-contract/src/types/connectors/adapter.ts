@@ -128,7 +128,7 @@ export interface StreamReplyRequest {
 }
 
 export interface AdapterContext {
-  /** Push a normalized inbound event to the bus. */
+  /** Reject on failed admission. The legacy requireAcceptance option is now implicit. */
   emit: (event: NormalizedInboundEvent, options?: { requireAcceptance?: boolean }) => Promise<void>
   /** Reach into Rust-side connectors_* commands. */
   tauri: {
@@ -233,6 +233,9 @@ export interface AdapterSendOptions {
   executionIdentity?: { sessionId: string; runId: string }
   /** In-memory Host UI proof; serialized values cannot grant. */
   localAuthorization?: symbol
+  /** Ordered prefix of confirmed outbound pages or attachments for this job. */
+  deliveredParts?: Array<{ id?: string; chatId?: string }>
+  onPartDelivered?: (part: { id?: string; chatId?: string }) => Promise<void>
   onPendingReceipt?: (receipt: { id: string }) => Promise<void>
 }
 

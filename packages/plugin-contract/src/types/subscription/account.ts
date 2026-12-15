@@ -67,6 +67,12 @@ export interface AccountSummary {
   /** True for pointers/imports whose authoritative credential lives outside Cognia. */
   isExternal: boolean
   reauthReason?: string
+  /** Non-secret indicator that optional signed-usage credentials (e.g. Volcengine AK/SK) are stored. */
+  hasUsageCredentials?: boolean
+  /** Key names (never values) of usage-scoped secrets stored on this account. */
+  storedUsageSecretKeys?: string[]
+  /** Non-secret usage-scoped fields (e.g. `seatId`, `orgId`) for form prefill. */
+  usageFields?: Record<string, string>
 }
 
 /** Renderer-safe selected-account payload. It contains no credential bytes. */

@@ -10,6 +10,9 @@ export interface PluginRunDatasetArgs {
   characterId?: string
   teamId?: string
   workflowId?: string
+  versionId?: string
+  judgeModel?: string
+  forceDeterministic?: boolean
   scorerIds?: string[]
   k?: number
   split?: string
@@ -21,11 +24,15 @@ export interface PluginRunDatasetArgs {
    * against the current configuration differ in nothing else.
    */
   cwd?: string
+  /** Optional cancellation signal forwarded to the underlying eval runner. */
+  signal?: AbortSignal
 }
 
 export interface PluginRunCalibrationArgs {
   setId: string
   judgeModel?: string
+  /** Optional cancellation signal forwarded to the calibration runner. */
+  signal?: AbortSignal
 }
 
 export interface PluginEvalProjectArgs {
@@ -34,6 +41,8 @@ export interface PluginEvalProjectArgs {
   projectId?: string
   experimentId?: string
   budgetCap?: number
+  /** Optional cancellation signal checked before/during orchestration. */
+  signal?: AbortSignal
 }
 
 export interface PluginEvalAPI {

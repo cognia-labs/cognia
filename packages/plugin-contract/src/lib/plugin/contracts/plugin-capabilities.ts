@@ -2031,6 +2031,7 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     typescriptSdk: [
       "packages/plugin-sdk/src/manifest/index.ts",
       "packages/plugin-sdk/src/context/index.ts",
+      "packages/plugin-sdk/src/define/define-library.ts",
     ],
     pythonSdk: ["plugin-sdk/python/src/cognia/ctx.py"],
     docs: "docs/content/docs/en/plugin-dev/library-plugins.mdx",

@@ -24,7 +24,7 @@
  * finished.
  */
 
-import { isEngineMode } from "@cognia/agent-contracts/engine-mode"
+import { isEngineMode, supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 import { validateAgentCompositionSelection } from "./agent-composition"
 import {
   hasOnlyKeys,
@@ -2270,7 +2270,7 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
     }
     case "session.runtime":
       // One or more; an engine is a builtin one, a composition a valid one,
-      // an engine mode one of the two.
+      // a mode must match the supplied engine.
       return (
         hasOnlyKeys(value, ["kind", "engine", "composition", "engineMode"]) &&
         (value.engine !== undefined ||
@@ -2281,7 +2281,10 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
           value.engine === "ai-sdk") &&
         (value.composition === undefined ||
           validateAgentCompositionSelection(value.composition).ok) &&
-        (value.engineMode === undefined || isEngineMode(value.engineMode))
+        (value.engineMode === undefined ||
+          (isEngineMode(value.engineMode) &&
+            (value.engine === undefined ||
+              supportedEngineModes(value.engine).includes(value.engineMode))))
       )
     case "session.delete":
       return hasOnlyKeys(value, ["kind"])

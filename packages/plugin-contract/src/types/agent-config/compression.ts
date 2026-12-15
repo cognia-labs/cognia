@@ -23,9 +23,10 @@ export type CompressionStrategy = "hybrid" | "sliding-window"
  * Trigger modes for automatic compression
  * - token-threshold: Trigger when total tokens exceed threshold percentage
  * - message-count: Trigger when message count exceeds threshold
+ * - overflow-only: Only compact when the projected request reaches the context limit
  * - manual: Only compress when user explicitly requests
  */
-export type CompressionTrigger = "token-threshold" | "message-count" | "manual"
+export type CompressionTrigger = "token-threshold" | "message-count" | "manual" | "overflow-only"
 
 /**
  * Model configuration for compression summarization

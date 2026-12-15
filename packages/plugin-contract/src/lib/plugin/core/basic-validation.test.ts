@@ -38,3 +38,12 @@ describe("basic plugin validation", () => {
     expect(invalid.warnings).toEqual(["Unknown config field: extra"])
   })
 })
+
+it("reports malformed schema patterns as validation errors", () => {
+  const result = validatePluginConfig(
+    { field: "sample" },
+    { type: "object", properties: { field: { type: "string", pattern: "[" } } }
+  )
+  expect(result.valid).toBe(false)
+  expect(result.errors).toEqual([expect.objectContaining({ field: "field", code: "pattern" })])
+})

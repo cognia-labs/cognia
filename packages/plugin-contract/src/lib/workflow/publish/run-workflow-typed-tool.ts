@@ -7,9 +7,12 @@ export type RunWorkflowTypedResult =
       workflowId: string
       workflowName: string
       runId: string
+      status?: string
       output: unknown
     }
   | {
       ok: false
+      runId?: string
+      status?: string
       error: { code: string; message: string; detail?: unknown }
     }

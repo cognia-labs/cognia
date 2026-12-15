@@ -95,6 +95,8 @@ export interface BrowserSnapshot {
   url: string
   title: string
   nodes: SnapshotNode[]
+  /** The combined page and frame node budget was reached. */
+  truncated?: boolean
   /** Third-party subresource domains blocked by the remote session policy. */
   blockedDomains?: string[]
   /** Off-viewport counts when captured with `viewportOnly: true`. */

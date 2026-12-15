@@ -373,6 +373,12 @@ export type PluginResolvedIcon =
       src: string
       original: string
       transport: "remote" | "inline" | "file" | "public"
+      /** Owning plugin id for contained native asset reads (`transport === "file"`). */
+      pluginId?: string
+      /** Plugin install root for contained native asset reads (`transport === "file"`). */
+      pluginRoot?: string
+      /** Plugin-relative asset path for contained native asset reads (`transport === "file"`). */
+      entry?: string
     }
   | {
       kind: "fallback"
@@ -1839,6 +1845,9 @@ export interface A2UIPluginComponentProps {
  * Tool definition in plugin manifest
  */
 export interface PluginToolDef {
+  /** Local mode ids that should keep this tool discoverable during semantic routing. */
+  preferredModes?: string[]
+
   /** Tool name */
   name: string
 
@@ -1983,6 +1992,9 @@ export interface PluginModeDef {
 
   /** Available tools */
   tools?: string[]
+
+  /** A manifest may request read-only operation, never a higher permission level. */
+  permissionMode?: "plan"
 
   /** Output format */
   outputFormat?: "text" | "code" | "html" | "react" | "markdown"
@@ -2683,6 +2695,11 @@ export interface PluginChildLifecycleAPI extends PluginLifecycleAPI {
 }
 
 export interface PluginServiceProviderMetadata {
+  /** Host providers satisfy readiness without exposing a plugin library. */
+  hostProviderId?: string
+  /** Methods and modules declared by the selected provider's library. */
+  rpcMethods?: readonly string[]
+  moduleNames?: readonly string[]
   pluginId: string
   version: string
   generation: number
@@ -2701,6 +2718,8 @@ export type PluginOptionalServiceListener = (
 export interface PluginServicesAPI {
   isAvailable(serviceId: string): boolean
   getProvider(serviceId: string): PluginServiceProviderMetadata | undefined
+  /** List visible unary and streaming RPCs for a declared service, or [] without a plugin provider. */
+  describeExposedMethods(serviceId: string): import("./plugin-messaging").IpcExposedMethodInfo[]
   /**
    * Stage-3 scoped optional feature lifecycle. The listener runs once
    * immediately and again with a fresh child scope whenever the selected
@@ -3381,7 +3400,7 @@ export interface PluginClipboardAPI {
 export interface PluginShellAPI {
   /** Execute a shell command */
   execute: (command: string, options?: ShellOptions) => Promise<ShellResult>
-  /** Spawn a child process */
+  /** Launch an allowlisted program on a capable host. Await child.ready before reading child.pid. */
   spawn: (command: string, args?: string[], options?: SpawnOptions) => ChildProcess
   /** Open a file or URL with default application */
   open: (path: string) => Promise<void>
@@ -3413,14 +3432,21 @@ export interface ShellResult {
 export interface SpawnOptions extends ShellOptions {
   detached?: boolean
   windowsHide?: boolean
+  /** Optional cancellation signal; aborting terminates and disposes the child process. */
+  signal?: AbortSignal
 }
 
 export interface ChildProcess {
-  pid: number
+  /** Resolves to the native PID after host admission, or rejects on launch failure. */
+  readonly ready: Promise<number>
+  readonly exited: Promise<number>
+  readonly pid: number
+  /** Terminate the child if needed and release its host streams. */
+  dispose: () => Promise<void>
   stdin: WritableStream<string>
   stdout: ReadableStream<string>
   stderr: ReadableStream<string>
-  kill: (signal?: string) => void
+  kill: (signal?: string) => Promise<void>
   onExit: (callback: (code: number) => void) => void
 }
 
@@ -5168,6 +5194,8 @@ export interface CreateArtifactOptions {
 }
 
 export interface UpdateArtifactOptions {
+  /** Stage an agent-authored revision through the user's artifact review preference. */
+  agentAuthored?: boolean
   title?: string
   content?: string
   metadata?: Artifact["metadata"]
@@ -5200,7 +5228,7 @@ export interface PluginArtifactAPI {
   createArtifact: (options: CreateArtifactOptions) => Promise<string>
 
   /** Atomically update a plugin-owned artifact and snapshot its previous version. */
-  updateArtifact: (id: string, updates: UpdateArtifactOptions) => Artifact
+  updateArtifact: (id: string, updates: UpdateArtifactOptions) => Artifact & { staged?: "review" }
 
   /** Delete an artifact */
   deleteArtifact: (id: string) => void
@@ -5451,6 +5479,10 @@ export interface AIChatOptions {
  * {@link AIChatOptions}; embeddings bill the same provider account.
  */
 export interface AIEmbedOptions {
+  /** Target embedding model ID (routes to matching custom provider or host model). */
+  model?: string
+  /** Target provider ID when routing to a specific registered embedding provider. */
+  provider?: string
   /** Cancellation signal; aborts the embedding request. */
   signal?: AbortSignal
   /** Session the call belongs to — see {@link AIChatOptions.sessionId}. */

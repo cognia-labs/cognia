@@ -177,3 +177,27 @@ describe("resolveDeep", () => {
     expect(resolveDeep(null, scope)).toBe(null)
   })
 })
+
+it("traverses only own workflow properties, including node maps and fallback identifiers", () => {
+  const upstream = Object.create({ oldNode: "inherited", $alias: "inherited" })
+  const inherited = { ...scope, upstream, nodes: upstream }
+  for (const path of [
+    "$node['oldNode']",
+    "$nodes['oldNode']",
+    "$alias",
+    "$params.toString",
+    "$params['constructor']",
+  ]) {
+    expect(evalToken(path, inherited)).toBeUndefined()
+  }
+  const source = JSON.parse('{"__proto__":{"label":"{{ $params.mode }}"}}')
+  const result = resolveDeep(source, scope)
+  expect(Object.getPrototypeOf(result)).toBe(Object.prototype)
+  expect(Object.hasOwn(result, "__proto__")).toBe(true)
+  expect(result["__proto__"]).toEqual({ label: "live" })
+})
+it("handles identifiers starting with node or nodes", () => {
+  const local = { ...scope, upstream: { $nodeId: "a", $nodesList: [7] } }
+  expect(evalToken("$nodeId", local)).toBe("a")
+  expect(evalToken("$nodesList[0]", local)).toBe(7)
+})

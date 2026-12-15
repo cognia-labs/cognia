@@ -7,7 +7,14 @@
 
 import type { PermissionMode } from "@cognia/agent-contracts/permission-lattice"
 
-export type { EngineMode } from "@cognia/agent-contracts/engine-mode"
+export type {
+  EngineMode,
+  AiSdkEngineMode,
+  OfficialEngineMode,
+  AiSdkRuntimePreferences,
+  RuntimeMeterOptions,
+  RuntimeMeterPricingPerToken,
+} from "@cognia/agent-contracts/engine-mode"
 
 /**
  * Every permission mode an agent run accepts: the one union and its order live

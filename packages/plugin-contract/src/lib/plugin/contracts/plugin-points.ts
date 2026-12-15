@@ -519,8 +519,8 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   // own top / bottom, which is the same rail in its other state. Both keep the
   // declared `icon` form factor — the expanded sidebar draws contributions as
   // an icon strip, not as labelled rows, so one contribution fits both.
-  "sidebar.left.top": "components/shell/guild-rail.tsx + components/shell/sidebar-nav-section.tsx",
-  "sidebar.left.bottom": "components/shell/guild-rail.tsx + components/shell/sidebar-footer.tsx",
+  "sidebar.left.top": "components/shell/guild-rail.tsx",
+  "sidebar.left.bottom": "components/shell/guild-rail.tsx",
   "sidebar.right.top": "components/context-workbench/context-workbench.tsx",
   "sidebar.right.bottom": "components/context-workbench/context-workbench.tsx",
   "toolbar.left": "components/desktop/title-bar.tsx",
@@ -571,7 +571,7 @@ const IMPLEMENTED_EXTENSION_POINT_BINDINGS: Partial<Record<CanonicalExtensionPoi
   "settings.appearance": "components/settings/appearance/appearance-section.tsx",
   "settings.ai": "components/settings/provider/anthropic-subscription-reuse-card.tsx",
   "settings.plugins": "components/plugins/plugin-panel.tsx",
-  "command-palette": "components/global-search/global-search-dialog.tsx",
+  "command-palette": "components/global-search/global-search-dialog-content.tsx",
   "inbox.sidebar.section": "components/inbox/inbox-sidebar.tsx",
   "inbox.conversation.actions": "components/inbox/conversation-row.tsx",
   "inbox.composer.actions": "components/inbox/inbox-composer-actions-host.tsx",

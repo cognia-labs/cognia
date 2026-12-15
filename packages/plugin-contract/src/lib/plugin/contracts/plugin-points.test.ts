@@ -621,3 +621,14 @@ it("exposes declarative subscription providers without credential permissions", 
   )
   expect(contract.permission).toBeUndefined()
 })
+
+it("tracks the mounted rail and palette components", () => {
+  for (const id of ["sidebar.left.top", "sidebar.left.bottom", "command-palette"]) {
+    const binding = PLUGIN_POINT_CONTRACTS.find((contract) => contract.id === id)?.binding
+    expect(binding).toBe(
+      id === "command-palette"
+        ? "components/global-search/global-search-dialog-content.tsx"
+        : "components/shell/guild-rail.tsx"
+    )
+  }
+})

@@ -587,6 +587,9 @@ export interface CanvasReviewItem {
 }
 
 export interface CanvasPendingReview {
+  /** Applied together with accepted content, never on rejection. */
+  proposedTitle?: string
+  changeDescription?: string
   id: string
   requestId: string
   actionType: CanvasWorkbenchActionType

@@ -38,7 +38,12 @@ export interface PeerSnapshot {
 
 export type ServerFrame =
   | { kind: "challenge"; challenge: string; issuedAt: number; expiresAt: number }
-  | { kind: "subscribed"; rendezvousId: string; peers: PeerSnapshot[] }
+  | {
+      kind: "subscribed"
+      rendezvousId: string
+      peers: PeerSnapshot[]
+      capabilities?: { relayBinaryData?: boolean }
+    }
   | { kind: "peerJoined"; rendezvousId: string; peer: PeerSnapshot }
   | { kind: "peerLeft"; rendezvousId: string; role: PeerRole; sessionId: string }
   | {

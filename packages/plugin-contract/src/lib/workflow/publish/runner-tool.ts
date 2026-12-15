@@ -29,7 +29,7 @@ export const WORKFLOW_AI_PLUGIN_ID = "cognia-workflow-ai"
 export const WORKFLOW_RUNNER_TOOL_DEFINITION: PluginToolDef = {
   name: WORKFLOW_RUNNER_TOOL_NAME,
   description:
-    "Run a PUBLISHED workflow (by display name or id) as a typed callable unit and return its typed output. Pass `input` as an object matching the workflow's declared input schema (surfaced to the graph as $trigger.payload). Returns a structured error with candidates when the name is ambiguous/unknown, when the workflow is not published, or when the input/output fails the declared schema. Use this to execute a workflow deterministically instead of performing its steps yourself.",
+    "Run a PUBLISHED workflow (by display name or id) as a typed callable unit and return its typed output. Pass `input` as an object matching the workflow's declared input schema (surfaced to the graph as $trigger.payload). Returns a structured error with candidates when the name is ambiguous/unknown, when the workflow is not published, or when the input/output fails the declared schema. On pending, running, waiting or paused, the existing run is active. Check it with the same name and runId. Do not submit a second run.",
   category: "workflow",
   requiresApproval: true,
   parametersSchema: {
@@ -39,6 +39,16 @@ export const WORKFLOW_RUNNER_TOOL_DEFINITION: PluginToolDef = {
       name: {
         type: "string",
         description: "Published workflow display name (case-insensitive) or id.",
+      },
+      runId: {
+        type: "string",
+        minLength: 1,
+        description: "Read the status and output of this existing tool run without resubmitting.",
+      },
+      idempotencyKey: {
+        type: "string",
+        minLength: 1,
+        description: "Stable identifier for retries of the same invocation.",
       },
       input: {
         type: "object",

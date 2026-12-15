@@ -137,12 +137,31 @@ export interface CommandCodeCredentialData {
   baseUrl?: string
 }
 
+/**
+ * Optional host-managed control-plane credentials for providers whose usage
+ * OpenAPI uses a distinct signing credential (e.g. Volcengine IAM AK/SK +
+ * optional enterprise seat ID). Never exposed in summaries or sent on
+ * inference requests.
+ */
+export interface UsageCredentials {
+  accessKeyId: string
+  secretAccessKey: string
+  /** Optional explicit enterprise seat ID (for team plans). */
+  seatId?: string
+}
+
 /** Generic API-key subscription for a registry-defined provider. */
 export interface ApiKeyCredentialData {
   providerId: ProviderId
   accessToken: string
   storedAtMs: number
   baseUrl?: string
+  /** Legacy Volcengine usage credentials kept for schemaVersion=4 compatibility. */
+  usageCredentials?: UsageCredentials
+  /** Generic usage-scoped secrets keyed by plugin `credentials.extra[].id`. */
+  usageSecrets?: Record<string, string>
+  /** Generic non-secret usage-scoped fields (e.g. `seatId`, `orgId`). */
+  usageFields?: Record<string, string>
 }
 
 /**

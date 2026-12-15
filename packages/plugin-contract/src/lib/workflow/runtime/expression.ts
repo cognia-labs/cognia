@@ -95,11 +95,9 @@ export function resolveDeep<T>(value: T, scope: ExpressionScope): T {
     return value.map((v) => resolveDeep(v, scope)) as T
   }
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = resolveDeep(v, scope)
-    }
-    return out as T
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, resolveDeep(v, scope)])
+    ) as T
   }
   return value
 }
@@ -146,6 +144,11 @@ export function parseExpression(input: string): Segment[] {
   return result
 }
 
+function ownValue(value: unknown, key: string | number): unknown {
+  if (value == null || !Object.hasOwn(Object(value), key)) return undefined
+  return (value as Record<string, unknown>)[key]
+}
+
 /**
  * Evaluates a single token expression against the scope. Returns `undefined`
  * when the path doesn't exist (rather than throwing), which mirrors n8n's
@@ -160,10 +163,10 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
   let cursor: unknown
   if (head.kind === "node") {
     // $node['n_id']
-    cursor = scope.upstream[head.id]
+    cursor = ownValue(scope.upstream, head.id)
   } else if (head.kind === "nodes") {
     // $nodes['n_id'] — any completed node this run (best-effort global read).
-    cursor = scope.nodes?.[head.id]
+    cursor = ownValue(scope.nodes, head.id)
   } else if (head.kind === "ident") {
     switch (head.name) {
       case "$trigger":
@@ -184,7 +187,7 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
         // and `$loop`) write the value into a copy of `upstream` before
         // calling `resolveExpression`. Returning `undefined` for an unknown
         // ident keeps the original "missing path → undefined" semantics.
-        cursor = scope.upstream[head.name]
+        cursor = ownValue(scope.upstream, head.name)
         if (cursor === undefined) return undefined
     }
   } else {
@@ -193,12 +196,10 @@ export function evalToken(expr: string, scope: ExpressionScope): unknown {
   for (let i = 1; i < tokens.length; i++) {
     if (cursor === null || cursor === undefined) return undefined
     const t = tokens[i]
-    if (t.kind === "field") {
-      cursor = (cursor as Record<string, unknown>)[t.name]
-    } else if (t.kind === "key") {
-      cursor = (cursor as Record<string, unknown>)[t.name]
+    if (t.kind === "field" || t.kind === "key") {
+      cursor = ownValue(cursor, t.name)
     } else if (t.kind === "index") {
-      if (Array.isArray(cursor)) cursor = cursor[t.index]
+      if (Array.isArray(cursor)) cursor = ownValue(cursor, t.index)
       else return undefined
     }
   }
@@ -216,11 +217,11 @@ type Token =
 export function tokenize(expr: string): Token[] {
   const tokens: Token[] = []
   let i = 0
-  // First — head: $nodes['id'] / $node['id'] or $ident. `$nodes` MUST be
-  // checked first — `startsWith("$node")` also matches it.
-  const nodesHead = expr.startsWith("$nodes")
-  if (nodesHead || expr.startsWith("$node")) {
-    i = nodesHead ? 6 : 5
+  const ident = /^\$[A-Za-z_][A-Za-z0-9_]*/.exec(expr)?.[0]
+  if (!ident) return []
+  i = ident.length
+  const nodesHead = ident === "$nodes"
+  if (nodesHead || ident === "$node") {
     // expect '['
     while (expr[i] === " ") i++
     if (expr[i] !== "[") return []
@@ -238,10 +239,7 @@ export function tokenize(expr: string): Token[] {
     i++
     tokens.push(nodesHead ? { kind: "nodes", id } : { kind: "node", id })
   } else {
-    const m = /^\$[A-Za-z_][A-Za-z0-9_]*/.exec(expr.slice(i))
-    if (!m) return []
-    tokens.push({ kind: "ident", name: m[0] })
-    i += m[0].length
+    tokens.push({ kind: "ident", name: ident })
   }
   // Tail accessors
   while (i < expr.length) {

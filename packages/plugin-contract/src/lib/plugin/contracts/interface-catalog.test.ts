@@ -14,7 +14,7 @@ describe("plugin interface catalog", () => {
   it("indexes the canonical ctx method surface", () => {
     // A canary, not a fact worth memorising: any catalog edit lands here so
     // the method surface cannot grow or shrink without someone noticing.
-    expect(listPluginApiMethodContracts()).toHaveLength(974)
+    expect(listPluginApiMethodContracts()).toHaveLength(994)
     for (const method of ["register", "run", "request", "status", "reset"]) {
       expect(getPluginApiMethodContract(`sync.${method}`)).toMatchObject({
         requiredPermissions: ["sync:run"],
@@ -182,6 +182,20 @@ describe("plugin interface catalog", () => {
       name: "traces.timeline",
       requiredPermissions: ["trace:read"],
     })
+  })
+
+  it("supports managed shell processes on headless hosts without advertising desktop UI actions", () => {
+    const evaluate = (methodId: string) =>
+      evaluatePluginApiCall({
+        methodId,
+        runtime: "frontend",
+        platform: "headless",
+        hasPermission: () => true,
+      })
+    expect(evaluate("shell.spawn")).toMatchObject({ allowed: true })
+    expect(evaluate("shell.execute")).toMatchObject({ allowed: true })
+    expect(evaluate("shell.open")).toMatchObject({ allowed: false, reason: "platform" })
+    expect(evaluate("shell.showInFolder")).toMatchObject({ allowed: false, reason: "platform" })
   })
 
   it("allows Python IPC calls but enforces JS-only method overrides", () => {

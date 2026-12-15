@@ -177,10 +177,10 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.a2ui.registerComponent": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.a2ui.registerTemplate": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.a2ui.setReady": {
     kind: "none",
@@ -204,7 +204,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.agent.context.registerProvider": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.agent.context.unregisterProvider": {
     kind: "none",
@@ -216,7 +216,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.agent.guardrails.register": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.agent.guardrails.unregister": {
     kind: "none",
@@ -234,16 +234,16 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "host-owned",
   },
   "ctx.agent.registerMcpServerPreset": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.agent.registerMode": {
     kind: "returned-disposer",
   },
   "ctx.agent.registerNativeAnthropicTool": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.agent.registerSkill": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.agent.registerTool": {
     kind: "returned-disposer",
@@ -1133,7 +1133,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.events.ipc.expose": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.events.ipc.getExposedMethods": {
     kind: "none",
@@ -1559,6 +1559,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.executionRoots.stop": {
     kind: "none",
   },
+  "ctx.deliveryDecisions.expire": {
+    kind: "host-owned",
+  },
   "ctx.deliveryDecisions.get": {
     kind: "none",
   },
@@ -1632,7 +1635,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "returned-disposer",
   },
   "ctx.i18n.registerTranslations": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.i18n.t": {
     kind: "none",
@@ -1839,7 +1842,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.media.filters.register": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.media.filters.unregister": {
     kind: "none",
@@ -1854,7 +1857,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.media.effects.register": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.media.effects.unregister": {
     kind: "none",
@@ -1866,7 +1869,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.media.transitions.register": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.media.transitions.unregister": {
     kind: "none",
@@ -1917,7 +1920,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.media.utils.registerCatalogAsset": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.memory.count": {
     kind: "none",
@@ -2342,6 +2345,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.secrets.store": {
     kind: "none",
   },
+  "ctx.services.describeExposedMethods": {
+    kind: "none",
+  },
   "ctx.services.getProvider": {
     kind: "none",
   },
@@ -2461,7 +2467,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
   "ctx.shell.spawn": {
     kind: "returned-handle",
-    disposeMethod: "kill",
+    disposeMethod: "dispose",
   },
   "ctx.shortcuts.getRegistered": {
     kind: "none",
@@ -2535,11 +2541,17 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.subscription.getLatestUsage": {
     kind: "none",
   },
+  "ctx.subscription.getLimits": {
+    kind: "none",
+  },
   "ctx.subscription.getUsage": {
     kind: "none",
   },
   "ctx.subscription.listAccounts": {
     kind: "none",
+  },
+  "ctx.subscription.onLimitsUpdate": {
+    kind: "returned-disposer",
   },
   "ctx.subscription.onUsageUpdate": {
     kind: "returned-disposer",
@@ -2731,7 +2743,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.theme.applyScopedColors": {
-    kind: "none",
+    kind: "returned-disposer",
   },
   "ctx.theme.deleteCustomTheme": {
     kind: "none",
@@ -2761,7 +2773,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "returned-disposer",
   },
   "ctx.theme.registerCustomTheme": {
-    kind: "returned-disposer",
+    kind: "host-owned",
   },
   "ctx.theme.setColorPreset": {
     kind: "none",
@@ -3138,6 +3150,72 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   },
 } as const
 export const PLUGIN_API_WIRE_OPS = {
+  "shell:spawn": {
+    id: "shell:spawn",
+    idempotent: false,
+    resourceEffect: {
+      kind: "host-owned",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "shell:read": {
+    id: "shell:read",
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "shell:write": {
+    id: "shell:write",
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "shell:wait": {
+    id: "shell:wait",
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "shell:kill": {
+    id: "shell:kill",
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "shell:release": {
+    id: "shell:release",
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["process:spawn"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
   "db:beginTransaction": {
     id: "db:beginTransaction",
     idempotent: false,

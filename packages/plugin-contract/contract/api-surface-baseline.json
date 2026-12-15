@@ -15,7 +15,11 @@
         "a2ui.registerTemplate",
         "a2ui.updateComponents",
         "a2ui.updateDataModel"
-      ]
+      ],
+      "methodRuntimes": {
+        "a2ui.registerComponent": ["frontend", "hybrid"],
+        "a2ui.registerTemplate": ["frontend", "hybrid"]
+      }
     },
     {
       "id": "agent",
@@ -101,7 +105,7 @@
       "id": "automation",
       "authorPath": "ctx.automation",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": [
         "automation.capabilities",
         "automation.click",
@@ -175,7 +179,10 @@
         "canvas.setSelection",
         "canvas.updateComment",
         "canvas.updateDocument"
-      ]
+      ],
+      "methodPlatforms": {
+        "canvas.executePython": ["desktop"]
+      }
     },
     {
       "id": "capabilities",
@@ -210,7 +217,7 @@
       "id": "companion",
       "authorPath": "ctx.companion",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": [
         "companion.getDevice",
         "companion.listDevices",
@@ -320,7 +327,7 @@
       "id": "db",
       "authorPath": "ctx.db",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "methods": [
         "db.createTable",
         "db.dropTable",
@@ -358,7 +365,7 @@
       "id": "events",
       "authorPath": "ctx.events",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web", "mobile", "headless"],
       "methods": [
         "events.bus.emit",
         "events.bus.getHistory",
@@ -410,7 +417,7 @@
       "id": "fs",
       "authorPath": "ctx.fs",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "methods": [
         "fs.appendText",
         "fs.copy",
@@ -436,7 +443,7 @@
       "id": "git",
       "authorPath": "ctx.git",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": [
         "git.branches",
         "git.checkoutBranch",
@@ -620,7 +627,19 @@
         "media.utils.base64ToBlob",
         "media.utils.downloadFile",
         "media.utils.registerCatalogAsset"
-      ]
+      ],
+      "methodPlatforms": {
+        "media.video.loadClip": ["desktop"],
+        "media.video.getFrame": ["desktop"],
+        "media.video.getMetadata": ["desktop"],
+        "media.video.analyze": ["desktop"],
+        "media.video.cleanupAnalysis": ["desktop"],
+        "media.video.trim": ["desktop"],
+        "media.video.concatenate": ["desktop"],
+        "media.video.applyEffect": ["desktop"],
+        "media.video.addTransition": ["desktop"],
+        "media.video.export": ["desktop"]
+      }
     },
     {
       "id": "memory",
@@ -687,13 +706,17 @@
       "authorPath": "ctx.ocr",
       "runtimes": ["frontend", "hybrid"],
       "platforms": ["desktop", "web", "mobile"],
-      "methods": ["ocr.listRegistered", "ocr.registerProvider"]
+      "methods": ["ocr.listRegistered", "ocr.registerProvider"],
+      "methodPlatforms": {
+        "ocr.extractFile": ["desktop"],
+        "ocr.extractScreen": ["desktop"]
+      }
     },
     {
       "id": "perf",
       "authorPath": "ctx.perf",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": [
         "perf.hotspots",
         "perf.listTraces",
@@ -761,7 +784,7 @@
       "id": "python",
       "authorPath": "ctx.python",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "headless"],
       "methods": ["python.call", "python.eval", "python.import"]
     },
     {
@@ -803,7 +826,7 @@
       "id": "secrets",
       "authorPath": "ctx.secrets",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web", "mobile", "headless"],
       "methods": [
         "secrets.delete",
         "secrets.get",
@@ -861,14 +884,18 @@
       "id": "shell",
       "authorPath": "ctx.shell",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
-      "methods": ["shell.execute", "shell.open", "shell.showInFolder", "shell.spawn"]
+      "platforms": ["desktop", "headless"],
+      "methods": ["shell.execute", "shell.open", "shell.showInFolder", "shell.spawn"],
+      "methodPlatforms": {
+        "shell.open": ["desktop"],
+        "shell.showInFolder": ["desktop"]
+      }
     },
     {
       "id": "shortcuts",
       "authorPath": "ctx.shortcuts",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web"],
       "methods": [
         "shortcuts.getRegistered",
         "shortcuts.isAvailable",
@@ -963,7 +990,7 @@
       "id": "terminal",
       "authorPath": "ctx.terminal",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": [
         "terminal.classifyCommand",
         "terminal.detectScriptType",
@@ -1013,7 +1040,7 @@
       "id": "tray",
       "authorPath": "ctx.tray",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": ["tray.register", "tray.registerMany"]
     },
     {
@@ -1040,7 +1067,7 @@
       "id": "userScheduler",
       "authorPath": "ctx.userScheduler",
       "runtimes": ["frontend", "hybrid", "python"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web", "mobile", "headless"],
       "methods": [
         "userScheduler.cancelExecution",
         "userScheduler.createTask",
@@ -1089,14 +1116,14 @@
       "id": "window",
       "authorPath": "ctx.window",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop"],
       "methods": ["window.create", "window.focus", "window.getAll", "window.getMain"]
     },
     {
       "id": "workflow",
       "authorPath": "ctx.workflow",
       "runtimes": ["frontend", "hybrid"],
-      "platforms": ["desktop", "web", "mobile"],
+      "platforms": ["desktop", "web", "mobile", "headless"],
       "methods": ["workflow.emitTriggerEvent", "workflow.registerNode", "workflow.registerTrigger"]
     },
     {

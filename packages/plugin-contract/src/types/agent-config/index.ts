@@ -6,6 +6,7 @@
 // a hard dependency on a Node-only package.
 
 import type { ExternalAgentCogniaModelBinding } from "@cognia/agent-contracts/model-binding"
+import type { CanonicalAgentEvent } from "@cognia/agent-contracts/canonical-event"
 import type { UIMessage } from "ai"
 import type {
   AgentLocalExtensionRef,
@@ -232,7 +233,7 @@ export type BuiltinToolsConfig = {
    * The session repository's Code Graph index (symbols and Markdown sections)
    * and its tools (codegraph_status / node / callers / callees / impact /
    * files). `retrieval_search` searches the same index as its code domain.
-   * Read-only; on by default; the index is built lazily on first use, in
+   * Read-only and off by default. The index is built lazily on first use in
    * `<repo>/.cognia/codegraph.db`. See `sidecar/src/services/code-graph/`.
    */
   codeGraph?: boolean
@@ -268,13 +269,19 @@ export const DEFAULT_BUILTIN_TOOLS: BuiltinToolsConfig = {
   shellAdvanced: false,
   terminalRepl: false,
   lsp: false,
-  codeGraph: true,
+  codeGraph: false,
   astGrep: false,
   dependencyResearch: false,
   webclone: false,
 }
 
 export {
+  type EngineMode,
+  type OfficialEngineMode,
+  type AiSdkEngineMode,
+  type AiSdkRuntimePreferences,
+  type RuntimeMeterOptions,
+  type RuntimeMeterPricingPerToken,
   type AgentEffortLevel,
   type AgentPermissionMode,
   type AgentSettingSource,
@@ -294,6 +301,8 @@ export type SendOptions = {
   contentSafety?: { injectionProtection: boolean }
   /** Host-stamped active semantic seams for this turn; never forwarded to a model. */
   semanticInterceptors?: Array<"model.stream.transform" | "agent.turn.decide">
+  /** Opt into the PreCompact bridge only when the host has a subscriber. */
+  preCompactPluginHook?: boolean
   verificationBudget?: VerificationBudgetStamp
   /** Standalone hosts use the existing session-owned process supervisor. */
   backgroundProcessHost?: "sidecar" | "host"
@@ -413,6 +422,8 @@ export type SendOptions = {
    * redaction because rewriting executable instructions would change them.
    */
   trustedWorkspaceRoots?: string[]
+  /** Opted-in desktop AI SDK chat. SessionStart must still confirm current Host trust. */
+  workspaceSnapshotEnabled?: boolean
   permissionMode?: AgentPermissionMode
   /**
    * The resolved permission profile of an unattended run (ADR-0224 A7), set
@@ -527,7 +538,8 @@ export type SendOptions = {
   /** Which on-disk settings the SDK loads — subset of "user" | "project" | "local". */
   settingSources?: AgentSettingSource[]
   /**
-   * How this Claude Code turn runs (ADR-0268 §2). `enhanced`: the
+   * AI SDK uses enhanced (standard) or minimal on direct turns.
+   * On Claude Code (ADR-0268 §2), `enhanced` means the
    * `claude_code` preset prompt with Cognia's prompt appended, the trusted
    * project's settings loaded natively, and none of Cognia's tools that
    * duplicate native ones. `pure`: the preset alone, no Cognia tools, and the
@@ -537,6 +549,13 @@ export type SendOptions = {
    * settings only for a trusted cwd.
    */
   engineMode?: import("./agent-modes").EngineMode
+  /** Requested placement for diagnostics only. Execution requires the bound sandbox runtime. */
+  aiSdkSandboxTier?: import("@cognia/plugin-contract/types/sandbox").SandboxShellTier
+  runtimeMeter?: import("./agent-modes").RuntimeMeterOptions
+  /** Upper bound for foreground shell requests, in milliseconds. */
+  bashMaxTimeoutMs?: number
+  /** Allow model-directed folding in the outbound projection only. */
+  contextPruneEnabled?: boolean
   /**
    * Per-send control over telemetry in the Claude Code SUBPROCESS. Whether any
    * telemetry happens at all is decided by the sidecar's own OTLP endpoint —
@@ -1312,6 +1331,7 @@ export { PLUGIN_INTERCEPTOR_REFUSED, isPluginInterceptorRefusal } from "./plugin
 
 export interface SessionEndedEvent {
   type: "session_ended"
+  interrupted?: boolean
   /** Frozen turn owner; late completion must not settle a newer turn. */
   turnId?: string
   /** Safe structured upstream refusal fields, without the response body. */
@@ -1476,6 +1496,8 @@ export interface PluginToolExecEvent {
   type: "plugin_tool_exec"
   sessionId: string
   toolUseId: string
+  /** Logical plan operation, stable across separate IPC attempts. */
+  planCallId?: string
   name: string
   args: Record<string, unknown>
   turnId?: string
@@ -1874,6 +1896,11 @@ export interface ToolHostEvent {
     | PluginToolExecEvent
     | ToolResultReviewEvent
     | {
+        type: "tool_host_hook_audit"
+        sessionId: string
+        audit: Extract<CanonicalAgentEvent, { kind: "hook" }>
+      }
+    | {
         type: "tool_host_pre_tool"
         sessionId: string
         requestId: string
@@ -2115,6 +2142,7 @@ export type ClaudeEvent =
   | PermissionInterruptedEvent
   | ExplicitToolAllowedEvent
   | SDKEventEnvelope
+  | { type: "sdk_option_warning"; sessionId: string; message: string }
   | UsageHeadersEvent
   | PluginToolExecEvent
   | PluginToolCancelEvent
@@ -2209,6 +2237,8 @@ export interface BetaMessage {
 
 export interface SDKAssistantMessage {
   type: "assistant"
+  /** Claude emits one completed block per frame. Other adapters send snapshots. */
+  __cogniaClaudeBlock?: boolean
   message: BetaMessage
   parent_tool_use_id: string | null
   uuid: string
@@ -2224,6 +2254,7 @@ export interface SDKAssistantMessage {
 
 export interface SDKUserMessage {
   type: "user"
+  isReplay?: boolean
   message: { role: "user"; content: BetaContentBlock[] | string }
   parent_tool_use_id: string | null
   uuid: string
@@ -2260,6 +2291,8 @@ export interface SDKResultMessage {
    * outcome needs `classifyStructuredOutcome` rather than a truthiness check.
    */
   structured_output?: unknown
+  /** Per-turn main and auxiliary calls. The ordinary usage field remains main-loop only. */
+  accounting_usage?: Record<string, number>
   total_cost_usd?: number
   uuid: string
   session_id: string
@@ -2917,9 +2950,9 @@ export interface ChatSession {
    */
   composition?: import("./agent-composition").AgentCompositionSelectionV1
   /**
-   * How the thread runs an official engine (ADR-0268 §2): `enhanced` or
-   * `pure`. Absent: the engine's default (Claude Code's runtime preferences, a
-   * Codex configuration's options). Travels to a paired Host with the engine
+   * The thread override for its engine (ADR-0268 §2). A mode that does
+   * not belong to the selected engine is resolved like an absent override.
+   * Travels to a paired Host with the engine
    * pick (`session.runtime`); read and written through
    * `lib/agent/session-runtime-choice.ts`.
    */
@@ -3261,6 +3294,8 @@ export interface StoredMessage {
    * connector.
    */
   platformMessageId?: string
+  /** Denormalized connector scope for the inbound message index. */
+  platformConversationKey?: string
   /** Carries `usage` / `cost` info attached to the result-bearing assistant message. */
   metadata?: Record<string, unknown> & {
     /** Set on inbound messages from a platform connector. */
@@ -6023,8 +6058,12 @@ export interface AppSettings {
    * everywhere unless a specific session / character opts out.
    */
   sandboxDefaultEnabled?: boolean
+  /** Include local project metadata in desktop AI SDK chat startup context. Off by default. */
+  workspaceSnapshotEnabled?: boolean
   /** Claude Code SDK capabilities. Namespace requests require separate per-run approval. */
   claudeCodeRuntime?: ClaudeCodeRuntimePreferences
+  /** Built-in AI SDK engine preferences. */
+  aiSdkRuntime?: import("./agent-modes").AiSdkRuntimePreferences
   /**
    * App-wide default for the always-on **workspace confinement** layer
    * (ADR-0028 "lite"). When true (the default), the sidecar built-in file/bash

@@ -335,6 +335,8 @@ export type AgentCompositionFallbackReason =
 
 export interface AgentCompositionWarning {
   reason: AgentCompositionFallbackReason
+  /** The send-time Host answer when Code fell back to native tools. */
+  codeUnavailableReason?: "killed" | "no-backend" | "no-scratch" | "not-reported" | "unreachable"
   /** The value that was asked for, when there was one. */
   requested?: string
   /** What was used instead. */

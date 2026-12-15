@@ -32,8 +32,13 @@ export interface WindowSelect {
 export interface WindowSpec {
   /** Meter id within the snapshot, e.g. "session" | "weekly". */
   id: string
-  /** i18n key the renderer resolves (built-ins under `subscription.limits.meter.*`). */
-  labelKey: string
+  /**
+   * i18n key the renderer resolves (built-ins under `subscription.limits.meter.*`,
+   * or plugin-scoped keys resolved via `manifest.i18n.locales`).
+   */
+  labelKey?: string
+  /** Optional fallback literal label when no i18n key is declared or found. */
+  label?: string
   /**
    * Dot-path to a pre-computed utilization value (a percent unless `usedPctScale`
    * rescales it). Optional: when omitted, the engine derives utilization from the

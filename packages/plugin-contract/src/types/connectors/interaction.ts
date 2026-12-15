@@ -354,7 +354,9 @@ export interface ConnectorCallbackBindingRow {
   consumedAt?: number
   /** Durable accepted workflow decision; written atomically with consumption. */
   workflowDispatch?: {
-    status: "pending" | "started" | "settled"
+    status: "pending" | "started" | "card_pending" | "settled"
+    originatingMessageId?: string
+    cardState?: "processed" | "denied" | "failed"
     decision: "approve" | "cancel"
     acceptedAt: number
     runId?: string

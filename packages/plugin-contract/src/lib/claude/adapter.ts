@@ -2,6 +2,8 @@
  * The plugin contract's share of `lib/claude/adapter.ts`, which re-exports these.
  */
 export interface UsageInfo {
+  /** One or more model calls omitted usage. Counts are lower bounds. */
+  incomplete?: boolean
   inputTokens?: number
   outputTokens?: number
   /**
@@ -9,6 +11,8 @@ export interface UsageInfo {
    * such as Codex report this independently from per-turn billable usage.
    */
   contextTokens?: number
+  /** Fraction of the input window that triggers built-in context recovery. */
+  autoCompactThreshold?: number
   /** Authoritative live model context-window size, when the provider reports it. */
   contextWindow?: number
   /**

@@ -18,6 +18,10 @@ describe("workflow runner tool constants", () => {
       properties?: Record<string, unknown>
     }
     expect(schema.required).toEqual(["name"])
+    expect(schema.properties).toMatchObject({
+      runId: { type: "string", minLength: 1 },
+      idempotencyKey: { type: "string", minLength: 1 },
+    })
     expect(Object.keys(schema.properties ?? {})).toEqual(expect.arrayContaining(["name", "input"]))
   })
 
