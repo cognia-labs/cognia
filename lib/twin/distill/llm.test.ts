@@ -38,6 +38,7 @@ jest.mock("ai", () => ({
     providerMetadata: {},
   })),
   streamText: jest.fn(({ model }) => ({
+    finishReason: Promise.resolve("stop"),
     textStream: (async function* () {
       yield `stream:${model.__provider}`
     })(),
@@ -545,12 +546,14 @@ describe("readUsageDelta", () => {
 
   it("coalesces missing / non-numeric fields to 0 without throwing", () => {
     expect(readUsageDelta(undefined)).toEqual({
+      incomplete: true,
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
     })
     expect(readUsageDelta({ inputTokens: "x", outputTokens: null })).toEqual({
+      incomplete: true,
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
@@ -577,6 +580,7 @@ describe("readUsageDelta", () => {
       })
     ).toEqual({
       inputTokens: 1000,
+      noCacheTokens: 300,
       outputTokens: 40,
       cacheReadTokens: 700,
       cacheCreationTokens: 120,
@@ -648,17 +652,21 @@ describe("createLlmClient.stream with the real AI SDK (webview runtime)", () => 
   }
 
   it("ends a stream cut off mid-response without leaking an unhandled rejection", async () => {
-    // The SDK's default `onError` logs the stream error.
+    // The terminal observer consumes errors without dumping provider payloads.
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
     const client = clientServing(truncatedStreamModel())
 
     const deltas: string[] = []
-    for await (const delta of client.stream("hi")) deltas.push(delta)
+    await expect(
+      (async () => {
+        for await (const delta of client.stream("hi")) deltas.push(delta)
+      })()
+    ).rejects.toThrow("No output generated")
     await drainRejectionReports()
 
     expect(deltas).toEqual([])
     expect(client.getUsageSnapshot()).toMatchObject({ inputTokens: 0, outputTokens: 0 })
-    expect(consoleError).toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
 
@@ -667,13 +675,23 @@ describe("createLlmClient.stream with the real AI SDK (webview runtime)", () => 
     const abort = new AbortController()
 
     const deltas: string[] = []
-    for await (const delta of client.stream("hi", { abortSignal: abort.signal })) {
-      deltas.push(delta)
-      abort.abort()
-    }
+    await expect(
+      (async () => {
+        for await (const delta of client.stream("hi", { abortSignal: abort.signal })) {
+          deltas.push(delta)
+          abort.abort()
+        }
+      })()
+    ).rejects.toMatchObject({ name: "AbortError" })
     await drainRejectionReports()
 
     expect(abort.signal.aborted).toBe(true)
     expect(deltas).toEqual(["partial answer"])
   })
+})
+
+it("distinguishes unavailable counters from legitimate zero token counts", () => {
+  expect(readUsageDelta({ inputTokens: 10 })).toMatchObject({ inputTokens: 10, incomplete: true })
+  expect(readUsageDelta({ inputTokens: 10, outputTokens: -1 })).toMatchObject({ incomplete: true })
+  expect(readUsageDelta({ inputTokens: 10, outputTokens: 0 })).not.toHaveProperty("incomplete")
 })

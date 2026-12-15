@@ -10,7 +10,7 @@ import {
 import type { TauriHttpRequest } from "@/lib/connectors/tauri/commands"
 import { MAX_REMOTE_DOC_RESPONSE_BYTES } from "@/lib/docs-providers/limits"
 import { inspect } from "node:util"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { createHash } from "node:crypto"
 import {
@@ -26,7 +26,7 @@ jest.mock("@/lib/docs-providers/registry", () => ({
 }))
 
 describe("kept source authority", () => {
-  const fixture = createDbTestFixture({ seeded: false })
+  const fixture = createRecreatedDbTestFixture({ seeded: false })
   const source = {
     captureId: "3696b50c-fbf3-49d5-8965-b4169111100a",
     providerId: "lark",

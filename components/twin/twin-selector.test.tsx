@@ -4,7 +4,7 @@
  * the component mutates the database via lib/db/twins.ts.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -15,14 +15,11 @@ jest.mock("@/lib/twin/lifecycle", () => ({
 
 import { TwinSelector } from "./twin-selector"
 import { createTwin, listTwins } from "@/lib/db/twins"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import type { Twin } from "@/types/twin"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   mockRemoveTwin.mockImplementation(async (id: string) => {
     const { deleteTwin } = jest.requireActual("@/lib/db/twins") as typeof import("@/lib/db/twins")
     const value = await deleteTwin(id, { skipExternalCleanup: true })

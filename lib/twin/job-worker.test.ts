@@ -7,7 +7,7 @@
  * this suite mocks the distill runner so it can drive the result shape.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const mockRunDistill = jest.fn()
 jest.mock("./distill/job-runner", () => ({
@@ -20,7 +20,7 @@ jest.mock("./ingest/job-runner", () => ({
 }))
 
 import { processJob, type JobWorkerConfig } from "./job-worker"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { cancelJob, createTwinJob, getTwinJob, pauseJob } from "@/lib/db/twin-jobs"
 import { createTwin, getTwin, setTwinEmbeddingIndex } from "@/lib/db/twins"
 import { createTwinChunk } from "@/lib/db/twin-chunks"
@@ -54,11 +54,9 @@ const distillResult = (partialFailures: Record<string, string>): RunDistillResul
   partialFailures,
 })
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().twinJobs.clear()
   mockRunDistill.mockReset()
 })

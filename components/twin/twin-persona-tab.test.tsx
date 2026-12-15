@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -61,19 +61,14 @@ jest.mock("@/components/ui/tabs", () => {
 })
 
 import { TwinPersonaTab } from "./twin-persona-tab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { addEntity, appendPlaybooks, appendStyleSamples } from "@/lib/db/twin-profile"
 import {
   registerMockExtension,
   clearAllMockExtensions,
 } from "@/components/plugins/test-utils/register-mock-extension"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 afterEach(() => {
   clearAllMockExtensions()

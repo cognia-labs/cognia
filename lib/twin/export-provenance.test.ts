@@ -63,3 +63,12 @@ describe("resolveSessionTwinProvenance", () => {
     })
   })
 })
+
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: jest.fn(async () => ({ twinId: "inherited" })),
+}))
+it("uses effective character provenance by default", async () => {
+  await expect(
+    resolveSessionTwinProvenance({ id: "s", characterId: "variant" } as never)
+  ).resolves.toEqual([expect.objectContaining({ sourceId: "inherited" })])
+})

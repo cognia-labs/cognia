@@ -5,7 +5,7 @@
  * converge on the same `CryptoKey` so round-trip behaviour matches.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   __resetRedactionKey,
   decryptRedactionMap,
@@ -14,13 +14,11 @@ import {
   RedactionKeyMismatchError,
 } from "./redaction-key"
 import { redactText } from "@cognia/redact"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await __resetRedactionKey()
 })
 

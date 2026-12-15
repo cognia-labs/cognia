@@ -192,3 +192,11 @@ describe("entity merge prompt (ADR-0236)", () => {
     expect(calls[0]).toContain('[2] name="Platform" aliases=[]')
   })
 })
+
+it("keeps the original bucket if a prompt contains personal data", async () => {
+  const llm = { complete: jest.fn(async () => "{}") }
+  const entities = [person("alice@example.com"), person("Ada")]
+  const result = await runEntityMergeAgent(llm, { entities, minBucket: 2 })
+  expect(result.merged).toEqual(entities)
+  expect(llm.complete).not.toHaveBeenCalled()
+})

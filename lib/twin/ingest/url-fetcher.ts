@@ -18,6 +18,8 @@
 import { parseHTML } from "@cognia/document/parsers/html-parser"
 import { scrapePlatform } from "@/lib/web/reader/dispatch"
 import { fetchViaJina } from "@/lib/web/reader/jina"
+import { readBoundedPlatformText } from "@/lib/web/reader/types"
+import type { PlatformRequestInit } from "@/lib/network/platform-fetch"
 import { assertFetchTargetAllowed } from "@/lib/web/fetch-guard"
 
 const HTTP_TIMEOUT_MS = 30_000
@@ -67,7 +69,11 @@ export async function fetchUrlAsRawSource(
   url: string,
   opts: FetchUrlOptions = {}
 ): Promise<FetchedUrl> {
-  const fetchImpl = opts.fetchImpl ?? fetch
+  const transport = opts.fetchImpl ?? fetch
+  const fetchImpl: typeof fetch = (input, init) => {
+    const options: PlatformRequestInit = { ...init, blockPrivateHosts: !opts.allowPrivateHosts }
+    return transport(input, options)
+  }
 
   // 0. SSRF guard — reject non-http(s) schemes and private/loopback targets
   //    before any network is touched (throws; caller surfaces the message).
@@ -90,24 +96,30 @@ export async function fetchUrlAsRawSource(
   }
 
   // 2. Generic fetch.
-  let response: Response
-  if (opts.signal) {
-    response = await fetchImpl(url, { signal: opts.signal })
-  } else {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS)
-    try {
-      response = await fetchImpl(url, { signal: controller.signal })
-    } finally {
-      clearTimeout(timer)
-    }
+  let contentType = ""
+  const controller = opts.signal ? undefined : new AbortController()
+  const timer = controller ? setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS) : undefined
+  let raw: string
+  try {
+    const result = await readBoundedPlatformText(
+      url,
+      async (input, init) => {
+        const response = await fetchImpl(input, init)
+        contentType = response.headers.get("content-type") ?? ""
+        return response
+      },
+      {
+        signal: opts.signal ?? controller?.signal,
+        statusSource: "origin",
+        label: "Twin import",
+        transportManualRedirects: false,
+      }
+    )
+    if (!result.ok) throw new Error(result.error)
+    raw = result.text
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
-  if (!response.ok) {
-    throw new Error(`Fetch failed: ${response.status} ${response.statusText}`)
-  }
-
-  const contentType = response.headers.get("content-type") ?? ""
-  const raw = await response.text()
   const isHtml = contentType.toLowerCase().includes("html")
 
   let text = raw

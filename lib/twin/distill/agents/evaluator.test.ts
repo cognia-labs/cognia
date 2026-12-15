@@ -141,3 +141,13 @@ describe("runEvaluator", () => {
     expect(promptArg).not.toContain("A".repeat(1501))
   })
 })
+
+it("withholds unredacted drafts from the evaluator", async () => {
+  const llm = mockLlm("{}")
+  const draft = makeDraft("d", {
+    kind: "character",
+    data: { name: "A", systemPrompt: "alice@example.com" },
+  })
+  await expect(runEvaluator(llm, { drafts: [draft] })).rejects.toThrow("PII")
+  expect(llm.complete).not.toHaveBeenCalled()
+})

@@ -93,3 +93,13 @@ describe("runStyleAgent", () => {
     expect(promptArg).not.toContain("[c5]")
   })
 })
+
+it("withholds unredacted chunks", async () => {
+  const llm = mockLlm("{}")
+  await expect(
+    runStyleAgent(llm, {
+      chunks: [makeChunk("c1", "Use alice@example.com to discuss next steps.")],
+    })
+  ).rejects.toThrow("PII")
+  expect(llm.complete).not.toHaveBeenCalled()
+})

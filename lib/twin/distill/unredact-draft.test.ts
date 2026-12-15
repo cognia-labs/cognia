@@ -86,9 +86,7 @@ describe("loadTwinUnredactMap", () => {
     await seedSourceWithMap("twin_b", "src3", "Unrelated mallory@example.com noise")
     const merged = await loadTwinUnredactMap("twin_a")
     const originals = Object.values(merged).map((r) => r.original)
-    // The PHONE regex's `\b` anchor lands inside the leading "+", so the
-    // captured original is just the digit run. Acceptable for restore.
-    expect(originals).toEqual(expect.arrayContaining(["alice@example.com", "14155550100"]))
+    expect(originals).toEqual(expect.arrayContaining(["alice@example.com", "+14155550100"]))
     // Bob's record from twin_b is not in twin_a's map.
     expect(originals).not.toContain("mallory@example.com")
   })
@@ -194,4 +192,17 @@ describe("applyUnredactSelection", () => {
       ])
     ).toBe(payload)
   })
+})
+
+it("leaves ambiguous tokens redacted even when a later source repeats one value", async () => {
+  for (const [i, text] of ["alice@example.com", "bob@example.com", "alice@example.com"].entries())
+    await seedSourceWithMap("t", String(i), text)
+  expect(await loadTwinUnredactMap("t")).toEqual({})
+})
+it("restores once without recursively expanding the original text", () => {
+  const result = applyUnredactSelection(buildDraft("t", "<NAME_001>").payload, [
+    { placeholder: "<NAME_001>", original: "<EMAIL_001>", keep: true },
+    { placeholder: "<EMAIL_001>", original: "alice@example.com", keep: true },
+  ])
+  expect(result.data).toMatchObject({ systemPrompt: "<EMAIL_001>" })
 })

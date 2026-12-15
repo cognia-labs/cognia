@@ -10,7 +10,7 @@
  *   • the page header: description, worker status chip and the view tabs
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -115,7 +115,7 @@ jest.mock("motion/react", () => {
 })
 
 import { TwinPanel } from "./twin-panel"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createCharacter } from "@/lib/db/characters"
 import { createTwinSource } from "@/lib/db/twin-sources"
 import { createTwinDraft } from "@/lib/db/twin-drafts"
@@ -127,11 +127,9 @@ import {
 // Dexie + RTL integration flows; give a cold IndexedDB open headroom over 5s.
 jest.setTimeout(20000)
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   const db = getDb()
   await Promise.all([
     db.twinSources.clear(),

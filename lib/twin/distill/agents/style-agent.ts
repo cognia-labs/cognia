@@ -10,6 +10,7 @@
 
 import { extractJson, type LlmClient } from "../llm"
 import { selectStyleCandidates } from "../heuristics/style-prefilter"
+import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { STYLE_AGENT_PROMPT } from "../prompts"
 import type { StyleSample, TwinChunk } from "@/types/twin"
@@ -71,6 +72,7 @@ export async function runStyleAgent(
     })
   ).text
 
+  if (!hasNoLeakingPii(prompt)) throw new Error("Distill prompt contains unredacted PII")
   const response = await llm.complete(prompt, { temperature: 0, maxTokens: 4000 })
   const parsed = extractJson<{ samples?: RawStyleSample[] }>(response)
   const rawList = Array.isArray(parsed.samples) ? parsed.samples : []

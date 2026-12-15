@@ -6,7 +6,7 @@
  * retrieval kernel — without touching the network.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 // Mock the embedding module before any imports that reach into it.
 // `applyTwinContext` calls `generateEmbedding` for the user message; the
@@ -58,7 +58,7 @@ jest.mock("@cognia/rag/query-expansion", () => {
 import { applyTwinContext, __flushStyleBackfills } from "./apply-twin-context"
 import type { ApplyTwinContextDeps } from "./apply-twin-context"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createTwinSource } from "@/lib/db/twin-sources"
 import { bulkCreateTwinChunks } from "@/lib/db/twin-chunks"
 import {
@@ -81,14 +81,12 @@ import {
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import { TWIN_SYSTEM_TEMPLATE_PROMPTS } from "./system-prompt-template"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   // Settle any fire-and-forget style backfill from the previous case against
   // the old DB before we tear it down, so it can't write into the next test.
   await __flushStyleBackfills()
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   const db = getDb()
   await Promise.all([db.twinSources.clear(), db.twinChunks.clear(), db.twinProfile.clear()])
   __resetRetrievalSearchCache()
@@ -331,7 +329,10 @@ describe("applyTwinContext", () => {
   it("ranks a keyword match the vector search missed alongside the vector hit", async () => {
     mockEmbedding()
     await seedTwinChunk({ content: "team onboarding overview and welcome", vectorDocId: "vec_sem" })
-    await seedTwinChunk({ content: "annual payroll reconciliation procedure", vectorDocId: "vec_kw" })
+    await seedTwinChunk({
+      content: "annual payroll reconciliation procedure",
+      vectorDocId: "vec_kw",
+    })
     // Vector search returns ONLY the semantic chunk — it misses the keyword one.
     const store = makeFakeStore({
       onSearch: () => [
@@ -376,7 +377,10 @@ describe("applyTwinContext", () => {
   })
 
   it("passes the reranker through the caller's guard", async () => {
-    await seedTwinChunk({ content: "annual payroll reconciliation procedure", vectorDocId: "vec_g" })
+    await seedTwinChunk({
+      content: "annual payroll reconciliation procedure",
+      vectorDocId: "vec_g",
+    })
     await seedTwinChunk({ content: "payroll calendar for the year", vectorDocId: "vec_g2" })
     const scorer = jest.fn(async () => 0.5)
     const guard = jest.fn(() => ({ model: "lexical", scorer }))

@@ -107,12 +107,14 @@ export async function runDistillJob(input: RunDistillInput): Promise<RunDistillR
   const embeddingFn = input.embedding
     ? async (summary: string): Promise<number[]> => {
         throwIfTwinJobInterrupted(input.signal)
+        if (!hasNoLeakingPii(summary)) throw new Error("Style summary contains unredacted PII")
         const config = input.embedding!
         const result = await generateEmbedding(
           summary,
           {
             provider: config.provider,
             model: config.model,
+            dimensions: config.dimensions,
             baseURL: config.baseURL,
             bedrock: config.bedrock,
           },

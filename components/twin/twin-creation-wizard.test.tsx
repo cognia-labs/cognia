@@ -6,7 +6,7 @@ import { selectOption } from "@/lib/testing/select-option"
  * orchestration (create → seed → readiness → bind → finish) deterministically.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -60,7 +60,7 @@ import { TwinCreationWizard } from "./twin-creation-wizard"
 import { isTwinDistillConfigComplete } from "./use-twin-worker"
 import { enqueueIngestJob } from "@/lib/twin/ingest"
 import { enqueueDistillJob } from "@/lib/twin/distill"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { listTwins } from "@/lib/db/twins"
 import { getTwinRuntimeSettings } from "@/lib/db/twin-runtime-settings"
 import { createCharacter, listCharacters } from "@/lib/db/characters"
@@ -74,11 +74,9 @@ jest.setTimeout(20000)
 const mockedIngest = jest.mocked(enqueueIngestJob)
 const mockedDistill = jest.mocked(enqueueDistillJob)
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   const db = getDb()
   await Promise.all([
     db.twins.clear(),

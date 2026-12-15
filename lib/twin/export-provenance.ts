@@ -7,7 +7,7 @@ export async function resolveSessionTwinProvenance(
   session: ChatSession,
   messages: ReadonlyArray<{ metadata?: unknown }> = [],
   getCharacter: (id: string) => Promise<{ twinId?: string } | undefined> = async (id) =>
-    (await import("@/lib/db/schema")).getDb().characters.get(id)
+    (await import("@/lib/db/characters")).resolveCharacterById(id)
 ): Promise<ShareProvenance[] | undefined> {
   const durable = messages.flatMap((message) => {
     const metadata = message.metadata as { provenance?: ShareProvenance[] } | undefined

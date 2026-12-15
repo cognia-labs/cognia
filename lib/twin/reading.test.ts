@@ -90,3 +90,9 @@ describe("createTwinFragmentReader", () => {
     expect(budget.report()).toMatchObject({ calls: 1, readChars: "first".length + "second".length })
   })
 })
+
+it("does not fetch a cancelled fragment", async () => {
+  await expect(
+    reader().reader.read({ source: "src-1", hit: "vd-b", signal: AbortSignal.abort() })
+  ).rejects.toMatchObject({ name: "AbortError" })
+})

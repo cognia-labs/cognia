@@ -185,3 +185,13 @@ describe("runKnowledgeAgent", () => {
     ])
   })
 })
+
+it("withholds unredacted chunks", async () => {
+  const llm = mockLlm("{}")
+  await expect(
+    runKnowledgeAgent(llm, {
+      chunks: [makeChunk("c1", "Use alice@example.com to discuss next steps.")],
+    })
+  ).rejects.toThrow("PII")
+  expect(llm.complete).not.toHaveBeenCalled()
+})

@@ -80,3 +80,19 @@ describe("pickFormatForUrl", () => {
     expect(pickFormatForUrl("application/json")).toBe("markdown")
   })
 })
+
+it("uses bounded guarded fetch for generic imports", async () => {
+  const fetchImpl = jest.fn(async () => new Response("article"))
+  await fetchUrlAsRawSource("https://example.com/", { fetchImpl })
+  expect(fetchImpl).toHaveBeenCalledWith(
+    "https://example.com/",
+    expect.objectContaining({ redirect: "manual", blockPrivateHosts: true })
+  )
+})
+it("checks a transport's final URL before reading it", async () => {
+  const response = new Response("article")
+  Object.defineProperty(response, "url", { value: "http://localhost/" })
+  await expect(
+    fetchUrlAsRawSource("https://example.com/", { fetchImpl: async () => response })
+  ).rejects.toThrow()
+})

@@ -3,6 +3,7 @@
  */
 
 import { extractJson, type LlmClient } from "../llm"
+import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { KNOWLEDGE_AGENT_PROMPT } from "../prompts"
 import type { DecisionRecord, EntityRole, ProfileEntity, TwinChunk } from "@/types/twin"
@@ -79,6 +80,7 @@ export async function runKnowledgeAgent(
     })
   ).text
 
+  if (!hasNoLeakingPii(prompt)) throw new Error("Distill prompt contains unredacted PII")
   const response = await llm.complete(prompt, { temperature: 0, maxTokens: 3500 })
   const parsed = extractJson<{
     entities?: RawEntity[]

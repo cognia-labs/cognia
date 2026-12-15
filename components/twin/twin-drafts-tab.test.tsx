@@ -5,7 +5,7 @@
  * worst quality), accept / reject buttons, and status badge variants.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -61,16 +61,14 @@ jest.mock("@/lib/twin/distill/unredact-draft", () => {
 
 import { TwinDraftsTab } from "./twin-drafts-tab"
 import { previewUnredact } from "@/lib/twin/distill/unredact-draft"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createTwinDraft } from "@/lib/db/twin-drafts"
 
 const mockPreviewUnredact = previewUnredact as jest.MockedFunction<typeof previewUnredact>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await Promise.all([
     getDb().twinDrafts.clear(),
     getDb().characters.clear(),

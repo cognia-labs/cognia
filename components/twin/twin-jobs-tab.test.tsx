@@ -5,7 +5,7 @@
  * action on failed jobs, and queue-ingest/queue-distill buttons.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -32,7 +32,7 @@ jest.mock("@/components/rag/retrieval-control-panel", () => ({
 }))
 
 import { TwinJobsTab } from "./twin-jobs-tab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createTwinSource } from "@/lib/db/twin-sources"
 import type { TwinJob } from "@/types/twin"
 
@@ -54,11 +54,9 @@ async function seedJob(overrides: Partial<TwinJob> = {}): Promise<TwinJob> {
   return job
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await Promise.all([getDb().twinJobs.clear(), getDb().twinSources.clear()])
 })
 

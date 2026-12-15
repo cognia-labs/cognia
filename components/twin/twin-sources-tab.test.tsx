@@ -5,7 +5,7 @@
  * badge, toggle of the uploader, and delete action.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -62,7 +62,7 @@ jest.mock("next/navigation", () => ({
 }))
 
 import { TwinSourcesTab } from "./twin-sources-tab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { createTwinSource, listTwinSourcesByTwin } from "@/lib/db/twin-sources"
 import { listTwinJobsByTwin } from "@/lib/db/twin-jobs"
 import { captureKeptCopyConnection } from "@/lib/docs-providers/kept-copy-source"
@@ -105,6 +105,7 @@ it("shows a disconnected/deleted kept source while retaining local preview and n
   expect(await screen.findByText(/source-deleted|Source deleted/i)).toBeInTheDocument()
 })
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockToastError.mockClear()
   const actualTwinSources = jest.requireActual(
@@ -114,10 +115,7 @@ beforeEach(async () => {
     await actualTwinSources.deleteTwinSource(id)
     return { ok: true, removed: true }
   })
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().twinSources.clear()
   mockSearchParams.current = new URLSearchParams()
 })

@@ -3,6 +3,7 @@
  */
 
 import { extractJson, type LlmClient } from "../llm"
+import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EVALUATOR_PROMPT } from "../prompts"
 import type { TwinDraft, TwinDraftEvaluation } from "@/types/twin"
@@ -63,6 +64,7 @@ export async function runEvaluator(
     })
   ).text
 
+  if (!hasNoLeakingPii(prompt)) throw new Error("Distill prompt contains unredacted PII")
   const response = await llm.complete(prompt, { temperature: 0.1, maxTokens: 3000 })
   const parsed = extractJson<{ evaluations?: RawEvaluation[] }>(response)
   const rawList = Array.isArray(parsed.evaluations) ? parsed.evaluations : []

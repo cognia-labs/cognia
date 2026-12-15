@@ -7,7 +7,7 @@
 
 import React from "react"
 import { act, render, screen } from "@testing-library/react"
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("motion/react", () => ({
   motion: {
@@ -38,7 +38,6 @@ import {
   __resetTwinInjectLog,
   type TwinInjectLogEntry,
 } from "@/lib/twin/runtime/inject-log"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 
 const entry = (overrides: Partial<TwinInjectLogEntry>): TwinInjectLogEntry => ({
   ts: Date.now(),
@@ -53,11 +52,9 @@ const entry = (overrides: Partial<TwinInjectLogEntry>): TwinInjectLogEntry => ({
   ...overrides,
 })
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   __resetTwinInjectLog()
 })
 

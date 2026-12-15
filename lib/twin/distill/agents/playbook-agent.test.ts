@@ -83,3 +83,15 @@ describe("runPlaybookAgent", () => {
     expect(result.playbooks[0].confidence).toBe(1)
   })
 })
+
+it("withholds unredacted chunks", async () => {
+  const llm = mockLlm("{}")
+  await expect(
+    runPlaybookAgent(llm, {
+      chunks: ["c1", "c2", "c3"].map((id) =>
+        makeChunk(id, "Use alice@example.com to discuss next steps.")
+      ),
+    })
+  ).rejects.toThrow("PII")
+  expect(llm.complete).not.toHaveBeenCalled()
+})

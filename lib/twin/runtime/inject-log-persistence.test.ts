@@ -1,15 +1,10 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting, whenSeeded } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { queryRecent } from "@/lib/db/agent-traces"
 import { persistTwinInject, readPersistedTwinInjectLog } from "./inject-log"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("Twin inject trace persistence", () => {
   it("persists and restores ID-only retrieval metadata without content", async () => {

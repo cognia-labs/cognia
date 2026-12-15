@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -38,7 +38,6 @@ jest.mock("@/components/ui/dialog", () => ({
 }))
 
 import { PlaybooksSubtab } from "./playbooks-subtab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { appendPlaybooks, getTwinProfile } from "@/lib/db/twin-profile"
 import type { Playbook } from "@/types/twin"
 
@@ -56,12 +55,8 @@ function makePlaybook(id: string, extras: Partial<Playbook> = {}): Playbook {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("PlaybooksSubtab", () => {
   it("renders empty hint when no playbooks", () => {

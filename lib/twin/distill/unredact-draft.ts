@@ -50,20 +50,28 @@ const PLACEHOLDER_RE = new RegExp(PII_PLACEHOLDER_SOURCE, "g")
 /**
  * Read every `redactionMapEnc` blob for a twin and merge them into one
  * placeholder → record lookup. If the same placeholder shows up in two
- * sources (counter resets per source, so collisions are real), the first
- * source wins — the UI can break ties later if it ever matters.
+ * sources (counter resets per source, so collisions are real), omit it
+ * unless every source agrees on the original.
  */
 export async function loadTwinUnredactMap(
   twinId: string
 ): Promise<Record<string, RedactionRecord>> {
   const sources = await listTwinSourcesByTwin(twinId)
-  const merged: Record<string, RedactionRecord> = {}
+  const merged: Record<string, RedactionRecord> = Object.create(null)
+  const ambiguous = new Set<string>()
   for (const source of sources) {
     if (!source.redactionMapEnc) continue
     try {
       const map = await decryptRedactionMap(source.redactionMapEnc)
       for (const [key, record] of Object.entries(map)) {
-        if (!merged[key]) merged[key] = record
+        if (ambiguous.has(key)) continue
+        if (
+          merged[key] &&
+          (merged[key].original !== record.original || merged[key].kind !== record.kind)
+        ) {
+          delete merged[key]
+          ambiguous.add(key)
+        } else merged[key] = record
       }
     } catch (err) {
       console.warn("loadTwinUnredactMap: decrypt failed for source", {
@@ -128,23 +136,15 @@ export function applyUnredactSelection(
   if (selection.length === 0) return payload
   const restored = selection.filter((p) => p.keep)
   if (restored.length === 0) return payload
-  const json = JSON.stringify(payload)
-  let next = json
-  for (const { placeholder, original } of restored) {
-    next = next.split(placeholder).join(escapeForJson(original))
+  const values = new Map(restored.map((p) => [p.placeholder, p.original]))
+  function restore(value: unknown): unknown {
+    if (typeof value === "string")
+      return value.replace(PLACEHOLDER_RE, (token) => values.get(token) ?? token)
+    if (Array.isArray(value)) return value.map(restore)
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, restore(child)]))
+    }
+    return value
   }
-  return JSON.parse(next) as TwinDraft["payload"]
-}
-
-/**
- * The placeholder lives inside a JSON string — when we splice the
- * original PII back in, that value also has to be JSON-safe so the
- * subsequent `JSON.parse(next)` round-trips cleanly. `JSON.stringify`
- * gives us escaped quotes / backslashes / control chars; we strip the
- * surrounding quotes since the placeholder itself was un-quoted in the
- * stringified payload.
- */
-function escapeForJson(value: string): string {
-  const quoted = JSON.stringify(value)
-  return quoted.slice(1, quoted.length - 1)
+  return restore(payload) as TwinDraft["payload"]
 }

@@ -3,6 +3,7 @@
  */
 
 import { extractJson, type LlmClient } from "../llm"
+import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { PLAYBOOK_AGENT_PROMPT } from "../prompts"
 import type { Playbook, PlaybookExample, PlaybookStep, TwinChunk } from "@/types/twin"
@@ -90,6 +91,7 @@ export async function runPlaybookAgent(
     })
   ).text
 
+  if (!hasNoLeakingPii(prompt)) throw new Error("Distill prompt contains unredacted PII")
   const response = await llm.complete(prompt, { temperature: 0, maxTokens: 4000 })
   const parsed = extractJson<{ playbooks?: RawPlaybook[] }>(response)
   const rawList = Array.isArray(parsed.playbooks) ? parsed.playbooks : []

@@ -6,7 +6,7 @@
  * chat exports, DingTalk) runs the real importer code.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import JSZip from "jszip"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
@@ -20,7 +20,7 @@ import {
   stageUrl,
 } from "./stage"
 import { LarkIngestError } from "./lark-doc-fetcher"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { deleteTwinSource, listTwinSourcesByTwin } from "@/lib/db/twin-sources"
 import { twinSourceProvenance } from "./source-registration"
 import { resolveKeptCopySource } from "@/lib/docs-providers/kept-copy-source"
@@ -638,11 +638,9 @@ describe("stagePaste", () => {
 })
 
 describe("commitStagedSources", () => {
+  const restoreDb = setupDbTestFixture()
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-    getDb()
-    await whenSeeded()
+    await restoreDb()
     await getDb().twinSources.clear()
   })
 

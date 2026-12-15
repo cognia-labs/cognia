@@ -6,6 +6,10 @@
  * nested in an array/object slipped through.
  */
 
+jest.mock("@cognia/vector/embedding", () => ({
+  generateEmbedding: jest.fn(async () => ({ embedding: [1, 2] })),
+}))
+import { generateEmbedding } from "@cognia/vector/embedding"
 const mockListTwinChunksByTwin = jest.fn()
 const mockBulkCreateTwinDrafts = jest.fn()
 const mockUpdateJobProgress = jest.fn()
@@ -111,7 +115,17 @@ it("persists decisions returned by the existing orchestration call", async () =>
   await runDistillJob({
     job: { id: "job-1", twinId: "twin-1" } as never,
     llm: { complete: jest.fn() },
+    embedding: { provider: "openai", model: "test", apiKey: "test", dimensions: 2 },
   })
+  const { embeddingFn } = mockUpsertStyleSamples.mock.calls[0][2]
+  await expect(embeddingFn("alice@example.com")).rejects.toThrow("PII")
+  expect(generateEmbedding).not.toHaveBeenCalled()
+  await embeddingFn("safe")
+  expect(generateEmbedding).toHaveBeenCalledWith(
+    "safe",
+    expect.objectContaining({ dimensions: 2 }),
+    "test"
+  )
 
   expect(mockUpsertDecisions).toHaveBeenCalledWith("twin-1", [decision])
 })

@@ -38,12 +38,14 @@ export function createTwinFragmentReader(
     readOutline: notReadable,
     locate: notReadable,
     async read(request) {
+      request.signal?.throwIfAborted()
       budget.consumeCall()
       readingIdentifier(request.source)
       if (request.hit === undefined) failReading("hit_required")
       readingIdentifier(request.hit)
       const maxChars = readingNumber(request.maxChars, budget.maxReadChars, 1, budget.maxReadChars)
       const chunk = await deps.chunkByHit(request.hit)
+      request.signal?.throwIfAborted()
       if (!chunk || chunk.twinId !== scope.twinId || chunk.sourceId !== request.source)
         failReading("chunk_unavailable")
       if (request.generationId !== undefined && request.generationId !== chunk.generationId)
@@ -55,6 +57,7 @@ export function createTwinFragmentReader(
             candidate.twinId === scope.twinId && candidate.generationId === chunk.generationId
         )
         .sort((a, b) => a.charStart - b.charStart)
+      request.signal?.throwIfAborted()
       const at = siblings.findIndex((candidate) => candidate.id === chunk.id)
       const window = at < 0 ? [chunk] : siblings.slice(Math.max(0, at - 1), at + 2)
       let remaining = Math.min(maxChars, budget.remainingChars())

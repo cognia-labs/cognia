@@ -19,6 +19,7 @@
  */
 
 import { extractJson, type LlmClient } from "../llm"
+import { hasNoLeakingPii } from "@cognia/redact"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { ENTITY_MERGE_AGENT_PROMPT } from "../prompts"
 import type { EntityRole, ProfileEntity } from "@/types/twin"
@@ -173,7 +174,9 @@ export async function runEntityMergeAgent(
       continue
     }
     try {
-      const response = await llm.complete(await buildClusterPrompt(role, bucket), {
+      const prompt = await buildClusterPrompt(role, bucket)
+      if (!hasNoLeakingPii(prompt)) throw new Error("Distill prompt contains unredacted PII")
+      const response = await llm.complete(prompt, {
         temperature: 0,
         maxTokens: MAX_TOKENS,
       })

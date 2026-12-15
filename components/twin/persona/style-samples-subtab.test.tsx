@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -38,7 +38,6 @@ jest.mock("@/components/ui/dialog", () => ({
 }))
 
 import { StyleSamplesSubtab } from "./style-samples-subtab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { appendStyleSamples, getTwinProfile } from "@/lib/db/twin-profile"
 import type { StyleSample } from "@/types/twin"
 
@@ -58,12 +57,8 @@ function makeStyleSample(id: string, extras: Partial<StyleSample> = {}): StyleSa
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("StyleSamplesSubtab", () => {
   it("renders empty hint when no samples", () => {

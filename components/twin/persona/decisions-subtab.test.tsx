@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import React from "react"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -33,7 +33,6 @@ jest.mock("@/components/ui/alert-dialog", () => ({
 }))
 
 import { DecisionsSubtab } from "./decisions-subtab"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { addDecision, getTwinProfile } from "@/lib/db/twin-profile"
 import type { DecisionRecord } from "@/types/twin"
 
@@ -47,12 +46,8 @@ const decision: DecisionRecord = {
   timestamp: 1,
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 it("adds a pinned manual decision", async () => {
   render(<DecisionsSubtab twinId={TWIN_ID} decisions={[]} />)
