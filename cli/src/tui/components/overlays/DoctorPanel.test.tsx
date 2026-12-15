@@ -49,6 +49,9 @@ describe("DoctorPanel", () => {
       />
     )
     expect(container.textContent).toContain("— render p95 · — resize p95")
+    // Where a key's wait goes is part of the same report.
+    expect(container.textContent).toContain("Input and output timing")
+    expect(container.textContent).toMatch(/Input to echo\s+—/)
   })
   it("renders all diagnostic sections", () => {
     const { container } = render(

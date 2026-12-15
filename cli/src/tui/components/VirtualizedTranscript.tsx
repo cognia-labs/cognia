@@ -13,11 +13,13 @@ import {
   settleVirtualWindow,
   virtualWindow,
   type LazyBlockMetric,
+  type LiveReplyMetric,
   type VirtualBlockMetric,
 } from "../state/virtual-block-index"
 import {
   cellToTerminalBlock,
   cellRenderRevision,
+  StreamingReplyBlock,
   TerminalBlockCache,
   type TerminalBlockCacheKey,
 } from "../render/cell-terminal-block"
@@ -46,6 +48,21 @@ let latestBlockCache = new TerminalBlockCache()
 
 /** Columns the focused cell gives up to its accent bar (the bar and a space). */
 const FOCUS_GUTTER = 2
+
+/** Viewports of rows mounted above and below the visible one. */
+const OVERSCAN_VIEWPORTS = 2
+
+/**
+ * Columns a transcript row may fill at a terminal width. Never paint a line
+ * into the terminal's final column: a line whose last grapheme lands there
+ * arms the terminal's deferred auto-wrap; Ink then positions the following row
+ * and the terminal consumes/overwrites its first grapheme. Reserving one cell
+ * keeps Yoga's rows and the terminal's cursor model aligned (especially visible
+ * on paragraph-leading capitals).
+ */
+export function transcriptRowWidth(columns: number): number {
+  return Math.max(1, Math.floor(columns) - 1)
+}
 
 /** Quiet time after the last layout change before off-screen blocks are laid
  * out, so a resize drag pays only for each intermediate width's window. */
@@ -150,6 +167,7 @@ export function VirtualizedTranscript({
   onMatchRow,
   clickActive = true,
   popupOpenRef,
+  live,
 }: {
   cells: Cell[]
   width: number
@@ -173,6 +191,13 @@ export function VirtualizedTranscript({
   clickActive?: boolean
   /** Live ref telling whether a composer popup (/ or @) is currently open (P21). */
   popupOpenRef?: React.RefObject<boolean>
+  /**
+   * The live turn, drawn right below the committed rows. It receives the
+   * content row it starts on — exact, because every committed row above it is
+   * accounted for — so a {@link LiveReply} in it can mount only its rows near
+   * the viewport, in the same coordinates as the history.
+   */
+  live?: (startRow: number) => React.ReactNode
 }) {
   const theme = useTheme()
   const prefs = useRenderPrefs()
@@ -181,12 +206,7 @@ export function VirtualizedTranscript({
   const locale = useCliLocale()
   const containerRef = React.useRef<DOMElement | null>(null)
   const blockCache = React.useMemo(() => new TerminalBlockCache(), [])
-  // Never paint a transcript line into the terminal's final column. A line
-  // whose last grapheme lands there arms the terminal's deferred auto-wrap;
-  // Ink then positions the following row and the terminal consumes/overwrites
-  // its first grapheme. Reserving one cell keeps Yoga's rows and the terminal's
-  // cursor model aligned (especially visible on paragraph-leading capitals).
-  const safeWidth = Math.max(1, Math.floor(width) - 1)
+  const safeWidth = transcriptRowWidth(width)
   // One string per theme / preference set, reused by every cache key, so an
   // unchanged key compares by reference.
   const themeKey = React.useMemo(() => JSON.stringify(theme), [theme])
@@ -340,7 +360,8 @@ export function VirtualizedTranscript({
       }
       return block.rowCount
     }
-    const settle = () => settleVirtualWindow(lazy, layOut, top, effectiveViewport, 2, required)
+    const settle = () =>
+      settleVirtualWindow(lazy, layOut, top, effectiveViewport, OVERSCAN_VIEWPORTS, required)
     let index = settle()
     // The first window of a never-laid-out history is also the first sample of
     // its heights: re-estimate the rest from it before handing the model out.
@@ -370,7 +391,7 @@ export function VirtualizedTranscript({
   // their window.
   React.useEffect(() => {
     if (layout.pending.length === 0) return
-    const { start, end } = virtualWindow(layout.index, top, effectiveViewport, 2)
+    const { start, end } = virtualWindow(layout.index, top, effectiveViewport, OVERSCAN_VIEWPORTS)
     const centre = (start + end) / 2
     const queue = [...layout.pending].sort((a, b) => Math.abs(b - centre) - Math.abs(a - centre))
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -404,12 +425,12 @@ export function VirtualizedTranscript({
   React.useEffect(() => {
     if (matchHit && matchRow !== null) onMatchRow?.(matchHit, matchRow)
   }, [matchHit, matchRow, onMatchRow])
-  const window = virtualWindow(index, top, effectiveViewport, 2)
+  const window = virtualWindow(index, top, effectiveViewport, OVERSCAN_VIEWPORTS)
   // Clip inside very large blocks too. Padding keeps Yoga's total height
   // and mouse coordinates identical to those of the full transcript.
   const firstRow = Math.max(0, Math.min(top, index.totalRows - effectiveViewport))
-  const from = Math.max(0, firstRow - 2 * effectiveViewport)
-  const to = Math.min(index.totalRows, firstRow + 3 * effectiveViewport)
+  const from = Math.max(0, firstRow - OVERSCAN_VIEWPORTS * effectiveViewport)
+  const to = Math.min(index.totalRows, firstRow + (OVERSCAN_VIEWPORTS + 1) * effectiveViewport)
   useGraphicsOverlay({
     protocol: graphics,
     isActive: () => clickActive && !popupOpenRef?.current && !screenReader,
@@ -507,6 +528,84 @@ export function VirtualizedTranscript({
         )
       })}
       {to < index.totalRows ? <Box height={index.totalRows - to} flexShrink={0} /> : null}
+      {live?.(index.totalRows)}
+    </Box>
+  )
+}
+
+/** The scroll viewport, in content rows. */
+export interface ScrollViewportRows {
+  /** Rows hidden above the viewport (the scroll offset). */
+  top: number
+  /** Measured viewport height; 0 before the first measurement. */
+  rows: number
+}
+
+/**
+ * A reply that is still streaming, in the fullscreen viewport.
+ *
+ * Laid out as the block it commits as ({@link StreamingReplyBlock}), and
+ * virtualized like the history: only its rows within the viewport and the
+ * overscan around it are mounted; padding keeps its full height, so the
+ * scroll geometry, follow-tail and every row below it stay exact. A reply of
+ * two thousand lines costs a frame what one of a hundred does.
+ */
+export function LiveReply({
+  id,
+  text,
+  columns,
+  firstRow,
+  viewport,
+  trailingBlank,
+  onMetrics,
+}: {
+  /** Stable for the stream: the scroll controller tracks the reply by it. */
+  id: string
+  text: string
+  columns: number
+  /** Content row of the reply's first row. Only decides which rows mount, so
+   * a value one layout behind (the rows above it just changed) still mounts
+   * every visible row while it is off by less than the overscan. */
+  firstRow: number
+  viewport: ScrollViewportRows
+  /** Whether more of the turn follows, as for the committed cell. */
+  trailingBlank: boolean
+  /** Receives the exact height on every change, and null on unmount. */
+  onMetrics?: (id: string, metric: LiveReplyMetric | null) => void
+}) {
+  const theme = useTheme()
+  const prefs = useRenderPrefs()
+  const screenReader = useScreenReader()
+  const hyperlinks = React.useMemo(() => !screenReader && supportsHyperlinks(), [screenReader])
+  const [layout] = React.useState(() => new StreamingReplyBlock())
+  const width = transcriptRowWidth(columns)
+  const highlight = prefs.syntaxHighlightInline
+  // The layout seam: one incremental tokenize + wrap of the open tail per frame.
+  const block = React.useMemo(
+    () => layout.layout(id, text, { width, highlight, palette: theme, hyperlinks, trailingBlank }),
+    [layout, id, text, width, highlight, theme, hyperlinks, trailingBlank]
+  )
+  // The text decides what is new to the reader, not the rows: a reflow keeps it.
+  const revision = React.useRef({ text, value: 0 })
+  React.useEffect(() => {
+    if (revision.current.text !== text) {
+      revision.current = { text, value: revision.current.value + 1 }
+    }
+    onMetrics?.(id, { rows: block.rowCount, contentRevision: revision.current.value })
+  }, [id, text, block, onMetrics])
+  React.useEffect(() => () => onMetrics?.(id, null), [id, onMetrics])
+  const viewportRows = viewport.rows > 0 ? viewport.rows : DEFAULT_ROWS
+  const local = viewport.top - firstRow
+  const from = Math.min(block.rowCount, Math.max(0, local - OVERSCAN_VIEWPORTS * viewportRows))
+  const to = Math.min(
+    block.rowCount,
+    Math.max(from, local + (OVERSCAN_VIEWPORTS + 1) * viewportRows)
+  )
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {from > 0 ? <Box height={from} flexShrink={0} /> : null}
+      {to > from ? <BlockView block={block} start={from} end={to} /> : null}
+      {to < block.rowCount ? <Box height={block.rowCount - to} flexShrink={0} /> : null}
     </Box>
   )
 }

@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react"
 import { useInput, useStdin, type Key } from "ink"
+import { measurePhase, recordInputArrival } from "../runtime/render-diagnostics"
 import { parseFocusEvent } from "../screen"
 import { extractSgrMouseSequences } from "./mouse"
 
@@ -106,6 +107,9 @@ export function extractFocusReports(
 interface TerminalReportSinks {
   mouse: (sequence: string) => void
   focus: (event: "in" | "out") => void
+  /** A read carried keys or mouse reports (not only focus reports): input is
+   * now waiting for a frame. Called before any mouse report is routed. */
+  input?: () => void
 }
 
 /**
@@ -150,12 +154,14 @@ export function installTerminalReportTap(
       const str = isBuffer ? chunk.toString("utf8") : String(chunk)
       if (!carry && !str.includes("\x1b[")) {
         released = false
+        if (str.length > 0) sinks.input?.()
         return chunk
       }
       const mouse = extractSgrMouseSequences(carry + str)
-      for (const seq of mouse.mouse) sinks.mouse(seq)
       // A partial mouse report already follows, so text before it is complete.
       const focus = extractFocusReports(mouse.text, canRelease && !released && !mouse.carry)
+      if (mouse.mouse.length > 0 || focus.text.length > 0) sinks.input?.()
+      for (const seq of mouse.mouse) sinks.mouse(seq)
       released = false
       for (const event of focus.focus) sinks.focus(event)
       carry = mouse.carry || focus.carry
@@ -202,12 +208,14 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
   }, [])
 
   const dispatchRoute = useCallback((input: string, key: Key) => {
-    const ordered = [...routes.current.values()]
-      .filter((route) => route.active)
-      .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence)
-    for (const route of ordered) {
-      if (route.handler(input, key)) break
-    }
+    measurePhase("input", () => {
+      const ordered = [...routes.current.values()]
+        .filter((route) => route.active)
+        .sort((a, b) => b.priority - a.priority || b.sequence - a.sequence)
+      for (const route of ordered) {
+        if (route.handler(input, key)) break
+      }
+    })
   }, [])
 
   useInput(dispatchRoute)
@@ -220,6 +228,7 @@ export function TuiInputProvider({ children }: { children: React.ReactNode }): R
     return installTerminalReportTap(stdin, {
       mouse: (seq) => dispatchRoute(seq, EMPTY_KEY),
       focus: (event) => setFocused(event === "in"),
+      input: () => recordInputArrival(),
     })
   }, [stdin, dispatchRoute])
 

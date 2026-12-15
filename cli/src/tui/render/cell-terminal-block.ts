@@ -11,7 +11,7 @@ import { stringWidth, truncateToWidth } from "../markdown/width"
 import { collapseImageRefs, imagePlaceholderAt } from "../input/image-attachments"
 import { highlightBlockLinesCached, themeCodeKey, tokenizeCached } from "../markdown/render-cache"
 import { isSafeHyperlink, supportsHyperlinks } from "../markdown/hyperlink"
-import { codeFenceLabel } from "../markdown/tokenize"
+import { codeFenceLabel, StreamingMarkdownTokenizer } from "../markdown/tokenize"
 import { terminalFileHref } from "../runtime/editor"
 import {
   describeInlineImage,
@@ -62,12 +62,14 @@ import {
 import { RENDER_DEFAULTS, type ResolvedRenderConfig } from "../../config/schema"
 import type { ThemePalette } from "../theme/palette"
 import { planStats, planTitle } from "../runtime/plan"
+import { measurePhase } from "../runtime/render-diagnostics"
 import type { Cell, ToolCell } from "../state/types"
 import {
   buildTerminalBlock,
   sanitizeTerminalText,
   wrapTerminalSpans,
   type TerminalBlock,
+  type TerminalLine,
   type TerminalSpan,
   type TerminalStyle,
 } from "./terminal-block"
@@ -947,6 +949,93 @@ export function cellToTerminalBlock(cell: Cell, options: CellRenderOptions): Ter
     // whitespace and indentation with hard character-cell wrapping.
     ...(cell.kind === "bash" || cell.kind === "tool" ? { hard: true } : {}),
   })
+}
+
+/** How an in-flight reply is laid out: the assistant-cell options of
+ * {@link cellToTerminalBlock} that a reply's rows depend on. */
+export interface StreamingReplyOptions {
+  width: number
+  /** `prefs.syntaxHighlightInline`. */
+  highlight: boolean
+  palette?: ThemePalette
+  hyperlinks: boolean
+  /** Whether the block ends with a blank row (see {@link CellRenderOptions}). */
+  trailingBlank: boolean
+}
+
+/** One markdown line at one width: its physical rows and the text it copies as. */
+interface LaidOutLine {
+  rows: TerminalLine[]
+  plain: string
+}
+
+/** A blank row. Rows are never mutated once laid out, so one object serves all. */
+const BLANK_ROW: TerminalLine = { spans: [], plain: "" }
+
+/** An empty document still lays out as one (empty) row, as a whole-text wrap does. */
+const NO_LINES: readonly LaidOutLine[] = [{ rows: [BLANK_ROW], plain: "" }]
+
+/**
+ * The reply that is still streaming, as the block {@link cellToTerminalBlock}
+ * builds for the assistant cell it commits as — same rows, same spans, same
+ * copy text — laid out incrementally.
+ *
+ * A markdown line's rows depend on that line alone (a row break separates
+ * lines, and wrapping restarts at every break), so each line is laid out once
+ * per width and kept against the line object. {@link StreamingMarkdownTokenizer}
+ * hands back the same objects for every block that is already final, so an
+ * append lays out only the open tail block: the cost of a frame stops growing
+ * with the length of the reply, and the rows it shows are exactly the rows the
+ * committed cell will show, so committing never moves them.
+ *
+ * One instance follows one stream; text that does not extend the last call
+ * (a new turn, a rewrite) starts the tokenizer over.
+ */
+export class StreamingReplyBlock {
+  private readonly tokenizer = new StreamingMarkdownTokenizer()
+  private laidOut = new WeakMap<MdLine, LaidOutLine>()
+  private layoutKey: readonly unknown[] = []
+  /** Markdown lines the last call laid out anew (render-cost gate). */
+  laidOutLines = 0
+
+  layout(id: string, raw: string, options: StreamingReplyOptions): TerminalBlock {
+    const { width, highlight, palette, hyperlinks, trailingBlank } = options
+    const key = [width, highlight, palette, hyperlinks]
+    if (key.some((part, index) => part !== this.layoutKey[index])) {
+      this.laidOut = new WeakMap()
+      this.layoutKey = key
+    }
+    this.laidOutLines = 0
+    const lines = measurePhase("markdown", () => this.tokenizer.tokenize(sanitizeTerminalText(raw)))
+    const parts =
+      lines.length === 0
+        ? NO_LINES
+        : lines.map((line) => {
+            let part = this.laidOut.get(line)
+            if (!part) {
+              const spans = markdownLineSpans(line, highlight, palette, width, hyperlinks)
+              part = {
+                rows: wrapTerminalSpans(spans, width),
+                plain: spans.map((span) => sanitizeTerminalText(span.text)).join(""),
+              }
+              this.laidOut.set(line, part)
+              this.laidOutLines += 1
+            }
+            return part
+          })
+    const rows: TerminalLine[] = []
+    for (const part of parts) for (const row of part.rows) rows.push(row)
+    if (trailingBlank) rows.push(BLANK_ROW)
+    return {
+      id,
+      lines: rows,
+      rowCount: rows.length,
+      // Joined on demand: no frame of a stream reads it.
+      get plainText() {
+        return parts.map((part) => part.plain).join("\n") + (trailingBlank ? "\n" : "")
+      },
+    }
+  }
 }
 
 export interface TerminalBlockCacheKey {

@@ -3,6 +3,11 @@ import React from "react"
 import { render, useWindowSize } from "ink"
 
 import { TuiInputProvider } from "../input/input-router"
+import {
+  recordRenderDuration,
+  snapshotRenderDiagnostics,
+  startTerminalDiagnostics,
+} from "../runtime/render-diagnostics"
 import { appendHistory, loadHistory } from "../input/history-store"
 import { applyMouseMode, enterAltScreen, exitAltScreen, resetMouse } from "../screen"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
@@ -13,6 +18,8 @@ import { emptyScenarioRecord, scenarioCreateSession, type ConversationScenario }
 const SCENARIO_ENV = "COGNIA_PTY_SCENARIO"
 /** Where the record of what the agent was told is written on exit. */
 const RECORD_ENV = "COGNIA_PTY_RECORD"
+/** Where the `/doctor` render diagnostics snapshot is written on exit. */
+const DIAGNOSTICS_ENV = "COGNIA_PTY_DIAGNOSTICS"
 
 const interactive = Boolean(
   process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== "dumb"
@@ -222,6 +229,9 @@ if (fullscreen) {
   enterAltScreen()
   applyMouseMode("scroll")
 }
+// Instrumented the way `renderTui` instruments the shipped CLI, so the phase
+// timings a test reads back are the ones `/doctor` reports to a user.
+const terminalDiagnostics = startTerminalDiagnostics(process.stdout)
 const instance = render(
   <TuiInputProvider>
     <App
@@ -255,10 +265,12 @@ const instance = render(
   </TuiInputProvider>,
   {
     exitOnCtrlC: false,
+    stdout: terminalDiagnostics.stdout,
     // The PTY is interactive even on GitHub Actions. Ink otherwise buffers
     // every frame until unmount when CI is set, leaving the driver blind.
     interactive: true,
     incrementalRendering: false,
+    onRender: ({ renderTime }) => recordRenderDuration(renderTime),
     isScreenReaderEnabled: config.screenReader ?? false,
   }
 )
@@ -282,6 +294,17 @@ const cleanup = () => {
       // The driver reports a missing record as a failure of its own.
     }
   }
+  // Read before the sampler stops, so `longTasks.monitored` says what the
+  // session ran with.
+  const diagnosticsPath = process.env[DIAGNOSTICS_ENV]
+  if (diagnosticsPath) {
+    try {
+      fs.writeFileSync(diagnosticsPath, JSON.stringify(snapshotRenderDiagnostics()))
+    } catch {
+      // A test that reads the snapshot fails on its absence.
+    }
+  }
+  terminalDiagnostics.stop()
   marker("CLEANUP")
   process.exit(0)
 }

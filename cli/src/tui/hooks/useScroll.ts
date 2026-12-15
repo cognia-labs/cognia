@@ -18,6 +18,11 @@
  * ScrollView measures below them. A row inside the live region is kept as an
  * offset from the end of the block it follows, so live lines that commit as new
  * blocks keep their row (and the reader keeps their line).
+ *
+ * The streamed reply inside the live region is laid out as the block it
+ * commits as and reports its exact height ({@link ScrollController.reportLiveReply}),
+ * so rows it streams in while the reader is scrolled up count as new as they
+ * arrive, and committing it moves nothing.
  */
 import { useCallback, useRef, useState } from "react"
 
@@ -37,6 +42,7 @@ import {
   anchorAtRow,
   buildVirtualBlockIndex,
   rowForAnchor,
+  type LiveReplyMetric,
   type VirtualBlockIndex,
   type VirtualBlockMetric,
 } from "../state/virtual-block-index"
@@ -59,6 +65,13 @@ export interface ScrollController {
    * Only a content change adds to {@link newRowsBelow}; any change re-anchors.
    */
   setBlockMetrics: (blocks: readonly VirtualBlockMetric[], contentRevision: number) => void
+  /**
+   * A streamed reply's exact height, on every change; null once it is gone
+   * (committed or cleared). While the reader is scrolled up, the rows a content
+   * change adds count toward {@link newRowsBelow} as they stream in; a reflow
+   * (same `contentRevision`) adds nothing. Stable across renders.
+   */
+  reportLiveReply: (id: string, reply: LiveReplyMetric | null) => void
   /** The block model the virtualized transcript last installed (null until
    * one did): where each cell's rows start, without measuring the cells. */
   blockIndex: VirtualBlockIndex | null
@@ -82,13 +95,15 @@ export interface ScrollController {
  * one state so a keypress and a block-model change update them atomically. */
 interface ViewState {
   intent: ScrollIntent
-  /** Rows of new content committed since the user left follow-tail mode. */
+  /** Rows of new content since the user left follow-tail mode. */
   newRowsBelow: number
   /**
-   * Live rows already on screen below the committed transcript when the user
-   * left follow-tail mode. Committing them is not new content. This also
-   * covers a workflow panel there, which never commits, so the first rows that
-   * commit after leaving next to one are under-counted by at most its height.
+   * Live rows the reader has already been told about: on screen below the
+   * committed transcript when they left follow-tail mode, or counted in
+   * {@link newRowsBelow} as a streamed reply grew since. Committing them is not
+   * new content. This also covers a workflow panel there, which never commits,
+   * so the first rows that commit after leaving next to one are under-counted
+   * by at most its height.
    */
   seenLiveRows: number
 }
@@ -173,6 +188,8 @@ export function useScroll(): ScrollController {
   const [blockIndex, setBlockIndex] = useState<VirtualBlockIndex | null>(null)
   // The content revision the installed block model describes.
   const contentRevisionRef = useRef<number | null>(null)
+  // The last height each streamed reply reported, by reply id.
+  const liveRepliesRef = useRef(new Map<string, LiveReplyMetric>())
   // Rows measured below the committed blocks: the live region.
   const liveRows = blockIndex ? Math.max(0, sizes.content - blockIndex.totalRows) : 0
 
@@ -253,6 +270,33 @@ export function useScroll(): ScrollController {
     [blockIndex, sizes.content, sizes.viewport]
   )
 
+  const reportLiveReply = useCallback((id: string, reply: LiveReplyMetric | null) => {
+    const replies = liveRepliesRef.current
+    const previous = replies.get(id)
+    if (!reply) {
+      replies.delete(id)
+      return
+    }
+    replies.set(id, reply)
+    // A reply that appears is new from its first row; one that grows says
+    // more only when its text changed, never when it reflowed.
+    const added = !previous
+      ? reply.rows
+      : previous.contentRevision === reply.contentRevision
+        ? 0
+        : Math.max(0, reply.rows - previous.rows)
+    if (added === 0) return
+    setView((current) =>
+      current.intent.stick
+        ? current
+        : {
+            ...current,
+            newRowsBelow: current.newRowsBelow + added,
+            seenLiveRows: current.seenLiveRows + added,
+          }
+    )
+  }, [])
+
   const jumpBottom = useCallback(() => {
     setView((current) => moveTo(current, scrollToBottom(), 0))
   }, [])
@@ -264,6 +308,7 @@ export function useScroll(): ScrollController {
     viewportRows: sizes.viewport,
     newRowsBelow: view.newRowsBelow,
     setBlockMetrics,
+    reportLiveReply,
     blockIndex,
     measure,
     pageUp,

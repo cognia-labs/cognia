@@ -16,6 +16,11 @@ import {
   useTerminalFocus,
   useTuiInput,
 } from "./input-router"
+import {
+  resetRenderDiagnostics,
+  snapshotRenderDiagnostics,
+  startTerminalDiagnostics,
+} from "../runtime/render-diagnostics"
 
 function Route({
   name,
@@ -239,11 +244,79 @@ describe("terminal focus reports (T26)", () => {
       uninstall()
     })
 
+    it("reports input for reads carrying keys or mouse reports, never for focus-only reads", () => {
+      const stream = fakeStdin()
+      const events: string[] = []
+      const uninstall = installTerminalReportTap(stream, {
+        focus: (event) => events.push(`focus:${event}`),
+        mouse: () => events.push("mouse"),
+        input: () => events.push("input"),
+      })
+      stream.push("a")
+      drain(stream)
+      stream.push("\x1b[O")
+      drain(stream)
+      // An arrival is noted before the report it carries is routed.
+      stream.push("\x1b[<0;1;1M")
+      drain(stream)
+      stream.push("\x1b[A")
+      drain(stream)
+      // A report split across reads is one focus report and no input.
+      stream.push("\x1b[")
+      drain(stream)
+      stream.push("I")
+      drain(stream)
+      expect(events).toEqual(["input", "focus:out", "input", "mouse", "input", "focus:in"])
+      uninstall()
+    })
+
     it("restores the original read on uninstall", () => {
       const stream = fakeStdin()
       const original = stream.read
       installTerminalReportTap(stream, { focus: () => {}, mouse: () => {} })()
       expect(stream.read).toBe(original)
+    })
+  })
+
+  describe("input latency diagnostics", () => {
+    afterEach(() => jest.restoreAllMocks())
+
+    it("notes each stdin arrival and times each dispatched key until its frame is written", () => {
+      const stdin = fakeStdin()
+      jest.spyOn(ink, "useStdin").mockReturnValue({
+        stdin,
+        setRawMode: jest.fn(),
+        isRawModeSupported: true,
+        internal_exitOnCtrlC: false,
+      } as unknown as ReturnType<typeof ink.useStdin>)
+      const terminal = { write: jest.fn((_frame: string) => true) }
+      const diagnostics = startTerminalDiagnostics(terminal)
+      try {
+        resetRenderDiagnostics()
+        const calls: string[] = []
+        render(
+          <TuiInputProvider>
+            <Route name="composer" priority={100} calls={calls} />
+          </TuiInputProvider>
+        )
+        act(() => {
+          stdin.push("x")
+          drain(stdin)
+          stdin.push("\x1b[O")
+          drain(stdin)
+        })
+        act(() => __fireInput("x"))
+        expect(calls).toEqual(["composer"])
+        let report = snapshotRenderDiagnostics({})
+        expect(report.input.queueDepth?.count).toBe(1)
+        expect(report.input.handlerMs?.count).toBe(1)
+        expect(report.input.echoMs).toBeNull()
+        diagnostics.stdout.write("x█")
+        report = snapshotRenderDiagnostics({})
+        expect(report.input.echoMs?.count).toBe(1)
+      } finally {
+        diagnostics.stop()
+      }
     })
   })
 

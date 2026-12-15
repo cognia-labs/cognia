@@ -228,3 +228,100 @@ it("pauses the thinking indicator during approval and preserves completed tools"
   expect(container.textContent).toContain("✓")
   expect(hasSpinnerFrame(container.textContent ?? "")).toBe(false)
 })
+
+describe("Inflight in the fullscreen viewport (B01)", () => {
+  /** A list reply of `count` one-row items, `row-0` … `row-{count-1}`. */
+  const listReply = (count: number) =>
+    Array.from({ length: count }, (_, i) => `- row-${i} end`).join("\n")
+  const mountedRows = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-testid="terminal-block"]')].reduce(
+      (rows, block) => rows + block.children.length,
+      0
+    )
+
+  it("mounts only the reply rows around the viewport", () => {
+    const { container } = wrap(
+      <Inflight
+        inflight={{ ...empty, text: listReply(2_000) }}
+        viewport={{ startRow: 0, top: 1_000, rows: 20 }}
+      />
+    )
+    const text = container.textContent ?? ""
+    expect(text).toContain("row-1000 end")
+    expect(text).not.toContain("row-0 end")
+    expect(text).not.toContain("row-1999 end")
+    // The viewport and two viewports of overscan on each side.
+    expect(mountedRows(container)).toBeLessThanOrEqual(5 * 20)
+  })
+
+  it("places the reply after the committed rows and follows the viewport to its tail", () => {
+    const view = (top: number) => (
+      <ThemeProvider palette={BUILTIN_THEMES.ansi}>
+        <Inflight
+          inflight={{ ...empty, text: listReply(500) }}
+          viewport={{ startRow: 300, top, rows: 10 }}
+        />
+      </ThemeProvider>
+    )
+    const { container, rerender } = render(view(0))
+    // Ten rows of viewport at the top of a 300-row history: the reply's first
+    // row is twenty below the window's last.
+    expect(mountedRows(container)).toBe(0)
+    rerender(view(300 + 500 - 10))
+    expect(container.textContent).toContain("row-499 end")
+    expect(container.textContent).not.toContain("row-400 end")
+  })
+
+  it("virtualizes a reply streaming into the pending queue and reports both heights", () => {
+    const report = jest.fn()
+    const pending = [
+      { id: "n1", kind: "notice" as const, message: "queued notice" },
+      { id: "p1", kind: "assistant" as const, raw: listReply(1_000) },
+    ]
+    const { container, unmount } = wrap(
+      <Inflight
+        inflight={{ ...empty, text: "short live answer" }}
+        pending={pending}
+        viewport={{ startRow: 0, top: 600, rows: 20 }}
+        onReplyMetrics={report}
+      />
+    )
+    const text = container.textContent ?? ""
+    // Both replies are windowed; the notice between them is an Ink card.
+    expect(text).not.toContain("short live answer")
+    expect(text).toContain("queued notice")
+    expect(text).toContain("row-600 end")
+    expect(text).not.toContain("row-999 end")
+    expect(mountedRows(container)).toBeLessThanOrEqual(5 * 20)
+    // The live answer keeps the blank its committed cell has before the notice.
+    expect(report).toHaveBeenCalledWith("inflight", { rows: 2, contentRevision: 0 })
+    expect(report).toHaveBeenCalledWith("p1", { rows: 1_000, contentRevision: 0 })
+    unmount()
+    expect(report).toHaveBeenCalledWith("inflight", null)
+    expect(report).toHaveBeenCalledWith("p1", null)
+  })
+
+  it("bumps the content revision only when the text changes", () => {
+    const report = jest.fn()
+    const view = (text: string, columns: number) => (
+      <ThemeProvider palette={BUILTIN_THEMES.ansi}>
+        <Inflight
+          inflight={{ ...empty, text }}
+          columns={columns}
+          viewport={{ startRow: 0, top: 0, rows: 20 }}
+          onReplyMetrics={report}
+        />
+      </ThemeProvider>
+    )
+    const words = "wrapping words ".repeat(12)
+    const { rerender } = render(view(words, 80))
+    rerender(view(words, 30))
+    rerender(view(`${words}more`, 30))
+    const calls = report.mock.calls.map(([, metric]) => metric)
+    expect(calls[0]).toEqual({ rows: 3, contentRevision: 0 })
+    // Narrower: more rows, same text.
+    expect(calls[1].contentRevision).toBe(0)
+    expect(calls[1].rows).toBeGreaterThan(3)
+    expect(calls.at(-1).contentRevision).toBe(1)
+  })
+})

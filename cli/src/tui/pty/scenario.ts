@@ -65,6 +65,12 @@ export type ScenarioStep =
    * turn needs the turn to still be running, whatever else is going on.
    */
   | { kind: "hold" }
+  /**
+   * Hold the event loop synchronously for `ms`, the way a slow synchronous
+   * read or a huge tokenize does. Nothing else in the process runs meanwhile:
+   * no key is read and no frame is written until it ends.
+   */
+  | { kind: "stall"; ms: number }
   /** Fail the turn. `recoverable` failures leave the session usable. */
   | { kind: "fail"; message: string; recoverable?: boolean }
 
@@ -234,6 +240,13 @@ export function scenarioCreateSession(
               else signal?.addEventListener("abort", onAbort, { once: true })
             })
             break
+          case "stall": {
+            const until = performance.now() + step.ms
+            while (performance.now() < until) {
+              // Busy on purpose: a timer would hand the event loop back.
+            }
+            break
+          }
           case "fail":
             throw new ScenarioFailure(step.message, step.recoverable ?? false)
         }

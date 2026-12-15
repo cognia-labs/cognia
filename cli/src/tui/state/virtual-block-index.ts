@@ -3,6 +3,16 @@ export interface VirtualBlockMetric {
   rows: number
 }
 
+/**
+ * The exact height of a reply that is still streaming. `contentRevision`
+ * changes only when its text changed: a reflow at another width keeps it, so a
+ * scroll controller can tell rows that say something new from rows that moved.
+ */
+export interface LiveReplyMetric {
+  rows: number
+  contentRevision: number
+}
+
 export interface VirtualBlockIndex {
   blocks: readonly VirtualBlockMetric[]
   /** `prefixRows[i]` is the first row of block i; final item is total rows. */

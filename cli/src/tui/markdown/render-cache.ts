@@ -17,6 +17,7 @@ import { tokenizeMarkdown } from "./tokenize"
 import type { ThemePalette } from "../theme/palette"
 import type { Theme } from "cli-highlight"
 import type { MdLine } from "./types"
+import { measurePhase } from "../runtime/render-diagnostics"
 
 export { LruCache } from "@cognia/primitives/lru-cache"
 
@@ -30,7 +31,7 @@ const HIGHLIGHT_BLOCK_CACHE = new LruCache<string[]>(256)
 export function tokenizeCached(raw: string): MdLine[] {
   const hit = TOKENIZE_CACHE.get(raw)
   if (hit) return hit
-  const lines = tokenizeMarkdown(raw)
+  const lines = measurePhase("markdown", () => tokenizeMarkdown(raw))
   TOKENIZE_CACHE.set(raw, lines)
   return lines
 }

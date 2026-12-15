@@ -1,17 +1,20 @@
 /** @jest-environment node */
 /**
- * Render cost through real Ink, in a bundled child process: the two frame
- * paths that used to grow with history. The index budget in
+ * Render cost through real Ink, in a bundled child process: the frame paths
+ * that used to grow with history. The index budget in
  * `virtual-block-index.benchmark.test.ts` runs on precomputed heights and
- * cannot see either of them.
+ * cannot see any of them.
  *
- * Both checks compare costs measured in the same process, so they hold on a
- * slow machine and fail when the cost starts growing with history again:
+ * Every check compares costs measured in the same process, so it holds on a
+ * slow machine and fails when the cost starts growing with history again:
  *
  * - appending to a streamed answer costs less than re-rendering the whole
  *   answer (the old path) — the final blocks are neither lexed nor re-rendered;
  * - a width change costs about the same for 2,000 cells as for 100 — only the
- *   window around the reading position is laid out before the frame.
+ *   window around the reading position is laid out before the frame;
+ * - in the fullscreen viewport, an append to the in-flight reply costs about
+ *   the same at 2,000 lines as at 100 — only its rows near the viewport are
+ *   mounted, so Ink lays out and draws a window, not the reply (B01).
  */
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -20,6 +23,7 @@ import { join } from "node:path"
 interface RenderCost {
   append: { lines: number; streamed: number; whole: number }[]
   resize: { cells: number; median: number }[]
+  inflight: { lines: number; median: number }[]
 }
 
 const PROBE = `
@@ -30,6 +34,11 @@ const PROBE = `
   import {Markdown} from './cli/src/tui/components/Markdown'
   import {VirtualizedTranscript} from './cli/src/tui/components/VirtualizedTranscript'
   import {TuiInputProvider} from './cli/src/tui/input/input-router'
+  import {TranscriptRegion} from './cli/src/tui/components/app/TranscriptRegion'
+  import {useScroll} from './cli/src/tui/hooks/useScroll'
+  import {useTranscriptCursor} from './cli/src/tui/hooks/useTranscriptCursor'
+  import {createInitialState} from './cli/src/tui/state/initial'
+  import {DEFAULT_RESOLVED_CONFIG} from './cli/src/config/schema'
   const stdout = Object.assign(new Writable({write(_c, _e, done) { done() }}), {columns: 120, rows: 30, isTTY: true})
   const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode() { return this }, ref() { return this }, unref() { return this }})
   const options = {stdout, stdin, interactive: true, exitOnCtrlC: false, incrementalRendering: true, patchConsole: false}
@@ -83,7 +92,48 @@ const PROBE = `
     return median(samples)
   }
 
-  const result = {append: [], resize: []}
+  // The live turn in the fullscreen layout: the real region, ScrollView and
+  // scroll controller, following the tail of a reply that grows one character
+  // per update below a short history. A sample lasts until Ink stops drawing,
+  // so the measure → offset frames that follow an append are counted too.
+  const base = createInitialState({...DEFAULT_RESOLVED_CONFIG, cwd: '/work'}, 's1', true, [])
+  const history = Array.from({length: 40}, (_, i) => i % 2
+    ? {kind: 'assistant', id: 'a' + i, raw: 'Answer ' + i + ' with **bold** text and more words to wrap.'}
+    : {kind: 'user', id: 'u' + i, text: 'Question ' + i})
+  async function inflight(lines) {
+    const raw = Array.from({length: lines}, (_, i) => '- Output ' + i + ' **snippet** of text: foo bar.').join('\\n')
+    let setTail
+    let frames = 0
+    function Frame() {
+      const [tail, set] = React.useState('')
+      setTail = set
+      const scroll = useScroll()
+      const cursor = useTranscriptCursor(history, false, undefined, scroll.blockIndex)
+      const state = {...base, cells: history, inflight: {text: raw + tail, thinking: '', tools: []}}
+      return <Box height={30} flexDirection="column"><TranscriptRegion fullscreen state={state} columns={120} scroll={scroll} scrollContentRef={{current: null}} cursor={cursor} mutedColor="gray" identity={{provider: 'anthropic', model: 'm', external: false}} activeModel="m" /></Box>
+    }
+    const app = render(<Frame />, {...options, onRender: () => { frames++ }})
+    const settle = async () => {
+      for (let i = 0; i < 12; i++) {
+        const before = frames
+        await app.waitUntilRenderFlush()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        if (i > 0 && frames === before) break
+      }
+    }
+    await settle()
+    const samples = []
+    for (let i = 1; i <= 25; i++) {
+      const started = performance.now()
+      setTail('x'.repeat(i))
+      await settle()
+      samples.push(performance.now() - started)
+    }
+    app.unmount()
+    return median(samples)
+  }
+
+  const result = {append: [], resize: [], inflight: []}
   for (const lines of [1000]) {
     // Warm both paths once so neither pays for module and JIT warm-up.
     await append(50, true)
@@ -92,6 +142,8 @@ const PROBE = `
   }
   await resize(50)
   for (const cells of [100, 2000]) result.resize.push({cells, median: await resize(cells)})
+  await inflight(50)
+  for (const lines of [100, 500, 1000, 2000]) result.inflight.push({lines, median: await inflight(lines)})
   console.log('RENDER_COST ' + JSON.stringify(result))
   process.exit(0)
 `
@@ -120,7 +172,7 @@ function measure(): RenderCost {
   }
 }
 
-it("keeps a streamed append cheaper than a whole re-render and a resize flat in history length", () => {
+it("keeps a streamed append cheaper than a whole re-render and resizes and in-flight appends flat", () => {
   const cost = measure()
   // The measurements themselves, for the log of whoever runs the heavy lane.
   process.stdout.write(`render cost (median ms): ${JSON.stringify(cost)}\n`)
@@ -132,4 +184,10 @@ it("keeps a streamed append cheaper than a whole re-render and a resize flat in 
   // 100 vs 2,000 cells: the window is the same size, so is the frame. The old
   // path laid out every cell and cost about twenty times more at 2,000.
   expect(large.median).toBeLessThan(small.median * 3 + 4)
-}, 180_000)
+  // 100 vs 1,000 and 2,000 in-flight lines: measured 7.6 / 8.4 / 7.9 ms. When
+  // every line was mounted it was 6.9 / 25.9 / 53 ms — linear in the reply.
+  const [hundred, ...longer] = cost.inflight
+  for (const { median } of longer.filter((entry) => entry.lines >= 1_000)) {
+    expect(median).toBeLessThan(hundred.median * 2 + 2)
+  }
+}, 240_000)

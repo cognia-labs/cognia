@@ -129,6 +129,7 @@ export function TranscriptRegion({
     (blocks: readonly VirtualBlockMetric[]) => setBlockMetrics(blocks, contentRevision),
     [setBlockMetrics, contentRevision]
   )
+  const awaitingApproval = state.overlay.kind === "permission"
   React.useEffect(() => {
     recordRenderer(fullscreen ? "virtualized" : "scrollback")
   }, [fullscreen])
@@ -164,7 +165,9 @@ export function TranscriptRegion({
           />
         ) : null}
         {/* Scrollable middle: history + the live turn, clipped to the space
-            between the banner and the composer. */}
+            between the banner and the composer. The live turn is drawn by the
+            virtualized transcript, right below the committed rows, so its
+            streamed reply is windowed in the same coordinates as the history. */}
         <ScrollView offset={scroll.offset} onMeasure={scroll.measure} contentRef={scrollContentRef}>
           <VirtualizedTranscript
             cells={state.cells}
@@ -183,14 +186,18 @@ export function TranscriptRegion({
             onMatchRow={reportMatchRow}
             clickActive={state.overlay.kind === "none"}
             popupOpenRef={popupOpenRef}
-          />
-          <Inflight
-            inflight={state.inflight}
-            pending={state.pendingCells}
-            awaitingApproval={state.overlay.kind === "permission"}
-            verbose={state.verbose}
-            epoch={state.streamEpoch}
-            columns={columns}
+            live={(startRow) => (
+              <Inflight
+                inflight={state.inflight}
+                pending={state.pendingCells}
+                awaitingApproval={awaitingApproval}
+                verbose={state.verbose}
+                epoch={state.streamEpoch}
+                columns={columns}
+                viewport={{ startRow, top: scroll.offset, rows: scroll.viewportRows }}
+                onReplyMetrics={scroll.reportLiveReply}
+              />
+            )}
           />
           <WorkflowRunPanel run={state.workflowRun} />
         </ScrollView>
@@ -232,7 +239,7 @@ export function TranscriptRegion({
       <Inflight
         inflight={state.inflight}
         pending={state.pendingCells.filter((cell) => cell.kind !== "todo")}
-        awaitingApproval={state.overlay.kind === "permission"}
+        awaitingApproval={awaitingApproval}
         verbose={state.verbose}
         epoch={state.streamEpoch}
         columns={columns}

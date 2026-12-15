@@ -17,6 +17,7 @@ import { windowList } from "../list-window"
 import { formatBytes } from "../../../util/disk"
 import type { CrashReportItem, DoctorReport } from "../../state/types"
 import { CogniaParitySection, KeyValueRow } from "./StatsSections"
+import { RendererDiagnosticsSection } from "./RendererDiagnosticsSection"
 
 const STATUS = {
   pass: "✓",
@@ -172,36 +173,7 @@ export function DoctorPanel({
         ) : null}
       </Box>
 
-      {report.tuiRenderer ? (
-        <Box flexDirection="column" marginTop={1}>
-          <Text bold color={theme.muted}>
-            Terminal renderer
-          </Text>
-          <KeyValueRow label="Engine" value={report.tuiRenderer.engine} />
-          {report.tuiRenderer.engine === "virtualized" && (
-            <KeyValueRow
-              label="Blocks"
-              value={`${report.tuiRenderer.visibleBlocks}/${report.tuiRenderer.totalBlocks} visible · ${(report.tuiRenderer.blockCacheHitRate * 100).toFixed(1)}% cache hits`}
-            />
-          )}
-          <KeyValueRow
-            label="Latency"
-            value={`${report.tuiRenderer.renderDurationMs ? report.tuiRenderer.renderDurationMs.p95.toFixed(1) + "ms" : "—"} render p95 · ${report.tuiRenderer.resizeDurationMs ? report.tuiRenderer.resizeDurationMs.p95.toFixed(1) + "ms" : "—"} resize p95`}
-          />
-          <KeyValueRow
-            label="Capabilities"
-            value={`graphics=${report.tuiRenderer.capabilities.graphics ?? "none"} · links=${report.tuiRenderer.capabilities.hyperlinks ? "yes" : "no"} · tty=${report.tuiRenderer.capabilities.tty ? "yes" : "no"}`}
-          />
-          {report.tuiRenderer.unknownParts > 0 ? (
-            <KeyValueRow
-              label="Unknown/rejected parts "
-              labelWidth={23}
-              valueColor={theme.warning}
-              value={report.tuiRenderer.unknownParts}
-            />
-          ) : null}
-        </Box>
-      ) : null}
+      {report.tuiRenderer ? <RendererDiagnosticsSection diagnostics={report.tuiRenderer} /> : null}
 
       {/* Workspace */}
       <Box flexDirection="column" marginTop={1}>

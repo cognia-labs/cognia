@@ -10,7 +10,11 @@ import {
   type VirtualBlockMetric,
 } from "./virtual-block-index"
 import { StreamingMarkdownTokenizer, tokenizeMarkdown } from "../markdown/tokenize"
-import { cellToTerminalBlock, TerminalBlockCache } from "../render/cell-terminal-block"
+import {
+  cellToTerminalBlock,
+  StreamingReplyBlock,
+  TerminalBlockCache,
+} from "../render/cell-terminal-block"
 import type { Cell } from "./types"
 
 function median(samples: number[]): number {
@@ -104,6 +108,35 @@ describe("render cost of a streamed append", () => {
     expect(lexed).toBeLessThan(100)
     expect(incremental).toBeLessThan(whole / 5)
   })
+})
+
+describe("render cost of an in-flight append in the fullscreen viewport", () => {
+  it.each([100, 2_000])(
+    "lays out only the open block of a %i-line reply, not the reply",
+    (count) => {
+      const reply = Array.from(
+        { length: count },
+        (_, i) => `- Output ${i} **snippet** of text: foo bar.`
+      ).join("\n")
+      const options = { width: 110, highlight: true, hyperlinks: false, trailingBlank: false }
+      const stream = new StreamingReplyBlock()
+      stream.layout("reply", reply, options)
+      let laidOut = 0
+      const incremental = timed(40, (i) => {
+        stream.layout("reply", reply + "x".repeat(i + 1), options)
+        laidOut = Math.max(laidOut, stream.laidOutLines)
+      })
+      // What every frame cost when the reply was laid out whole.
+      const whole = timed(5, (i) =>
+        cellToTerminalBlock(
+          { id: "reply", kind: "assistant", raw: reply + "y".repeat(i + 1) },
+          { width: 110, verbose: false, hyperlinks: false, trailingBlank: false }
+        )
+      )
+      expect(laidOut).toBe(1)
+      if (count >= 1_000) expect(incremental).toBeLessThan(whole / 5)
+    }
+  )
 })
 
 describe("render cost of a width change", () => {

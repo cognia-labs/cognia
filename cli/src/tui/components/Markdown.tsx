@@ -29,6 +29,7 @@ import {
 } from "../markdown/table-layout"
 import { resolveHeadingStyle } from "../render/cell-view-model"
 import { sanitizeTerminalText } from "../render/terminal-block"
+import { measurePhase } from "../runtime/render-diagnostics"
 
 /** Whether the host terminal renders OSC-8 hyperlinks. Detected once per render
  * tree at the {@link Markdown} root and read by {@link Span} so links become
@@ -412,7 +413,10 @@ export function Markdown({
     [streaming]
   )
   const lines = React.useMemo(
-    () => (streamer ? streamer.tokenize(safeRaw) : tokenizeCached(safeRaw)),
+    () =>
+      measurePhase("markdown", () =>
+        streamer ? streamer.tokenize(safeRaw) : tokenizeCached(safeRaw)
+      ),
     [safeRaw, streamer]
   )
   // Root-owned reactive columns keep fenced-code rules from wrapping on resize.

@@ -6,6 +6,7 @@ import {
   cellToTerminalBlock,
   cellRenderRevision,
   markdownSpans,
+  StreamingReplyBlock,
   TerminalBlockCache,
   VERBATIM_RENDER_PREFS,
 } from "./cell-terminal-block"
@@ -13,6 +14,7 @@ import { RENDER_DEFAULTS } from "../../config/schema"
 import { BUILTIN_THEMES } from "../theme/builtins"
 import { stringWidth } from "../markdown/width"
 import type { Cell, ToolCell } from "../state/types"
+import { resetRenderDiagnostics, snapshotRenderDiagnostics } from "../runtime/render-diagnostics"
 
 it("uses the compact notice in a tiny viewport and keeps full text for export", () => {
   const cell: Cell = {
@@ -1307,5 +1309,150 @@ describe("find reveal", () => {
     })
     expect(block.plainText).toContain("has been UPDATED")
     expect((block.plainText.match(/\n/g) ?? []).length).toBeGreaterThan(lines)
+  })
+})
+
+describe("StreamingReplyBlock", () => {
+  /** A reply that opens and closes every kind of block while it streams. */
+  const reply = [
+    "# Plan",
+    "Intro with **bold**, `code`, ~~gone~~ and a [link](https://example.test).",
+    "",
+    "- first item that is long enough to wrap at a narrow terminal width",
+    "- [x] done task",
+    "  - nested 中文 item",
+    "",
+    "> quoted line",
+    "> > nested quote",
+    "",
+    "```ts",
+    "const value = compute(1, 2)",
+    "",
+    "export default value",
+    "```",
+    "",
+    "| Model | Context |",
+    "| :-- | --: |",
+    "| glm | 128000 |",
+    "",
+    "1. one",
+    "2. two",
+    "",
+    "---",
+    "",
+    "Closing paragraph   ",
+  ].join("\n")
+
+  /** The block the reply commits as, with the stream's options. */
+  function committed(
+    raw: string,
+    width: number,
+    trailingBlank: boolean,
+    {
+      highlight = true,
+      palette = BUILTIN_THEMES.ansi,
+      hyperlinks = true,
+    }: {
+      highlight?: boolean
+      palette?: (typeof BUILTIN_THEMES)["ansi"] | null
+      hyperlinks?: boolean
+    } = {}
+  ) {
+    return cellToTerminalBlock(
+      { id: "reply", kind: "assistant", raw },
+      {
+        width,
+        verbose: false,
+        prefs: { ...RENDER_DEFAULTS, syntaxHighlightInline: highlight },
+        ...(palette ? { palette } : {}),
+        hyperlinks,
+        trailingBlank,
+      }
+    )
+  }
+
+  it("records each streamed layout's tokenizing as Markdown time for /doctor (G06)", () => {
+    resetRenderDiagnostics()
+    const stream = new StreamingReplyBlock()
+    const options = {
+      width: 80,
+      highlight: true,
+      palette: BUILTIN_THEMES.ansi,
+      hyperlinks: true,
+      trailingBlank: false,
+    }
+    stream.layout("reply", "# Plan", options)
+    stream.layout("reply", "# Plan\n\nmore", options)
+    expect(snapshotRenderDiagnostics().phases.markdownMs?.count).toBe(2)
+    resetRenderDiagnostics()
+  })
+
+  it.each([
+    [80, true],
+    [23, false],
+  ])(
+    "lays out every prefix as the committed cell does (width %i, blank %s)",
+    (width, trailingBlank) => {
+      const stream = new StreamingReplyBlock()
+      for (let at = 0; at <= reply.length; at += 3) {
+        const raw = reply.slice(0, at)
+        const live = stream.layout("reply", raw, {
+          width,
+          highlight: true,
+          palette: BUILTIN_THEMES.ansi,
+          hyperlinks: true,
+          trailingBlank,
+        })
+        const whole = committed(raw, width, trailingBlank)
+        expect({ raw, lines: live.lines, rows: live.rowCount }).toEqual({
+          raw,
+          lines: whole.lines,
+          rows: whole.rowCount,
+        })
+        expect(live.plainText).toBe(whole.plainText)
+      }
+    }
+  )
+
+  it("lays out only the open block of a long reply on an append", () => {
+    const list = Array.from({ length: 2_000 }, (_, i) => `- Output ${i} **snippet** of text.`)
+    const stream = new StreamingReplyBlock()
+    const options = {
+      width: 80,
+      highlight: true,
+      palette: BUILTIN_THEMES.ansi,
+      hyperlinks: false,
+      trailingBlank: false,
+    }
+    const first = stream.layout("reply", list.join("\n"), options)
+    expect(stream.laidOutLines).toBe(2_000)
+    const next = stream.layout("reply", list.join("\n") + " more", options)
+    // The last item is the only block that can still change.
+    expect(stream.laidOutLines).toBe(1)
+    expect(next.lines.slice(0, -1).every((row, i) => row === first.lines[i])).toBe(true)
+    expect(next.lines).toEqual(
+      committed(list.join("\n") + " more", 80, false, { hyperlinks: false }).lines
+    )
+  })
+
+  it("lays everything out again at a new width and starts over on a new stream", () => {
+    const stream = new StreamingReplyBlock()
+    const options = (width: number) => ({
+      width,
+      highlight: false,
+      palette: undefined,
+      hyperlinks: false,
+      trailingBlank: true,
+    })
+    stream.layout("reply", reply, options(80))
+    const narrow = stream.layout("reply", reply, options(30))
+    expect(stream.laidOutLines).toBeGreaterThan(10)
+    const plain = { highlight: false, palette: null, hyperlinks: false }
+    expect(narrow.lines).toEqual(committed(reply, 30, true, plain).lines)
+    const next = stream.layout("reply", "Another turn", options(30))
+    expect(next.lines).toEqual(committed("Another turn", 30, true, plain).lines)
+    expect(stream.layout("reply", "   ", options(30)).lines).toEqual(
+      committed("   ", 30, true, plain).lines
+    )
   })
 })

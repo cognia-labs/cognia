@@ -6,7 +6,11 @@ import os from "node:os"
 import React from "react"
 import { render as inkRender } from "ink"
 
-import { recordRenderDuration, resetRenderDiagnostics } from "./runtime/render-diagnostics"
+import {
+  recordRenderDuration,
+  resetRenderDiagnostics,
+  startTerminalDiagnostics,
+} from "./runtime/render-diagnostics"
 import { App } from "./components/App"
 import { cleanupClipboardTempFiles, hasClipboardImage } from "./clipboard-image"
 import { detectGraphics, kittyDeleteAllImages } from "./format/terminal-graphics"
@@ -131,6 +135,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
         false
   }
   let uninstallExitSignals = () => {}
+  let stopTerminalDiagnostics = () => {}
   let signalExit: number | undefined
   try {
     // Pin the displayed model to the one the agent will actually run with, so the
@@ -167,7 +172,10 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
     // through a tap that remembers each committed frame. Created unconditionally
     // (it is a transparent passthrough) so `/select` can be switched on mid-session
     // without a restart; the App only wires it up in the fullscreen layout.
-    const frames = createFrameBuffer(process.stdout, {
+    // Times each frame write and the key-to-echo delay for `/doctor` (G06).
+    const terminalDiagnostics = startTerminalDiagnostics(process.stdout)
+    stopTerminalDiagnostics = terminalDiagnostics.stop
+    const frames = createFrameBuffer(terminalDiagnostics.stdout, {
       rewriteOutput: graphicsTokens.rewrite,
       sanitizeCapture: graphicsTokens.stripSentinels,
     })
@@ -278,6 +286,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
   } finally {
     uiFaultSink = null
     uninstallExitSignals()
+    stopTerminalDiagnostics()
     uninstallCrashGuards()
     cleanupClipboardTempFiles()
     restoreTerminal()

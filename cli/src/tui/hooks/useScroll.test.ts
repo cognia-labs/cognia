@@ -225,6 +225,87 @@ describe("useScroll", () => {
     })
   })
 
+  describe("the streamed reply in the same model (B01)", () => {
+    it("counts the rows a streamed reply adds while the reader is scrolled up", () => {
+      const { result } = renderHook(() => useScroll())
+      const committed = blocksOf(22, 10)
+      act(() => result.current.setBlockMetrics(committed, 0))
+      act(() => result.current.reportLiveReply("inflight", { rows: 40, contentRevision: 0 }))
+      act(() => result.current.measure(260, 10))
+      act(() => result.current.pageUp())
+      const offset = result.current.offset
+      // The reply grows by 12 rows, then by 3 more.
+      act(() => result.current.reportLiveReply("inflight", { rows: 52, contentRevision: 1 }))
+      act(() => result.current.measure(272, 10))
+      act(() => result.current.reportLiveReply("inflight", { rows: 55, contentRevision: 2 }))
+      act(() => result.current.measure(275, 10))
+      expect(result.current.newRowsBelow).toBe(15)
+      // Appends land below the reader: what they read stays where it was.
+      expect(result.current.offset).toBe(offset)
+      expect(result.current.atBottom).toBe(false)
+    })
+
+    it("counts nothing for a reply that reflows or streams while the tail is followed", () => {
+      const { result } = renderHook(() => useScroll())
+      act(() => result.current.setBlockMetrics(blocksOf(22, 10), 0))
+      act(() => result.current.reportLiveReply("inflight", { rows: 40, contentRevision: 0 }))
+      act(() => result.current.measure(260, 10))
+      // Following the tail: growth is on screen as it arrives.
+      act(() => result.current.reportLiveReply("inflight", { rows: 60, contentRevision: 1 }))
+      act(() => result.current.measure(280, 10))
+      expect(result.current.atBottom).toBe(true)
+      expect(result.current.offset).toBe(270)
+      act(() => result.current.pageUp())
+      // A narrower terminal: more rows, nothing new to read.
+      act(() => result.current.reportLiveReply("inflight", { rows: 90, contentRevision: 1 }))
+      act(() => result.current.measure(310, 10))
+      expect(result.current.newRowsBelow).toBe(0)
+    })
+
+    it("counts a reply that starts while the reader is scrolled up from its first row", () => {
+      const { result } = renderHook(() => useScroll())
+      act(() => result.current.setBlockMetrics(blocksOf(22, 10), 0))
+      act(() => result.current.measure(220, 10))
+      act(() => result.current.pageUp())
+      act(() => result.current.reportLiveReply("p7", { rows: 4, contentRevision: 0 }))
+      expect(result.current.newRowsBelow).toBe(4)
+    })
+
+    it("does not count the reply again when it commits, and keeps the reader's line", () => {
+      const { result } = renderHook(() => useScroll())
+      const committed = blocksOf(22, 10)
+      act(() => result.current.setBlockMetrics(committed, 0))
+      act(() => result.current.reportLiveReply("inflight", { rows: 100, contentRevision: 0 }))
+      act(() => result.current.measure(320, 10))
+      act(() => result.current.pageUp())
+      act(() => result.current.pageUp())
+      const live = liveLines(130)
+      const before = linesOf(committed, live)[result.current.offset]
+      act(() => result.current.reportLiveReply("inflight", { rows: 130, contentRevision: 1 }))
+      act(() => result.current.measure(350, 10))
+      expect(result.current.newRowsBelow).toBe(30)
+      // The reply commits as one block with exactly the rows it streamed.
+      act(() => result.current.reportLiveReply("inflight", null))
+      const reply = [...committed, { id: "reply", rows: 130, lines: live }]
+      act(() => result.current.setBlockMetrics(reply, 1))
+      act(() => result.current.measure(350, 10))
+      expect(result.current.newRowsBelow).toBe(30)
+      expect(linesOf(reply, [])[result.current.offset]).toBe(before)
+      act(() => result.current.toBottom())
+      expect(result.current.newRowsBelow).toBe(0)
+      expect(result.current.atBottom).toBe(true)
+    })
+
+    it("keeps a stable reporter so a reply is never re-counted as new", () => {
+      const { result, rerender } = renderHook(() => useScroll())
+      const report = result.current.reportLiveReply
+      expect(typeof report).toBe("function")
+      act(() => result.current.measure(50, 10))
+      rerender()
+      expect(result.current.reportLiveReply).toBe(report)
+    })
+  })
+
   describe("new rows come from new content, never from reflow (T29)", () => {
     it("shows no new rows after repeated resizes of the same cells", () => {
       const { result } = renderHook(() => useScroll())

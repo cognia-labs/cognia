@@ -671,11 +671,11 @@ const REAL_SCROLL_SETUP = `
   const stdin=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){return this},ref(){return this},unref(){return this}});
   const base=createInitialState({...DEFAULT_RESOLVED_CONFIG,cwd:'/work'},'s1',true,[]);
   const paragraphs=(prefix,count,filler='')=>Array.from({length:count},(_,i)=>prefix+String(i).padStart(3,'0')+filler).join('\\n\\n');
-  const ctl={};
+  const ctl={root:{current:null}};
   function View({state,columns}){
     const scroll=useScroll(); ctl.scroll=scroll;
     const cursor=useTranscriptCursor(state.cells,false,undefined,scroll.blockIndex);
-    return React.createElement(Box,{height:stdout.rows,flexDirection:'column'},
+    return React.createElement(Box,{ref:ctl.root,height:stdout.rows,flexDirection:'column'},
       React.createElement(TranscriptRegion,{fullscreen:true,state,columns,scroll,scrollContentRef:{current:null},
         mutedColor:'gray',cursor,identity:{provider:'anthropic',model:'m',external:false},activeModel:'m'}));
   }
@@ -683,6 +683,11 @@ const REAL_SCROLL_SETUP = `
   const settle=async()=>{for(let i=0;i<6;i++){await app.waitUntilRenderFlush();await new Promise(r=>setTimeout(r,10))}};
   const screen=()=>{const s=new TerminalScreen({columns:stdout.columns,rows:stdout.rows});s.write(output.replaceAll('\\n','\\r\\n'));return s.lines()};
   const firstMarker=()=>screen().map(line=>line.match(/[CL]\\d{3}/)?.[0]).find(Boolean);
+  // Streamed-reply markers (R0000…) on screen, top to bottom.
+  const replyMarkers=()=>screen().flatMap(line=>line.match(/R\\d{4}/g)??[]);
+  // Text nodes Ink lays out and draws: what a frame costs.
+  const mountedTexts=(node=ctl.root.current)=>node.nodeName==='ink-text'?1:(node.childNodes??[]).reduce((n,child)=>n+mountedTexts(child),0);
+  const items=(from,to,every=0)=>Array.from({length:to-from},(_,k)=>{const i=from+k;const item='- R'+String(i).padStart(4,'0')+' item';return every&&i%every===every-1?item+'\\n\\nR'+String(i).padStart(4,'0')+' para\\n## Heading '+i+'\\n':item}).join('\\n');
   let app;
 `
 
@@ -731,4 +736,85 @@ it("counts no new rows when only the terminal width changes (T29, real Ink)", ()
     console.log('resize counted nothing');
   `)
   expect(output).toContain("resize counted nothing")
+}, 35000)
+
+// B01: the in-flight reply is virtualized with the history, on the real
+// pipeline — real Ink layout, ScrollView, the live slot and useScroll.
+const REAL_INK_OPTIONS =
+  "{stdout,stdin,stderr:new PassThrough(),interactive:true,patchConsole:false,exitOnCtrlC:false,incrementalRendering:false}"
+
+it("mounts only the visible rows of a long in-flight reply and follows its tail (B01, real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'}];
+    const streaming=text=>({...base,cells,inflight:{text,thinking:'',tools:[]}});
+    app=render(view(streaming(items(0,2000))),${REAL_INK_OPTIONS});
+    try {
+      await settle();
+      assert.equal(replyMarkers().at(-1),'R1999',screen().join('\\n'));
+      // A viewport of about a dozen rows and two viewports of overscan on each
+      // side: a window, not the two thousand rows behind it.
+      const mounted=mountedTexts();
+      assert.ok(mounted<200,'mounted text nodes: '+mounted);
+      app.rerender(view(streaming(items(0,2005)))); await settle();
+      assert.equal(replyMarkers().at(-1),'R2004',screen().join('\\n'));
+      assert.equal(ctl.scroll.atBottom,true);
+      assert.equal(ctl.scroll.newRowsBelow,0);
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('live window followed the tail');
+  `)
+  expect(output).toContain("live window followed the tail")
+}, 35000)
+
+it("keeps a scrolled-up reader put while the reply streams and counts its new rows (B01, real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'}];
+    const streaming=text=>({...base,cells,inflight:{text,thinking:'',tools:[]}});
+    app=render(view(streaming(items(0,300))),${REAL_INK_OPTIONS});
+    try {
+      await settle();
+      ctl.scroll.pageUp(); await settle();
+      ctl.scroll.pageUp(); await settle();
+      const before=replyMarkers();
+      assert.ok(before.length>0&&before.at(-1)!=='R0299',screen().join('\\n'));
+      // Seven one-row items stream in below the reader.
+      app.rerender(view(streaming(items(0,307)))); await settle();
+      assert.deepEqual(replyMarkers(),before,screen().join('\\n'));
+      assert.equal(ctl.scroll.atBottom,false);
+      assert.equal(ctl.scroll.newRowsBelow,7);
+      assert.ok(screen().some(line=>line.includes('· 7 new')),screen().join('\\n'));
+      // End resumes following the tail.
+      ctl.scroll.toBottom(); await settle();
+      assert.equal(replyMarkers().at(-1),'R0306',screen().join('\\n'));
+      assert.equal(ctl.scroll.newRowsBelow,0);
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('reader kept, new rows counted');
+  `)
+  expect(output).toContain("reader kept, new rows counted")
+}, 35000)
+
+it("commits the reply without moving the view (B01, real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'}];
+    // Headings straight after a paragraph: the Markdown card gave them a row
+    // of air the committed block never had, so a commit used to pull the view.
+    const reply=items(0,120,6)+'\\n'+items(120,124);
+    const streaming={...base,cells,inflight:{text:reply,thinking:'',tools:[]}};
+    const committed={...base,cells:[...cells,{id:'reply',kind:'assistant',raw:reply}],inflight:{text:'',thinking:'',tools:[]}};
+    for (const scrolled of [false,true]) {
+      output='';
+      app=render(view(streaming),${REAL_INK_OPTIONS});
+      try {
+        await settle();
+        if (scrolled) { ctl.scroll.pageUp(); await settle(); ctl.scroll.pageUp(); await settle() }
+        const before=screen();
+        assert.ok(replyMarkers().length>0,before.join('\\n'));
+        app.rerender(view(committed)); await settle();
+        assert.deepEqual(screen(),before,'scrolled='+scrolled+'\\n'+before.join('\\n')+'\\n---\\n'+screen().join('\\n'));
+        assert.equal(ctl.scroll.atBottom,!scrolled);
+        assert.equal(ctl.scroll.newRowsBelow,0);
+      } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    }
+    console.log('commit moved nothing');
+  `)
+  expect(output).toContain("commit moved nothing")
 }, 35000)

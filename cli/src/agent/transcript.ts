@@ -11,6 +11,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { writeAtomicFile } from "../config/credentials"
+import { measurePhase } from "../tui/runtime/render-diagnostics"
 
 export type TranscriptRole = "user" | "assistant" | "system"
 
@@ -56,7 +57,7 @@ export const realTranscriptFs: TranscriptFs = {
   append: (p, line) => fs.appendFileSync(p, line),
   read: (p) => {
     try {
-      return fs.readFileSync(p, "utf8")
+      return measurePhase("diskRead", () => fs.readFileSync(p, "utf8"))
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
       throw err

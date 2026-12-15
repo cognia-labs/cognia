@@ -13,6 +13,7 @@ import type { DocumentFormat } from "../state/types"
 import { preparePatchLines, type PatchLayout, type PatchSectionInput } from "./patch-view"
 import { clampTop, maxScroll as maxScrollOffset } from "./scroll-view-state"
 import type { ThemePalette } from "../theme/palette"
+import { measurePhase } from "../runtime/render-diagnostics"
 
 /** Markdown bodies tokenize to structured lines; text bodies stay as strings. */
 export type PreparedLines =
@@ -58,7 +59,7 @@ export function prepareDocumentLines(
     return { kind: "diff", lines: prepared.lines, hunkRows: prepared.hunkRows }
   }
   if (format === "markdown") {
-    const lines = tokenizeMarkdown(body)
+    const lines = measurePhase("markdown", () => tokenizeMarkdown(body))
     // The panel already labels the document. Only elide its matching opening
     // heading, never a later section, distinct title, or link with its own target.
     // Work on parsed spans so emphasis, inline code, and Setext headings compare
