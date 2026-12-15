@@ -63,25 +63,16 @@ describe("useTranscriptCursor", () => {
     expect(result.current.cellIdAtContentRow(7)).toBeNull()
   })
 
-  it("computes the target row from reported cell heights", () => {
-    const { result } = renderHook(() => useTranscriptCursor(cells))
-    act(() => {
-      result.current.reportCellHeight("a", 2)
-      result.current.reportCellHeight("b", 3)
-    })
-    act(() => result.current.open())
-    act(() => result.current.setQuery("round")) // matches cell "b"
-    // top of "b" = height(a) 2 + gap 1 = 3
-    expect(result.current.targetRow).toBe(3)
-  })
-
   it("advances between lines inside the same result and follows backtracking", () => {
     const rows: Cell[] = [{ id: "one", kind: "assistant", raw: "match\nother\nmatch" }, cells[0]]
+    const layout = buildVirtualBlockIndex([
+      { id: "one", rows: 4 },
+      { id: "a", rows: 1 },
+    ])
     const { result, rerender } = renderHook(
-      ({ id }: { id?: string }) => useTranscriptCursor(rows, false, id),
+      ({ id }: { id?: string }) => useTranscriptCursor(rows, false, id, layout),
       { initialProps: { id: undefined as string | undefined } }
     )
-    act(() => result.current.reportCellHeight("one", 3))
     act(() => result.current.open())
     act(() => result.current.setQuery("match"))
     expect(result.current.targetRow).toBe(0)
@@ -103,9 +94,9 @@ describe("useTranscriptCursor", () => {
 
   it("uses physical match rows and ignores a late measurement of a different hit", () => {
     const rows: Cell[] = [{ id: "a", kind: "assistant", raw: "token\n# token" }]
-    const { result } = renderHook(() => useTranscriptCursor(rows))
+    const layout = buildVirtualBlockIndex([{ id: "a", rows: 10 }])
+    const { result } = renderHook(() => useTranscriptCursor(rows, false, undefined, layout))
     act(() => {
-      result.current.reportCellHeight("a", 10)
       result.current.open()
       result.current.setQuery("token")
     })
@@ -147,29 +138,12 @@ describe("useTranscriptCursor", () => {
     expect(result.current.measuring).toBe(true)
   })
 
-  it("maps a content row to the cell under it once heights are reported", () => {
-    const { result } = renderHook(() => useTranscriptCursor(cells, true))
-    act(() => {
-      result.current.reportCellHeight("a", 2) // rows 0-1
-      result.current.reportCellHeight("b", 3) // rows 3-5 (after gap)
-      result.current.reportCellHeight("c", 1) // row 7
-    })
-    expect(result.current.cellIdAtContentRow(0)).toBe("a")
-    expect(result.current.cellIdAtContentRow(4)).toBe("b")
-    expect(result.current.cellIdAtContentRow(7)).toBe("c")
-    expect(result.current.cellIdAtContentRow(2)).toBeNull() // gap row
-  })
-
-  it("returns null from cellIdAtContentRow before any height is measured", () => {
+  it("has no position for a row or a focused cell before the transcript laid out", () => {
     const { result } = renderHook(() => useTranscriptCursor(cells, true))
     expect(result.current.cellIdAtContentRow(0)).toBeNull()
-  })
-
-  it("ignores a repeated height report (stable identity)", () => {
-    const { result } = renderHook(() => useTranscriptCursor(cells))
-    const report = result.current.reportCellHeight
-    act(() => result.current.reportCellHeight("a", 2))
-    act(() => result.current.reportCellHeight("a", 2))
-    expect(result.current.reportCellHeight).toBe(report)
+    act(() => result.current.open())
+    act(() => result.current.setQuery("round"))
+    expect(result.current.focused?.id).toBe("b")
+    expect(result.current.targetRow).toBeNull()
   })
 })

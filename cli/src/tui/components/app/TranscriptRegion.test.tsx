@@ -75,6 +75,7 @@ const scroll = (over: Partial<ScrollController> = {}): ScrollController =>
     pageDown: jest.fn(),
     lineUp: jest.fn(),
     lineDown: jest.fn(),
+    setBlockMetrics: jest.fn(),
     ...over,
   }) as unknown as ScrollController
 
@@ -82,7 +83,6 @@ const cursor = (): TranscriptCursor =>
   ({
     measuring: false,
     state: { focusedCellId: null, find: null },
-    reportCellHeight: jest.fn(),
   }) as unknown as TranscriptCursor
 
 /** Built-in identity — what `backendIdentity` returns when no external agent
@@ -461,6 +461,8 @@ function runRegionProbe(script: string, env: NodeJS.ProcessEnv = process.env) {
       export {buildVirtualBlockIndex} from './cli/src/tui/state/virtual-block-index';
       export {createInitialState} from './cli/src/tui/state/initial';
       export {DEFAULT_RESOLVED_CONFIG} from './cli/src/config/schema';
+      export {useScroll} from './cli/src/tui/hooks/useScroll';
+      export {TerminalScreen} from './cli/src/tui/pty/terminal-screen';
     `
     execFileSync(process.execPath, ["--input-type=module"], {
       input: `import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs';
@@ -474,7 +476,7 @@ function runRegionProbe(script: string, env: NodeJS.ProcessEnv = process.env) {
       import {render,renderToString} from 'ink';
       import {PassThrough} from 'node:stream';
       import assert from 'node:assert/strict';
-      const {TranscriptRegion,Transcript,VirtualizedTranscript,buildVirtualBlockIndex,useTranscriptCursor,createInitialState,DEFAULT_RESOLVED_CONFIG}
+      const {TranscriptRegion,Transcript,VirtualizedTranscript,buildVirtualBlockIndex,useTranscriptCursor,createInitialState,DEFAULT_RESOLVED_CONFIG,useScroll,TerminalScreen}
         =await import(${JSON.stringify(join(probeDir, "region.mjs"))});
       ${script}
     `,
@@ -484,10 +486,9 @@ function runRegionProbe(script: string, env: NodeJS.ProcessEnv = process.env) {
   })
 }
 
-// The same transcript, the same three hits, both renderers: the measured
-// legacy column and the virtualized blocks find keeps since it stopped
-// mounting the whole history. Each walks its hits at two widths and checks
-// the scroll target against the rows that renderer actually prints.
+// One transcript with three hits, walked at two widths: the scroll target find
+// derives from the virtualized block model must land on the rows the renderer
+// actually prints.
 const REAL_ROWS_CELLS = `
   const cells=[
     {id:'first',kind:'user',text:'question'},
@@ -529,24 +530,6 @@ const REAL_ROWS_WALK = (expectedRows: string) => `
   console.log('physical rows passed');
 `
 
-it("tracks real Ink rows through wrapped Markdown, repeated hits and resize (legacy renderer)", () => {
-  const output = runRegionProbe(
-    `${REAL_ROWS_CELLS}
-      const scroll={offset:0,hidden:{above:0,below:0},measure:()=>{}};
-      let cursor;
-      function View({columns}){
-        cursor=useTranscriptCursor(cells);
-        return React.createElement(TranscriptRegion,{fullscreen:true,state,columns,scroll,
-          scrollContentRef:{current:null},mutedColor:'gray',cursor});
-      }
-      ${REAL_ROWS_WALK(
-        "renderToString(React.createElement(Transcript,{cells,mode:'live',measuring:true,focusedCellId:'answer',columns}),{columns})"
-      )}`,
-    { ...process.env, COGNIA_TUI_RENDERER: "legacy" }
-  )
-  expect(output).toContain("physical rows passed")
-}, 35000)
-
 it("tracks the same rows from the virtualized block model without measuring cells", () => {
   const output = runRegionProbe(`${REAL_ROWS_CELLS}
       let cursor;
@@ -570,7 +553,7 @@ it("does not skip or duplicate user cells when the real Ink Static welcome ends"
       const stdin=new PassThrough(); stdin.isTTY=false; const stderr=new PassThrough();
       let captured=''; stdout.on('data',chunk=>captured+=chunk.toString());
       const base=createInitialState({...DEFAULT_RESOLVED_CONFIG,cwd:'/work'},'s1',true,[]);
-      const props={fullscreen:false,banner:React.createElement('ink-text',null,'WELCOME_FIRST'),identity:{provider:'anthropic',model:'test',external:false},activeModel:'test',scroll:{offset:0,atBottom:true,hidden:{above:0,below:0},measure:()=>{}},scrollContentRef:{current:null},cursor:{measuring:false,state:{focusedCellId:null},reportCellHeight:()=>{}},mutedColor:'gray'};
+      const props={fullscreen:false,banner:React.createElement('ink-text',null,'WELCOME_FIRST'),identity:{provider:'anthropic',model:'test',external:false},activeModel:'test',scroll:{offset:0,atBottom:true,hidden:{above:0,below:0},measure:()=>{}},scrollContentRef:{current:null},cursor:{measuring:false,state:{focusedCellId:null}},mutedColor:'gray'};
       const view=state=>React.createElement(TranscriptRegion,{...props,state});
       const app=render(view(base),{stdout,stdin,stderr,exitOnCtrlC:false,patchConsole:false});
       const pause=()=>new Promise(resolve=>setTimeout(resolve,50)); await pause();
@@ -614,3 +597,138 @@ it("updates welcome identity before the first user while retaining the last head
   expect(container.textContent).toContain("hello world")
   expect(container.textContent).not.toContain("not-a-new-welcome")
 })
+
+describe("content revision for the scroll controller (T29)", () => {
+  const tool = {
+    id: "tool",
+    kind: "tool" as const,
+    callKey: "tool",
+    toolName: "Bash",
+    input: { command: "ls" },
+    status: "done" as const,
+    collapsed: true,
+    result: "one\ntwo\nthree",
+  }
+  const user = { id: "user", kind: "user" as const, text: "hello world" }
+  const view = (state: TuiState, setBlockMetrics: jest.Mock, columns = 80) => (
+    <ThemeProvider palette={BUILTIN_THEMES.ansi}>
+      <RenderPrefsProvider prefs={resolveRenderConfig(undefined)}>
+        <TranscriptRegion
+          state={state}
+          fullscreen
+          banner={null}
+          identity={builtinIdentity}
+          activeModel="claude-x"
+          columns={columns}
+          scroll={scroll({ setBlockMetrics })}
+          scrollContentRef={{ current: null }}
+          cursor={cursor()}
+          mutedColor="gray"
+        />
+      </RenderPrefsProvider>
+    </ThemeProvider>
+  )
+
+  it("changes only when the transcript says something new", () => {
+    const setBlockMetrics = jest.fn()
+    const lastRevision = () => setBlockMetrics.mock.calls.at(-1)?.[1]
+    const base: TuiState = { ...makeState(), cells: [user, tool] as TuiState["cells"] }
+    const { rerender } = render(view(base, setBlockMetrics))
+    const initial = lastRevision()
+    expect(typeof initial).toBe("number")
+
+    // Expand, verbose and a resize redraw the same content.
+    const expanded = { ...base, cells: [user, { ...tool, collapsed: false }] as TuiState["cells"] }
+    rerender(view(expanded, setBlockMetrics))
+    rerender(view({ ...expanded, verbose: true }, setBlockMetrics))
+    rerender(view({ ...expanded, verbose: true }, setBlockMetrics, 40))
+    expect(setBlockMetrics.mock.calls.length).toBeGreaterThan(1)
+    expect(new Set(setBlockMetrics.mock.calls.map((call) => call[1]))).toEqual(new Set([initial]))
+
+    // A new cell and a cell whose text grew are new content.
+    const reply = { id: "reply", kind: "assistant" as const, raw: "first" }
+    const appended = { ...expanded, cells: [...expanded.cells, reply] as TuiState["cells"] }
+    rerender(view(appended, setBlockMetrics))
+    expect(lastRevision()).toBe(initial + 1)
+    rerender(
+      view(
+        { ...appended, cells: [...expanded.cells, { ...reply, raw: "first\nsecond" }] },
+        setBlockMetrics
+      )
+    )
+    expect(lastRevision()).toBe(initial + 2)
+  })
+})
+
+// The audit scenario on the real pipeline: real Ink layout, real ScrollView,
+// virtualized transcript and Inflight, driven by the real scroll controller.
+const REAL_SCROLL_SETUP = `
+  const {Writable}=await import('node:stream');
+  const {Box}=await import('ink');
+  let output='';
+  const stdout=new Writable({write(chunk,_encoding,done){output+=chunk.toString();done()}});
+  Object.assign(stdout,{columns:60,rows:14,isTTY:true});
+  const stdin=Object.assign(new PassThrough(),{isTTY:true,setRawMode(){return this},ref(){return this},unref(){return this}});
+  const base=createInitialState({...DEFAULT_RESOLVED_CONFIG,cwd:'/work'},'s1',true,[]);
+  const paragraphs=(prefix,count,filler='')=>Array.from({length:count},(_,i)=>prefix+String(i).padStart(3,'0')+filler).join('\\n\\n');
+  const ctl={};
+  function View({state,columns}){
+    const scroll=useScroll(); ctl.scroll=scroll;
+    const cursor=useTranscriptCursor(state.cells,false,undefined,scroll.blockIndex);
+    return React.createElement(Box,{height:stdout.rows,flexDirection:'column'},
+      React.createElement(TranscriptRegion,{fullscreen:true,state,columns,scroll,scrollContentRef:{current:null},
+        mutedColor:'gray',cursor,identity:{provider:'anthropic',model:'m',external:false},activeModel:'m'}));
+  }
+  const view=(state,columns=stdout.columns)=>React.createElement(View,{state,columns});
+  const settle=async()=>{for(let i=0;i<6;i++){await app.waitUntilRenderFlush();await new Promise(r=>setTimeout(r,10))}};
+  const screen=()=>{const s=new TerminalScreen({columns:stdout.columns,rows:stdout.rows});s.write(output.replaceAll('\\n','\\r\\n'));return s.lines()};
+  const firstMarker=()=>screen().map(line=>line.match(/[CL]\\d{3}/)?.[0]).find(Boolean);
+  let app;
+`
+
+it("keeps the line being read when in-flight lines commit (T28, real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'},{id:'a',kind:'assistant',raw:paragraphs('C',110)}];
+    const live=paragraphs('L',50);
+    const streaming={...base,cells,inflight:{text:live,thinking:'',tools:[]}};
+    const committed={...base,cells:[...cells,{id:'reply',kind:'assistant',raw:live}],inflight:{text:'',thinking:'',tools:[]}};
+    app=render(view(streaming),{stdout,stdin,stderr:new PassThrough(),interactive:true,patchConsole:false,exitOnCtrlC:false,incrementalRendering:false});
+    try {
+      await settle();
+      ctl.scroll.toBottom(); await settle();
+      ctl.scroll.pageUp(); await settle();
+      const before=firstMarker();
+      assert.match(before??'',/^L/,screen().join('\\n'));
+      app.rerender(view(committed)); await settle();
+      assert.equal(firstMarker(),before,screen().join('\\n'));
+      assert.equal(ctl.scroll.newRowsBelow,0);
+      assert.equal(ctl.scroll.atBottom,false);
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('reading position kept');
+  `)
+  expect(output).toContain("reading position kept")
+}, 35000)
+
+it("counts no new rows when only the terminal width changes (T29, real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const filler=' '+'wrapping words '.repeat(5);
+    const state={...base,cells:[{id:'q',kind:'user',text:'question'},{id:'a',kind:'assistant',raw:paragraphs('C',60,filler)}]};
+    app=render(view(state),{stdout,stdin,stderr:new PassThrough(),interactive:true,patchConsole:false,exitOnCtrlC:false,incrementalRendering:false});
+    try {
+      await settle();
+      ctl.scroll.pageUp(); ctl.scroll.pageUp(); await settle();
+      const rows=ctl.scroll.blockIndex.totalRows;
+      for(let round=0;round<3;round++) {
+        for(const columns of [36,60]) {
+          stdout.columns=columns; stdout.emit('resize'); app.rerender(view(state,columns)); await settle();
+        }
+      }
+      stdout.columns=36; stdout.emit('resize'); app.rerender(view(state,36)); await settle();
+      assert.ok(ctl.scroll.blockIndex.totalRows>rows,'narrowing must reflow the transcript');
+      assert.equal(ctl.scroll.atBottom,false);
+      assert.equal(ctl.scroll.newRowsBelow,0);
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('resize counted nothing');
+  `)
+  expect(output).toContain("resize counted nothing")
+}, 35000)

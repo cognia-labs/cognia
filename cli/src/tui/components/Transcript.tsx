@@ -8,108 +8,15 @@
  * Ink prints `<Static>` content above the live frame, in insertion order.
  */
 import React from "react"
-import {
-  Box,
-  Static,
-  Transform,
-  measureElement,
-  renderToString,
-  useStdout,
-  type DOMElement,
-} from "ink"
+import { Box, Static, measureElement, useStdout, type DOMElement } from "ink"
 
 import { CellView } from "./CellView"
-import { ContextGroupView, FocusedCellFrame } from "./ContextGroupView"
+import { FocusedCellFrame } from "./ContextGroupView"
 import { useRenderPrefs } from "../render/context"
-import { groupContextRuns } from "../format/context-group"
 import type { Cell } from "../state/types"
 import type { ResolvedRenderConfig } from "../../config/schema"
 import { cellToTerminalBlock } from "../render/cell-terminal-block"
 import { readSize } from "../hooks/useTerminalSize"
-import type { SearchHit } from "../format/scrollback-search"
-import { stripAnsi } from "../selection/ansi-columns"
-
-/** Inline Markdown spans share their enclosing Ink text node's wrap. */
-function textContent(node: DOMElement): string {
-  return node.childNodes
-    .map((child) => (child.nodeName === "#text" ? child.nodeValue : textContent(child)))
-    .join("")
-}
-
-/**
- * Visit the focused cell only. Yoga already placed every heading, code frame,
- * paragraph and gutter. Only a hit inside a multi-row Text needs wrapping:
- * let Ink split that one run at its real width, before viewport clipping.
- */
-export function renderedMatchRow(root: DOMElement, hit: SearchHit, query: string): number | null {
-  const needle = query.trim().toLowerCase()
-  if (!needle || !root.yogaNode) return null
-  let skip = hit.occurrence ?? 0
-  function visit(node: DOMElement, top: number): number | null {
-    if (node.nodeName === "ink-text" && node.yogaNode) {
-      const text = stripAnsi(textContent(node))
-      const lower = text.toLowerCase()
-      let index = lower.indexOf(needle)
-      while (index !== -1 && skip > 0) {
-        skip--
-        index = lower.indexOf(needle, index + needle.length)
-      }
-      if (index === -1) return null
-      const { height, width } = measureElement(node)
-      if (height <= 1 || width <= 0) return top
-
-      // Transform sees the exact physical rows including trailing spaces.
-      // Explicit newlines separate rows but occupy no character on them.
-      let remaining = lower.slice(0, index).replace(/\n/g, "").normalize().length
-      let row = 0
-      renderToString(
-        <Transform
-          transform={(line, rowIndex) => {
-            if (remaining >= 0) {
-              remaining -= line.toLowerCase().length
-              if (remaining < 0) row = rowIndex
-            }
-            return ""
-          }}
-        >
-          {text}
-        </Transform>,
-        { columns: width }
-      )
-      return top + row
-    }
-    for (const child of node.childNodes) {
-      if (child.nodeName === "#text" || !child.yogaNode) continue
-      const row = visit(child, top + child.yogaNode.getComputedTop())
-      if (row !== null) return row
-    }
-    return null
-  }
-  return visit(root, 0)
-}
-
-/** Reports its measured row-height for the find cursor's row map. Wraps a cell
- * only while find is active (measurement is gated), so the static-history path
- * pays nothing. */
-function MeasuredCell({
-  id,
-  onHeight,
-  children,
-}: {
-  id: string
-  onHeight: (id: string, height: number) => void
-  children: React.ReactNode
-}) {
-  const ref = React.useRef<DOMElement | null>(null)
-  React.useEffect(() => {
-    if (ref.current) onHeight(id, measureElement(ref.current).height)
-  })
-  return (
-    <Box ref={ref} flexDirection="column">
-      {children}
-    </Box>
-  )
-}
 
 /** A sentinel id for the optional header row so the `<Static>` key is stable. */
 const HEADER_ID = "__banner__"
@@ -158,12 +65,7 @@ function TranscriptImpl({
   header,
   verbose = false,
   epoch = 0,
-  mode = "static",
-  measuring = false,
   focusedCellId = null,
-  revealCellId = null,
-  onCellHeight,
-  focusedRef,
   replayMaxRows = 10000,
   columns = 80,
 }: {
@@ -173,27 +75,8 @@ function TranscriptImpl({
   /** Re-keys `<Static>` so it re-prints every cell at the current width / mode.
    * `<Static>` never re-renders in place, so this remount is the only repaint. */
   epoch?: number
-  /**
-   * `"static"` (default) writes cells once into the terminal's native scrollback
-   * via Ink's `<Static>`. `"live"` renders them in a plain column instead — for
-   * the fullscreen layout, where the whole transcript lives inside an
-   * app-managed scroll viewport (no scrollback) and the banner is a fixed header
-   * rendered separately, so no header row is emitted here.
-   */
-  mode?: "static" | "live"
-  /** Find active: render every cell individually (no context folding) and
-   * report each cell's measured height so the cursor can jump to it. */
-  measuring?: boolean
-  /** The cell the find cursor points at — highlighted with a left accent bar. */
+  /** The cell the backtrack cursor points at — highlighted with a left accent bar. */
   focusedCellId?: string | null
-  /** The cell holding the current find match. It renders expanded so the hit
-   * is on screen even inside collapsed tool output; its own collapse state is
-   * untouched, so stepping away or closing find folds it again. */
-  revealCellId?: string | null
-  /** Stable handle for lookup inside the focused cell without re-rendering history per key. */
-  focusedRef?: React.RefObject<DOMElement | null>
-  /** Receives `(cellId, height)` for every cell while {@link measuring}. */
-  onCellHeight?: (id: string, height: number) => void
   /** Native-scrollback repaint cap. Zero replays the complete transcript. */
   replayMaxRows?: number
   /** Root terminal width used for deterministic resize replay accounting. */
@@ -204,7 +87,7 @@ function TranscriptImpl({
   // Ink Static consumes items by index. Freeze the skipped prefix for this
   // replay so a later append always grows its item list.
   const [replayStart] = React.useState(() => {
-    if (mode === "live" || !epoch || !replayMaxRows) return 0
+    if (!epoch || !replayMaxRows) return 0
     const history = cells.filter((cell) => cell.kind !== "todo")
     return history.length - limitReplayCells(history, replayMaxRows, columns, verbose, prefs).length
   })
@@ -215,7 +98,7 @@ function TranscriptImpl({
   const [taskRows, setTaskRows] = React.useState(0)
   const hasTasks = taskCells.length > 0
   React.useLayoutEffect(() => {
-    if (mode === "live" || !hasTasks) return
+    if (!hasTasks) return
     const node = taskRef.current
     if (!node?.yogaNode) {
       // DOM-only tests have no Yoga tree. Production always measures below.
@@ -271,46 +154,14 @@ function TranscriptImpl({
         node.yogaNode?.setDisplay(hidden)
       }
     }
-  }, [hasTasks, mode, stdout])
+  }, [hasTasks, stdout])
   const renderCell = (cell: Cell) => {
     const focused = cell.id === focusedCellId
-    const body = (
-      <CellView cell={applyVerbose(cell, verbose || cell.id === revealCellId)} columns={columns} />
-    )
-    const inner = (
-      <FocusedCellFrame focused={focused} boxRef={focusedRef}>
-        {body}
-      </FocusedCellFrame>
-    )
     return (
       <Box key={cell.id} marginBottom={1}>
-        {onCellHeight && measuring ? (
-          <MeasuredCell id={cell.id} onHeight={onCellHeight}>
-            {inner}
-          </MeasuredCell>
-        ) : (
-          inner
-        )}
-      </Box>
-    )
-  }
-
-  if (mode === "live") {
-    // The fullscreen viewport re-renders in place (unlike `<Static>` below), so
-    // it can fold completed context-tool bursts into one summary row — EXCEPT
-    // while find is active, when every cell must stay individually addressable.
-    const runs = groupContextRuns(cells, verbose || measuring)
-    return (
-      <Box flexDirection="column">
-        {runs.map((run) =>
-          run.kind === "group" ? (
-            <Box key={run.tools[0].id} marginBottom={1}>
-              <ContextGroupView tools={run.tools} columns={columns} />
-            </Box>
-          ) : (
-            renderCell(run.cell)
-          )
-        )}
+        <FocusedCellFrame focused={focused}>
+          <CellView cell={applyVerbose(cell, verbose)} columns={columns} />
+        </FocusedCellFrame>
       </Box>
     )
   }

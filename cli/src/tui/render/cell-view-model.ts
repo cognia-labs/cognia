@@ -249,6 +249,14 @@ export interface PrepareToolResultBodyOptions {
   /** Preview mode (default: true) uses structured outlines and truncates wide lines.
    *  Verbatim mode (`false`, for `/transcript` pager and export) keeps raw text untruncated. */
   preview?: boolean
+  /**
+   * A find match to keep on screen: `line` is the match's line in
+   * `resultToText(result)` — the text `/search` and find scan — and `needle`
+   * the lowercased query. The body then shows that text (not the structured
+   * outline), slides the line cap's window so the match line is inside it, and
+   * never shortens the match line, so the matched text is readable.
+   */
+  focus?: { line: number; needle?: string }
 }
 
 export interface PreparedToolResultBody {
@@ -258,6 +266,8 @@ export interface PreparedToolResultBody {
   colored: boolean
   /** Total normalized line count before capping. */
   totalLines: number
+  /** Lines omitted before the shown window (`0` unless a focus moved it). */
+  skippedLines: number
   /** Lines omitted past the line cap (`0` when all lines fit). */
   hiddenLines: number
   /** True when `totalLines > prefs.pagerThresholdLines`. */
@@ -272,6 +282,8 @@ export interface PreparedToolResultBody {
   bodyWidth: number
   /** Raw visible lines after line-capping and before width truncation. */
   visibleLines: string[]
+  /** Index of the focused line inside `visibleLines`, when a focus applied. */
+  focusIndex?: number
   /** Visible lines after width truncation (identical to `visibleLines` when `preview === false`). */
   fittedLines: string[]
 }
@@ -285,6 +297,29 @@ function safeResultText(result: unknown, preview: boolean): string {
 }
 
 /**
+ * The line of the rendered body that holds a match found on line `line` of
+ * the unsanitized search text. Sanitizing turns a lone carriage return (a
+ * progress bar redrawing itself) into a line break, so one searched line can
+ * become several rendered ones; the match is on the first of them that holds
+ * the needle.
+ */
+function renderedFocusLine(text: string, line: number, needle: string | undefined): number {
+  const source = text.split("\n")
+  const physical = (index: number): string[] => {
+    const raw = source[index] ?? ""
+    // A CRLF line break was split on its `\n`; its `\r` is not a line of its own.
+    return sanitizeTerminalText(raw.endsWith("\r") ? raw.slice(0, -1) : raw).split("\n")
+  }
+  let rendered = 0
+  for (let index = 0; index < Math.min(line, source.length); index++) {
+    rendered += physical(index).length
+  }
+  const segments = physical(line)
+  const at = needle ? segments.findIndex((segment) => segment.toLowerCase().includes(needle)) : -1
+  return rendered + Math.max(0, at)
+}
+
+/**
  * Prepare an expanded tool result body for rendering: trailing-`\n`
  * normalization, `startLine` extraction (`offset` / `start_line` / `startLine`),
  * `pagerThresholdLines` cap, width fitting, and syntax highlighting / line
@@ -293,10 +328,12 @@ function safeResultText(result: unknown, preview: boolean): string {
 export function prepareToolResultBody(
   opts: PrepareToolResultBodyOptions
 ): PreparedToolResultBody | null {
-  const { result, toolName, input, prefs, palette, maxWidth } = opts
+  const { result, toolName, input, prefs, palette, maxWidth, focus } = opts
   const preview = opts.preview ?? true
   const gutterWidth = opts.gutterWidth ?? 4
-  const text = sanitizeTerminalText(safeResultText(result, preview))
+  // A focused match was found in the searched text, so show that text.
+  const source = safeResultText(result, preview && !focus)
+  const text = sanitizeTerminalText(source)
   if (!text) return null
 
   // Strip a single trailing newline before counting/splitting so standard
@@ -309,7 +346,18 @@ export function prepareToolResultBody(
   const totalLines = rawLines.length
   const tooBig = totalLines > prefs.pagerThresholdLines
   const maxLines = tooBig ? Math.min(prefs.toolResultMaxLines, 20) : prefs.toolResultMaxLines
-  const visibleLines = rawLines.slice(0, maxLines > 0 ? maxLines : rawLines.length)
+  const windowSize = maxLines > 0 ? maxLines : totalLines
+  const focusLine = focus
+    ? Math.min(totalLines - 1, renderedFocusLine(source, focus.line, focus.needle))
+    : undefined
+  // Slide the window only when the focused line lies past it; keep a third of
+  // the window above the match for context.
+  const skippedLines =
+    focusLine !== undefined && focusLine >= windowSize
+      ? Math.max(0, Math.min(focusLine - Math.floor(windowSize / 3), totalLines - windowSize))
+      : 0
+  const visibleLines = rawLines.slice(skippedLines, skippedLines + windowSize)
+  const focusIndex = focusLine === undefined ? undefined : focusLine - skippedLines
 
   // Wire optional starting line offset (`offset` / `start_line` / `startLine`) from tool input.
   const inputRec = input && typeof input === "object" ? input : null
@@ -325,7 +373,10 @@ export function prepareToolResultBody(
     maxWidth - gutterWidth - (prefs.fileLineNumbers ? String(maxShownLine).length + 3 : 0)
   )
   const fittedLines = preview
-    ? visibleLines.map((line) => truncateToWidth(line, bodyWidth))
+    ? visibleLines.map((line, index) =>
+        // The focused line wraps instead: its match may sit past the width.
+        index === focusIndex ? line : truncateToWidth(line, bodyWidth)
+      )
     : visibleLines
   const clipped = fittedLines.some((line, index) => line !== visibleLines[index])
 
@@ -335,17 +386,18 @@ export function prepareToolResultBody(
     ...(effectiveLang ? { lang: effectiveLang } : {}),
     highlight: prefs.syntaxHighlightInline,
     lineNumbers: prefs.fileLineNumbers,
-    ...(startLine > 1 ? { startLine } : {}),
+    ...(startLine + skippedLines > 1 ? { startLine: startLine + skippedLines } : {}),
     ...(palette ? { palette } : {}),
     maxLines,
   })
-  const hiddenLines = totalLines - rendered.lines.length
+  const hiddenLines = totalLines - skippedLines - rendered.lines.length
   const colored = prefs.syntaxHighlightInline && Boolean(effectiveLang)
 
   return {
     lines: rendered.lines,
     colored,
     totalLines,
+    skippedLines,
     hiddenLines,
     tooBig,
     clipped,
@@ -354,6 +406,7 @@ export function prepareToolResultBody(
     bodyWidth,
     visibleLines,
     fittedLines,
+    ...(focusIndex !== undefined && focusIndex < visibleLines.length ? { focusIndex } : {}),
   }
 }
 

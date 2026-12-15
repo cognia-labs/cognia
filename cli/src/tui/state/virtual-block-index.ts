@@ -96,3 +96,49 @@ export function virtualWindow(
     padBottom: index.totalRows - index.prefixRows[end],
   }
 }
+
+/** A block whose height may still be an estimate. */
+export interface LazyBlockMetric extends VirtualBlockMetric {
+  /** `rows` is the laid-out height; false while it is an estimate. */
+  exact: boolean
+}
+
+/**
+ * Make every block the window around `top` touches exact, laying out only
+ * those (and any `required` positions), and return the index over the
+ * resulting heights. Off-screen blocks keep their estimates.
+ *
+ * Laying a block out can change its height, which moves the window, which
+ * can bring more estimated blocks into it; the loop runs until the window it
+ * computes holds only exact blocks. Each pass lays out at least one block, so
+ * it ends. `blocks` is updated in place; the metrics in the returned index are
+ * fresh objects, so an index handed out earlier never changes under its holder.
+ */
+export function settleVirtualWindow(
+  blocks: LazyBlockMetric[],
+  layout: (position: number) => number,
+  top: number,
+  viewportRows: number,
+  overscanViewports = 2,
+  required: readonly number[] = []
+): VirtualBlockIndex {
+  const lay = (position: number): boolean => {
+    const block = blocks[position]
+    if (!block || block.exact) return false
+    const rows = layout(position)
+    block.exact = true
+    if (rows === block.rows) return false
+    block.rows = rows
+    return true
+  }
+  for (const position of required) lay(position)
+  for (;;) {
+    const index = buildVirtualBlockIndex(blocks.map(({ id, rows }) => ({ id, rows })))
+    const window = virtualWindow(index, top, viewportRows, overscanViewports)
+    let moved = false
+    for (let position = window.start; position < window.end; position++) {
+      if (lay(position)) moved = true
+    }
+    if (!moved) return index
+  }
+}

@@ -162,7 +162,8 @@ variable-height block index, exact terminal-row counts, two-viewport overscan,
 and block-id/intra-row anchoring replace whole-transcript rendering. Append,
 resize, and height correction preserve the reader's anchor; `End`/`G` restores
 follow-tail. Chrome is budgeted across the 100/60/40-column and 12-row breakpoints.
-`COGNIA_TUI_RENDERER=legacy` is the one-release rollback; virtualized is default.
+Virtualized is the only fullscreen renderer: the one-release `COGNIA_TUI_RENDERER=legacy`
+rollback has served its release and was removed with the whole-transcript renderer.
 
 Native-scrollback resize replay is capped at 10,000 rendered rows by default
 (`render.terminalResizeReplayMaxRows`; `0` means unlimited). This limits terminal

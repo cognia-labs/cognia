@@ -42,8 +42,9 @@ describe("render diagnostics", () => {
     expect(JSON.stringify(report)).not.toContain("prompt")
   })
 
-  it("uses the supplied environment when selecting the renderer", () => {
-    expect(snapshotRenderDiagnostics({ COGNIA_TUI_RENDERER: "legacy" }).engine).toBe("legacy")
+  it("reports the virtualized renderer until the region records another (scrollback)", () => {
+    // The former whole-transcript renderer and its env switch are gone.
+    expect(snapshotRenderDiagnostics({ COGNIA_TUI_RENDERER: "legacy" }).engine).not.toBe("legacy")
   })
 
   it("respects NO_COLOR (non-empty disables color, empty keeps it) and TERM=dumb", () => {

@@ -8,12 +8,18 @@ import { parseMouseEvent } from "../input/mouse"
 import { TUI_INPUT_PRIORITY, useTuiInput } from "../input/input-router"
 
 import type { Cell } from "../state/types"
-import { anchorAtRow, buildVirtualBlockIndex, virtualWindow } from "../state/virtual-block-index"
-import type { VirtualBlockMetric } from "../state/virtual-block-index"
+import {
+  anchorAtRow,
+  settleVirtualWindow,
+  virtualWindow,
+  type LazyBlockMetric,
+  type VirtualBlockMetric,
+} from "../state/virtual-block-index"
 import {
   cellToTerminalBlock,
   cellRenderRevision,
   TerminalBlockCache,
+  type TerminalBlockCacheKey,
 } from "../render/cell-terminal-block"
 import { buildTerminalBlock, terminalStringWidth } from "../render/terminal-block"
 import type { TerminalBlock } from "../render/terminal-block"
@@ -40,6 +46,21 @@ let latestBlockCache = new TerminalBlockCache()
 
 /** Columns the focused cell gives up to its accent bar (the bar and a space). */
 const FOCUS_GUTTER = 2
+
+/** Quiet time after the last layout change before off-screen blocks are laid
+ * out, so a resize drag pays only for each intermediate width's window. */
+const BACKGROUND_IDLE_MS = 48
+/** Longest stretch of background layout between two input/render turns. */
+const BACKGROUND_SLICE_MS = 6
+/** At most this many new or changed cells are laid out before the frame; a
+ * bigger change (a session load) is laid out window-first like a resize. */
+const CONTENT_CHANGE_LAYOUT_LIMIT = 32
+
+/** One transcript block: its cache key and how to build it at that key. */
+interface LayoutEntry {
+  key: TerminalBlockCacheKey
+  build: () => TerminalBlock
+}
 
 /** A row's leading gutter: indentation and the quote / code bars a renderer
  * repeats on every wrapped row. */
@@ -166,102 +187,223 @@ export function VirtualizedTranscript({
   // its first grapheme. Reserving one cell keeps Yoga's rows and the terminal's
   // cursor model aligned (especially visible on paragraph-leading capitals).
   const safeWidth = Math.max(1, Math.floor(width) - 1)
-  const blocks = React.useMemo(
+  // One string per theme / preference set, reused by every cache key, so an
+  // unchanged key compares by reference.
+  const themeKey = React.useMemo(() => JSON.stringify(theme), [theme])
+  const prefsKey = React.useMemo(() => JSON.stringify(prefs), [prefs])
+  const matchHit = match?.hit
+  const matchQuery = match?.query
+  // What each block is and how to lay it out — not the layout itself. Building
+  // a block wraps its whole text at this width, so a width change used to
+  // rebuild every block in the history before painting one row. Blocks are now
+  // laid out when the window needs them (below) or in the background.
+  const entries = React.useMemo((): LayoutEntry[] => {
     // Fold settled context bursts into the same bounded action/target preview
     // as the live region. The resulting block owns its actual rendered height.
-    () => {
-      const themeKey = JSON.stringify(theme)
-      const prefsKey = JSON.stringify(prefs)
-      const runs = groupContextRuns(cells, verbose || addressable)
-      // `leadCell` is what the spacing rule sees for a run.
-      const leadCell = (run: (typeof runs)[number]) =>
-        run.kind === "group" ? run.tools[0] : run.cell
-      const rendered = runs.map((run, index) => {
-        const blank = needsBlankAfter(leadCell(run), runs[index + 1] && leadCell(runs[index + 1]))
-        if (run.kind === "group") {
-          const lines = contextGroupLines(run.tools, safeWidth)
-          return blockCache.get(
-            {
-              id: `context:${run.tools[0].id}`,
-              width: safeWidth,
-              theme: themeKey,
-              preferences: `compact:${blank}`,
-              // Inputs can be enriched under the same call ids. Key only the
-              // bounded displayed content, without serializing result bodies.
-              revision: JSON.stringify(lines),
-            },
-            () =>
-              buildTerminalBlock({
-                id: `context:${run.tools[0].id}`,
-                spans: lines.map((line, index) => ({
-                  text: `${line}${index < lines.length - 1 || blank ? "\n" : ""}`,
-                  style: index === 0 ? "success" : "plain",
-                })),
-                width: safeWidth,
-              })
-          )
-        }
-        const cellWidth =
-          run.cell.id === focusedCellId ? Math.max(1, safeWidth - FOCUS_GUTTER) : safeWidth
-        const cellVerbose = verbose || run.cell.id === revealCellId
-        const linksEnabled = !screenReader && supportsHyperlinks()
-        return blockCache.get(
-          {
-            id: run.cell.id,
-            width: cellWidth,
-            theme: themeKey,
-            preferences: `${locale}:${cellVerbose ? "verbose" : "compact"}:${blank}:${graphics}:${linksEnabled}:${prefsKey}`,
-            revision: cellRenderRevision(run.cell),
+    const runs = groupContextRuns(cells, verbose || addressable)
+    // `leadCell` is what the spacing rule sees for a run.
+    const leadCell = (run: (typeof runs)[number]) =>
+      run.kind === "group" ? run.tools[0] : run.cell
+    const linksEnabled = !screenReader && supportsHyperlinks()
+    const context = `${themeKey}\u0000${prefsKey}`
+    return runs.map((run, index): LayoutEntry => {
+      const blank = needsBlankAfter(leadCell(run), runs[index + 1] && leadCell(runs[index + 1]))
+      if (run.kind === "group") {
+        const id = `context:${run.tools[0].id}`
+        const lines = contextGroupLines(run.tools, safeWidth)
+        return {
+          key: {
+            id,
+            width: safeWidth,
+            theme: context,
+            preferences: `compact:${blank}`,
+            // Inputs can be enriched under the same call ids. Key only the
+            // bounded displayed content, without serializing result bodies.
+            revision: JSON.stringify(lines),
           },
-          () =>
-            cellToTerminalBlock(run.cell, {
-              width: cellWidth,
-              verbose: cellVerbose,
-              prefs,
-              palette: theme,
-              locale,
-              graphics,
-              hyperlinks: linksEnabled,
-              trailingBlank: blank,
-            })
-        )
+          build: () =>
+            buildTerminalBlock({
+              id,
+              spans: lines.map((line, index) => ({
+                text: `${line}${index < lines.length - 1 || blank ? "\n" : ""}`,
+                style: index === 0 ? "success" : "plain",
+              })),
+              width: safeWidth,
+            }),
+        }
+      }
+      const cell = run.cell
+      const cellWidth =
+        cell.id === focusedCellId ? Math.max(1, safeWidth - FOCUS_GUTTER) : safeWidth
+      const cellVerbose = verbose || cell.id === revealCellId
+      // The cell holding the current find match keeps that match on screen.
+      const reveal =
+        matchHit && matchQuery && matchHit.cellId === cell.id
+          ? { line: matchHit.lineIndex, query: matchQuery }
+          : undefined
+      return {
+        key: {
+          id: cell.id,
+          width: cellWidth,
+          theme: context,
+          preferences: `${locale}:${cellVerbose ? "verbose" : "compact"}:${blank}:${graphics}:${linksEnabled}${reveal ? `:reveal:${reveal.line}:${reveal.query}` : ""}`,
+          revision: cellRenderRevision(cell),
+        },
+        build: () =>
+          cellToTerminalBlock(cell, {
+            width: cellWidth,
+            verbose: cellVerbose,
+            prefs,
+            palette: theme,
+            locale,
+            graphics,
+            hyperlinks: linksEnabled,
+            trailingBlank: blank,
+            ...(reveal ? { reveal } : {}),
+          }),
+      }
+    })
+  }, [
+    cells,
+    safeWidth,
+    theme,
+    themeKey,
+    verbose,
+    prefs,
+    prefsKey,
+    locale,
+    graphics,
+    screenReader,
+    addressable,
+    focusedCellId,
+    revealCellId,
+    matchHit,
+    matchQuery,
+  ])
+  React.useEffect(() => {
+    blockCache.retain(entries.map((entry) => entry.key.id))
+  }, [blockCache, entries])
+  const effectiveViewport = viewportRows > 0 ? viewportRows : DEFAULT_ROWS
+  // Background layout finished for this set of entries: re-read the cache.
+  const [settled, markSettled] = React.useReducer((n: number) => n + 1, 0)
+  const layout = React.useMemo(() => {
+    // Exact heights where a block is already laid out for its key; otherwise
+    // the height it had under its previous key (another width), or — for a
+    // block never laid out — the mean height of those that were.
+    const lazy: LazyBlockMetric[] = []
+    const blocks: (TerminalBlock | undefined)[] = []
+    let knownRows = 0
+    let known = 0
+    const unknown: number[] = []
+    entries.forEach((entry, position) => {
+      const block = blockCache.peek(entry.key)
+      blocks[position] = block
+      const rows = block?.rowCount ?? blockCache.lastRows(entry.key.id)
+      if (rows === undefined) unknown.push(position)
+      else {
+        knownRows += rows
+        known++
+      }
+      lazy.push({ id: entry.key.id, rows: rows ?? 1, exact: block !== undefined })
+    })
+    const estimateUnknown = () => {
+      const estimate = known > 0 ? Math.max(1, Math.round(knownRows / known)) : 1
+      for (const position of unknown) if (!lazy[position].exact) lazy[position].rows = estimate
+    }
+    estimateUnknown()
+    const unknownSet = new Set(unknown)
+    // Blocks laid out before the frame regardless of the window: the match
+    // cell (its row is reported), and cells whose content is new or changed
+    // while the rest of the layout stands — a reply streaming in. Their exact
+    // heights go out with the content change, so rows counted as new below the
+    // reader are real rows, not estimates. A first render, a session switch or
+    // a width change touches every block and stays window-first.
+    const required: number[] = []
+    if (matchHit) {
+      const position = entries.findIndex((e) => e.key.id === matchHit.cellId)
+      if (position >= 0) required.push(position)
+    }
+    if (known > 0) {
+      const changed: number[] = []
+      lazy.forEach((block, position) => {
+        if (!block.exact && blockCache.isContentChange(entries[position].key))
+          changed.push(position)
       })
-      blockCache.retain(rendered.map((block) => block.id))
-      return rendered
-    },
-    [
-      blockCache,
-      cells,
-      safeWidth,
-      theme,
-      verbose,
-      prefs,
-      locale,
-      graphics,
-      screenReader,
-      addressable,
-      focusedCellId,
-      revealCellId,
-    ]
-  )
-  const index = React.useMemo(
-    () => buildVirtualBlockIndex(blocks.map((block) => ({ id: block.id, rows: block.rowCount }))),
-    [blocks]
-  )
+      if (changed.length <= CONTENT_CHANGE_LAYOUT_LIMIT) required.push(...changed)
+    }
+    const layOut = (position: number) => {
+      const block = blockCache.get(entries[position].key, entries[position].build)
+      blocks[position] = block
+      if (unknownSet.has(position)) {
+        knownRows += block.rowCount
+        known++
+      }
+      return block.rowCount
+    }
+    const settle = () => settleVirtualWindow(lazy, layOut, top, effectiveViewport, 2, required)
+    let index = settle()
+    // The first window of a never-laid-out history is also the first sample of
+    // its heights: re-estimate the rest from it before handing the model out.
+    // (A scroll step re-settles and hands out an equal model; the scroll
+    // controller ignores one with the same geometry.)
+    if (unknown.length > 0 && known > 0) {
+      estimateUnknown()
+      index = settle()
+    }
+    const pending = lazy.flatMap((block, position) => (block.exact ? [] : [position]))
+    // Every block the window shows is laid out by now; this only guards a
+    // caller reaching past it (the match cell is laid out above as well).
+    const blockAt = (position: number): TerminalBlock | undefined => {
+      const entry = entries[position]
+      if (!entry) return undefined
+      blocks[position] ??= blockCache.get(entry.key, entry.build)
+      return blocks[position]
+    }
+    return { blockAt, index, pending }
+    // `settled` re-reads the cache once background layout has filled it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blockCache, entries, top, effectiveViewport, matchHit, settled])
+  const { blockAt, index } = layout
+  // Lay out the rest of the history in short slices once the view has been
+  // still for a moment, then publish the exact heights in one update. A
+  // resize drag keeps restarting the wait, so intermediate widths cost only
+  // their window.
+  React.useEffect(() => {
+    if (layout.pending.length === 0) return
+    const { start, end } = virtualWindow(layout.index, top, effectiveViewport, 2)
+    const centre = (start + end) / 2
+    const queue = [...layout.pending].sort((a, b) => Math.abs(b - centre) - Math.abs(a - centre))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = (fn: () => void, delay: number) => {
+      timer = setTimeout(fn, delay)
+      timer.unref?.()
+    }
+    const slice = () => {
+      const deadline = performance.now() + BACKGROUND_SLICE_MS
+      while (queue.length > 0 && performance.now() < deadline) {
+        const position = queue.pop()!
+        blockCache.get(entries[position].key, entries[position].build)
+      }
+      if (queue.length > 0) schedule(slice, 0)
+      else markSettled()
+    }
+    schedule(slice, BACKGROUND_IDLE_MS)
+    return () => clearTimeout(timer)
+    // Restart only when the entries or the window move; `layout` follows them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout])
   React.useEffect(() => {
     onMetrics?.(index.blocks)
   }, [index, onMetrics])
-  const matchHit = match?.hit
-  const matchQuery = match?.query
   const matchRow = React.useMemo(() => {
     if (!matchHit || !matchQuery) return null
     const position = index.positions.get(matchHit.cellId)
-    return position === undefined ? null : blockMatchRow(blocks[position], matchHit, matchQuery)
-  }, [blocks, index, matchHit, matchQuery])
+    const block = position === undefined ? undefined : blockAt(position)
+    return block ? blockMatchRow(block, matchHit, matchQuery) : null
+  }, [blockAt, index, matchHit, matchQuery])
   React.useEffect(() => {
     if (matchHit && matchRow !== null) onMatchRow?.(matchHit, matchRow)
   }, [matchHit, matchRow, onMatchRow])
-  const effectiveViewport = viewportRows > 0 ? viewportRows : DEFAULT_ROWS
   const window = virtualWindow(index, top, effectiveViewport, 2)
   // Clip inside very large blocks too. Padding keeps Yoga's total height
   // and mouse coordinates identical to those of the full transcript.
@@ -279,7 +421,7 @@ export function VirtualizedTranscript({
       const visibleBottom = firstRow + effectiveViewport
       const placements: ScreenImagePlacement[] = []
       for (let idx = window.start; idx < window.end; idx++) {
-        const block = blocks[idx]
+        const block = blockAt(idx)
         if (!block?.images?.length) continue
         const blockOffset = index.prefixRows[idx] ?? 0
         const focusPad = block.id === focusedCellId ? FOCUS_GUTTER : 0
@@ -320,7 +462,7 @@ export function VirtualizedTranscript({
       if (row >= index.totalRows) return false
       const anchor = anchorAtRow(index, row)
       if (!anchor) return false
-      const block = blocks[index.positions.get(anchor.blockId)!]
+      const block = blockAt(index.positions.get(anchor.blockId)!)
       const line = block?.lines[anchor.intraRow]
       if (!line) return false
       let left = block.id === focusedCellId ? FOCUS_GUTTER : 0
@@ -345,7 +487,9 @@ export function VirtualizedTranscript({
   return (
     <Box ref={containerRef} flexDirection="column" flexShrink={0}>
       {from > 0 ? <Box height={from} flexShrink={0} /> : null}
-      {blocks.slice(window.start, window.end).map((block, i) => {
+      {Array.from({ length: window.end - window.start }, (_, i) => {
+        const block = blockAt(window.start + i)
+        if (!block) return null
         const offset = index.prefixRows[window.start + i]
         return (
           <FocusedCellFrame

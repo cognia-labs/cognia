@@ -18,6 +18,9 @@ import { contextGroupLines } from "../format/context-group"
 import { stringWidth } from "../markdown/width"
 import type { Cell, ToolCell } from "../state/types"
 import { CliI18nProvider } from "../i18n"
+import { useScroll, type ScrollController } from "../hooks/useScroll"
+import { anchorAtRow, type VirtualBlockMetric } from "../state/virtual-block-index"
+import { findInCells } from "../format/scrollback-search"
 
 describe("VirtualizedTranscript", () => {
   it("bounds mounted rows even before measurement and within one large reply", () => {
@@ -575,5 +578,249 @@ describe("blockMatchRow", () => {
   it("returns null for an empty query or an occurrence the rows do not hold", () => {
     expect(blockMatchRow(block, hit(), "  ")).toBeNull()
     expect(blockMatchRow(block, hit(3), "alpha")).toBeNull()
+  })
+})
+
+/** A history whose rows depend on the width: paragraphs that re-wrap. */
+const prose = (count: number): Cell[] =>
+  Array.from({ length: count }, (_, i) =>
+    i % 2
+      ? {
+          id: `a${i}`,
+          kind: "assistant" as const,
+          raw: `Reply ${i}: ` + "compare alpha with beta and inspect the log ".repeat(1 + (i % 5)),
+        }
+      : { id: `u${i}`, kind: "user" as const, text: `Question ${i}` }
+  )
+
+describe("width changes lay out the window first", () => {
+  afterEach(() => jest.useRealTimers())
+
+  it("lays out only the visible window synchronously and the rest in the background", () => {
+    jest.useFakeTimers()
+    const cells = prose(2000)
+    const onMetrics = jest.fn()
+    const view = (width: number) => (
+      <VirtualizedTranscript
+        cells={cells}
+        width={width}
+        top={5000}
+        viewportRows={25}
+        verbose={false}
+        onMetrics={onMetrics}
+      />
+    )
+    const { rerender } = render(view(110))
+    act(() => jest.runAllTimers())
+    const settled = terminalBlockCacheStats().misses
+    expect(settled).toBe(2000)
+    rerender(view(78))
+    // The width change rebuilt the blocks the window shows, not the history.
+    const synchronous = terminalBlockCacheStats().misses - settled
+    expect(synchronous).toBeGreaterThan(0)
+    expect(synchronous).toBeLessThanOrEqual(5 * 25)
+    // The background pass lays out the rest and publishes exact heights once.
+    const published = onMetrics.mock.calls.length
+    act(() => jest.runAllTimers())
+    expect(terminalBlockCacheStats().misses - settled).toBe(2000)
+    expect(onMetrics.mock.calls.length).toBe(published + 1)
+    const exact = jest.fn()
+    render(
+      <VirtualizedTranscript
+        cells={cells}
+        width={78}
+        top={0}
+        viewportRows={1_000_000}
+        verbose={false}
+        onMetrics={exact}
+      />
+    )
+    expect(onMetrics.mock.lastCall?.[0]).toEqual(exact.mock.lastCall?.[0])
+  })
+
+  it("estimates blocks never laid out from the ones that were", () => {
+    jest.useFakeTimers()
+    const cells: Cell[] = Array.from({ length: 500 }, (_, i) => ({
+      id: `n${i}`,
+      kind: "notice" as const,
+      message: `three\nrow\nnotice ${i}`,
+    }))
+    const onMetrics = jest.fn()
+    render(
+      <VirtualizedTranscript
+        cells={cells}
+        width={80}
+        top={0}
+        viewportRows={10}
+        verbose={false}
+        onMetrics={onMetrics}
+      />
+    )
+    const rows = (onMetrics.mock.lastCall?.[0] as VirtualBlockMetric[]).map((m) => m.rows)
+    // Every notice is three rows; the far end was never laid out, but is not
+    // counted as one row each either.
+    expect(rows[0]).toBe(3)
+    expect(rows[400]).toBe(3)
+    // Only the last one ends the transcript with a blank row; the background
+    // pass finds that out.
+    act(() => jest.runAllTimers())
+    const exact = (onMetrics.mock.lastCall?.[0] as VirtualBlockMetric[]).map((m) => m.rows)
+    expect(exact.slice(0, 499).every((count) => count === 3)).toBe(true)
+    expect(exact[499]).toBe(4)
+  })
+
+  it("reports exact heights for new and changed cells while the reader is scrolled up", () => {
+    jest.useFakeTimers()
+    const cells = prose(1000)
+    const onMetrics = jest.fn()
+    const view = (list: Cell[]) => (
+      <VirtualizedTranscript
+        cells={list}
+        width={80}
+        top={0}
+        viewportRows={25}
+        verbose={false}
+        onMetrics={onMetrics}
+      />
+    )
+    const { rerender } = render(view(cells))
+    act(() => jest.runAllTimers())
+    const reply = (raw: string): Cell => ({ id: "streaming", kind: "assistant", raw })
+    const exactRows = (list: Cell[]) => {
+      const exact = jest.fn()
+      render(
+        <VirtualizedTranscript
+          cells={list}
+          width={80}
+          top={0}
+          viewportRows={1_000_000}
+          verbose={false}
+          onMetrics={exact}
+        />
+      )
+      return (exact.mock.lastCall?.[0] as VirtualBlockMetric[]).at(-1)!.rows
+    }
+    const lastRows = () => (onMetrics.mock.lastCall?.[0] as VirtualBlockMetric[]).at(-1)!.rows
+    // A reply appears far below the window, then grows: the heights handed to
+    // the scroll controller with each change are already exact.
+    const first = [...cells, reply("one line")]
+    rerender(view(first))
+    expect(lastRows()).toBe(exactRows(first))
+    const grown = [...cells, reply("one line\n\n" + "a much longer paragraph ".repeat(40))]
+    rerender(view(grown))
+    expect(lastRows()).toBeGreaterThan(3)
+    expect(lastRows()).toBe(exactRows(grown))
+  })
+
+  it("keeps the reading anchor through a continuous resize", () => {
+    jest.useFakeTimers()
+    const cells = prose(400)
+    let scroll: ScrollController | undefined
+    function Pane({ width }: { width: number }) {
+      const controller = useScroll()
+      scroll = controller
+      React.useEffect(() => {
+        controller.measure(controller.blockIndex?.totalRows ?? 0, 12)
+      })
+      return (
+        <VirtualizedTranscript
+          cells={cells}
+          width={width}
+          top={controller.offset}
+          viewportRows={controller.viewportRows}
+          verbose={false}
+          // The cells never change here: one content revision throughout.
+          onMetrics={(blocks) => controller.setBlockMetrics(blocks, 0)}
+        />
+      )
+    }
+    const { container, rerender } = render(<Pane width={90} />)
+    act(() => jest.runAllTimers())
+    for (let i = 0; i < 40; i++) act(() => scroll!.pageUp())
+    const anchorBlock = () => anchorAtRow(scroll!.blockIndex!, scroll!.offset)!.blockId
+    const anchor = anchorBlock()
+    expect(scroll!.atBottom).toBe(false)
+    expect(anchor).not.toBe(cells[cells.length - 1].id)
+    const text = cells.find((cell) => cell.id === anchor) as { raw?: string; text?: string }
+    const marker = (text.raw ?? text.text ?? "").split(":")[0]
+    for (let width = 89; width >= 50; width--) {
+      rerender(<Pane width={width} />)
+      expect(anchorBlock()).toBe(anchor)
+      expect(container.textContent).toContain(marker)
+    }
+    // Background layout corrects the off-screen estimates; the anchor holds.
+    act(() => jest.runAllTimers())
+    expect(anchorBlock()).toBe(anchor)
+    expect(container.textContent).toContain(marker)
+  })
+})
+
+describe("find keeps the match readable", () => {
+  const result =
+    Array.from({ length: 70 }, (_, i) => `line ${i}`).join("\n") + "\nfinal NEEDLE here"
+  const tool: ToolCell = {
+    id: "long-tool",
+    kind: "tool",
+    callKey: "long-tool",
+    toolName: "bash",
+    input: { command: "build" },
+    status: "done",
+    result,
+    collapsed: true,
+  }
+
+  it("opens a capped tool result at the match and reports its row", () => {
+    const hit = findInCells([tool], "needle").hitAt(0)!
+    const onMatchRow = jest.fn()
+    const view = (withMatch: boolean) => (
+      <VirtualizedTranscript
+        cells={[tool]}
+        width={80}
+        top={0}
+        viewportRows={200}
+        verbose={false}
+        addressable
+        focusedCellId="long-tool"
+        revealCellId="long-tool"
+        match={withMatch ? { hit, query: "needle" } : null}
+        onMatchRow={onMatchRow}
+      />
+    )
+    // Revealed without the match the cap keeps the head: the hit is hidden.
+    const { container, rerender } = render(view(false))
+    expect(container.textContent).not.toContain("final NEEDLE here")
+    expect(container.textContent).toContain("+31 more lines hidden")
+    rerender(view(true))
+    expect(container.textContent).toContain("final NEEDLE here")
+    expect(container.textContent).toContain("31 earlier lines hidden")
+    const row = onMatchRow.mock.lastCall?.[1] as number
+    const rows = [
+      ...container
+        .querySelector('[data-testid="focused-block"]')!
+        .querySelectorAll("[data-testid=terminal-block] > *"),
+    ]
+    expect(rows[row]?.textContent).toContain("NEEDLE")
+  })
+
+  it("keeps a match past a long line's width readable", () => {
+    const wide: ToolCell = { ...tool, id: "wide", result: `${"x".repeat(300)} TAILMATCH` }
+    const hit = findInCells([wide], "tailmatch").hitAt(0)!
+    const onMatchRow = jest.fn()
+    const { container } = render(
+      <VirtualizedTranscript
+        cells={[wide]}
+        width={60}
+        top={0}
+        viewportRows={200}
+        verbose={false}
+        addressable
+        revealCellId="wide"
+        match={{ hit, query: "tailmatch" }}
+        onMatchRow={onMatchRow}
+      />
+    )
+    expect(container.textContent).toContain("TAILMATCH")
+    expect(container.textContent).not.toContain("long lines shortened")
+    expect(onMatchRow).toHaveBeenCalledWith(hit, expect.any(Number))
   })
 })

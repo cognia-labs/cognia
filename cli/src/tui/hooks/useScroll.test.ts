@@ -15,10 +15,10 @@ describe("useScroll", () => {
         },
       },
     ]
-    act(() => result.current.setBlockMetrics(blocks))
+    act(() => result.current.setBlockMetrics(blocks, 0))
     act(() => result.current.lineUp())
     rows.mockClear()
-    act(() => result.current.setBlockMetrics(blocks))
+    act(() => result.current.setBlockMetrics(blocks, 0))
     expect(rows).not.toHaveBeenCalled()
   })
   it("starts pinned to the bottom with no measured content", () => {
@@ -124,19 +124,25 @@ describe("useScroll", () => {
   it("preserves the top block anchor across width-dependent height corrections", () => {
     const { result } = renderHook(() => useScroll())
     act(() =>
-      result.current.setBlockMetrics([
-        { id: "a", rows: 3 },
-        { id: "b", rows: 5 },
-      ])
+      result.current.setBlockMetrics(
+        [
+          { id: "a", rows: 3 },
+          { id: "b", rows: 5 },
+        ],
+        0
+      )
     )
     act(() => result.current.measure(8, 3))
     act(() => result.current.toRow(4))
     expect(result.current.offset).toBe(3)
     act(() =>
-      result.current.setBlockMetrics([
-        { id: "a", rows: 8 },
-        { id: "b", rows: 5 },
-      ])
+      result.current.setBlockMetrics(
+        [
+          { id: "a", rows: 8 },
+          { id: "b", rows: 5 },
+        ],
+        0
+      )
     )
     // scrollToRow(4) biased to top=3 => anchor b+0; b now starts at row 8.
     expect(result.current.offset).toBe(8)
@@ -144,18 +150,171 @@ describe("useScroll", () => {
 
   it("counts appended rows while scrolled up and clears them at End", () => {
     const { result } = renderHook(() => useScroll())
-    act(() => result.current.setBlockMetrics([{ id: "a", rows: 10 }]))
+    act(() => result.current.setBlockMetrics([{ id: "a", rows: 10 }], 0))
     act(() => result.current.measure(10, 4))
     act(() => result.current.toTop())
     act(() =>
-      result.current.setBlockMetrics([
-        { id: "a", rows: 10 },
-        { id: "b", rows: 7 },
-      ])
+      result.current.setBlockMetrics(
+        [
+          { id: "a", rows: 10 },
+          { id: "b", rows: 7 },
+        ],
+        1
+      )
     )
     expect(result.current.offset).toBe(0)
     expect(result.current.newRowsBelow).toBe(7)
     act(() => result.current.toBottom())
     expect(result.current.newRowsBelow).toBe(0)
   })
+
+  describe("one position across committed and in-flight rows (T28)", () => {
+    it("keeps the line being read when the in-flight lines commit unchanged", () => {
+      const { result } = renderHook(() => useScroll())
+      const committed = blocksOf(22, 10) // 220 committed rows
+      const live = liveLines(100)
+      act(() => result.current.setBlockMetrics(committed, 0))
+      act(() => result.current.measure(320, 10))
+      act(() => result.current.toBottom())
+      act(() => result.current.pageUp())
+      expect(result.current.offset).toBe(301)
+      const before = linesOf(committed, live)[result.current.offset]
+      expect(before).toBe("live:81")
+
+      // The reply commits as one block with exactly the rows it had live.
+      const reply = [...committed, { id: "reply", rows: 100, lines: live }]
+      act(() => result.current.setBlockMetrics(reply, 1))
+      act(() => result.current.measure(320, 10))
+
+      expect(linesOf(reply, [])[result.current.offset]).toBe(before)
+      expect(result.current.offset).toBe(301)
+      // Those lines were on screen before the user scrolled up.
+      expect(result.current.newRowsBelow).toBe(0)
+    })
+
+    it("keeps the line when only part of the live region commits", () => {
+      const { result } = renderHook(() => useScroll())
+      const committed = blocksOf(22, 10)
+      const live = liveLines(100)
+      act(() => result.current.setBlockMetrics(committed, 0))
+      act(() => result.current.measure(320, 10))
+      act(() => result.current.pageUp())
+      act(() => result.current.pageUp())
+      const before = linesOf(committed, live)[result.current.offset]
+      expect(before).toBe("live:72")
+
+      // A finished tool card (60 rows) commits; a running one stays live.
+      const tool = [...committed, { id: "tool", rows: 60, lines: live.slice(0, 60) }]
+      act(() => result.current.setBlockMetrics(tool, 1))
+      act(() => result.current.measure(320, 10))
+
+      expect(linesOf(tool, live.slice(60))[result.current.offset]).toBe(before)
+      expect(result.current.newRowsBelow).toBe(0)
+    })
+
+    it("counts the in-flight rows that streamed in after the user left the tail", () => {
+      const { result } = renderHook(() => useScroll())
+      const committed = blocksOf(22, 10)
+      act(() => result.current.setBlockMetrics(committed, 0))
+      act(() => result.current.measure(320, 10))
+      act(() => result.current.pageUp())
+      // 50 more lines stream in while the reader is scrolled up, then commit.
+      act(() => result.current.measure(370, 10))
+      act(() => result.current.setBlockMetrics([...committed, { id: "reply", rows: 150 }], 1))
+      expect(result.current.newRowsBelow).toBe(50)
+    })
+  })
+
+  describe("new rows come from new content, never from reflow (T29)", () => {
+    it("shows no new rows after repeated resizes of the same cells", () => {
+      const { result } = renderHook(() => useScroll())
+      const narrow = blocksOf(22, 10) // 220 rows
+      const wide = blocksOf(22, 10).map((block) => ({ ...block, rows: 15 })) // 330 rows
+      act(() => result.current.setBlockMetrics(narrow, 0))
+      act(() => result.current.measure(220, 10))
+      act(() => result.current.toRow(100))
+      expect(result.current.offset).toBe(97)
+      for (let round = 0; round < 3; round++) {
+        act(() => result.current.setBlockMetrics(wide, 0))
+        act(() => result.current.measure(330, 10))
+        // Block b9 row 7 is still the first visible row after the reflow.
+        expect(result.current.offset).toBe(9 * 15 + 7)
+        act(() => result.current.setBlockMetrics(narrow, 0))
+        act(() => result.current.measure(220, 10))
+        expect(result.current.offset).toBe(97)
+      }
+      expect(result.current.newRowsBelow).toBe(0)
+      expect(result.current.atBottom).toBe(false)
+    })
+
+    it("re-anchors on an expand above the viewport without counting it", () => {
+      const { result } = renderHook(() => useScroll())
+      const blocks = blocksOf(5, 10)
+      act(() => result.current.setBlockMetrics(blocks, 0))
+      act(() => result.current.measure(50, 10))
+      act(() => result.current.toRow(33)) // top 30 = b3 row 0
+      const expanded = blocks.map((block) => (block.id === "b1" ? { ...block, rows: 40 } : block))
+      act(() => result.current.setBlockMetrics(expanded, 0))
+      act(() => result.current.measure(80, 10))
+      expect(result.current.offset).toBe(60)
+      expect(result.current.newRowsBelow).toBe(0)
+    })
+
+    it("counts new content once and keeps the count through a later resize", () => {
+      const { result } = renderHook(() => useScroll())
+      const blocks = blocksOf(5, 10)
+      act(() => result.current.setBlockMetrics(blocks, 0))
+      act(() => result.current.measure(50, 10))
+      act(() => result.current.toTop())
+      const appended = [...blocks, { id: "new", rows: 7 }]
+      act(() => result.current.setBlockMetrics(appended, 1))
+      act(() => result.current.measure(57, 10))
+      expect(result.current.newRowsBelow).toBe(7)
+      act(() =>
+        result.current.setBlockMetrics(
+          appended.map((block) => ({ ...block, rows: block.rows * 2 })),
+          1
+        )
+      )
+      expect(result.current.newRowsBelow).toBe(7)
+    })
+
+    it("counts output appended to an existing cell as new content", () => {
+      const { result } = renderHook(() => useScroll())
+      const blocks = blocksOf(5, 10)
+      act(() => result.current.setBlockMetrics(blocks, 0))
+      act(() => result.current.measure(50, 10))
+      act(() => result.current.toTop())
+      // A running shell cell at the end streams 15 more rows of output.
+      const grown = blocks.map((block) => (block.id === "b4" ? { ...block, rows: 25 } : block))
+      act(() => result.current.setBlockMetrics(grown, 1))
+      expect(result.current.newRowsBelow).toBe(15)
+      expect(result.current.offset).toBe(0)
+    })
+  })
 })
+
+interface LineBlock {
+  id: string
+  rows: number
+  lines?: readonly string[]
+}
+
+/** `count` committed blocks of `rows` rows each, ids b0..b{count-1}. */
+function blocksOf(count: number, rows: number): LineBlock[] {
+  return Array.from({ length: count }, (_, i) => ({ id: `b${i}`, rows }))
+}
+
+function liveLines(count: number): string[] {
+  return Array.from({ length: count }, (_, i) => `live:${i}`)
+}
+
+/** The content rows ScrollView shows: committed blocks, then the live region. */
+function linesOf(blocks: readonly LineBlock[], live: readonly string[]): string[] {
+  return [
+    ...blocks.flatMap((block) =>
+      Array.from({ length: block.rows }, (_, i) => block.lines?.[i] ?? `${block.id}:${i}`)
+    ),
+    ...live,
+  ]
+}

@@ -12,6 +12,12 @@
  * measure call converges instead of looping. The size-dependent handlers close
  * over the current `sizes` (re-created when it changes) — and since the whole
  * controller object is rebuilt every render, App always calls the latest ones.
+ *
+ * Positions use one coordinate space: the committed blocks of the virtualized
+ * transcript followed by the live region (Inflight, the workflow panel) that
+ * ScrollView measures below them. A row inside the live region is kept as an
+ * offset from the end of the block it follows, so live lines that commit as new
+ * blocks keep their row (and the reader keeps their line).
  */
 import { useCallback, useRef, useState } from "react"
 
@@ -44,10 +50,15 @@ export interface ScrollController {
   atBottom: boolean
   /** Last measured viewport height, used to size the virtual window. */
   viewportRows: number
-  /** Rows appended since the user left follow-tail mode. */
+  /** Rows of new content committed since the user left follow-tail mode. */
   newRowsBelow: number
-  /** Install/correct the exact variable-height block model. */
-  setBlockMetrics: (blocks: readonly VirtualBlockMetric[]) => void
+  /**
+   * Install/correct the exact variable-height block model. `contentRevision`
+   * changes only when the transcript says something new (a cell appended, its
+   * text or output grew); a resize, an expand or a verbose toggle keeps it.
+   * Only a content change adds to {@link newRowsBelow}; any change re-anchors.
+   */
+  setBlockMetrics: (blocks: readonly VirtualBlockMetric[], contentRevision: number) => void
   /** The block model the virtualized transcript last installed (null until
    * one did): where each cell's rows start, without measuring the cells. */
   blockIndex: VirtualBlockIndex | null
@@ -67,15 +78,103 @@ export interface ScrollController {
   reset: () => void
 }
 
+/** The scroll intent plus the follow-tail bookkeeping that moves with it, in
+ * one state so a keypress and a block-model change update them atomically. */
+interface ViewState {
+  intent: ScrollIntent
+  /** Rows of new content committed since the user left follow-tail mode. */
+  newRowsBelow: number
+  /**
+   * Live rows already on screen below the committed transcript when the user
+   * left follow-tail mode. Committing them is not new content. This also
+   * covers a workflow panel there, which never commits, so the first rows that
+   * commit after leaving next to one are under-counted by at most its height.
+   */
+  seenLiveRows: number
+}
+
+const INITIAL_VIEW: ViewState = { intent: INITIAL_SCROLL, newRowsBelow: 0, seenLiveRows: 0 }
+
+/** Move to `next`: re-pinning to the tail clears the bookkeeping, leaving it
+ * records the live rows the user has already seen. */
+function moveTo(view: ViewState, next: ScrollIntent, liveRows: number): ViewState {
+  if (next.stick) return { intent: next, newRowsBelow: 0, seenLiveRows: 0 }
+  if (view.intent.stick) return { intent: next, newRowsBelow: 0, seenLiveRows: liveRows }
+  return { ...view, intent: next }
+}
+
+function blockRows(index: VirtualBlockIndex, position: number): number {
+  return index.prefixRows[position + 1] - index.prefixRows[position]
+}
+
+/** Same blocks with the same heights: nothing to install. */
+function sameGeometry(a: VirtualBlockIndex, b: VirtualBlockIndex): boolean {
+  return (
+    a.totalRows === b.totalRows &&
+    a.blocks.length === b.blocks.length &&
+    a.blocks.every((block, i) => block.id === b.blocks[i]?.id && block.rows === b.blocks[i]?.rows)
+  )
+}
+
+/** Row in `next` where the content that followed `prev`'s last block starts. */
+function liveStart(prev: VirtualBlockIndex, next: VirtualBlockIndex): number {
+  const last = prev.blocks.at(-1)
+  if (!last) return 0
+  const position = next.positions.get(last.id)
+  return position === undefined ? next.totalRows : next.prefixRows[position + 1]
+}
+
+/**
+ * Convert a content row from `prev` to `next`. A committed row keeps its block
+ * and row inside it; a live row keeps its distance from the end of the block
+ * it followed, which is where those lines land when they commit.
+ */
+function convertRow(prev: VirtualBlockIndex, next: VirtualBlockIndex, row: number): number {
+  if (row < prev.totalRows) return rowForAnchor(next, anchorAtRow(prev, row))
+  return liveStart(prev, next) + (row - prev.totalRows)
+}
+
+/**
+ * Rows a content change added: `tail` is what landed at the end (blocks after
+ * the last block that survived, plus that block's own growth such as the
+ * separator a following cell adds or output appended to it), `body` is growth
+ * anywhere above it. Shrinking blocks never subtract.
+ */
+function contentGrowth(
+  prev: VirtualBlockIndex,
+  next: VirtualBlockIndex
+): { body: number; tail: number } {
+  let lastSurvivor = -1
+  for (let i = next.blocks.length - 1; i >= 0; i--) {
+    if (prev.positions.has(next.blocks[i].id)) {
+      lastSurvivor = i
+      break
+    }
+  }
+  let body = 0
+  let tail = 0
+  next.blocks.forEach((block, i) => {
+    const before = prev.positions.get(block.id)
+    const rows = blockRows(next, i)
+    const grown = before === undefined ? rows : Math.max(0, rows - blockRows(prev, before))
+    if (i >= lastSurvivor) tail += grown
+    else body += grown
+  })
+  return { body, tail }
+}
+
 export function useScroll(): ScrollController {
-  const [intent, setIntent] = useState<ScrollIntent>(INITIAL_SCROLL)
+  const [view, setView] = useState<ViewState>(INITIAL_VIEW)
   const [sizes, setSizes] = useState({ content: 0, viewport: 0 })
   // Track ScrollView's authoritative total measurement separately from settled
   // cell rows so committing a new cell while `Inflight` is mounted below never
   // snaps `sizes.content` down for one frame (P14).
   const measuredContentRef = useRef(0)
   const [blockIndex, setBlockIndex] = useState<VirtualBlockIndex | null>(null)
-  const [newRowsBelow, setNewRowsBelow] = useState(0)
+  // The content revision the installed block model describes.
+  const contentRevisionRef = useRef<number | null>(null)
+  // Rows measured below the committed blocks: the live region.
+  const liveRows = blockIndex ? Math.max(0, sizes.content - blockIndex.totalRows) : 0
 
   const measure = useCallback((content: number, viewport: number) => {
     measuredContentRef.current = content
@@ -89,13 +188,11 @@ export function useScroll(): ScrollController {
   // invoke the version bound to the latest geometry.
   const apply = useCallback(
     (fn: (i: ScrollIntent, content: number, viewport: number) => ScrollIntent) => {
-      setIntent((i) => {
-        const next = fn(i, sizes.content, sizes.viewport)
-        if (next.stick) setNewRowsBelow(0)
-        return next
-      })
+      setView((current) =>
+        moveTo(current, fn(current.intent, sizes.content, sizes.viewport), liveRows)
+      )
     },
-    [sizes]
+    [sizes, liveRows]
   )
 
   const pageUp = useCallback(() => apply((i, c, v) => scrollPage(i, "up", c, v)), [apply])
@@ -110,38 +207,40 @@ export function useScroll(): ScrollController {
   )
   const lineUp = useCallback(() => apply((i, c, v) => scrollByLines(i, -1, c, v)), [apply])
   const lineDown = useCallback(() => apply((i, c, v) => scrollByLines(i, 1, c, v)), [apply])
-  const toTop = useCallback(() => setIntent(scrollToTop()), [])
-  const toBottom = useCallback(() => setIntent(scrollToBottom()), [])
+  const toTop = useCallback(() => apply(() => scrollToTop()), [apply])
   const toRow = useCallback(
-    (targetRow: number) => setIntent((_i) => scrollToRow(targetRow, sizes.content, sizes.viewport)),
-    [sizes]
+    (targetRow: number) => apply((_i, c, v) => scrollToRow(targetRow, c, v)),
+    [apply]
   )
 
   const setBlockMetrics = useCallback(
-    (blocks: readonly VirtualBlockMetric[]) => {
+    (blocks: readonly VirtualBlockMetric[], contentRevision: number) => {
+      const contentChanged =
+        contentRevisionRef.current !== null && contentRevisionRef.current !== contentRevision
+      contentRevisionRef.current = contentRevision
       if (blockIndex?.blocks === blocks) return
       const next = buildVirtualBlockIndex(blocks)
-      if (
-        blockIndex &&
-        blockIndex.totalRows === next.totalRows &&
-        blockIndex.blocks.length === next.blocks.length &&
-        blockIndex.blocks.every(
-          (block, index) =>
-            block.id === next.blocks[index]?.id && block.rows === next.blocks[index]?.rows
-        )
-      ) {
-        return
-      }
-      const oldTotal = blockIndex?.totalRows ?? sizes.content
-      if (!intent.stick && next.totalRows > oldTotal) {
-        setNewRowsBelow((rows) => rows + next.totalRows - oldTotal)
-      }
-      if (!intent.stick && blockIndex) {
-        const anchor = anchorAtRow(
-          blockIndex,
-          effectiveTop(intent, blockIndex.totalRows, sizes.viewport)
-        )
-        setIntent({ top: rowForAnchor(next, anchor), stick: false })
+      if (blockIndex && sameGeometry(blockIndex, next)) return
+      const prev = blockIndex
+      if (prev) {
+        // Count new content only for a content change: a reflow or an expand
+        // moves rows around but adds nothing the reader has not seen.
+        const growth = contentChanged ? contentGrowth(prev, next) : null
+        // A stale measurement must not clamp a committed row (tests and the
+        // first frames measure 0).
+        const content = Math.max(sizes.content, prev.totalRows)
+        setView((current) => {
+          if (current.intent.stick) return current
+          const top = convertRow(prev, next, effectiveTop(current.intent, content, sizes.viewport))
+          const intent: ScrollIntent = { top, stick: false }
+          if (!growth) return { ...current, intent }
+          return {
+            intent,
+            newRowsBelow:
+              current.newRowsBelow + growth.body + Math.max(0, growth.tail - current.seenLiveRows),
+            seenLiveRows: Math.max(0, current.seenLiveRows - growth.tail),
+          }
+        })
       }
       setBlockIndex(next)
       setSizes((current) => {
@@ -151,20 +250,19 @@ export function useScroll(): ScrollController {
         return current.content === nextContent ? current : { ...current, content: nextContent }
       })
     },
-    [blockIndex, intent, sizes.content, sizes.viewport]
+    [blockIndex, sizes.content, sizes.viewport]
   )
 
   const jumpBottom = useCallback(() => {
-    setNewRowsBelow(0)
-    toBottom()
-  }, [toBottom])
+    setView((current) => moveTo(current, scrollToBottom(), 0))
+  }, [])
 
   return {
-    offset: effectiveTop(intent, sizes.content, sizes.viewport),
-    hidden: hiddenRows(intent, sizes.content, sizes.viewport),
-    atBottom: atBottom(intent, sizes.content, sizes.viewport),
+    offset: effectiveTop(view.intent, sizes.content, sizes.viewport),
+    hidden: hiddenRows(view.intent, sizes.content, sizes.viewport),
+    atBottom: atBottom(view.intent, sizes.content, sizes.viewport),
     viewportRows: sizes.viewport,
-    newRowsBelow,
+    newRowsBelow: view.newRowsBelow,
     setBlockMetrics,
     blockIndex,
     measure,

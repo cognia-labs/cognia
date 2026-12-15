@@ -3,7 +3,7 @@ import { supportsHyperlinks } from "../markdown/hyperlink"
 import { isNoColorEnv } from "../theme/resolve"
 
 export interface TuiRenderDiagnostics {
-  engine: "virtualized" | "legacy" | "scrollback"
+  engine: "virtualized" | "scrollback"
   renderDurationMs: { latest: number; p95: number } | null
   resizeDurationMs: { latest: number; p95: number } | null
   blockCacheHitRate: number
@@ -67,7 +67,7 @@ export function snapshotRenderDiagnostics(
   env: Record<string, string | undefined> = process.env
 ): TuiRenderDiagnostics {
   return {
-    engine: engine ?? (env.COGNIA_TUI_RENDERER === "legacy" ? "legacy" : "virtualized"),
+    engine: engine ?? "virtualized",
     renderDurationMs: metric(renderSamples),
     resizeDurationMs: metric(resizeSamples),
     blockCacheHitRate: cache.hitRate,

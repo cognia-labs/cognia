@@ -6,6 +6,7 @@ import {
   inlineToSpans,
   orderedMarker,
   renderMathUnicode,
+  StreamingMarkdownTokenizer,
   toAlpha,
   toRoman,
   tokenizeMarkdown,
@@ -435,4 +436,161 @@ it("degrades LaTeX math symbols to Unicode without touching currency or shell va
   )
   expect(renderMathUnicode("Area $\\pi r^2$ and $\\alpha \\le \\beta$")).toBe("Area π r² and α ≤ β")
   expect(renderMathUnicode("$$\\sum_{i} x_i \\to \\infty$$")).toBe("∑ᵢ xᵢ → ∞")
+})
+
+describe("StreamingMarkdownTokenizer", () => {
+  /** Documents whose blocks end, continue, or change meaning as text arrives. */
+  const corpus: Record<string, string> = {
+    tightList: Array.from({ length: 30 }, (_, i) => `- Output ${i} **snippet** of text.`).join(
+      "\n"
+    ),
+    orderedBlankJoin: "1. a\n2. b\n\n10. c\n11. d\n\nafter para\n\n- x\n- y",
+    lazyOrderedJoin: "1. a\n1. b\n\n1. c\n\n1. d",
+    looseLater: "- a\n- b\n- c\n\n- d\n- e\n\nend",
+    looseFlip: "- a\n  # h\n  **after** text\n- b\n- x\n\n- c\n- d",
+    nested:
+      "- top\n  - nested 1\n  - nested 2\n- back\n  lazy\nlazy line\n- last\n\n  para in item\n\n- final",
+    fences:
+      "Intro\n\n```ts\nconst a = 1\n\nconst b = 2\n```\n\nAfter fence\n\n~~~\nunclosed tilde\n\nstill code",
+    fenceInItem:
+      "- item\n\n  ```\n  code\n\n  more\n  ```\n- next\n\n  - sub\n\n    sub para\n- last",
+    listThenFence: "- a\n- b\n\n```\ncode\n\nmore",
+    table: "| a | b |\n|---|:-:|\n| 1 | 2 |\n| 3 | 4 |\n\nAfter table\n\n| x |\n|---|\n| y |",
+    setext: "Title\n=====\n\nPara\n---\n\nPara two\n\n---\n\n***",
+    quotes: "> quote one\n> still\nlazy\n\n> second\n>> nested\n\nplain",
+    html: "<div>\nblock\n\n</div>\n\n<!-- comment\n\nstill comment -->\n\nafter\n\n<pre>\nx\n\ny\n</pre>\n\nz",
+    indented: "Para\n\n    code 1\n\n    code 2\n\n  not code\n\n    code again",
+    linkDefinition:
+      "See [docs][d] and [x].\n\n- a\n- b\n\n[d]: http://example.test\n[x]: http://x.test\n\nmore [d]",
+    tasks: "- [ ] one\n- [x] two\n\n- [ ] loose three\n- four",
+    mixedMarkers: "- a\n- b\n* c\n* d\n+ e\n\n1) x\n2) y\n3. z",
+    dashToRule: "- a\n- b\n---\nafter\n\n1. x\n2. y\n1.5 not an item\n\n* p\n* q\n* * *\nend",
+    emptyItems: "-\n- a\n-\n\n- b\n\n1.\n2. c",
+    cjkAndCrlf:
+      "## 标题\r\n\r\n- 中文 **粗体**\r\n- 第二项\r\n\r\n| 列 | 值 |\r\n|---|---|\r\n| 甲 | 乙 |",
+    spaces: "a\n   \nb\n\t\n- x\n   \n- y\n  \nend   ",
+  }
+
+  function streamMatches(src: string, chunks: number[]): void {
+    const streamer = new StreamingMarkdownTokenizer()
+    for (let at = 0, k = 0; at < src.length;) {
+      at = Math.min(src.length, at + chunks[k++ % chunks.length])
+      const prefix = src.slice(0, at)
+      expect({ prefix, lines: streamer.tokenize(prefix) }).toEqual({
+        prefix,
+        lines: tokenizeMarkdown(prefix),
+      })
+    }
+  }
+
+  it.each(Object.keys(corpus))("returns the whole-text lines at every prefix of %s", (name) => {
+    for (const chunks of [[1], [3], [1, 5, 2, 11]]) streamMatches(corpus[name], chunks)
+  })
+
+  it("agrees with the whole-text tokenizer on generated documents", () => {
+    const fragments = [
+      "- a",
+      "- b **x**",
+      "* c",
+      "1. one",
+      "2. two",
+      "10. ten",
+      "1) p",
+      "  - nested",
+      "    indented",
+      "  cont",
+      "lazy",
+      "",
+      "",
+      "Para text",
+      "## H",
+      "Setext",
+      "===",
+      "---",
+      "> q",
+      ">> qq",
+      "```",
+      "| a | b |",
+      "|---|---|",
+      "| 1 | 2 |",
+      "<div>",
+      "</div>",
+      "- [ ] task",
+      "-",
+      "1.",
+      "     five",
+      "中文",
+      "***",
+    ]
+    let seed = 11
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed % n
+    }
+    for (let doc = 0; doc < 120; doc++) {
+      const src = Array.from(
+        { length: 5 + rand(30) },
+        () => fragments[rand(fragments.length)]
+      ).join("\n")
+      streamMatches(src, [1 + rand(3), 1 + rand(7)])
+    }
+  })
+
+  it("lexes only the last item of a long list and keeps the line objects before it", () => {
+    const list = Array.from({ length: 1000 }, (_, i) => `- Output ${i} **snippet** of text.`).join(
+      "\n"
+    )
+    const streamer = new StreamingMarkdownTokenizer()
+    const before = streamer.tokenize(list)
+    const after = streamer.tokenize(list + "x")
+    expect(after).toEqual(tokenizeMarkdown(list + "x"))
+    expect(streamer.lexedChars).toBeLessThanOrEqual("- Output 999 **snippet** of text.x".length)
+    // Every final item's line is the very object rendered last time.
+    expect(after.slice(0, 999).every((line, i) => line === before[i])).toBe(true)
+    expect(after[999]).not.toBe(before[999])
+  })
+
+  it("lexes only the open block of a long document", () => {
+    const doc = Array.from({ length: 200 }, (_, i) =>
+      [
+        `## Section ${i}`,
+        "",
+        `Text ${i} with \`code\`.`,
+        "",
+        "```ts",
+        `const x${i} = ${i}`,
+        "```",
+        "",
+      ].join("\n")
+    ).join("\n")
+    // The document ends with a blank line, so the tail is a block of its own.
+    expect(doc.endsWith("```\n")).toBe(true)
+    const streamer = new StreamingMarkdownTokenizer()
+    const before = streamer.tokenize(doc + "\nTail")
+    const after = streamer.tokenize(doc + "\nTail growing")
+    expect(after).toEqual(tokenizeMarkdown(doc + "\nTail growing"))
+    expect(streamer.lexedChars).toBe("Tail growing".length)
+    expect(after.slice(0, -1).every((line, i) => line === before[i])).toBe(true)
+  })
+
+  it("closes a fence the tail was holding open", () => {
+    const streamer = new StreamingMarkdownTokenizer()
+    const open = "Intro\n\n```js\nlet a = 1\n"
+    expect(streamer.tokenize(open)).toEqual(tokenizeMarkdown(open))
+    const closed = open + "```\n\nafter"
+    expect(streamer.tokenize(closed)).toEqual(tokenizeMarkdown(closed))
+    const code = streamer.tokenize(closed).filter((line) => line.kind === "code")
+    expect(code.at(-1)).toMatchObject({ last: true })
+  })
+
+  it("starts over when the text is not an extension of the last one", () => {
+    const streamer = new StreamingMarkdownTokenizer()
+    streamer.tokenize("- a\n- b\n- c\n\nPara\n\nMore")
+    expect(streamer.tokenize("# New turn\n\n- x")).toEqual(tokenizeMarkdown("# New turn\n\n- x"))
+    expect(streamer.tokenize("- a\n- b")).toEqual(tokenizeMarkdown("- a\n- b"))
+    expect(streamer.tokenize("")).toEqual([])
+    const same = streamer.tokenize("text")
+    expect(streamer.tokenize("text")).toBe(same)
+    expect(streamer.lexedChars).toBe(0)
+  })
 })

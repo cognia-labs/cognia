@@ -32,6 +32,8 @@ import {
   tableRule,
 } from "../markdown/table-layout"
 import type { DiffLine, MdLine, MdSpan } from "../markdown/types"
+import { focusedDiffPreview } from "../markdown/diff"
+import { toolTextParts } from "../format/scrollback-search"
 import { paletteCodeTheme } from "../markdown/highlight"
 import { extractResultImages } from "../format/result-images"
 import { renderDiffRows } from "../components/patch-view"
@@ -401,6 +403,51 @@ export interface CellRenderOptions {
    * that holds four.
    */
   trailingBlank?: boolean
+  /**
+   * A find match inside this cell that must be readable once the view jumps to
+   * it: `line` is the match's line in the cell's search text (`cellToText`,
+   * i.e. `SearchHit.lineIndex`) and `query` what was searched. A tool card
+   * then shows the stretch of its capped diff or result that holds the line,
+   * and does not shorten that line.
+   */
+  reveal?: { line: number; query: string }
+}
+
+/** Where a revealed match sits in a tool card: a diff body line or a result line. */
+type ToolRevealTarget = { section: "diff" | "body"; index: number; needle: string }
+
+function lineCount(text: string): number {
+  let count = 1
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++
+  return count
+}
+
+/** Map a match line of the tool's search text (header, diff, body — see
+ * {@link toolTextParts}) onto the section of the card that renders it. A match
+ * in the header needs nothing: the header row is always shown. */
+function toolRevealTarget(
+  cell: ToolCell,
+  reveal: CellRenderOptions["reveal"]
+): ToolRevealTarget | null {
+  if (!reveal) return null
+  const needle = reveal.query.trim().toLowerCase()
+  const parts = toolTextParts(cell)
+  let line = reveal.line - lineCount(parts.header)
+  if (line < 0) return null
+  if (parts.diff !== undefined) {
+    const diffLines = lineCount(parts.diff)
+    if (line < diffLines) return { section: "diff", index: line, needle }
+    line -= diffLines
+  }
+  return parts.body !== undefined ? { section: "body", index: line, needle } : null
+}
+
+function hiddenNote(
+  t: ReturnType<typeof createCliTranslator>,
+  count: number,
+  where: "Earlier" | "Later"
+): string {
+  return count === 1 ? t(`cell.reveal${where}One`) : t(`cell.reveal${where}Many`, { count })
 }
 
 /**
@@ -414,7 +461,9 @@ function resultBodySpans(
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
   maxWidth: number,
-  graphics: GraphicsProtocol
+  graphics: GraphicsProtocol,
+  focus: ToolRevealTarget | null = null,
+  locale?: CliLocale
 ): TerminalSpan[] {
   const preview = prefs !== VERBATIM_RENDER_PREFS
   const images = preview ? extractResultImages(cell.result) : []
@@ -462,8 +511,14 @@ function resultBodySpans(
     maxWidth,
     gutterWidth: RULE.length,
     preview,
+    ...(focus?.section === "body" ? { focus: { line: focus.index, needle: focus.needle } } : {}),
   })
   if (!body) return out
+  if (body.skippedLines > 0) {
+    if (out.length > 0) out.push(BREAK)
+    const t = createCliTranslator(locale, "cliUiCommon")
+    out.push(seg(`${RULE}${hiddenNote(t, body.skippedLines, "Earlier")}`, "warning"))
+  }
   body.lines.forEach((line, index) => {
     if (out.length > 0 || index > 0) out.push(BREAK)
     out.push(seg(RULE, "muted"), ...ansiToSpans(line, "plain"))
@@ -611,9 +666,12 @@ function toolCardSpans(
   prefs: ResolvedRenderConfig,
   palette: ThemePalette | undefined,
   maxWidth: number,
-  graphics: GraphicsProtocol
+  graphics: GraphicsProtocol,
+  reveal?: CellRenderOptions["reveal"],
+  locale?: CliLocale
 ): TerminalSpan[] {
-  const expanded = verbose || !cell.collapsed
+  const focus = toolRevealTarget(cell, reveal)
+  const expanded = verbose || !cell.collapsed || focus !== null
   const model = resolveToolCardModel(cell, expanded)
   const out: TerminalSpan[] = [seg(`${TOOL_GLYPH[cell.status]} `, TOOL_STYLE[cell.status])]
   if (model.collapsible) out.push(seg(expanded ? "▾ " : "▸ ", "muted"))
@@ -655,6 +713,20 @@ function toolCardSpans(
   }
   if (model.diff.length > 0) {
     const lang = prefs.syntaxHighlightInline ? model.diffLang : undefined
+    if (focus?.section === "diff") {
+      // The tail preview may have dropped the matched line: show the stretch
+      // of the diff that holds it instead.
+      const window = focusedDiffPreview(model.diff, focus.index)
+      const t = createCliTranslator(locale, "cliUiCommon")
+      if (window.hidden > 0) {
+        out.push(BREAK, seg(`${RULE}    ${hiddenNote(t, window.hidden, "Earlier")}`, "muted"))
+      }
+      out.push(BREAK, ...diffSpans(window.lines, lang, palette))
+      if (window.after > 0) {
+        out.push(BREAK, seg(`${RULE}    ${hiddenNote(t, window.after, "Later")}`, "muted"))
+      }
+      return out
+    }
     if (model.diffPreview.hidden > 0) {
       out.push(
         BREAK,
@@ -665,10 +737,14 @@ function toolCardSpans(
       )
     }
     out.push(BREAK, ...diffSpans(model.diffPreview.lines, lang, palette))
+    // A diff card shows no result body; one that holds the match shows it.
+    if (focus?.section === "body" && model.hasUsefulResult) {
+      out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth, graphics, focus, locale))
+    }
     return out
   }
   if (expanded && model.hasUsefulResult) {
-    out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth, graphics))
+    out.push(BREAK, ...resultBodySpans(cell, prefs, palette, maxWidth, graphics, focus, locale))
   }
   return out
 }
@@ -704,7 +780,8 @@ function cellSpans(
   maxWidth: number,
   locale?: CliLocale,
   hyperlinks = false,
-  graphics: GraphicsProtocol = "none"
+  graphics: GraphicsProtocol = "none",
+  reveal?: CellRenderOptions["reveal"]
 ): { spans: TerminalSpan[]; target?: string } {
   switch (cell.kind) {
     case "user":
@@ -745,7 +822,7 @@ function cellSpans(
       }
     case "tool":
       return {
-        spans: toolCardSpans(cell, verbose, prefs, palette, maxWidth, graphics),
+        spans: toolCardSpans(cell, verbose, prefs, palette, maxWidth, graphics, reveal, locale),
       }
     case "todo":
       return {
@@ -773,12 +850,26 @@ function cellSpans(
         ],
       }
     case "notice": {
-      const compact = maxWidth < 40 && !verbose && prefs !== VERBATIM_RENDER_PREFS
+      // A status receipt with a short form takes one row on a tiny terminal, so
+      // it never pushes the reply above it off screen (T31). Its full text
+      // stays in verbose mode and `/transcript`; other notices wrap as usual.
+      const compact =
+        cell.compactMessage !== undefined &&
+        maxWidth < 40 &&
+        !verbose &&
+        prefs !== VERBATIM_RENDER_PREFS
       return {
         spans:
           cell.tone === "interrupted"
             ? [seg("── ", "muted"), seg("Turn stopped by user", "warning"), seg(" ──", "muted")]
-            : [seg(`• ${compact ? (cell.compactMessage ?? cell.message) : cell.message}`, "muted")],
+            : [
+                seg(
+                  compact
+                    ? truncateToWidth(`• ${cell.compactMessage}`, Math.max(1, maxWidth))
+                    : `• ${cell.message}`,
+                  "muted"
+                ),
+              ],
       }
     }
     case "canonical-event": {
@@ -844,7 +935,8 @@ export function cellToTerminalBlock(cell: Cell, options: CellRenderOptions): Ter
     options.width,
     options.locale,
     hyperlinks,
-    graphics
+    graphics,
+    options.reveal
   )
   return buildTerminalBlock({
     id: cell.id,
@@ -865,33 +957,82 @@ export interface TerminalBlockCacheKey {
   revision: string
 }
 
+/** Render revisions per cell object. The reducer replaces a cell whenever its
+ * content changes, so an object's revision never goes stale, and a transcript
+ * update serializes only the cells it touched instead of the whole history. */
+const RENDER_REVISIONS = new WeakMap<Cell, string>()
+
 /** Hidden task replay data cannot affect pixels or become part of cache keys. */
 export function cellRenderRevision(cell: Cell): string {
+  const cached = RENDER_REVISIONS.get(cell)
+  if (cached !== undefined) return cached
+  let revision: string
   try {
-    return JSON.stringify(
+    revision = JSON.stringify(
       cell.kind === "todo" ? cell.todos.map((todo) => [todo.status, todoLabel(todo)]) : cell
     )
   } catch {
-    return `${cell.id}:${cell.kind}`
+    revision = `${cell.id}:${cell.kind}`
   }
+  RENDER_REVISIONS.set(cell, revision)
+  return revision
+}
+
+interface CacheEntry extends TerminalBlockCacheKey {
+  block: TerminalBlock
+}
+
+/** Key parts are compared one by one: callers reuse the same strings across
+ * renders, so an unchanged multi-kilobyte revision compares by reference. */
+function sameKey(entry: CacheEntry, key: TerminalBlockCacheKey): boolean {
+  return (
+    entry.width === key.width &&
+    entry.revision === key.revision &&
+    entry.preferences === key.preferences &&
+    entry.theme === key.theme
+  )
 }
 
 export class TerminalBlockCache {
-  private readonly entries = new Map<string, { key: string; block: TerminalBlock }>()
+  private readonly entries = new Map<string, CacheEntry>()
   private hits = 0
   private misses = 0
 
   get(key: TerminalBlockCacheKey, build: () => TerminalBlock): TerminalBlock {
-    const serialized = `${key.id}\u0000${key.width}\u0000${key.theme}\u0000${key.preferences}\u0000${key.revision}`
-    const cached = this.entries.get(key.id)
-    if (cached?.key === serialized) {
-      this.hits += 1
-      return cached.block
-    }
+    const cached = this.peek(key)
+    if (cached) return cached
     this.misses += 1
     const block = build()
-    this.entries.set(key.id, { key: serialized, block })
+    this.entries.set(key.id, { ...key, block })
     return block
+  }
+
+  /** The block laid out for exactly this key, or undefined without building. */
+  peek(key: TerminalBlockCacheKey): TerminalBlock | undefined {
+    const cached = this.entries.get(key.id)
+    if (!cached || !sameKey(cached, key)) return undefined
+    this.hits += 1
+    return cached.block
+  }
+
+  /** Rows of the last block laid out for `id` under any key (another width,
+   * theme or revision) — the height estimate for a block not yet laid out. */
+  lastRows(id: string): number | undefined {
+    return this.entries.get(id)?.block.rowCount
+  }
+
+  /** Whether `key` misses because the block's content is new or changed (no
+   * entry, or one at the same width and options under another revision),
+   * rather than because the width, theme or options moved. */
+  isContentChange(key: TerminalBlockCacheKey): boolean {
+    const cached = this.entries.get(key.id)
+    if (!cached) return true
+    return (
+      cached.revision !== key.revision &&
+      cached.width === key.width &&
+      cached.theme === key.theme &&
+      cached.preferences === key.preferences
+    )
   }
 
   /** Drop cells from previous sessions and superseded context groups. */

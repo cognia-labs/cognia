@@ -5,7 +5,7 @@
  * - {@link FocusedCellFrame}: the single left accent bar marking the active find/backtrack cell.
  */
 import React from "react"
-import { Box, Text, type DOMElement } from "ink"
+import { Box, Text } from "ink"
 
 import { contextGroupLines } from "../format/context-group"
 import type { ToolCell } from "../state/types"
@@ -28,13 +28,11 @@ export function ContextGroupView({ tools, columns }: { tools: ToolCell[]; column
 /** Wraps a transcript cell in the single left accent border when `focused` is true. */
 export function FocusedCellFrame({
   focused,
-  boxRef,
   testId,
   flexShrink,
   children,
 }: {
   focused: boolean
-  boxRef?: React.Ref<DOMElement>
   testId?: string
   flexShrink?: number
   children: React.ReactNode
@@ -43,7 +41,6 @@ export function FocusedCellFrame({
   if (!focused) return <>{children}</>
   return (
     <Box
-      ref={boxRef}
       data-testid={testId}
       borderStyle="single"
       borderTop={false}

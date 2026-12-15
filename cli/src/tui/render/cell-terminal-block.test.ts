@@ -22,8 +22,19 @@ it("uses the compact notice in a tiny viewport and keeps full text for export", 
     compactMessage: "The workspace helper is unavailable",
   }
   const tiny = cellToTerminalBlock(cell, { width: 19, verbose: false })
-  expect(tiny.plainText).toContain(cell.compactMessage)
-  expect(tiny.rowCount).toBeLessThanOrEqual(4)
+  // One row, however long the short form: a receipt must never push the reply
+  // above it off an 8-row terminal (T31).
+  const textRows = tiny.lines.filter((line) => line.plain.trim() !== "")
+  expect(textRows).toHaveLength(1)
+  expect(textRows[0].plain).toMatch(/^• The workspace.*…$/)
+  expect(stringWidth(textRows[0].plain)).toBeLessThanOrEqual(19)
+  // A notice without a short form still wraps in full.
+  const plain = cellToTerminalBlock(
+    { id: "n", kind: "notice", message: "Session saved under a long descriptive title" },
+    { width: 19, verbose: false }
+  )
+  expect(plain.lines.filter((line) => line.plain.trim() !== "").length).toBeGreaterThan(1)
+  expect(plain.plainText.replace(/\s+/g, " ")).toContain("long descriptive title")
   expect(cellToTerminalBlock(cell, { width: 80, verbose: false }).plainText).toContain(cell.message)
   expect(
     cellToTerminalBlock(cell, { width: 19, verbose: false, prefs: VERBATIM_RENDER_PREFS }).plainText
@@ -777,6 +788,24 @@ describe("TerminalBlockCache", () => {
     cache.get({ ...key, width: 80 }, build)
     expect(build).toHaveBeenCalledTimes(2)
   })
+
+  it("tells a content change from a width, theme or option change", () => {
+    const cache = new TerminalBlockCache()
+    const build = () =>
+      cellToTerminalBlock({ id: "n", kind: "notice", message: "x" }, { width: 40, verbose: false })
+    const key = { id: "n", width: 40, theme: "dark", preferences: "compact", revision: "x" }
+    // Never laid out: new content.
+    expect(cache.isContentChange(key)).toBe(true)
+    cache.get(key, build)
+    expect(cache.isContentChange(key)).toBe(false)
+    expect(cache.isContentChange({ ...key, revision: "y" })).toBe(true)
+    expect(cache.isContentChange({ ...key, width: 80 })).toBe(false)
+    expect(cache.isContentChange({ ...key, width: 80, revision: "y" })).toBe(false)
+    expect(cache.isContentChange({ ...key, theme: "light", revision: "y" })).toBe(false)
+    expect(cache.isContentChange({ ...key, preferences: "rich", revision: "y" })).toBe(false)
+    // Reading it neither builds nor counts as a hit.
+    expect(cache.stats()).toEqual({ hits: 0, misses: 1, size: 1, hitRate: 0 })
+  })
 })
 
 describe("rich fullscreen Markdown", () => {
@@ -1163,5 +1192,120 @@ describe("fullscreen tool lifecycle boundaries", () => {
     )
     const srcSpan = sourcesBlock.lines.flatMap((l) => l.spans).find((s) => s.href)
     expect(srcSpan?.href).toBe("https://example.com/spec")
+  })
+})
+
+describe("find reveal", () => {
+  const prefs = { ...RENDER_DEFAULTS, syntaxHighlightInline: false, fileLineNumbers: false }
+  const bash = (result: string): ToolCell => ({
+    id: "reveal",
+    kind: "tool",
+    callKey: "reveal",
+    toolName: "bash",
+    input: { command: "build" },
+    status: "done",
+    collapsed: true,
+    result,
+  })
+  // The search text is `Bash build` then the result lines, so result line N
+  // is search line N + 1.
+  const result = [...Array.from({ length: 70 }, (_, i) => `line ${i}`), "final NEEDLE"].join("\n")
+
+  it("shows the stretch of a capped result that holds the match", () => {
+    const hidden = cellToTerminalBlock(bash(result), { width: 80, verbose: true, prefs })
+    expect(hidden.plainText).not.toContain("final NEEDLE")
+    const block = cellToTerminalBlock(bash(result), {
+      width: 80,
+      verbose: false,
+      prefs,
+      reveal: { line: 71, query: "needle" },
+    })
+    expect(block.plainText).toContain("final NEEDLE")
+    expect(block.plainText).toContain("⋯ 31 earlier lines hidden")
+    expect(block.plainText).not.toContain("more line")
+    expect(block.plainText).not.toContain("line 30\n")
+    expect(block.plainText).toContain("line 31")
+  })
+
+  it("translates the hidden-lines notes", () => {
+    const block = cellToTerminalBlock(bash(result), {
+      width: 80,
+      verbose: false,
+      prefs,
+      locale: "zh-CN",
+      reveal: { line: 71, query: "needle" },
+    })
+    expect(block.plainText).toContain("⋯ 前面 31 行已隐藏")
+  })
+
+  it("needs nothing for a match in the header row", () => {
+    const plain = cellToTerminalBlock(bash(result), { width: 80, verbose: true, prefs })
+    const header = cellToTerminalBlock(bash(result), {
+      width: 80,
+      verbose: true,
+      prefs,
+      reveal: { line: 0, query: "build" },
+    })
+    expect(header.plainText).toBe(plain.plainText)
+  })
+
+  it("shows the diff stretch the tail preview dropped, with both sides counted", () => {
+    const content = Array.from({ length: 120 }, (_, i) => `row ${i}`).join("\n")
+    const write: ToolCell = {
+      id: "write",
+      kind: "tool",
+      callKey: "write",
+      toolName: "Write",
+      input: { file_path: "src/a.ts", content },
+      status: "done",
+      collapsed: false,
+      result: "ok",
+    }
+    const tail = cellToTerminalBlock(write, { width: 80, verbose: false, prefs })
+    expect(tail.plainText).not.toContain("row 5\n")
+    // Header (1 line), then diff line 5 is search line 6.
+    const block = cellToTerminalBlock(write, {
+      width: 80,
+      verbose: false,
+      prefs,
+      reveal: { line: 6, query: "row 5" },
+    })
+    expect(block.plainText).toContain("row 5")
+    expect(block.plainText).not.toContain("earlier line")
+    expect(block.plainText).toContain("⋯ 70 later lines hidden")
+    const middle = cellToTerminalBlock(write, {
+      width: 80,
+      verbose: false,
+      prefs,
+      reveal: { line: 61, query: "row 60" },
+    })
+    expect(middle.plainText).toContain("row 60")
+    expect(middle.plainText).toContain("⋯ 44 earlier lines hidden")
+    expect(middle.plainText).toContain("⋯ 26 later lines hidden")
+  })
+
+  it("shows the result body of a diff card when the match is in it", () => {
+    const edit: ToolCell = {
+      id: "edit",
+      kind: "tool",
+      callKey: "edit",
+      toolName: "Edit",
+      input: { file_path: "src/a.ts", old_string: "a", new_string: "b" },
+      status: "done",
+      collapsed: false,
+      result: "The file src/a.ts has been UPDATED",
+    }
+    const plain = cellToTerminalBlock(edit, { width: 80, verbose: true, prefs })
+    expect(plain.plainText).not.toContain("UPDATED")
+    const lines = (plain.plainText.match(/\n/g) ?? []).length
+    const block = cellToTerminalBlock(edit, {
+      width: 80,
+      verbose: true,
+      prefs,
+      // Header, `-a`, `+b`, then the result line.
+      reveal: { line: 3, query: "updated" },
+    })
+    expect(block.plainText).toContain("has been UPDATED")
+    expect((block.plainText.match(/\n/g) ?? []).length).toBeGreaterThan(lines)
   })
 })

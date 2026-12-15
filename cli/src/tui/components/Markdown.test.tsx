@@ -323,6 +323,47 @@ describe("rich Markdown rendering", () => {
     }
   })
 
+  it("paints exactly what the whole-text render paints at every step of a stream", () => {
+    // Fences (one the tail closes), a table, loose and tight lists, a quote.
+    const raw = [
+      "## Plan",
+      "",
+      "1. first **step**",
+      "2. second",
+      "",
+      "10. joined after a blank line",
+      "",
+      "```ts",
+      "const a = 1",
+      "",
+      "const b = 2",
+      "```",
+      "",
+      "| name | value |",
+      "|:-----|------:|",
+      "| a | 1 |",
+      "| b | 2 |",
+      "",
+      "- tight",
+      "- list",
+      "",
+      "> quoted",
+      "",
+      "Done.",
+    ].join("\n")
+    const streamed = render(<Markdown raw="" streaming columns={40} />)
+    const whole = render(<Markdown raw="" columns={40} />)
+    for (let i = 1; i <= raw.length; i += 3) {
+      streamed.rerender(<Markdown raw={raw.slice(0, i)} streaming columns={40} />)
+      whole.rerender(<Markdown raw={raw.slice(0, i)} columns={40} />)
+      expect(streamed.container.innerHTML).toBe(whole.container.innerHTML)
+    }
+    streamed.rerender(<Markdown raw={raw} streaming columns={40} />)
+    whole.rerender(<Markdown raw={raw} columns={40} />)
+    expect(streamed.container.innerHTML).toBe(whole.container.innerHTML)
+    expect(streamed.container.textContent).toContain("Done.")
+  })
+
   it("never exposes injected controls or crashes while streaming partial syntax", () => {
     const { container, rerender } = render(<Markdown raw="" streaming />)
     const raw = "> - [x] safe\n>\n> ~~~diff\n> +new\n> ~~~\n\n![map](./map.png) &#27;[2J &#1114112;"

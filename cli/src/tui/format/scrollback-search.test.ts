@@ -14,7 +14,7 @@ import type {
   UserCell,
 } from "../state/types"
 
-import { cellToText, searchCells } from "./scrollback-search"
+import { cellToText, findInCells, searchCells, type SearchHit } from "./scrollback-search"
 
 const user: UserCell = { id: "u1", kind: "user", text: "How do I deploy the worker?" }
 const assistant: AssistantCell = {
@@ -265,5 +265,148 @@ describe("cellToText", () => {
     const weird = { id: "x", kind: "mystery" } as unknown as Cell
     expect(cellToText(weird)).toBe("")
     expect(searchCells([weird], "anything")).toEqual([])
+  })
+})
+
+/** The materialising matcher this module used before hits became lazy: every
+ * hit of every line, built up front. The lazy matcher must agree with it. */
+function referenceHits(cells: Cell[], query: string): SearchHit[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return []
+  const hits: SearchHit[] = []
+  for (const cell of cells) {
+    let occurrence = 0
+    cellToText(cell)
+      .split("\n")
+      .forEach((line, lineIndex) => {
+        const lower = line.toLowerCase()
+        const first = lower.indexOf(needle)
+        if (first === -1) return
+        const excerpt =
+          line.length <= 120
+            ? line
+            : `${first > 30 ? "…" : ""}${line.slice(Math.max(0, first - 30), Math.max(0, first - 30) + 120)}${Math.max(0, first - 30) + 120 < line.length ? "…" : ""}`
+        hits.push({
+          cellId: cell.id,
+          kind: cell.kind,
+          excerpt,
+          lineIndex,
+          ...(occurrence ? { occurrence } : {}),
+        })
+        for (let at = first; at !== -1; at = lower.indexOf(needle, at + needle.length)) {
+          occurrence++
+        }
+      })
+  }
+  return hits
+}
+
+describe("findInCells", () => {
+  const corpus: Cell[] = [
+    { id: "u", kind: "user", text: "Find FIND find\n\nno\nfind" },
+    { id: "a", kind: "assistant", raw: `${"x".repeat(90)} FIND ${"y".repeat(200)}\nΣΊΣΥΦΟΣ find` },
+    {
+      id: "t",
+      kind: "tool",
+      callKey: "k",
+      toolName: "Edit",
+      input: { file_path: "src/find.ts", old_string: "find()", new_string: "findAll()" },
+      status: "done",
+      result: "find\nfinder\n",
+      collapsed: true,
+    },
+    { id: "n", kind: "notice", message: "nothing here" },
+    { id: "g", kind: "assistant", raw: "ΣΊΣΥΦΟΣ\nσίσυφος" },
+  ]
+
+  it.each(["find", "FIND", " in ", "σίσυφος", "fi", "zzz", "\n"])(
+    "builds exactly the hits the materialising matcher did for %j",
+    (query) => {
+      const matches = findInCells(corpus, query)
+      const expected = referenceHits(corpus, query)
+      expect(matches.total).toBe(expected.length)
+      expect(matches.slice(0, matches.total)).toEqual(expected)
+      expected.forEach((hit, index) => {
+        expect(matches.hitAt(index)).toEqual(hit)
+        expect(matches.indexOf(hit)).toBe(index)
+      })
+      expect(searchCells(corpus, query)).toEqual(expected)
+    }
+  )
+
+  it("returns the same hit object for an index and nothing outside the range", () => {
+    const matches = findInCells(corpus, "find")
+    expect(matches.hitAt(1)).toBe(matches.hitAt(1))
+    expect(matches.hitAt(-1)).toBeNull()
+    expect(matches.hitAt(matches.total)).toBeNull()
+    expect(matches.hitAt(0.5)).toBeNull()
+    expect(matches.indexOf({ cellId: "gone", kind: "user", excerpt: "", lineIndex: 0 })).toBe(-1)
+    expect(matches.indexOf({ cellId: "u", kind: "user", excerpt: "", lineIndex: 1 })).toBe(-1)
+  })
+
+  it("lists one page of hits across cells and caps the listing form", () => {
+    const matches = findInCells(corpus, "find")
+    const all = matches.slice(0, matches.total)
+    expect(matches.slice(2, 5)).toEqual(all.slice(2, 5))
+    expect(matches.slice(-3, 2)).toEqual(all.slice(0, 2))
+    expect(matches.slice(matches.total - 1, matches.total + 10)).toEqual(all.slice(-1))
+    expect(searchCells(corpus, "find", 3)).toEqual(all.slice(0, 3))
+  })
+
+  it("counts a huge transcript without building its hits, and builds any one on demand", () => {
+    const body = "line 0000\n".repeat(1024)
+    const cells = Array.from({ length: 1000 }, (_, i): ToolCell => ({
+      id: `command${i}`,
+      kind: "tool",
+      callKey: `k${i}`,
+      toolName: "bash",
+      input: { command: "echo ok" },
+      result: body,
+      status: "done",
+      collapsed: true,
+    }))
+    const matches = findInCells(cells, "l")
+    // The header line `bash echo ok` holds no "l"; every body line does.
+    expect(matches.total).toBe(1_024_000)
+    expect(matches.cells).toHaveLength(1000)
+    expect(matches.cells[999].first).toBe(999 * 1024)
+    const last = matches.hitAt(matches.total - 1)
+    expect(last).toEqual({
+      cellId: "command999",
+      kind: "tool",
+      excerpt: "line 0000",
+      lineIndex: 1024,
+      occurrence: 1023,
+    })
+    expect(matches.indexOf(last!)).toBe(matches.total - 1)
+    expect(findInCells(cells, "not-present-xx").total).toBe(0)
+  })
+
+  it("rescans only the cells that changed, and reads text again only for a built hit", () => {
+    let reads = 0
+    const counted = (id: string, raw: string): Cell =>
+      ({
+        id,
+        kind: "assistant",
+        get raw() {
+          reads++
+          return raw
+        },
+      }) as Cell
+    const a = counted("a", "alpha beta")
+    const b = counted("b", "beta gamma")
+    findInCells([a, b], "beta")
+    expect(reads).toBe(2)
+    // The same query over the same cells (a transcript update that touched
+    // neither) and a new query over them both reuse the cached text.
+    findInCells([a, b], "beta")
+    const gamma = findInCells([a, b], "gamma")
+    expect(reads).toBe(2)
+    const c = counted("c", "beta again")
+    expect(findInCells([a, b, c], "gamma").total).toBe(1)
+    expect(reads).toBe(3)
+    // Building the visible hit reads its cell for the excerpt; nothing else.
+    expect(gamma.hitAt(0)?.excerpt).toBe("beta gamma")
+    expect(reads).toBe(4)
   })
 })

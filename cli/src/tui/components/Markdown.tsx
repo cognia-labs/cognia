@@ -8,15 +8,10 @@ import React from "react"
 import { Box, Text } from "ink"
 
 import { paletteCodeTheme } from "../markdown/highlight"
-import {
-  highlightBlockLinesCached,
-  themeCodeKey,
-  tokenizeCached,
-  tokenizeTransient,
-} from "../markdown/render-cache"
+import { highlightBlockLinesCached, themeCodeKey, tokenizeCached } from "../markdown/render-cache"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import { isSafeHyperlink, osc8Link, supportsHyperlinks } from "../markdown/hyperlink"
-import { codeFenceLabel } from "../markdown/tokenize"
+import { codeFenceLabel, StreamingMarkdownTokenizer } from "../markdown/tokenize"
 import { useTheme } from "../theme/context"
 import type { MdLine, MdSpan } from "../markdown/types"
 import {
@@ -216,7 +211,12 @@ function Table({
   )
 }
 
-export function MarkdownLine({
+/**
+ * One display line. Memoized: a streamed answer hands back the same line
+ * objects for every block that is already final, so only the still-changing
+ * tail re-renders on each append.
+ */
+export const MarkdownLine = React.memo(function MarkdownLine({
   line,
   maxWidth,
   topMargin,
@@ -390,7 +390,7 @@ export function MarkdownLine({
     default:
       return null
   }
-}
+})
 
 export function Markdown({
   raw,
@@ -402,12 +402,18 @@ export function Markdown({
   columns?: number
 }) {
   const safeRaw = React.useMemo(() => sanitizeTerminalText(raw), [raw])
-  // The in-flight streaming body grows every paced-reveal tick; route it through
-  // a dedicated single-entry cache so its throwaway prefixes never evict the
-  // committed transcript cells from the shared LRU.
+  // The in-flight streaming body grows every paced-reveal tick. Its own
+  // tokenizer lexes only the blocks that can still change and keeps the line
+  // objects of the rest, and its throwaway prefixes never touch (or evict the
+  // committed transcript cells from) the shared LRU. It is a cache: a fresh
+  // one renders the same lines, only lexing the whole text once.
+  const streamer = React.useMemo(
+    () => (streaming ? new StreamingMarkdownTokenizer() : null),
+    [streaming]
+  )
   const lines = React.useMemo(
-    () => (streaming ? tokenizeTransient(safeRaw) : tokenizeCached(safeRaw)),
-    [safeRaw, streaming]
+    () => (streamer ? streamer.tokenize(safeRaw) : tokenizeCached(safeRaw)),
+    [safeRaw, streamer]
   )
   // Root-owned reactive columns keep fenced-code rules from wrapping on resize.
   const maxWidth = columns > 0 ? Math.max(1, columns - 2) : undefined

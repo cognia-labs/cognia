@@ -1,4 +1,9 @@
-import { searchHandler, buildSearchDocument, SEARCH_COMMANDS } from "./search-command"
+import {
+  searchHandler,
+  buildSearchDocument,
+  SEARCH_COMMANDS,
+  SEARCH_DOCUMENT_LIMIT,
+} from "./search-command"
 import type { Cell } from "../state/types"
 import type { CommandContext } from "./types"
 
@@ -34,6 +39,32 @@ describe("searchHandler", () => {
     } else {
       throw new Error("expected a document overlay")
     }
+  })
+})
+
+describe("large result sets", () => {
+  it("lists one page of hits and states the full count", () => {
+    const many = [
+      { id: "big", kind: "assistant", raw: "needle\n".repeat(SEARCH_DOCUMENT_LIMIT + 100) },
+    ] as unknown as Cell[]
+    const effect = searchHandler({
+      args: "needle",
+      state: { cells: many },
+      config: {},
+      version: "0",
+    } as unknown as CommandContext)
+    if (effect.kind !== "openOverlay" || effect.overlay.kind !== "document") {
+      throw new Error("expected a document overlay")
+    }
+    const total = SEARCH_DOCUMENT_LIMIT + 100
+    expect(effect.overlay.title).toBe(`Search: needle (${total})`)
+    expect(effect.overlay.body).toContain(`${total} matches`)
+    expect(effect.overlay.body).toContain(
+      `Showing the first ${SEARCH_DOCUMENT_LIMIT} of ${total} matches.`
+    )
+    expect(effect.overlay.body.match(/^Assistant · /gm)).toHaveLength(SEARCH_DOCUMENT_LIMIT)
+    expect(effect.overlay.body).toContain(`line ${SEARCH_DOCUMENT_LIMIT}\n`)
+    expect(effect.overlay.body).not.toContain(`line ${SEARCH_DOCUMENT_LIMIT + 1}\n`)
   })
 })
 

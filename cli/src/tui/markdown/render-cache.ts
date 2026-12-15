@@ -1,10 +1,10 @@
 /**
- * Memoization for the streaming markdown path, keyed by content (and, for code,
- * by theme). Re-rendering a growing reply re-tokenizes the whole text and
- * re-runs highlight.js over every completed code block on *every* token flush —
- * O(n²) over a long answer, and highlight.js (not the lexer) is the dominant
- * cost. These bounded LRU caches make an unchanged block O(1) to re-render, so a
- * busy turn (and any transcript re-render that remounts `<Static>`) stays cheap.
+ * Memoization for the markdown path, keyed by content (and, for code, by
+ * theme). highlight.js (not the lexer) is the dominant cost of re-rendering a
+ * completed code block; these bounded LRU caches make an unchanged block O(1)
+ * to re-render, so a busy turn (and any transcript re-render that remounts
+ * `<Static>`) stays cheap. The growing in-flight answer does not go through
+ * the whole-text LRU: `StreamingMarkdownTokenizer` lexes only its tail.
  *
  * Cache hits return the exact same value a direct call would, so output is
  * identical — only the work is saved. Caches are process-wide and bounded; the
@@ -33,29 +33,6 @@ export function tokenizeCached(raw: string): MdLine[] {
   const lines = tokenizeMarkdown(raw)
   TOKENIZE_CACHE.set(raw, lines)
   return lines
-}
-
-/**
- * Tokenize for the in-flight streaming body. The paced reveal grows the text
- * ~every 24ms, so each tick is a *distinct* growing-prefix string that would
- * miss the shared LRU AND evict committed-cell entries (max 128) — making a
- * later `<Static>` remount re-tokenize cold. A dedicated single-entry cache
- * keeps the shared LRU untouched while still serving the common "reveal caught
- * up, same text re-rendered" case in O(1).
- */
-let transientKey: string | undefined
-let transientLines: MdLine[] = []
-export function tokenizeTransient(raw: string): MdLine[] {
-  if (raw === transientKey) return transientLines
-  transientKey = raw
-  transientLines = tokenizeMarkdown(raw)
-  return transientLines
-}
-
-/** Test seam: reset the transient streaming cache. */
-export function __resetTransientCacheForTesting(): void {
-  transientKey = undefined
-  transientLines = []
 }
 
 /**

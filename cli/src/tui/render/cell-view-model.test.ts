@@ -255,6 +255,97 @@ describe("resolveToolCardModel", () => {
   })
 })
 
+describe("prepareToolResultBody focus", () => {
+  const prefs = { ...RENDER_DEFAULTS, fileLineNumbers: false, syntaxHighlightInline: false }
+  const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`)
+
+  it("slides the capped window so a match past the cap is shown", () => {
+    const result = [...lines(70), "final NEEDLE"].join("\n")
+    const plain = prepareToolResultBody({ result, prefs, maxWidth: 80 })!
+    expect(plain.visibleLines).not.toContain("final NEEDLE")
+    expect(plain.hiddenLines).toBe(31)
+    const body = prepareToolResultBody({
+      result,
+      prefs,
+      maxWidth: 80,
+      focus: { line: 70, needle: "needle" },
+    })!
+    // The window ends at the last line, so it starts 40 lines before it.
+    expect(body.skippedLines).toBe(31)
+    expect(body.hiddenLines).toBe(0)
+    expect(body.visibleLines).toHaveLength(40)
+    expect(body.visibleLines[body.focusIndex!]).toBe("final NEEDLE")
+    expect(body.lines.at(-1)).toBe("final NEEDLE")
+  })
+
+  it("keeps a third of the window above a match in the middle and numbers lines from it", () => {
+    const body = prepareToolResultBody({
+      result: lines(500).join("\n"),
+      prefs: { ...prefs, fileLineNumbers: true },
+      maxWidth: 80,
+      focus: { line: 300 },
+    })!
+    // Over the pager threshold the window is 20 lines; 6 of them sit above.
+    expect(body.tooBig).toBe(true)
+    expect(body.skippedLines).toBe(294)
+    expect(body.hiddenLines).toBe(500 - 294 - 20)
+    expect(body.lines[body.focusIndex!]).toMatch(/^301 │ line 300$/)
+  })
+
+  it("leaves a match the head window already shows where it is", () => {
+    const result = lines(70).join("\n")
+    const body = prepareToolResultBody({ result, prefs, maxWidth: 80, focus: { line: 5 } })!
+    const plain = prepareToolResultBody({ result, prefs, maxWidth: 80 })!
+    expect(body.skippedLines).toBe(0)
+    expect(body.lines).toEqual(plain.lines)
+    expect(body.focusIndex).toBe(5)
+  })
+
+  it("never shortens the focused line, only the others", () => {
+    const wide = `${"x".repeat(200)} TAIL`
+    const body = prepareToolResultBody({
+      result: `${wide}\n${"y".repeat(200)}`,
+      prefs,
+      maxWidth: 40,
+      focus: { line: 0, needle: "tail" },
+    })!
+    expect(body.lines[0]).toBe(wide)
+    expect(body.lines[1].length).toBeLessThan(200)
+    expect(body.clipped).toBe(true)
+  })
+
+  it("shows the searched JSON text of a structured result, not its outline", () => {
+    const result = { items: Array.from({ length: 60 }, (_, i) => ({ name: `entry-${i}` })) }
+    const outline = prepareToolResultBody({ result, prefs, maxWidth: 80 })!
+    expect(outline.visibleLines.join("\n")).not.toContain('"name"')
+    const searched = JSON.stringify(result, null, 2).split("\n")
+    const line = searched.findIndex((text) => text.includes("entry-55"))
+    const body = prepareToolResultBody({
+      result,
+      prefs,
+      maxWidth: 80,
+      focus: { line, needle: "entry-55" },
+    })!
+    expect(body.visibleLines[body.focusIndex!]).toContain('"name": "entry-55"')
+  })
+
+  it("follows a match onto the rendered line a carriage return split off", () => {
+    // A progress bar redraws with bare carriage returns: one searched line,
+    // several rendered ones. CRLF line endings stay one line each.
+    const result = [...lines(45).map((line) => `${line}\r`), "10%\r50%\rDONE marker", "after"].join(
+      "\n"
+    )
+    const body = prepareToolResultBody({
+      result,
+      prefs,
+      maxWidth: 80,
+      focus: { line: 45, needle: "done marker" },
+    })!
+    expect(body.totalLines).toBe(45 + 3 + 1)
+    expect(body.visibleLines[body.focusIndex!]).toBe("DONE marker")
+  })
+})
+
 describe("prepareToolResultBody", () => {
   it("returns null for empty or newline-only results", () => {
     expect(prepareToolResultBody({ result: "", prefs: RENDER_DEFAULTS, maxWidth: 80 })).toBeNull()

@@ -39,7 +39,13 @@ type BlockToken = {
   ordered?: boolean
   start?: number | "" | string
   tokens?: InlineToken[]
-  items?: Array<{ text?: string; tokens?: BlockToken[]; task?: boolean; checked?: boolean }>
+  items?: Array<{
+    text?: string
+    raw?: string
+    tokens?: BlockToken[]
+    task?: boolean
+    checked?: boolean
+  }>
   /** GFM table fields. */
   header?: TableCell[]
   rows?: TableCell[][]
@@ -477,8 +483,13 @@ export function codeFenceLabel(lang?: string): string {
   return lang || "code"
 }
 
+/** The text the lexer sees: terminal controls removed, as for every render. */
+function lexerSource(src: string): string {
+  return sanitizeTerminalText(src).replace(/[\u001b\u0080-\u009f]/g, "")
+}
+
 export function tokenizeMarkdown(src: string): MdLine[] {
-  src = sanitizeTerminalText(src).replace(/[\u001b\u0080-\u009f]/g, "")
+  src = lexerSource(src)
   if (!src) return []
   let tokens: BlockToken[]
   try {
@@ -516,4 +527,190 @@ function normalizeBlanks(lines: MdLine[]): MdLine[] {
   // Drop a trailing blank line; keep internal blanks between blocks.
   if (filtered[filtered.length - 1]?.kind === "blank") filtered.pop()
   return filtered
+}
+
+/** A link reference definition anywhere in the text. Definitions resolve
+ * reference links in every paragraph, before and after them, so text that
+ * holds one is always lexed whole. */
+const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m
+
+/** The list that opens the still-changing tail: every item but the last is
+ * final (the next item's marker ended it), so only the last is lexed again. */
+interface OpenList {
+  /** Source of the final items, newlines included. */
+  source: string
+  /** Display lines of the final items, objects reused across calls. */
+  lines: MdLine[]
+  /** Number of the first item; final items are numbered from it. */
+  start: number
+  /** Final items so far. */
+  count: number
+  /** A list is loose as a whole: one blank line between any two items makes
+   * every item a paragraph, so final items hold only while this agrees. */
+  loose: boolean
+}
+
+type ListToken = BlockToken & {
+  raw?: string
+  loose?: boolean
+  items: NonNullable<BlockToken["items"]>
+}
+
+type RawToken = BlockToken & { raw?: string; codeBlockStyle?: string; loose?: boolean }
+
+/** A block a later blank-line-separated block can still join: a list takes
+ * further items after a blank line, an indented code block further indented
+ * lines. Every other block is closed by the blank line after it. */
+function joinsAcrossBlankLines(token: RawToken): boolean {
+  return token.type === "list" || (token.type === "code" && token.codeBlockStyle === "indented")
+}
+
+/**
+ * Markdown tokenizer for one growing streamed answer. It returns exactly the
+ * lines {@link tokenizeMarkdown} returns for the same text, but lexes only the
+ * part that can still change.
+ *
+ * A block followed by a blank line and then another block is final: nothing
+ * written later can reach back into it (a list or indented code block only
+ * once a complete line after the blank shows it ended). Final blocks keep
+ * their display lines — the same objects every call, so a memoized renderer
+ * skips them — and the lexer sees only the text after them. A list that
+ * opens that tail is split further: an item followed by the next item's
+ * marker is final too, so a long list being written lexes its last item.
+ *
+ * Anything this cannot prove final it lexes again: text that is not an
+ * extension of the previous text, a link reference definition (it changes
+ * links anywhere), a list whose looseness changed.
+ */
+export class StreamingMarkdownTokenizer {
+  private source = ""
+  private lines: MdLine[] = []
+  /** Prefix of the text whose blocks are final, and their display lines. */
+  private stableSource = ""
+  private stableLines: MdLine[] = []
+  private open: OpenList | null = null
+  /** Characters handed to the lexer by the last call (render-cost gate). */
+  lexedChars = 0
+
+  tokenize(raw: string): MdLine[] {
+    const src = lexerSource(raw)
+    if (src === this.source) {
+      this.lexedChars = 0
+      return this.lines
+    }
+    this.source = src
+    if (!src.startsWith(this.stableSource) || LINK_DEFINITION.test(src)) this.reset()
+    try {
+      this.lines = this.advance(src)
+    } catch {
+      // Mid-stream markdown can be malformed: fall back to the whole-text path,
+      // which degrades the same way it always has.
+      this.reset()
+      this.lexedChars = src.length
+      this.lines = tokenizeMarkdown(src)
+    }
+    return this.lines
+  }
+
+  private reset(): void {
+    this.stableSource = ""
+    this.stableLines = []
+    this.open = null
+  }
+
+  private advance(src: string): MdLine[] {
+    if (!src) {
+      this.reset()
+      this.lexedChars = 0
+      return []
+    }
+    let tail = src.slice(this.stableSource.length)
+    let tokens: RawToken[] | null = null
+    // The open list continues: lex from its first non-final item. That item
+    // opens the text with its own marker, so it lexes as the same list —
+    // unless more text turned it into something else (`-` into `---`).
+    const open = this.open
+    if (open && tail.startsWith(open.source) && tail.length > open.source.length) {
+      const fragment = tail.slice(open.source.length)
+      const lexed = lexer(fragment) as unknown as RawToken[]
+      const head = lexed[0] as ListToken | undefined
+      if (head?.type === "list" && Boolean(head.loose) === open.loose) {
+        tokens = lexed
+        this.lexedChars = fragment.length
+      }
+    }
+    if (!tokens) {
+      this.open = null
+      tokens = lexer(tail) as unknown as RawToken[]
+      this.lexedChars = tail.length
+    }
+    tokens = this.absorbFinalItems(tokens)
+
+    // Block-level cut: the longest run of leading tokens that is final.
+    const starts: number[] = []
+    let offset = this.open?.source.length ?? 0
+    for (const token of tokens) {
+      starts.push(offset)
+      offset += token.raw?.length ?? 0
+    }
+    let cut = 0
+    for (let j = tokens.length - 1; j >= 2; j--) {
+      if (tokens[j - 1].type !== "space") continue
+      // A list or indented code block ends once a complete line after the
+      // blank does not continue it.
+      if (joinsAcrossBlankLines(tokens[j - 2]) && tail.indexOf("\n", starts[j]) === -1) continue
+      cut = j
+      break
+    }
+    if (cut > 0) {
+      if (this.open) this.stableLines.push(...this.open.lines)
+      tokens.slice(0, cut).forEach((token, i) => this.stableLines.push(...this.linesOf(token, i)))
+      this.stableSource += tail.slice(0, starts[cut])
+      tail = tail.slice(starts[cut])
+      this.open = null
+      // The new tail may open with a list of its own. The tokens after a cut
+      // are what lexing from the cut would produce: nothing before reaches them.
+      tokens = this.absorbFinalItems(tokens.slice(cut))
+    }
+    const fresh: MdLine[] = []
+    tokens.forEach((token, i) => fresh.push(...this.linesOf(token, i)))
+    return normalizeBlanks([...this.stableLines, ...(this.open?.lines ?? []), ...fresh])
+  }
+
+  /** Lines of one tail token; the open list's last item is numbered after
+   * its final items. */
+  private linesOf(token: RawToken, position: number): MdLine[] {
+    const open = this.open
+    return blocksToLines([
+      position === 0 && open ? { ...token, start: open.start + open.count } : token,
+    ])
+  }
+
+  /** When the tokens open with a list of several items, move every item but
+   * the last into the open list and return the tokens with only that last
+   * item left in the list. */
+  private absorbFinalItems(tokens: RawToken[]): RawToken[] {
+    const list = tokens[0] as ListToken | undefined
+    if (list?.type !== "list" || list.items.length < 2) return tokens
+    const open = (this.open ??= {
+      source: "",
+      lines: [],
+      start: typeof list.start === "number" ? list.start : 1,
+      count: 0,
+      loose: Boolean(list.loose),
+    })
+    const finals = list.items.slice(0, -1)
+    const finalSource = finals.map((item) => item.raw ?? "").join("")
+    open.lines.push(...blocksToLines([{ ...list, start: open.start + open.count, items: finals }]))
+    open.source += finalSource
+    open.count += finals.length
+    // The list's source is its items' sources run together, so what remains
+    // after the final items is exactly the last item's.
+    const last: RawToken = {
+      ...list,
+      items: list.items.slice(-1),
+      raw: (list.raw ?? "").slice(finalSource.length),
+    }
+    return [last, ...tokens.slice(1)]
+  }
 }

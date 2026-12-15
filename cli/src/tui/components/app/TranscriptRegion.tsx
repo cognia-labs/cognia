@@ -5,7 +5,7 @@ import { recordRenderer } from "../../runtime/render-diagnostics"
 import { useCliTranslations } from "../../i18n"
 import { Banner } from "../Banner"
 import { ScrollView } from "../ScrollView"
-import { Transcript, renderedMatchRow } from "../Transcript"
+import { Transcript } from "../Transcript"
 import { VirtualizedTranscript } from "../VirtualizedTranscript"
 import { Inflight } from "../Inflight"
 import { WorkflowRunPanel } from "../WorkflowRunPanel"
@@ -13,7 +13,8 @@ import { contextPercent, totalSessionTokens } from "../../format/usage"
 import { externalWithoutKnownWindow } from "../../format/status-bar"
 import type { BackendIdentity } from "../../runtime/backend-identity"
 import { VERSION } from "../../../version"
-import type { TuiState } from "../../state/types"
+import type { Cell, TuiState } from "../../state/types"
+import type { VirtualBlockMetric } from "../../state/virtual-block-index"
 import type { ScrollController } from "../../hooks/useScroll"
 import type { TranscriptCursor } from "../../hooks/useTranscriptCursor"
 import type { TerminalLayoutBudget } from "../../layout/terminal-layout"
@@ -62,6 +63,40 @@ function ScrollbackTranscript(props: React.ComponentProps<typeof Transcript>) {
   return <Transcript {...props} header={header} />
 }
 
+/** Cell fields that change how a cell is drawn, not what it says: an expand
+ * or a background toggle reflows rows but adds nothing new to read. */
+const PRESENTATION_FIELDS = new Set(["collapsed", "background"])
+
+/** Whether `next` says something `prev` did not: a cell added, removed or
+ * replaced, or any field other than a presentation toggle changed. */
+function contentChanged(prev: readonly Cell[], next: readonly Cell[]): boolean {
+  if (prev === next) return false
+  if (prev.length !== next.length) return true
+  return next.some((cell, i) => {
+    const before = prev[i]
+    if (cell === before) return false
+    if (cell.id !== before.id) return true
+    const a = before as unknown as Record<string, unknown>
+    const b = cell as unknown as Record<string, unknown>
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].some(
+      (key) => !PRESENTATION_FIELDS.has(key) && a[key] !== b[key]
+    )
+  })
+}
+
+/**
+ * A number that changes only when the committed transcript's content changes.
+ * The scroll controller counts "new" rows from content changes alone, so a
+ * resize, expand or verbose toggle re-anchors the view without inflating it.
+ */
+function useContentRevision(cells: readonly Cell[]): number {
+  const [tracked, setTracked] = React.useState({ cells, revision: 0 })
+  if (tracked.cells === cells) return tracked.revision
+  const revision = contentChanged(tracked.cells, cells) ? tracked.revision + 1 : tracked.revision
+  setTracked({ cells, revision })
+  return revision
+}
+
 /** History + live turn. Welcome is shown only before the first user message. */
 export function TranscriptRegion({
   state,
@@ -86,40 +121,17 @@ export function TranscriptRegion({
 }: TranscriptRegionProps): React.ReactElement {
   const t = useCliTranslations("cliUiCommon")
   const hasUserMessage = state.cells.some((cell) => cell.kind === "user")
-  // Find, backtrack and click-to-expand keep the virtualized renderer: they
-  // position from its block model instead of mounting and measuring every cell.
-  const virtualized = process.env.COGNIA_TUI_RENDERER !== "legacy"
-  const focusedRef = React.useRef<DOMElement | null>(null)
-  const { match, focused, reportMatchRow } = cursor
+  const { match, reportMatchRow } = cursor
   const query = cursor.state.find?.query
+  const contentRevision = useContentRevision(state.cells)
+  const setBlockMetrics = scroll.setBlockMetrics
+  const onBlockMetrics = React.useCallback(
+    (blocks: readonly VirtualBlockMetric[]) => setBlockMetrics(blocks, contentRevision),
+    [setBlockMetrics, contentRevision]
+  )
   React.useEffect(() => {
-    if (!fullscreen || virtualized || state.backtrack || !match || !query) return
-    if (match.cellId !== focused?.id) return
-    // Run Ink's isolated text layout outside the live commit. Editing a query
-    // or stepping within this cell leaves the memoized transcript untouched.
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled || !focusedRef.current) return
-      const row = renderedMatchRow(focusedRef.current, match, query)
-      reportMatchRow(match, row ?? match.lineIndex)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    fullscreen,
-    virtualized,
-    state.backtrack,
-    match,
-    query,
-    focused,
-    columns,
-    state.verbose,
-    reportMatchRow,
-  ])
-  React.useEffect(() => {
-    recordRenderer(!fullscreen ? "scrollback" : virtualized ? "virtualized" : "legacy")
-  }, [fullscreen, virtualized])
+    recordRenderer(fullscreen ? "virtualized" : "scrollback")
+  }, [fullscreen])
   if (fullscreen) {
     return (
       <>
@@ -154,41 +166,24 @@ export function TranscriptRegion({
         {/* Scrollable middle: history + the live turn, clipped to the space
             between the banner and the composer. */}
         <ScrollView offset={scroll.offset} onMeasure={scroll.measure} contentRef={scrollContentRef}>
-          {virtualized ? (
-            <VirtualizedTranscript
-              cells={state.cells}
-              width={columns}
-              top={scroll.offset}
-              viewportRows={scroll.viewportRows}
-              verbose={state.verbose}
-              onMetrics={scroll.setBlockMetrics}
-              addressable={cursor.measuring}
-              focusedCellId={
-                (state.backtrack ? state.cells[state.backtrack.index]?.id : undefined) ??
-                cursor.state.focusedCellId
-              }
-              revealCellId={match?.cellId ?? null}
-              match={match && query ? { hit: match, query } : null}
-              onMatchRow={reportMatchRow}
-              clickActive={state.overlay.kind === "none"}
-              popupOpenRef={popupOpenRef}
-            />
-          ) : (
-            <Transcript
-              cells={state.cells}
-              verbose={state.verbose}
-              mode="live"
-              measuring={cursor.measuring}
-              focusedCellId={
-                (state.backtrack ? state.cells[state.backtrack.index]?.id : undefined) ??
-                cursor.state.focusedCellId
-              }
-              revealCellId={match?.cellId ?? null}
-              onCellHeight={cursor.reportCellHeight}
-              focusedRef={focusedRef}
-              columns={columns}
-            />
-          )}
+          <VirtualizedTranscript
+            cells={state.cells}
+            width={columns}
+            top={scroll.offset}
+            viewportRows={scroll.viewportRows}
+            verbose={state.verbose}
+            onMetrics={onBlockMetrics}
+            addressable={cursor.measuring}
+            focusedCellId={
+              (state.backtrack ? state.cells[state.backtrack.index]?.id : undefined) ??
+              cursor.state.focusedCellId
+            }
+            revealCellId={match?.cellId ?? null}
+            match={match && query ? { hit: match, query } : null}
+            onMatchRow={reportMatchRow}
+            clickActive={state.overlay.kind === "none"}
+            popupOpenRef={popupOpenRef}
+          />
           <Inflight
             inflight={state.inflight}
             pending={state.pendingCells}

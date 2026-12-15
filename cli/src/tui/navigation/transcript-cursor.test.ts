@@ -1,7 +1,5 @@
 import {
   INITIAL_CURSOR,
-  cellAtRow,
-  cellTopRow,
   clearFocus,
   closeFind,
   currentMatch,
@@ -13,8 +11,14 @@ import {
   prevMatch,
   refreshFind,
   setFindQuery,
+  type CursorState,
 } from "./transcript-cursor"
+import { findInCells } from "../format/scrollback-search"
 import type { Cell } from "../state/types"
+
+/** The cell id of every hit, materialised for assertions. */
+const hitIds = (s: CursorState): string[] =>
+  s.find ? s.find.matches.slice(0, s.find.matches.total).map((m) => m.cellId) : []
 
 const cells: Cell[] = [
   { id: "a", kind: "user", text: "hello world" },
@@ -27,7 +31,8 @@ describe("transcript-cursor", () => {
     it("opens with an empty query and no matches", () => {
       const s = openFind(INITIAL_CURSOR)
       expect(isFindActive(s)).toBe(true)
-      expect(s.find).toEqual({ query: "", matches: [], index: 0 })
+      expect(s.find).toMatchObject({ query: "", index: 0 })
+      expect(s.find?.matches.total).toBe(0)
       expect(currentMatch(s)).toBeNull()
     })
 
@@ -38,16 +43,20 @@ describe("transcript-cursor", () => {
 
     it("setFindQuery computes matches and focuses the first hit", () => {
       const s = setFindQuery(openFind(INITIAL_CURSOR), cells, "world")
-      expect(s.find?.matches.map((m) => m.cellId)).toEqual(["a", "b"])
+      expect(hitIds(s)).toEqual(["a", "b"])
+      expect(s.find?.matches.total).toBe(2)
       expect(s.find?.index).toBe(0)
       expect(s.focusedCellId).toBe("a")
       expect(currentMatch(s)?.cellId).toBe("a")
     })
 
     it("keeps the prior focus when a query has no matches", () => {
-      const focused = { focusedCellId: "c", find: { query: "", matches: [], index: 0 } }
+      const focused = {
+        focusedCellId: "c",
+        find: { query: "", matches: findInCells([], ""), index: 0 },
+      }
       const s = setFindQuery(focused, cells, "zzz")
-      expect(s.find?.matches).toEqual([])
+      expect(s.find?.matches.total).toBe(0)
       expect(s.focusedCellId).toBe("c")
       expect(currentMatch(s)).toBeNull()
     })
@@ -96,15 +105,46 @@ describe("transcript-cursor", () => {
     })
   })
 
+  describe("large match sets", () => {
+    const big = Array.from({ length: 3 }, (_, i): Cell => ({
+      id: `t${i}`,
+      kind: "assistant",
+      raw: "hit\n".repeat(1024),
+    }))
+
+    it("counts every hit and steps across cell boundaries in both directions", () => {
+      const s = setFindQuery(openFind(INITIAL_CURSOR), big, "hit")
+      expect(s.find?.matches.total).toBe(3 * 1024)
+      const last = prevMatch(s)
+      expect(last.find?.index).toBe(3 * 1024 - 1)
+      expect(last.focusedCellId).toBe("t2")
+      expect(currentMatch(last)).toMatchObject({ cellId: "t2", lineIndex: 1023 })
+      const atEdge = { ...s, find: { ...s.find!, index: 1023 } }
+      const crossed = nextMatch(atEdge)
+      expect(crossed.focusedCellId).toBe("t1")
+      expect(currentMatch(crossed)).toMatchObject({ cellId: "t1", lineIndex: 0 })
+      expect(currentMatch(crossed)).toBe(currentMatch(crossed))
+    })
+
+    it("keeps the selected hit through a refresh that adds hits in front of it", () => {
+      const s = setFindQuery(openFind(INITIAL_CURSOR), big, "hit")
+      const selected = { ...s, find: { ...s.find!, index: 2000 } }
+      const hit = currentMatch(selected)!
+      const grown = refreshFind(selected, [{ id: "new", kind: "user", text: "hit\nhit" }, ...big])
+      expect(grown.find?.index).toBe(2002)
+      expect(currentMatch(grown)).toEqual(hit)
+    })
+  })
+
   describe("refreshFind", () => {
     const open = (query: string, over: Cell[] = cells) =>
       setFindQuery(openFind(INITIAL_CURSOR), over, query)
 
     it("adds hits from cells that land while the query is open", () => {
       const s = open("planet")
-      expect(s.find?.matches).toHaveLength(0)
+      expect(s.find?.matches.total).toBe(0)
       const next = refreshFind(s, [...cells, { id: "d", kind: "assistant", raw: "a planet" }])
-      expect(next.find?.matches.map((m) => m.cellId)).toEqual(["d"])
+      expect(hitIds(next)).toEqual(["d"])
       expect(next.focusedCellId).toBe("d")
     })
 
@@ -122,7 +162,7 @@ describe("transcript-cursor", () => {
     it("falls back to the hit at the same index when the selected one is cut away", () => {
       const s = nextMatch(open("world"))
       const cut = refreshFind(s, cells.slice(0, 1))
-      expect(cut.find?.matches.map((m) => m.cellId)).toEqual(["a"])
+      expect(hitIds(cut)).toEqual(["a"])
       expect(cut.find?.index).toBe(0)
       expect(cut.focusedCellId).toBe("a")
     })
@@ -167,70 +207,6 @@ describe("transcript-cursor", () => {
     it("clearFocus resets to the initial state", () => {
       expect(clearFocus({ focusedCellId: "b", find: null })).toEqual(INITIAL_CURSOR)
       expect(clearFocus(INITIAL_CURSOR)).toBe(INITIAL_CURSOR)
-    })
-  })
-
-  describe("cellTopRow", () => {
-    const heights = new Map([
-      ["a", 2],
-      ["b", 3],
-      ["c", 1],
-    ])
-    it("sums preceding cell heights plus the inter-cell gap", () => {
-      expect(cellTopRow(["a", "b", "c"], heights, "a")).toBe(0)
-      expect(cellTopRow(["a", "b", "c"], heights, "b")).toBe(3) // 2 + gap 1
-      expect(cellTopRow(["a", "b", "c"], heights, "c")).toBe(7) // 2+1 + 3+1
-    })
-    it("treats unmeasured cells as zero height", () => {
-      expect(cellTopRow(["a", "b", "c"], new Map([["a", 2]]), "c")).toBe(4) // 2+1 + 0+1
-    })
-    it("returns null when the target isn't in the list", () => {
-      expect(cellTopRow(["a", "b"], heights, "z")).toBeNull()
-    })
-    it("honours a custom gap", () => {
-      expect(cellTopRow(["a", "b"], heights, "b", 0)).toBe(2)
-    })
-  })
-
-  describe("cellAtRow", () => {
-    const ids = ["a", "b", "c"]
-    // a: rows 0-1 (h2), gap 2; b: rows 3-5 (h3), gap 6; c: row 7 (h1).
-    const heights = new Map([
-      ["a", 2],
-      ["b", 3],
-      ["c", 1],
-    ])
-    it("maps a row inside a cell's band to that cell", () => {
-      expect(cellAtRow(ids, heights, 0)).toBe("a")
-      expect(cellAtRow(ids, heights, 1)).toBe("a")
-      expect(cellAtRow(ids, heights, 3)).toBe("b")
-      expect(cellAtRow(ids, heights, 5)).toBe("b")
-      expect(cellAtRow(ids, heights, 7)).toBe("c")
-    })
-    it("returns null on the inter-cell gap row", () => {
-      expect(cellAtRow(ids, heights, 2)).toBeNull() // gap after a
-      expect(cellAtRow(ids, heights, 6)).toBeNull() // gap after b
-    })
-    it("returns null below the last cell and for negative rows", () => {
-      expect(cellAtRow(ids, heights, 8)).toBeNull()
-      expect(cellAtRow(ids, heights, -1)).toBeNull()
-    })
-    it("skips unmeasured (zero-height) cells", () => {
-      // b unmeasured → its band collapses; row 3 falls on b's gap → null.
-      const partial = new Map([
-        ["a", 2],
-        ["c", 1],
-      ])
-      expect(cellAtRow(ids, partial, 0)).toBe("a")
-      expect(cellAtRow(ids, partial, 3)).toBeNull()
-      // a(0-1) gap(2) b(0,gap 3) c at row 4.
-      expect(cellAtRow(ids, partial, 4)).toBe("c")
-    })
-    it("round-trips with cellTopRow for measured cells", () => {
-      for (const id of ids) {
-        const top = cellTopRow(ids, heights, id)!
-        expect(cellAtRow(ids, heights, top)).toBe(id)
-      }
     })
   })
 })

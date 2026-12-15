@@ -1,6 +1,6 @@
 import React from "react"
 import { render } from "@testing-library/react"
-import { Text, type DOMElement } from "ink"
+import { Text } from "ink"
 
 import { BUILTIN_THEMES } from "../theme/builtins"
 import { ThemeProvider } from "../theme/context"
@@ -44,16 +44,14 @@ describe("FocusedCellFrame", () => {
     expect(container.querySelector('[data-testid="focused-block"]')).toBeNull()
   })
 
-  it("wraps children in the left-accent frame box and forwards testId + boxRef when focused", () => {
-    const ref = React.createRef<DOMElement>()
+  it("wraps children in the left-accent frame box and forwards testId when focused", () => {
     const { container } = wrap(
-      <FocusedCellFrame focused testId="focused-block" boxRef={ref} flexShrink={0}>
+      <FocusedCellFrame focused testId="focused-block" flexShrink={0}>
         <Text>focused cell</Text>
       </FocusedCellFrame>
     )
     const frame = container.querySelector('[data-testid="focused-block"]')
     expect(frame).not.toBeNull()
     expect(frame?.textContent).toBe("focused cell")
-    expect(ref.current).not.toBeNull()
   })
 })

@@ -344,6 +344,45 @@ export function tailDiffPreview(
   return { lines: [...meta, ...body.slice(-max)], hidden: body.length - max }
 }
 
+/** A diff preview window that may also drop lines after it. */
+export interface FocusedDiffWindow extends TailTruncatedDiff {
+  /** Body lines dropped after the window, 0 when the window reaches the end. */
+  after: number
+}
+
+/**
+ * The preview of a large diff that keeps one body line on screen. `bodyIndex`
+ * counts the diff's add/del/context lines, skipping `meta` ones — the order
+ * find and `/search` list them in. When the tail preview already shows that
+ * line, this is the tail preview; otherwise it is the `max`-line stretch around
+ * the line (a third of it above), with the lines dropped on either side counted.
+ */
+export function focusedDiffPreview(
+  diff: DiffLine[],
+  bodyIndex: number,
+  max: number = DIFF_PREVIEW_TAIL_LINES
+): FocusedDiffWindow {
+  const tail = { ...tailDiffPreview(diff, max), after: 0 }
+  const firstBody = diff.findIndex((l) => l.kind !== "meta")
+  if (firstBody === -1 || tail.hidden === 0) return tail
+  const body = diff.slice(firstBody)
+  let position = -1
+  for (let i = 0, seen = 0; i < body.length; i++) {
+    if (body[i].kind === "meta") continue
+    if (seen++ === bodyIndex) {
+      position = i
+      break
+    }
+  }
+  if (position === -1 || position >= body.length - max) return tail
+  const start = Math.max(0, position - Math.floor(max / 3))
+  return {
+    lines: [...diff.slice(0, firstBody), ...body.slice(start, start + max)],
+    hidden: start,
+    after: body.length - start - max,
+  }
+}
+
 /**
  * Render one {@link DiffLine}'s code text for display:
  *

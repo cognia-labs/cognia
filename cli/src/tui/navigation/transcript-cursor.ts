@@ -6,22 +6,24 @@
  * shared primitive: a cursor that points at one committed {@link Cell}. This
  * module owns that cursor and the incremental find on top of it. It is pure (no
  * Ink, no React, no I/O): the {@link useTranscriptCursor} hook is the thin React
- * shell, and {@link searchCells} (already used by `/search`) is the match core.
+ * shell, and {@link findInCells} (shared with `/search`) is the match core.
  *
  * `focusedCellId` is the cursor. `find` is non-null while the find bar is open;
- * its `matches` come straight from {@link searchCells}, so the excerpt/line of a
- * hit reads exactly like the transcript line the user sees.
+ * its `matches` come straight from {@link findInCells}, so the excerpt/line of a
+ * hit reads exactly like the transcript line the user sees. The matches are
+ * counted, not materialised: the current hit is built when it is asked for, so
+ * a one-letter query over a large transcript costs a count, not a million hits.
  */
 import { moveIndex } from "../components/select-list-state"
-import { searchCells, type SearchHit } from "../format/scrollback-search"
+import { findInCells, type SearchHit, type TranscriptMatches } from "../format/scrollback-search"
 import type { Cell } from "../state/types"
 
 /** The find bar's live state. `null` ⇒ the bar is closed. */
 export interface FindState {
   /** The query the user has typed (may be empty right after opening). */
   query: string
-  /** One hit per matching line, in cell order (from {@link searchCells}). */
-  matches: SearchHit[]
+  /** Every matching line, in cell order (from {@link findInCells}). */
+  matches: TranscriptMatches
   /** Index of the current match within {@link matches} (0 when none). */
   index: number
   /** Physical row within the current cell, once the focused hit is laid out. */
@@ -50,14 +52,14 @@ export function isFindActive(state: CursorState): boolean {
  */
 export function currentMatch(state: CursorState): SearchHit | null {
   const find = state.find
-  if (!find || find.matches.length === 0) return null
-  return find.matches[find.index] ?? null
+  if (!find || find.matches.total === 0) return null
+  return find.matches.hitAt(find.index)
 }
 
 /** Open the find bar with an empty query (no matches yet, focus unchanged). */
 export function openFind(state: CursorState): CursorState {
   if (state.find) return state
-  return { ...state, find: { query: "", matches: [], index: 0 } }
+  return { ...state, find: { query: "", matches: findInCells([], ""), index: 0 } }
 }
 
 /**
@@ -76,13 +78,22 @@ export function closeFind(state: CursorState): CursorState {
  */
 export function setFindQuery(state: CursorState, cells: Cell[], query: string): CursorState {
   if (!state.find) return state
-  const matches = searchCells(cells, query)
-  const focusedCellId = matches.length > 0 ? matches[0].cellId : state.focusedCellId
+  const matches = findInCells(cells, query)
+  const focusedCellId = matches.cells[0]?.cell.id ?? state.focusedCellId
   return { ...state, focusedCellId, find: { query, matches, index: 0 } }
 }
 
-const sameHit = (a: SearchHit, b: SearchHit): boolean =>
-  a.cellId === b.cellId && a.lineIndex === b.lineIndex && a.occurrence === b.occurrence
+/** Two match sets hold identical hits: the same cell objects with the same
+ * counts. The reducer replaces a cell whose content changes, so an unchanged
+ * object cannot have moved its hits. */
+function sameMatches(a: TranscriptMatches, b: TranscriptMatches): boolean {
+  return (
+    a.needle === b.needle &&
+    a.total === b.total &&
+    a.cells.length === b.cells.length &&
+    a.cells.every((entry, i) => entry.cell === b.cells[i].cell && entry.count === b.cells[i].count)
+  )
+}
 
 /**
  * Re-run the open query after the transcript changed (a reply landed, a cell
@@ -95,17 +106,12 @@ const sameHit = (a: SearchHit, b: SearchHit): boolean =>
 export function refreshFind(state: CursorState, cells: Cell[]): CursorState {
   const find = state.find
   if (!find || !find.query) return state
-  const matches = searchCells(cells, find.query)
-  if (
-    matches.length === find.matches.length &&
-    matches.every((hit, i) => sameHit(hit, find.matches[i]))
-  ) {
-    return state
-  }
-  const selected = find.matches[find.index]
-  const kept = selected ? matches.findIndex((hit) => sameHit(hit, selected)) : -1
-  const index = kept !== -1 ? kept : Math.max(0, Math.min(find.index, matches.length - 1))
-  const focusedCellId = matches[index]?.cellId ?? state.focusedCellId
+  const matches = findInCells(cells, find.query)
+  if (sameMatches(matches, find.matches)) return state
+  const selected = find.matches.hitAt(find.index)
+  const kept = selected ? matches.indexOf(selected) : -1
+  const index = kept !== -1 ? kept : Math.max(0, Math.min(find.index, matches.total - 1))
+  const focusedCellId = matches.hitAt(index)?.cellId ?? state.focusedCellId
   return {
     ...state,
     focusedCellId,
@@ -130,12 +136,12 @@ export function prevMatch(state: CursorState): CursorState {
 
 function stepMatch(state: CursorState, delta: number): CursorState {
   const find = state.find
-  if (!find || find.matches.length === 0) return state
-  const index = moveIndex(find.index, delta, find.matches.length)
+  if (!find || find.matches.total === 0) return state
+  const index = moveIndex(find.index, delta, find.matches.total)
   if (index === find.index) return state
   return {
     ...state,
-    focusedCellId: find.matches[index].cellId,
+    focusedCellId: find.matches.hitAt(index)?.cellId ?? state.focusedCellId,
     find: { matches: find.matches, query: find.query, index },
   }
 }
@@ -168,49 +174,4 @@ export function clearFocus(state: CursorState): CursorState {
 export function focusedCell(cells: Cell[], state: CursorState): Cell | null {
   if (state.focusedCellId === null) return null
   return cells.find((c) => c.id === state.focusedCellId) ?? null
-}
-
-/**
- * The top content-row of `targetId` given each cell's measured height (in cell
- * order), accounting for a `gap` row between cells (the transcript renders each
- * cell with a trailing blank row). Unmeasured cells contribute 0. Returns `null`
- * when `targetId` isn't among `orderedIds` (e.g. not yet committed). Pure, so the
- * row math is unit-tested without Ink measurement.
- */
-export function cellTopRow(
-  orderedIds: string[],
-  heights: ReadonlyMap<string, number>,
-  targetId: string,
-  gap = 1
-): number | null {
-  let row = 0
-  for (const id of orderedIds) {
-    if (id === targetId) return row
-    row += (heights.get(id) ?? 0) + gap
-  }
-  return null
-}
-
-/**
- * The inverse of {@link cellTopRow}: the {@link Cell.id} whose measured band
- * `[top, top + height)` contains content `row`, or null when the row lands on
- * the trailing `gap` between cells, before the first / after the last cell, or
- * on a cell with no measured height (height 0). Used to map a transcript click
- * (the absolute click row, normalised to the scroll content's top) back to the
- * cell the user aimed at. Pure → unit-tested without Ink measurement.
- */
-export function cellAtRow(
-  orderedIds: string[],
-  heights: ReadonlyMap<string, number>,
-  row: number,
-  gap = 1
-): string | null {
-  if (row < 0) return null
-  let top = 0
-  for (const id of orderedIds) {
-    const height = heights.get(id) ?? 0
-    if (height > 0 && row >= top && row < top + height) return id
-    top += height + gap
-  }
-  return null
 }

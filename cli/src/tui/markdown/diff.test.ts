@@ -4,6 +4,7 @@
 import {
   bareToolName,
   diffFilePath,
+  focusedDiffPreview,
   formatEditDiff,
   highlightDiffText,
   tailDiffPreview,
@@ -226,6 +227,42 @@ describe("highlightDiffText", () => {
   const DEL = `${ESC}[31m` // red (diffColors.del)
   const MUTED = `${ESC}[90m` // gray (diffColors.context)
 
+  // The role tint and the highlighter both read `NO_COLOR` from the process
+  // environment, so pin it here rather than inheriting the shell's: a
+  // colour-capable terminal by default, a no-colour one in the block below.
+  const COLOUR_ENV_KEYS = ["NO_COLOR", "TERM"] as const
+  let savedColourEnv: Partial<Record<(typeof COLOUR_ENV_KEYS)[number], string>>
+  beforeEach(() => {
+    savedColourEnv = {}
+    for (const key of COLOUR_ENV_KEYS) {
+      if (process.env[key] !== undefined) savedColourEnv[key] = process.env[key]
+    }
+    delete process.env.NO_COLOR
+    process.env.TERM = "xterm-256color"
+  })
+  afterEach(() => {
+    for (const key of COLOUR_ENV_KEYS) {
+      const saved = savedColourEnv[key]
+      if (saved === undefined) delete process.env[key]
+      else process.env[key] = saved
+    }
+  })
+
+  /** `./diff` over a highlighter that emits a real keyword colour (the Jest
+   * chalk mock is a passthrough, so the real one emits none). */
+  function withColouringHighlighter(run: (mod: typeof import("./diff")) => void) {
+    const highlight = jest.fn((code: string) =>
+      code.replace("const", `${TS_KEYWORD}const${ESC}[39m`)
+    )
+    jest.isolateModules(() => {
+      jest.doMock("cli-highlight", () => ({ supportsLanguage: () => true, highlight }))
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- isolateModules needs a sync re-require under the mock
+      run(require("./diff") as typeof import("./diff"))
+    })
+    jest.dontMock("cli-highlight")
+    return highlight
+  }
+
   it("shows the full syntax highlight WITHOUT a diff-role tint (sign column carries add/del)", () => {
     // `cli-highlight` colours via chalk, which is a no-op passthrough under the
     // Jest mock — so stub it to emit a real keyword colour and assert the
@@ -271,5 +308,70 @@ describe("highlightDiffText", () => {
     expect(out).toContain(MUTED)
     expect(out).not.toContain("[34m")
     expect(stripAnsi(out)).toBe("/a.ts")
+  })
+
+  describe("with NO_COLOR set", () => {
+    beforeEach(() => {
+      process.env.NO_COLOR = "1"
+      process.env.TERM = "dumb"
+    })
+
+    it.each<[string, DiffLine, string | undefined]>([
+      ["del", { kind: "del", text: "const x = 1", oldNo: 1 }, undefined],
+      ["add", { kind: "add", text: "const x = 1", newNo: 1 }, undefined],
+      ["context", { kind: "context", text: "plain", newNo: 1, oldNo: 1 }, undefined],
+      ["meta", { kind: "meta", text: "/a.ts" }, "typescript"],
+    ])("renders a %s line as its bare text, with no role colour", (_kind, line, lang) => {
+      expect(highlightDiffText(line, lang, COLORS)).toBe(line.text)
+    })
+
+    it("does not syntax-highlight a line whose language is known", () => {
+      let out = ""
+      const highlight = withColouringHighlighter((mod) => {
+        out = mod.highlightDiffText(
+          { kind: "add", text: "const x = 1", newNo: 1 },
+          langFromPath("/a.ts"),
+          COLORS
+        )
+      })
+      expect(highlight).not.toHaveBeenCalled()
+      expect(out).toBe("const x = 1")
+    })
+  })
+})
+
+describe("focusedDiffPreview", () => {
+  const body = (count: number): DiffLine[] =>
+    Array.from({ length: count }, (_, i) => ({ kind: "add" as const, text: `l${i}` }))
+
+  it("is the tail preview when the diff is small or the line is in the tail", () => {
+    const small: DiffLine[] = [{ kind: "meta", text: "/a" }, ...body(10)]
+    expect(focusedDiffPreview(small, 2)).toEqual({ ...tailDiffPreview(small), after: 0 })
+    const large: DiffLine[] = [{ kind: "meta", text: "/a" }, ...body(80)]
+    expect(focusedDiffPreview(large, 79, 50)).toEqual({ ...tailDiffPreview(large, 50), after: 0 })
+    expect(focusedDiffPreview(large, 500, 50)).toEqual({ ...tailDiffPreview(large, 50), after: 0 })
+  })
+
+  it("keeps an earlier line with a third of the window above it", () => {
+    const diff: DiffLine[] = [{ kind: "meta", text: "/a" }, ...body(120)]
+    const window = focusedDiffPreview(diff, 40, 30)
+    expect(window.lines[0]).toEqual({ kind: "meta", text: "/a" })
+    expect(window.lines.slice(1).map((line) => line.text)).toEqual(
+      Array.from({ length: 30 }, (_, i) => `l${30 + i}`)
+    )
+    expect(window).toMatchObject({ hidden: 30, after: 60 })
+  })
+
+  it("counts only body lines, so an interleaved file header does not shift the match", () => {
+    const diff: DiffLine[] = [
+      { kind: "meta", text: "/a" },
+      ...body(60),
+      { kind: "meta", text: "/b" },
+      { kind: "del", text: "TARGET" },
+      ...body(60),
+    ]
+    const window = focusedDiffPreview(diff, 60, 20)
+    expect(window.lines.some((line) => line.text === "TARGET")).toBe(true)
+    expect(window.lines.some((line) => line.text === "/b")).toBe(true)
   })
 })
