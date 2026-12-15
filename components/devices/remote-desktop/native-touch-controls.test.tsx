@@ -59,6 +59,27 @@ describe("native touch UiAction adapter", () => {
     const send = jest.fn()
     return { send, adapter: new NativeTouchAdapter(geometry, send) }
   }
+  it("uses the callback for the originally displayed image for a delayed tap", () => {
+    const { send, adapter } = setup()
+    adapter.pointer({ x: 1, y: 1 }, 1)
+    adapter.pointer({ x: 1, y: 1 }, 0)
+    const later = jest.fn()
+    adapter.update(geometry, later)
+    jest.advanceTimersByTime(301)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(later).not.toHaveBeenCalled()
+  })
+  it("captures the sender before the trackpad synthesizes a tap on release", () => {
+    const { send, adapter } = setup()
+    adapter.beginTouch()
+    const later = jest.fn()
+    adapter.update(geometry, later)
+    adapter.pointer({ x: 1, y: 1 }, 1)
+    adapter.pointer({ x: 1, y: 1 }, 0)
+    jest.advanceTimersByTime(301)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(later).not.toHaveBeenCalled()
+  })
   it("maps a tap and double tap to click counts without held input", () => {
     const { send, adapter } = setup()
     adapter.pointer({ x: 10, y: 20 }, 1)

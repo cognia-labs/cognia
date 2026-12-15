@@ -31,6 +31,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { PairFailurePanel } from "@/components/connectivity/pair/pair-failure-panel"
 import { SshHostKeyDialog } from "@/components/settings/terminal/ssh-host-key-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -679,7 +680,7 @@ function Failed({
       <StageList progress={phase.progress} />
       <FailureBody failure={phase.failure} />
       {relayUnavailable ? (
-        <div
+        <Surface
           className="space-y-2 rounded-md border bg-muted/30 p-3"
           data-testid="host-install-non-relay-fallback"
         >
@@ -706,7 +707,7 @@ function Failed({
               {t("fallback.directUrlAction")}
             </Button>
           </div>
-        </div>
+        </Surface>
       ) : null}
       {hostKeyChange ? (
         <>

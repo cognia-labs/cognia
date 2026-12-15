@@ -9,7 +9,7 @@ import {
   type NativeFrameStream,
   type NativeFrameStreamDeps,
 } from "@/lib/remote-desktop/native-stream"
-import type { NativeFrame, NativeUiAction } from "@/lib/remote-desktop/frames"
+import type { NativeFrame, NativeUiAction, NativeInputResult } from "@/lib/remote-desktop/frames"
 import type { RemoteDesktopHostRef } from "@/lib/remote-desktop/types"
 import { NativeTouchControls } from "./native-touch-controls"
 import type { Point } from "@/lib/automation/types"
@@ -42,7 +42,11 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
   const stream = useRef<NativeFrameStream | null>(null)
   const image = useRef<HTMLImageElement | null>(null)
   const surface = useCallback(() => image.current, [])
-  const down = useRef<Point | null>(null)
+  const painted = useRef<NativeFrame | null>(null)
+  const down = useRef<{ point: Point; frame: NativeFrame } | null>(null)
+  const [receipt, setReceipt] = useState<NativeInputResult | null>(null)
+  const [unconfirmed, setUnconfirmed] = useState<{ sequence: number; count: number }>()
+  const [unsent, setUnsent] = useState(0)
   const [touch] = useState(
     () =>
       prefersTouchInput() ||
@@ -75,6 +79,19 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
             mode,
             takeover: mode === "control",
             signal: controller.signal,
+            onInputResult: (result) => {
+              if (!active) return
+              if (result.status === "unknown") {
+                setUnconfirmed((previous) => ({
+                  sequence: previous?.sequence ?? result.sequence,
+                  count: (previous?.count ?? 0) + 1,
+                }))
+                setReceipt(null)
+              } else setReceipt(result)
+            },
+            onUnsentInputs: (count) => {
+              if (active) setUnsent(count)
+            },
             onReconnect: () => {
               if (active) setConnected(false)
             },
@@ -116,20 +133,28 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
       controller.abort()
       opened?.close()
       stream.current = null
+      painted.current = null
+      down.current = null
       if (url) URL.revokeObjectURL(url)
       window.removeEventListener("blur", release)
       document.removeEventListener("visibilitychange", visibility)
     }
   }, [stableHost, targetId, mode, deps])
-  const input = useCallback((action: NativeUiAction, point: Point | null) => {
-    try {
-      stream.current?.input({ action, point })
-    } catch {
-      stream.current?.close()
-      setMode("view")
-      setFailed(true)
-    }
-  }, [])
+  const input = useCallback(
+    (action: NativeUiAction, point: Point | null, observed = screen?.frame) => {
+      try {
+        stream.current?.input(
+          { action, point },
+          observed?.jpeg === painted.current?.jpeg ? observed : undefined
+        )
+      } catch {
+        stream.current?.close()
+        setMode("view")
+        setFailed(true)
+      }
+    },
+    [screen]
+  )
   const point = (x: number, y: number): Point | null => {
     const rect = image.current?.getBoundingClientRect()
     if (!rect?.width || !rect.height || !screen) return null
@@ -187,7 +212,27 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
   return (
     <section aria-label={t("title")} className="space-y-2">
       {failed ? <p role="alert">{tErrors("unavailable")}</p> : null}
-      <div className="relative">
+      {receipt || unconfirmed || unsent > 0 ? (
+        <div role="status">
+          {unconfirmed && (
+            <p>
+              {unconfirmed.count === 1
+                ? t("input.unknown", { sequence: unconfirmed.sequence })
+                : t("input.unconfirmed", unconfirmed)}
+            </p>
+          )}
+          {unsent > 0 && <p>{t("input.unsent", { count: unsent })}</p>}
+          {receipt && <p>{t(`input.${receipt.status}`, { sequence: receipt.sequence })}</p>}
+        </div>
+      ) : null}
+      <div
+        className="relative"
+        onPointerDownCapture={(event) => {
+          // A pending image must not become a gesture's source when it loads
+          // between press and release. This also covers the touch overlay.
+          if (screen && painted.current?.jpeg !== screen.frame.jpeg) event.stopPropagation()
+        }}
+      >
         {screen ? (
           <>
             {/* Native image coordinates use the original frame proof extent. */}
@@ -195,6 +240,9 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
             <img
               ref={image}
               src={screen.src}
+              onLoad={() => {
+                painted.current = screen.frame
+              }}
               alt={t("screen")}
               width={screen.frame.width}
               height={screen.frame.height}
@@ -205,7 +253,8 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                 if (!controlling || touch) return
                 event.preventDefault()
                 event.currentTarget.focus()
-                down.current = point(event.clientX, event.clientY)
+                const at = point(event.clientX, event.clientY)
+                down.current = at ? { point: at, frame: screen.frame } : null
                 event.currentTarget.setPointerCapture?.(event.pointerId)
               }}
               onPointerUp={(event) => {
@@ -215,10 +264,11 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                 const to = point(event.clientX, event.clientY)
                 if (to)
                   input(
-                    Math.hypot(from.x - to.x, from.y - to.y) > 4
+                    Math.hypot(from.point.x - to.x, from.point.y - to.y) > 4
                       ? { kind: "drag", to, opts: { button: "left" } }
                       : { kind: "click", button: event.button === 2 ? "right" : "left", count: 1 },
-                    from
+                    from.point,
+                    from.frame
                   )
               }}
               onPointerCancel={() => {
@@ -226,6 +276,9 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
               }}
               onContextMenu={(event) => {
                 if (controlling) event.preventDefault()
+              }}
+              onCompositionEnd={(event) => {
+                if (controlling && event.data) input({ kind: "typeText", text: event.data }, null)
               }}
               onKeyDown={(event) => {
                 if (
@@ -238,6 +291,7 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                   return
                 event.preventDefault()
                 if (event.key === "Escape") {
+                  stream.current?.close()
                   setMode("view")
                   return
                 }
@@ -279,6 +333,11 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
         disabled={!connected}
         onClick={() => {
           setConnected(false)
+          if (mode === "view") {
+            setReceipt(null)
+            setUnconfirmed(undefined)
+            setUnsent(0)
+          } else stream.current?.close()
           setMode((value) => (value === "view" ? "control" : "view"))
         }}
       >

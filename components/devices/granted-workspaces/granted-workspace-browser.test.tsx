@@ -121,6 +121,17 @@ beforeEach(() => {
 })
 
 describe("GrantedWorkspaceBrowser (ADR-0245)", () => {
+  it("does not offer actions for the previous folder during navigation", async () => {
+    const { fs } = fakeGrantedWorkspaceFs({ "a.txt": "one" }, ["src"])
+    render(<GrantedWorkspaceBrowser workspace={READ_WRITE} fs={fs} />)
+    const folder = await screen.findByTestId("granted-entry-open-src")
+    fs.listDir.mockReturnValueOnce(new Promise(() => {}))
+    await userEvent.click(folder)
+    expect(screen.queryByTestId("granted-entry-rename-a.txt")).toBeNull()
+    expect(screen.queryByTestId("granted-entry-open-a.txt")).toBeNull()
+    expect(fs.rename).not.toHaveBeenCalled()
+  })
+
   it("lists folders by the workspace id, never a Host path, and walks into them", async () => {
     const { fs } = fakeGrantedWorkspaceFs({ "README.md": "hi", "src/a.ts": "a" }, ["src"])
     render(<GrantedWorkspaceBrowser workspace={READ_WRITE} fs={fs} />)

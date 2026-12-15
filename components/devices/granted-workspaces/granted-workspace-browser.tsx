@@ -73,7 +73,12 @@ export function GrantedWorkspaceBrowser({
   const canWrite = workspace.capabilities.includes("files.write")
 
   const [dir, setDir] = useState("")
-  const [entries, setEntries] = useState<WorkspaceEntry[]>([])
+  const [listing, setListing] = useState<{
+    root: string
+    dir: string
+    entries: WorkspaceEntry[]
+  } | null>(null)
+  const entries = listing?.root === root && listing.dir === dir ? listing.entries : []
   const [loading, setLoading] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
@@ -94,7 +99,7 @@ export function GrantedWorkspaceBrowser({
         return fs.listDir(root, dir || undefined)
       })
       .then((next) => {
-        if (!cancelled) setEntries(next)
+        if (!cancelled) setListing({ root, dir, entries: next })
       })
       .catch((error: unknown) => {
         if (!cancelled) setListError(errorText(error))
@@ -139,7 +144,8 @@ export function GrantedWorkspaceBrowser({
   const submitName = useCallback(
     async (name: string) => {
       if (!nameRequest) return
-      const target = joinRelPath(dir, name)
+      const parent = nameRequest.kind === "rename" ? parentRelPath(nameRequest.entry.relPath) : dir
+      const target = joinRelPath(parent, name)
       try {
         if (nameRequest.kind === "new-folder") {
           await fs.createDir(root, target)
@@ -267,7 +273,7 @@ export function GrantedWorkspaceBrowser({
         <p className="text-xs text-destructive" data-testid="granted-workspace-list-error">
           {t("listError", { error: listError })}
         </p>
-      ) : !loading && entries.length === 0 ? (
+      ) : !loading && listing?.dir === dir && entries.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="granted-workspace-empty-folder">
           {t("emptyFolder")}
         </p>

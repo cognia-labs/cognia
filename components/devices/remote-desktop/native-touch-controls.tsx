@@ -26,6 +26,7 @@ interface Geometry {
 /** Gesture-to-UiAction adapter belongs to the native viewer, not the kit or RFB. */
 export class NativeTouchAdapter implements TouchSurfaceSink {
   private down: {
+    send: SendInput
     point: Point
     at: number
     button: "left" | "right"
@@ -33,8 +34,15 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
     width: number
     height: number
   } | null = null
-  private click: { point: Point; timer: ReturnType<typeof setTimeout> } | null = null
+  private click: { send: SendInput; point: Point; timer: ReturnType<typeof setTimeout> } | null =
+    null
   private modifiers = new Set<Modifier>()
+  private tapSender?: SendInput
+  // Trackpad taps synthesize both mouse edges on release. Pin their source
+  // when the finger lands, before a newly painted frame can replace it.
+  beginTouch() {
+    this.tapSender = this.send
+  }
   constructor(
     private geometry: () => Geometry | null,
     private send: SendInput
@@ -60,6 +68,7 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
     if (!point || !size) return
     if (buttons && !this.down) {
       this.down = {
+        send: this.tapSender ?? this.send,
         point,
         at: Date.now(),
         button: buttons & 2 ? "right" : "left",
@@ -67,24 +76,26 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
         width: size.width,
         height: size.height,
       }
+      this.tapSender = undefined
     } else if (!buttons && this.down) {
       const from = this.down
       this.down = null
       if (size.width !== from.width || size.height !== from.height) return
       if (Math.hypot(point.x - from.point.x, point.y - from.point.y) > 4) {
-        this.send({ kind: "drag", to: point, opts: { button: from.button } }, from.point)
+        from.send({ kind: "drag", to: point, opts: { button: from.button } }, from.point)
       } else if (from.button === "right" || from.longPress || Date.now() - from.at >= 500) {
-        this.send({ kind: "click", button: "right", count: 1 }, point)
+        from.send({ kind: "click", button: "right", count: 1 }, point)
       } else if (
         this.click &&
         Math.hypot(point.x - this.click.point.x, point.y - this.click.point.y) <= 4
       ) {
+        const send = this.click.send
         clearTimeout(this.click.timer)
         this.click = null
-        this.send({ kind: "click", button: "left", count: 2 }, point)
+        send({ kind: "click", button: "left", count: 2 }, point)
       } else {
         this.flushClick()
-        this.click = { point, timer: setTimeout(() => this.flushClick(), 300) }
+        this.click = { send: from.send, point, timer: setTimeout(() => this.flushClick(), 300) }
       }
     }
   }
@@ -94,12 +105,13 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
   }
   private flushClick() {
     if (!this.click) return
-    const { point, timer } = this.click
+    const { send, point, timer } = this.click
     clearTimeout(timer)
     this.click = null
-    this.send({ kind: "click", button: "left", count: 1 }, point)
+    send({ kind: "click", button: "left", count: 1 }, point)
   }
   cancel = () => {
+    this.tapSender = undefined
     this.down = null
     this.modifiers.clear()
     if (this.click) clearTimeout(this.click.timer)
@@ -188,7 +200,14 @@ export function NativeTouchControls({
   useEffect(() => () => adapter.cancel(), [adapter])
   return (
     <>
-      <TouchTrackpadLayer canvas={surface} labels={labels} inputMode={mode} sink={adapter} />
+      <div
+        className="contents"
+        onPointerDownCapture={(event) => {
+          if (event.isPrimary) adapter.beginTouch()
+        }}
+      >
+        <TouchTrackpadLayer canvas={surface} labels={labels} inputMode={mode} sink={adapter} />
+      </div>
       <div className="relative">
         <TouchKeyBar
           labels={labels}

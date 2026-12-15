@@ -35,6 +35,7 @@ import {
   TerminalIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -393,7 +394,7 @@ export function SshHostControls({
         </p>
       ) : null}
 
-      <div
+      <Surface
         className="space-y-1.5 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-2"
         data-testid="ssh-lightweight-workspace-badge"
       >
@@ -426,7 +427,7 @@ export function SshHostControls({
             </p>
           ) : null}
         </div>
-      </div>
+      </Surface>
     </div>
   )
 }

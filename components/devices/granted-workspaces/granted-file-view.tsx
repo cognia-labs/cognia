@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { ArrowLeftIcon, RefreshCwIcon, SaveIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { languageFromPath } from "@/components/editor/editor-language"
 import { LightCodeEditor } from "@/components/editor/light-code-editor"
 import {
@@ -189,7 +190,7 @@ export function GrantedFileView({
           {t("openError", { name, error: loaded.message })}
         </p>
       ) : loaded.kind === "image" ? (
-        <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto rounded-md border bg-muted/30 p-3">
+        <Surface className="flex min-h-0 flex-1 items-start justify-center overflow-auto rounded-md border bg-muted/30 p-3">
           {/* A data URL the Host just returned; next/image cannot optimize it. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -198,7 +199,7 @@ export function GrantedFileView({
             className="max-h-full max-w-full object-contain"
             data-testid="granted-file-image"
           />
-        </div>
+        </Surface>
       ) : (
         <LightCodeEditor
           value={draft}

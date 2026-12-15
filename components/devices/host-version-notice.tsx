@@ -21,6 +21,7 @@ import { ArrowUpCircleIcon } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import type { DeviceRow } from "@/lib/devices/types"
 import {
@@ -71,7 +72,7 @@ export function HostVersionNotice({
         : t("hostBehind", { host: version.hostContractVersion, app: version.appContractVersion })
 
   return (
-    <div
+    <Surface
       role="status"
       className="mt-2.5 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs"
       data-testid="host-version-notice"
@@ -102,6 +103,6 @@ export function HostVersionNotice({
           {t("updateHostNow")}
         </Button>
       ) : null}
-    </div>
+    </Surface>
   )
 }

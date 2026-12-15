@@ -66,7 +66,9 @@ jest.mock("@/stores/project/project-store", () => ({
 
 import {
   createRestrictedInvitation,
-  DORMANT_WORKSPACE_CAPABILITIES,
+  grantRootNames,
+  isDormantHistoryGrant,
+  readGrantedHistory,
   expiresAtFor,
   grantWorkspaceCapability,
   isWorkspaceGrantExpired,
@@ -183,13 +185,51 @@ describe("listGrantableWorkspaces (ADR-0245)", () => {
   })
 })
 
-describe("dormant workspace capabilities", () => {
-  // `sessions.read` authorizes no Host command yet
-  // (`WorkspaceCapability::for_command`), so the picker offers no new grant.
-  it("leaves only sessions.read dormant", () => {
-    expect(WORKSPACE_CAPABILITIES.filter((cap) => DORMANT_WORKSPACE_CAPABILITIES.has(cap))).toEqual(
-      ["sessions.read"]
-    )
+describe("grantRootNames", () => {
+  it("uses registered ids on desktop and exact policy children on headless Hosts", () => {
+    const roots = [
+      { id: "r-docs", path: "/home/projects/docs/", label: "Docs" },
+      { id: "r-other", path: "/elsewhere/docs" },
+      { id: "r-child", path: "/home/projects/docs/subfolder" },
+    ]
+    expect(grantRootNames(roots, []).get("r-docs")).toBe("Docs")
+    expect(
+      grantRootNames(roots, [{ source: "headless-workspaces-dir", path: "/home/projects/" }])
+    ).toEqual(new Map([["docs", "Docs"]]))
+  })
+})
+
+describe("workspace-scoped conversation history", () => {
+  it("requires the Host's scope marker before treating history as active", () => {
+    expect(
+      WORKSPACE_CAPABILITIES.filter((capability) => isDormantHistoryGrant({ capability }))
+    ).toEqual(["sessions.read"])
+    expect(
+      isDormantHistoryGrant({ capability: "sessions.read", historyScope: "workspace-text-v1" })
+    ).toBe(false)
+  })
+  it("keeps the workspace on list, message and continuation requests", async () => {
+    mockCall.mockResolvedValueOnce({
+      items: [{ id: "s", title: "Session", updatedAt: 1 }],
+      nextPageToken: "p2",
+    })
+    mockCall.mockResolvedValueOnce({
+      items: [{ id: "m", role: "user", createdAt: 2, parts: [{ type: "text", text: "Hello" }] }],
+    })
+    await expect(readGrantedHistory("ws-a", null)).resolves.toEqual({
+      items: [{ id: "s", at: 1, text: "Session" }],
+      nextPageToken: "p2",
+    })
+    expect(mockCall).toHaveBeenCalledWith("session_list", { workspaceId: "ws-a", pageSize: 20 })
+    await expect(readGrantedHistory("ws-a", "s", "cursor")).resolves.toEqual({
+      items: [{ id: "m", at: 2, role: "user", text: "Hello" }],
+    })
+    expect(mockCall).toHaveBeenCalledWith("message_get_by_session", {
+      workspaceId: "ws-a",
+      session_id: "s",
+      pageSize: 20,
+      pageToken: "cursor",
+    })
   })
 })
 

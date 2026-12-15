@@ -8,12 +8,14 @@
  * Shell / agent / browser access stays Host-level (never relabelled here)
  * unless a workspace enforces a container sandbox.
  *
- * Every command here administers the Host this app is or is paired to
+ * Grant edits administer the Host this app is or is paired to
  * (`callHostAdmin("self", …)`): on the desktop its own IPC, whichever remote
  * Host is selected, because the paired devices a grant names are this
  * machine's; off the desktop, the paired Host, which checks `host.admin`.
  */
 
+import type { WorkspaceRoot } from "@/types/workspace"
+import type { WorkspaceRoot as HostRoot } from "@/lib/files/types"
 import { hostWorkspaceRegistrations } from "@/lib/files/allowed-roots-sync"
 import { isTauri, transport } from "@/lib/tauri"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
@@ -29,15 +31,88 @@ import { useProjectStore } from "@/stores/project/project-store"
 export const WORKSPACE_CAPABILITIES = ["files.read", "files.write", "sessions.read"] as const
 export type WorkspaceCapability = (typeof WORKSPACE_CAPABILITIES)[number]
 
+/** Pre-history Hosts store the grant but cannot serve a scoped page. */
+export function isDormantHistoryGrant(
+  grant?: Pick<WorkspaceGrantRecord, "capability" | "historyScope">
+): boolean {
+  return grant?.capability === "sessions.read" && grant.historyScope !== "workspace-text-v1"
+}
+
+export interface GrantedHistoryRow {
+  id: string
+  at: number
+  text: string
+  role?: "user" | "assistant"
+}
+
+export interface GrantedHistoryPage {
+  items: GrantedHistoryRow[]
+  nextPageToken?: string
+}
+
+/** Read-only, transient pages. Never hydrate the device's own chat database. */
+export async function readGrantedHistory(
+  workspaceId: string,
+  sessionId: string | null,
+  pageToken?: string
+): Promise<GrantedHistoryPage> {
+  const request = { workspaceId, pageSize: 20, ...(pageToken ? { pageToken } : {}) }
+  if (sessionId === null) {
+    const page = await transport.call<{
+      items: { id: string; updatedAt: number; title: string }[]
+      nextPageToken?: string
+    }>("session_list", request)
+    return {
+      items: page.items.map(({ id, updatedAt, title }) => ({ id, at: updatedAt, text: title })),
+      nextPageToken: page.nextPageToken,
+    }
+  }
+  const page = await transport.call<{
+    items: {
+      id: string
+      role: "user" | "assistant"
+      createdAt: number
+      parts: { type: "text"; text: string }[]
+    }[]
+    nextPageToken?: string
+  }>("message_get_by_session", { ...request, session_id: sessionId })
+  return {
+    items: page.items.map(({ id, role, createdAt, parts }) => ({
+      id,
+      role,
+      at: createdAt,
+      text: parts.map((part) => part.text).join("\n"),
+    })),
+    nextPageToken: page.nextPageToken,
+  }
+}
+
 /**
- * Grantable and stored, but dormant: the Host honours no command for it yet,
- * because a session read names no workspace it could check
- * (`WorkspaceCapability::for_command` in `cognia-companion-security`). The
- * grant UI shows it as not yet in effect and offers no new grant of it.
+ * The grant names a root, never the parent project. A desktop registers its
+ * root id. A headless Host identifies a direct child of the policy directory
+ * by name, so a same-named folder elsewhere cannot match it.
  */
-export const DORMANT_WORKSPACE_CAPABILITIES: ReadonlySet<WorkspaceCapability> = new Set([
-  "sessions.read",
-])
+export function grantRootNames(
+  roots: readonly WorkspaceRoot[],
+  hostRoots: readonly HostRoot[]
+): Map<string, string> {
+  const normalize = (value: string) => value.trim().replaceAll("\\", "/").replace(/\/+$/, "")
+  const policy = hostRoots.find((root) => root.source === "headless-workspaces-dir")
+  const prefix = policy ? normalize(policy.path) + "/" : null
+  const names = new Map<string, string>()
+  for (const root of roots) {
+    const path = normalize(root.path)
+    if (!path) continue
+    let id = root.id
+    if (prefix) {
+      if (!path.startsWith(prefix)) continue
+      id = path.slice(prefix.length)
+      if (!id || id.includes("/") || id.startsWith(".")) continue
+    }
+    names.set(id, root.label?.trim() || root.path)
+  }
+  return names
+}
 
 /** A Host workspace a grant can name. */
 export interface GrantableWorkspace {
@@ -78,6 +153,7 @@ export interface WorkspaceGrantRecord {
    * Absent from a Host that predates the field, which reads as in effect.
    */
   resourceState?: "current" | "stale" | "missing" | "expired"
+  historyScope?: "workspace-text-v1"
 }
 
 /** How long a grant made from the console lasts; `never` is standing. */

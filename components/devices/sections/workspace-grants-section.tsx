@@ -3,12 +3,10 @@
 /**
  * ADR-0245 per-workspace grant controls for a paired device (D2.2).
  *
- * Lets an owner grant or revoke `files.read` and `files.write` on one of the
+ * Lets an owner grant or revoke file and history access on one of the
  * Host's own workspaces, picked by the id the Host resolves (never typed in),
  * while explicitly stating that Host-level shell/terminal/agent grants bypass
  * file-tool limits unless the workspace runs inside a container sandbox.
- * `sessions.read` is dormant: existing grants show as not yet in effect and no
- * new one is offered.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -16,6 +14,7 @@ import { useFormatter, useTranslations } from "next-intl"
 import { FolderLockIcon, PlusIcon, RefreshCwIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
+import { Surface } from "@/components/surface/surface"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -23,7 +22,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
 import {
-  DORMANT_WORKSPACE_CAPABILITIES,
+  isDormantHistoryGrant,
   expiresAtFor,
   grantWorkspaceCapability,
   groupWorkspaceGrants,
@@ -202,6 +201,10 @@ export function WorkspaceGrantsSection({
           )
           return [...filtered, record]
         })
+        if (isDormantHistoryGrant(record)) {
+          toast.error(t("dormant"))
+          return false
+        }
         toast.success(
           t("grantedToast", {
             workspaceId: workspaceNames.get(targetWorkspaceId) ?? targetWorkspaceId,
@@ -222,7 +225,7 @@ export function WorkspaceGrantsSection({
 
   const onGrant = useCallback(async () => {
     const trimmed = workspaceId.trim()
-    if (!trimmed || !canInteract || DORMANT_WORKSPACE_CAPABILITIES.has(capability)) return
+    if (!trimmed || !canInteract) return
     if (await grant(trimmed, capability, expiresAtFor(duration))) setWorkspaceId("")
   }, [canInteract, capability, duration, grant, workspaceId])
 
@@ -272,7 +275,8 @@ export function WorkspaceGrantsSection({
   )
 
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border bg-background/40 p-3"
       data-testid="workspace-grants-section"
     >
@@ -303,6 +307,9 @@ export function WorkspaceGrantsSection({
         <AlertDescription>{t("hostLevelWarning")}</AlertDescription>
       </Alert>
 
+      {capability === "sessions.read" && (
+        <p className="text-xs text-muted-foreground">{t("historyScope")}</p>
+      )}
       <div className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
         <div className="space-y-1">
           <Label htmlFor={`workspace-grant-id-${deviceId}`} className="text-xs">
@@ -339,16 +346,8 @@ export function WorkspaceGrantsSection({
             data-testid="workspace-grant-capability-select"
           >
             {WORKSPACE_CAPABILITIES.map((cap) => (
-              <NativeSelectOption
-                key={cap}
-                value={cap}
-                disabled={DORMANT_WORKSPACE_CAPABILITIES.has(cap)}
-              >
-                {DORMANT_WORKSPACE_CAPABILITIES.has(cap)
-                  ? t("dormantOption", {
-                      capability: t(`capabilities.${CAPABILITY_LABEL_KEYS[cap]}`),
-                    })
-                  : t(`capabilities.${CAPABILITY_LABEL_KEYS[cap]}`)}
+              <NativeSelectOption key={cap} value={cap}>
+                {t(`capabilities.${CAPABILITY_LABEL_KEYS[cap]}`)}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -429,7 +428,7 @@ export function WorkspaceGrantsSection({
                       </span>
                     ) : null}
                     {resourceStates.get(`${wsId}:${cap}`) === "stale" &&
-                    !DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
+                    !isDormantHistoryGrant(liveGrants.get(`${wsId}:${cap}`)) ? (
                       <button
                         type="button"
                         className="rounded-sm px-1 font-sans hover:bg-muted disabled:opacity-40"
@@ -464,7 +463,7 @@ export function WorkspaceGrantsSection({
                                   when: format.relativeTime(new Date(listed.expiresAt * 1000), now),
                                 })}
                           </span>
-                          {!DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
+                          {!isDormantHistoryGrant(listed) ? (
                             <button
                               type="button"
                               className="rounded-sm px-1 font-sans hover:bg-muted disabled:opacity-40"
@@ -482,7 +481,7 @@ export function WorkspaceGrantsSection({
                         </>
                       )
                     })()}
-                    {DORMANT_WORKSPACE_CAPABILITIES.has(cap) ? (
+                    {isDormantHistoryGrant(liveGrants.get(`${wsId}:${cap}`)) ? (
                       <span
                         className="font-sans text-muted-foreground"
                         data-testid={`workspace-grant-dormant-${wsId}-${cap}`}
@@ -510,6 +509,6 @@ export function WorkspaceGrantsSection({
           ))}
         </ul>
       )}
-    </section>
+    </Surface>
   )
 }

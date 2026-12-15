@@ -66,39 +66,49 @@ describe("WorkspaceGrantsSection (ADR-0245)", () => {
     expect(listGrants).toHaveBeenCalledWith("d1")
   })
 
-  // ADR-0245: a session read names no workspace the Host could check, so
-  // `sessions.read` authorizes nothing. A stored grant reads as not yet in
-  // effect and no new one is offered.
-  it("marks sessions.read as not in effect and offers no new grant of it", async () => {
-    const listGrants = jest.fn(async () => [
-      {
-        id: "g1",
-        deviceId: "d1",
-        workspaceId: "ws-alpha",
-        capability: "sessions.read" as const,
-        createdAt: 1000,
-      },
-    ])
+  it("marks legacy history grants as dormant, and can issue and revoke an active history grant", async () => {
+    const existing = {
+      id: "g1",
+      deviceId: "d1",
+      workspaceId: "ws-alpha",
+      capability: "sessions.read" as const,
+      createdAt: 1000,
+    }
+    const grantCapability = jest.fn(async () => ({
+      ...existing,
+      historyScope: "workspace-text-v1" as const,
+    }))
+    const revokeCapability = jest.fn(async () => true)
     render(
       <WorkspaceGrantsSection
         deviceId="d1"
-        listGrants={listGrants}
+        listGrants={async () => [existing]}
         listWorkspaces={listWorkspaces}
+        grantCapability={grantCapability}
+        revokeCapability={revokeCapability}
       />
     )
-
     expect(
       await screen.findByTestId("workspace-grant-dormant-ws-alpha-sessions.read")
-    ).toHaveTextContent("not in effect yet")
-    const capabilities = getNativeSelect(screen.getByTestId("workspace-grant-capability-select"))
-    const sessionsRead = Array.from(capabilities.options).find(
-      (option) => option.value === "sessions.read"
+    ).toBeVisible()
+    await selectOption(screen.getByTestId("workspace-grant-workspace-select"), "ws-alpha")
+    await selectOption(screen.getByTestId("workspace-grant-capability-select"), "sessions.read")
+    expect(screen.getByText(/Only conversation titles/)).toBeVisible()
+    await userEvent.click(screen.getByTestId("workspace-grant-add-button"))
+    expect(grantCapability).toHaveBeenCalledWith({
+      deviceId: "d1",
+      workspaceId: "ws-alpha",
+      capability: "sessions.read",
+    })
+    await waitFor(() =>
+      expect(screen.queryByTestId("workspace-grant-dormant-ws-alpha-sessions.read")).toBeNull()
     )
-    expect(sessionsRead?.disabled).toBe(true)
-    expect(sessionsRead?.label).toContain("not in effect yet")
-    await expect(
-      selectOption(screen.getByTestId("workspace-grant-capability-select"), "sessions.read")
-    ).rejects.toThrow("is disabled")
+    await userEvent.click(screen.getByTestId("workspace-grant-revoke-ws-alpha-sessions.read"))
+    expect(revokeCapability).toHaveBeenCalledWith({
+      deviceId: "d1",
+      workspaceId: "ws-alpha",
+      capability: "sessions.read",
+    })
   })
 
   // A07: a grant covers the folder it was made on. The Host lists one whose
