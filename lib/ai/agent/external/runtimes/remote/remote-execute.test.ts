@@ -1236,6 +1236,8 @@ describe("the turn's images", () => {
       failureReason: "owner_aborted",
     })
     expect(cancelled).toContain("run-abort-1")
+    expect(pendingUnknown).toContainEqual({ chatSessionId: "chat-abort", runId: "run-abort-1" })
+    expect(pendingCleared).not.toContainEqual({ chatSessionId: "chat-abort", runId: "run-abort-1" })
   })
 
   it("R-09 / P2-5: keeps subscription pin alive until cancel resolves and skips cancel RPC before dispatch", async () => {

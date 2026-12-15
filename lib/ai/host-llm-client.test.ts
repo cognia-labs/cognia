@@ -200,6 +200,23 @@ it("uses exact credentials and one bounded toolless request, reports usage and c
   )
   expect(client.getUsageSnapshot?.().totalTokens).toBe(14)
 })
+it("marks a successful host reply with missing output tokens as partially metered", async () => {
+  run.mockResolvedValueOnce({
+    text: "OK",
+    resultSubtype: "success",
+    usage: { inputTokens: 9 },
+  } as never)
+  const onUsage = jest.fn()
+  await createHostLlmClient(provider, "eval-judge").complete("Predict", { onUsage })
+  expect(onUsage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      incomplete: true,
+      inputTokens: 9,
+      outputTokens: 0,
+    })
+  )
+})
+
 it("fails closed before outbound dispatch when the PII gate refuses", async () => {
   jest.mocked(hasNoLeakingPiiDeep).mockReturnValue(false)
   await expect(createHostLlmClient(provider, "prediction").complete("private")).rejects.toThrow(

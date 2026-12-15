@@ -63,6 +63,8 @@ const USAGE_MATRIX: Array<[string, Record<string, unknown>]> = [
       outputTokens: 1_050,
       contextInputTokens: 60_000,
       contextTokens: 60_400,
+      incomplete: true,
+      autoCompactThreshold: 0.97,
     },
   ],
   [

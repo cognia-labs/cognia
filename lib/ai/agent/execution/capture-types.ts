@@ -19,6 +19,7 @@ import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ExecutionLeaseInfo } from "@/lib/execution/types"
 import type { ExternalAgentEvent } from "@/types/agent/external-agent"
 import type { ExecutionOrigin } from "@/types/execution/origin"
+import type { FileHandoffItem } from "@/types/execution/file-handoff"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 
 export type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-and-capture"
@@ -83,10 +84,21 @@ export interface RunAndCaptureResult {
    * on the text channel / when no event arrived.
    */
   sdkSessionId?: string
+  /**
+   * The last entry this turn wrote on the main chain of {@link sdkSessionId}
+   * (an assistant message or a tool result's uuid), when one was seen. A later
+   * rewind forks the SDK conversation right after it (`resumeSessionAt`).
+   */
+  sdkEntryId?: string
   /** Provider-neutral durable conversation at the turn boundary. */
   conversationSnapshot?: unknown[]
   /** Parsed SDK structured output when a JSON-schema output format was requested. */
   structuredOutput?: unknown
+  /**
+   * Immutable files explicitly registered for delivery during this turn via
+   * `deliver_file` and frozen into `SessionAsset` before workspace settlement.
+   */
+  deliverables?: FileHandoffItem[]
 }
 
 export class RunAndCaptureError extends Error {
@@ -181,6 +193,8 @@ export interface RunAndCapturePartial {
   continuationContext?: string
   conversationSnapshot?: unknown[]
   sdkSessionId?: string
+  /** See {@link RunAndCaptureResult.sdkEntryId}. */
+  sdkEntryId?: string
 }
 
 /**

@@ -66,6 +66,11 @@ it("wires runtime policies beside factories without giving unknown plugins a wri
   expect(registry.runtimePolicy("acp").handleProcessExit).toEqual(expect.any(Function))
   expect(registry.runtimePolicy("opencode-v2")).toBe(openCodeV2RuntimePolicy)
   expect(registry.runtimePolicy("aider-cli")).toBe(aiderRuntimePolicy)
+  expect(registry.runtimePolicy("openclaude-cli").authoritativeSessions?.({} as never)).toBe(true)
+  expect(registry.runtimePolicy("crush-http").deferredServiceStartup).toBe(true)
+  expect(registry.runtimePolicy("rovo-http").deferredServiceStartup).toBe(true)
+  expect(registry.runtimePolicy("codebuff-sdk").authoritativeSessions?.({} as never)).toBe(true)
+  expect(registry.runtimePolicy("codebuff-sdk").deferredServiceStartup).toBe(true)
   expect(registry.runtimePolicy("plugin:custom").processWriteScope).toBeUndefined()
 })
 

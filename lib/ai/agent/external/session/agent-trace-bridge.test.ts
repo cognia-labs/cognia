@@ -116,7 +116,7 @@ describe("createExternalAgentTraceBridge", () => {
       transport: "stdio",
       parentSpanId: "1111222233334444",
       tags: ["external-agent"],
-      metadata: { runtime: "test" },
+      metadata: { runtime: "test", projectId: "bound-project" },
     })
     await bridge.onStart("write a haiku")
     await bridge.onComplete({
@@ -133,6 +133,7 @@ describe("createExternalAgentTraceBridge", () => {
     })
     expect(cap.spans).toHaveLength(1)
     const span = cap.spans[0]
+    expect(span.projectId).toBe("bound-project")
     expect(span.operationName).toBe("invoke_agent")
     expect(span.providerName).toBe("cognia.team")
     expect(span.surface).toBe("agent-team")

@@ -64,6 +64,47 @@ describe("retrieval handlers", () => {
     })
   })
 
+  it("requests the declared dimensions and rejects mismatched results", async () => {
+    client.embeddingModel = () => ({})
+    surface.embedManyGated.mockResolvedValueOnce({ embeddings: [[1, 2, 3]] })
+    await expect(
+      embeddingsCreateHandler.handler({
+        descriptor: getProviderOperationDescriptor("embeddings.create")!,
+        provider,
+        settings,
+        request: {
+          operationId: "embeddings.create",
+          scopes: ["provider:invoke"],
+          surface: "renderer",
+          input: { model: "e", input: ["x"], dimensions: 2 },
+        },
+      })
+    ).rejects.toMatchObject({ failure: { code: "schema", retryable: false } })
+    expect(surface.embedManyGated).toHaveBeenCalledWith(expect.objectContaining({ dimensions: 2 }))
+  })
+
+  it.each([
+    { index: 88, score: 1 },
+    { index: -1, score: 1 },
+    { index: 0 },
+    { index: 0, score: NaN },
+  ])("rejects invalid rerank rows %j", async (row) => {
+    http.providerRequest.mockResolvedValueOnce({ json: { results: [row] } })
+    await expect(
+      rerankCreateHandler.handler({
+        descriptor: getProviderOperationDescriptor("rerank.create")!,
+        provider,
+        settings,
+        request: {
+          operationId: "rerank.create",
+          scopes: ["provider:invoke"],
+          surface: "renderer",
+          input: { model: "r", query: "q", documents: ["only"] },
+        },
+      })
+    ).rejects.toMatchObject({ failure: { code: "schema", retryable: false } })
+  })
+
   it("reranks through the SDK model when the client has one, else over the rerank wire", async () => {
     const request = {
       operationId: "rerank.create" as const,

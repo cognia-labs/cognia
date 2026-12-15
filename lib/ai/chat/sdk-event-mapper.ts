@@ -176,6 +176,8 @@ export interface ServedRoute {
 export interface SdkResultInfo {
   totalCostUsd?: number
   usage?: AiSdkUsage
+  /** Reader errors and empty stops can occur without an SDK error finish. */
+  failed?: boolean
   /**
    * Set when the stream did not end on its own: a Stop is `aborted_streaming`,
    * which `classifyTurnResult` reads as unfinished, never as a finished answer.
@@ -287,6 +289,8 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
   const sourceKeys = new Set<string>()
   let initEmitted = false
   let lastUsage: AiSdkUsage | null = null
+  let completedUsage: AiSdkUsage | undefined
+  let lastContextTokens: number | undefined
   // The messageId a `stream_event` `message_start` was already emitted for — the
   // delta path seeds the renderer's in-progress preview once per assistant
   // message. Reset whenever `messageId` rotates.
@@ -629,6 +633,8 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
       messageId = randomUUID()
       messageMetadata = undefined
       lastUsage = null
+      completedUsage = undefined
+      lastContextTokens = undefined
       streamStartId = null
       startedSteps = 0
       finishedSteps = 0
@@ -741,6 +747,28 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
         case "finish-step": {
           finishedSteps += 1
           lastStepFinishReason = event.finishReason ?? (stepHadToolCalls ? "tool-calls" : undefined)
+          // A later reader failure or abort can reject totalUsage. Retain
+          // completed calls, keeping the window separate from billable totals.
+          if (event.usage) {
+            const step = normalizeUsageBlock(event.usage)
+            const previous = completedUsage
+            completedUsage = {
+              inputTokens: (previous?.inputTokens ?? 0) + step.input_tokens,
+              outputTokens: (previous?.outputTokens ?? 0) + step.output_tokens,
+              cacheReadInputTokens:
+                (previous?.cacheReadInputTokens ?? 0) + step.cache_read_input_tokens,
+              cacheCreationInputTokens:
+                (previous?.cacheCreationInputTokens ?? 0) + step.cache_creation_input_tokens,
+              reasoningTokens: (previous?.reasoningTokens ?? 0) + step.reasoning_tokens,
+            }
+            if (event.usage.inputTokens !== undefined || event.usage.promptTokens !== undefined) {
+              lastContextTokens =
+                step.input_tokens +
+                step.cache_read_input_tokens +
+                step.cache_creation_input_tokens +
+                step.output_tokens
+            }
+          }
           out.push(streamEnvelope({ type: "step_finish" }))
           return out
         }
@@ -961,7 +989,7 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
     finish(info?: SdkResultInfo): SDKMessage[] {
       const out: SDKMessage[] = []
       emitInitIfNeeded(out)
-      const usage: AiSdkUsage = info?.usage ?? lastUsage ?? {}
+      const usage = info?.usage ?? lastUsage ?? completedUsage
       const steps = Math.max(startedSteps, finishedSteps, 1)
       // A stopped stream ends on its terminal reason alone: whatever finish
       // reason the last step left behind says nothing about a turn the caller
@@ -977,6 +1005,7 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
       // an exhausted step budget or an abnormal end (error/other/unknown after
       // committed output) is reported as a failed turn.
       const incomplete =
+        info?.failed === true ||
         budgetExhausted ||
         (!stopped &&
           lastFinishReason !== undefined &&
@@ -1008,7 +1037,7 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
         // Shared with the sidecar's `usage-normalize.ts` mirror (pinned by
         // `usage-normalize.parity.test.ts`) so both dispatch paths surface the
         // same fields — including the cache-TTL split and server-tool counters.
-        usage: normalizeUsageBlock(usage),
+        usage: normalizeUsageBlock({ ...usage, contextTokens: lastContextTokens }),
       }
       out.push(result as unknown as SDKMessage)
       return out

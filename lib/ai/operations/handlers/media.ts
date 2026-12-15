@@ -54,7 +54,7 @@ import {
   type GenerateVideoArgs,
   type TranscribeArgs,
 } from "./ai-sdk-surface"
-import { bytesRefOfGenerated, dataContentOf, type BytesRef } from "./bytes"
+import { bytesOf, bytesRefOfGenerated, dataContentOf, type BytesRef } from "./bytes"
 import { providerSdkClient, requireModelFactory, requireModelId } from "./sdk-client"
 import { contractStatusOf, failureOfVideoJobError } from "./video-job-bridge"
 
@@ -326,6 +326,30 @@ export const speechGenerateHandler: ProviderOperationHandlerRegistration<
 
 // ---- transcription --------------------------------------------------------------
 
+function transcriptionAudio(ref: BytesRef) {
+  if (ref.bytes || ref.dataUrl) return bytesOf(ref)
+  if (ref.url && !ref.base64) return new URL(ref.url)
+  return dataContentOf(ref)
+}
+
+function transcriptionLanguage(
+  provider: ResolvedProvider,
+  model: string,
+  language: string
+): TranscribeArgs["providerOptions"] {
+  if (provider.protocol === "mistral") return { mistral: { language } }
+  if (provider.protocol === "azure" && /^mai-transcribe-(?:2|1\.5)$/i.test(model)) {
+    return { azure: { locales: [language] } }
+  }
+  if (provider.protocol === "openai" || provider.protocol === "azure")
+    return { openai: { language } }
+  throw new ProviderOperationFailureError({
+    code: "capability-unsupported",
+    retryable: false,
+    message: "The selected transcription provider does not support an explicit language",
+  })
+}
+
 export const transcriptionCreateHandler: ProviderOperationHandlerRegistration<
   TranscriptionCreateInput,
   TranscriptionCreateOutput
@@ -341,9 +365,12 @@ export const transcriptionCreateHandler: ProviderOperationHandlerRegistration<
       ["transcriptionModel"],
       "transcription"
     )
+    const model = requireModelId(provider, request.input.model)
+    const { audio, language } = request.input
     const result = await transcribeGated({
-      model: make(requireModelId(provider, request.input.model)),
-      audio: dataContentOf(request.input.audio),
+      model: make(model),
+      audio: transcriptionAudio(audio),
+      ...(language ? { providerOptions: transcriptionLanguage(provider, model, language) } : {}),
       ...(signal ? { abortSignal: signal } : {}),
     })
     return {

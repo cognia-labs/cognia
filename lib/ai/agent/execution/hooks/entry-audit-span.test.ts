@@ -37,6 +37,8 @@ describe("emitHookAuditSpan", () => {
         result: "blocked",
         effect: "applied",
         latencyMs: 7,
+        budgetWaitMs: 2,
+        handlerResult: "failed",
         redacted: false,
         blockReason: "no",
       })
@@ -54,6 +56,8 @@ describe("emitHookAuditSpan", () => {
       attributes: {
         entryId: "hk_1",
         stage: "ran",
+        budgetWaitMs: 2,
+        handlerResult: "failed",
         provider: "claude",
         result: "blocked",
         effect: "applied",
@@ -136,4 +140,22 @@ describe("emitHookEntrySpans", () => {
     expect(JSON.stringify(spans)).not.toContain("managed-settings.json")
     expect(spans[1]).toMatchObject({ status: "error", errorType: "hook_blocked" })
   })
+})
+
+it("keeps the Node hook command runner out of the renderer import graph", () => {
+  expect(require.cache[require.resolve("@cognia/hooks-kernel/command")]).toBeUndefined()
+})
+
+it("expands a compact unmatched record to one span per stable ID", () => {
+  const ids = Array.from({ length: 500 }, (_, i) => "hk_" + i)
+  const spans = capture(() =>
+    emitHookAuditSpan({
+      sessionId: "s",
+      hookEvent: "Stop",
+      stage: "unmatched",
+      entryId: ids[0]!,
+      additionalEntryIds: ids.slice(1),
+    })
+  )
+  expect(spans.map((span) => span.events[0]!.attributes.entryId)).toEqual(ids)
 })

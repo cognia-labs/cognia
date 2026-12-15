@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { recordedRunMetadata } from "@/lib/execution/acting-authority"
 import { enforceExternalRunAuthority, bindExternalRunAuthority } from "./run-authority"
 import {
@@ -119,10 +119,8 @@ it("routes inherited unattended permissions through the Host responder", async (
     } as never)
   ).resolves.toMatchObject({ granted: false, reason: expect.stringContaining("unattended") })
 })
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 it.each(["codex-app-server", "acp", "opencode"] as const)(
   "does not treat a top-level %s turn's own resolved options as an inherited ceiling",
   async (protocol) => {

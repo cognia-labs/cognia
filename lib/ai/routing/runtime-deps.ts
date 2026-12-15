@@ -24,6 +24,7 @@ import {
   releaseSessionDeployment,
 } from "@cognia/provider-routing/session-affinity-store"
 import { generateEmbeddings, type EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import type { CircuitBreakerConfig } from "@cognia/provider-types/circuit-breaker"
@@ -168,7 +169,13 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
     semanticToolRouterDeps: {
       listRoutes: () => listEnabledToolRoutes(),
       embed: async (texts, config) => {
-        const result = await generateEmbeddings(texts, config as unknown as EmbeddingConfig)
+        if (config.provider === "transformersjs") {
+          const { generateEmbeddings: embedLocal } = await import("@cognia/vector/embedding")
+          config.abortSignal?.throwIfAborted()
+          return (await embedLocal(texts, { ...config, provider: "transformersjs" }, "")).embeddings
+        }
+        if (!hasNoLeakingPiiDeep(texts)) throw new Error("Semantic routing blocked by the PII gate")
+        const result = await generateEmbeddings(texts, config as EmbeddingConfig)
         return result.embeddings
       },
       cacheRouteEmbeddings: (id, embeddings, model) =>

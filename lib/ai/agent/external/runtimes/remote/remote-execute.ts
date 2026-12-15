@@ -112,7 +112,7 @@ export interface RemoteExecuteOptions {
    */
   resetExternalSession?: boolean
   /** Called immediately before `startRemoteExternalTurn` hits the wire (F9). */
-  onDispatching?: () => void
+  onDispatching?: (origin: TaskWorkspaceOrigin) => void
   /** Admission acknowledged by the Host; a refusal never consumes a reset. */
   onStarted?: () => void
   /**
@@ -150,6 +150,7 @@ export interface RemoteExecuteOptions {
   workspaceCapture?: {
     runId: number
     assistantMessageId: string
+    userMessageId?: string | null
     origin?: TaskWorkspaceOrigin
   }
 }
@@ -435,11 +436,8 @@ export async function executeOnRemoteHostAgent(
     } else {
       releaseSubscriptionOnce()
     }
-    if (reason === "control_lost") {
-      markPendingRemoteRunUnknown(options.chatSessionId, runId)
-    } else {
-      clearPendingRemoteRun(options.chatSessionId, runId)
-    }
+    // Neither a disconnect nor a cancellation request proves the Host stopped.
+    if (dispatchedOnWire) markPendingRemoteRunUnknown(options.chatSessionId, runId)
     // A15: losing the terminal frame must still persist an explicit
     // diff-unavailable record so the turn never silently looks empty.
     const unavailableReason = workspaceUnavailable ?? "capture-failed"
@@ -631,10 +629,16 @@ export async function executeOnRemoteHostAgent(
       agentId: options.stamp.configId,
       stamp: options.stamp,
       origin: workspaceOrigin,
+      ...(options.workspaceCapture?.userMessageId
+        ? {
+            userMessageId: options.workspaceCapture.userMessageId,
+            assistantMessageId: options.workspaceCapture.assistantMessageId,
+          }
+        : {}),
       ...(options.externalSessionId ? { externalSessionId: options.externalSessionId } : {}),
       startedAt,
     })
-    options.onDispatching?.()
+    options.onDispatching?.(workspaceOrigin)
     dispatchedOnWire = true
     let started: Awaited<ReturnType<typeof startRemoteExternalTurn>> | undefined
     try {

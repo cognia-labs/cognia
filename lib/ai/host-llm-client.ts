@@ -7,7 +7,12 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { loggers } from "@cognia/logging"
 import type { SendOptions } from "@cognia/agent-config-types"
 import type { ResolvedProvider } from "./provider-consumption"
-import type { LlmClient, LlmClientCallOptions, LlmUsageSnapshot } from "@/lib/twin/distill/llm"
+import {
+  readUsageDelta,
+  type LlmClient,
+  type LlmClientCallOptions,
+  type LlmUsageSnapshot,
+} from "@/lib/ai/llm-client-contract"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { withHostUtilitySession } from "./host-utility-session"
 import { capturedTurnUnfinished } from "@/lib/ai/agent/execution/capture-types"
@@ -167,12 +172,7 @@ export function createHostLlmClient(
       controller.signal.throwIfAborted()
       const unfinished = capturedTurnUnfinished(result)
       if (unfinished) throw new Error(`Host utility request failed (${unfinished})`)
-      const delta = {
-        inputTokens: result.usage?.inputTokens ?? 0,
-        outputTokens: result.usage?.outputTokens ?? 0,
-        cacheReadTokens: result.usage?.cacheReadInputTokens ?? 0,
-        cacheCreationTokens: result.usage?.cacheCreationInputTokens ?? 0,
-      }
+      const delta = readUsageDelta({ ...result.usage })
       usage.inputTokens += delta.inputTokens
       usage.outputTokens += delta.outputTokens
       usage.totalTokens = usage.inputTokens + usage.outputTokens

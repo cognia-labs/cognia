@@ -300,6 +300,7 @@ export async function runDispatchAgentTool(req: DispatchAgentToolRequest): Promi
         label,
         ...(d.model ? { model: d.model } : {}),
         ...(d.skillIds ? { skillIds: d.skillIds } : {}),
+        ...(d.inputFiles ? { inputFiles: d.inputFiles } : {}),
       })
       sourceRunIds.push(runId)
       return { text, ok: true }

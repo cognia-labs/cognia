@@ -19,6 +19,7 @@
 // tool removed from subagents" rule, parameterized to depth-N.
 
 import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
+import type { DispatchInputFileGrant } from "./file-handoff"
 
 export const DISPATCH_AGENT_TOOL_NAME = "dispatch_agent"
 
@@ -53,6 +54,8 @@ export interface NormalizedDispatch {
   model?: string
   /** Optional explicit skill ids granted to this subagent run (isolated by default). */
   skillIds?: string[]
+  /** Optional explicit permissioned file grants from the parent session handed to the child. */
+  inputFiles?: DispatchInputFileGrant[]
 }
 
 /**
@@ -98,6 +101,25 @@ const SKILL_IDS_SCHEMA = {
     "Optional explicit skill ids to grant this subagent run (subagents inherit no parent skills by default).",
 } as const
 
+const INPUT_FILES_SCHEMA = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      assetId: { type: "string", description: "Parent session assetId to stage for the child." },
+      permission: {
+        type: "string",
+        enum: ["read", "deliver"],
+        description:
+          "File grant level for the child (defaults to read; clamped by parent ceiling).",
+      },
+    },
+    required: ["assetId"],
+  },
+  description:
+    "Optional permissioned file handoff list from the parent session staged into the child's run directory.",
+} as const
+
 const DISPATCH_ITEM_SCHEMA = {
   type: "object",
   properties: {
@@ -114,6 +136,7 @@ const DISPATCH_ITEM_SCHEMA = {
     },
     model: MODEL_SCHEMA,
     skillIds: SKILL_IDS_SCHEMA,
+    inputFiles: INPUT_FILES_SCHEMA,
   },
   required: ["subagentId", "prompt"],
 } as const
@@ -161,6 +184,7 @@ export function buildDispatchAgentSchema(available: DispatchAgentAvailableSubage
       },
       model: MODEL_SCHEMA,
       skillIds: SKILL_IDS_SCHEMA,
+      inputFiles: INPUT_FILES_SCHEMA,
       dispatches: {
         type: "array",
         description: "Parallel form: dispatch several subagents at once.",
@@ -252,6 +276,8 @@ function normalizeOne(raw: unknown): NormalizedDispatch | null {
         ),
       ]
     : undefined
+  const rawInputFiles = (raw as { inputFiles?: unknown }).inputFiles
+  const inputFiles = normalizeInputFiles(rawInputFiles)
   return {
     subagentId: subagentId.trim(),
     prompt,
@@ -260,7 +286,33 @@ function normalizeOne(raw: unknown): NormalizedDispatch | null {
     background: (raw as { background?: unknown }).background === true,
     ...(model ? { model } : {}),
     ...(skillIds && skillIds.length > 0 ? { skillIds } : {}),
+    ...(inputFiles && inputFiles.length > 0 ? { inputFiles } : {}),
   }
+}
+
+function normalizeInputFiles(raw: unknown): DispatchInputFileGrant[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const out: DispatchInputFileGrant[] = []
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      const id = item.trim()
+      if (!seen.has(id)) {
+        seen.add(id)
+        out.push({ assetId: id, permission: "read" })
+      }
+      continue
+    }
+    if (!item || typeof item !== "object") continue
+    const assetId = (item as { assetId?: unknown }).assetId
+    if (typeof assetId !== "string" || !assetId.trim()) continue
+    const id = assetId.trim()
+    if (seen.has(id)) continue
+    seen.add(id)
+    const perm = (item as { permission?: unknown }).permission
+    out.push({ assetId: id, permission: perm === "deliver" ? "deliver" : "read" })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 function normalizeModel(raw: unknown): string | undefined {

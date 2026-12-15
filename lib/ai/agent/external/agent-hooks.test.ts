@@ -168,10 +168,20 @@ describe("fireAgentHook", () => {
     expect(JSON.stringify(written)).not.toContain("settings.json")
   })
 
-  it("returns null and swallows bridge errors", async () => {
+  it("reports bridge errors without blocking observational hooks", async () => {
     invoke.mockRejectedValue(new Error("ipc down"))
     const res = await fireAgentHook("Stop", ctx)
-    expect(res).toBeNull()
+    expect(res?.warnings).toEqual(["Stop hook execution failed"])
+    expect(res?.block).toBeFalsy()
+  })
+
+  it("blocks a managed prompt on IPC failure without repeating the launch check", async () => {
+    invoke.mockRejectedValue(new Error("ipc down"))
+    const managed = { ...ctx, managedEvents: ["UserPromptSubmit"] }
+    await expect(admitExternalAgentPrompt(managed, "go")).rejects.toBeInstanceOf(
+      ExternalPromptBlockedError
+    )
+    expect(invoke).toHaveBeenCalledTimes(1)
   })
 
   it("passes null defaults when cwd + opts are omitted", async () => {
@@ -748,7 +758,21 @@ describe("installed external-agent host (ADR-0217)", () => {
     })
   })
 
-  it("keeps a failing host hook best-effort", async () => {
+  it.each(["PreToolUse", "PermissionRequest"])("denies a failed managed %s", async (event) => {
+    const run = jest.fn(async (name: string) => {
+      if (event === name) throw new Error("hook runtime down")
+      return null
+    })
+    await withHost({ run, managedEvents: async () => [event], pluginHooks: null }, async () => {
+      const deny = jest.fn(async () => undefined)
+      const emit = jest.fn()
+      await expect(gateExternalAgentPermission(ctx, permission, deny, emit)).resolves.toBe("denied")
+      expect(deny).toHaveBeenCalledTimes(1)
+      expect(emit).toHaveBeenCalledWith(expect.objectContaining({ event, enforcement: "applied" }))
+    })
+  })
+
+  it("reports an ordinary hook failure and leaves native approval available", async () => {
     await withHost(
       {
         run: async () => {
@@ -758,7 +782,18 @@ describe("installed external-agent host (ADR-0217)", () => {
         pluginHooks: null,
       },
       async () => {
-        await expect(fireAgentHook("Stop", ctx)).resolves.toBeNull()
+        const emit = jest.fn()
+        const deny = jest.fn()
+        await expect(gateExternalAgentPermission(ctx, permission, deny, emit)).resolves.toBe(
+          "allowed"
+        )
+        expect(deny).not.toHaveBeenCalled()
+        expect(emit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            outcome: "warning",
+            warnings: ["PreToolUse hook execution failed"],
+          })
+        )
       }
     )
   })
@@ -852,4 +887,8 @@ describe("stopFailureKind", () => {
   ])("%s / %s reads as %s", (code, message, kind) => {
     expect(stopFailureKind(code, message)).toBe(kind)
   })
+})
+
+it("keeps the Node hook command runner out of the renderer import graph", () => {
+  expect(require.cache[require.resolve("@cognia/hooks-kernel/command")]).toBeUndefined()
 })

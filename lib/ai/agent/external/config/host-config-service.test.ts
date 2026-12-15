@@ -7,9 +7,9 @@ jest.mock("./pi-subagents", () => {
 })
 
 import { hostConfigOriginAgentId } from "@/lib/ai/agent/runtime-catalog/pairing"
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { ExternalAgentConfigNotFoundError } from "@/lib/db/external-agent-configs"
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
 
@@ -82,9 +82,9 @@ const notReady = (
   assessReadiness: async () => ({ status, reasonCode: "credential_missing", reason }),
 })
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   keyring = memoryKeyring()
   removedStateRoots.length = 0
   ready = { keyring, assessReadiness: async () => ({ status: "ready" }) }

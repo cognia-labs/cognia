@@ -292,6 +292,13 @@ describe("redactAgentEventEnvelope", () => {
 })
 
 describe("captureEventFromCanonical", () => {
+  it("keeps nested text and thinking off the flat reply stream", () => {
+    for (const kind of ["text-delta", "thinking-delta"] as const) {
+      expect(
+        captureEventFromCanonical({ kind, delta: "child", parentToolCallId: "tool" })
+      ).toBeNull()
+    }
+  })
   it("narrows stream kinds to the legacy capture union", () => {
     expect(captureEventFromCanonical({ kind: "text-delta", delta: "x" })).toEqual({
       type: "text-delta",

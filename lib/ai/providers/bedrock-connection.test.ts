@@ -1,4 +1,10 @@
 import { testAndDiscoverBedrock } from "./bedrock-connection"
+jest.mock("@/lib/ai/ledgered-model-call", () => ({
+  ...jest.requireActual("@/lib/ai/ledgered-model-call"),
+}))
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () => null,
+}))
 
 describe("testAndDiscoverBedrock", () => {
   it("uses the default-chain sidecar model and merges account-aware discovery", async () => {
@@ -61,4 +67,36 @@ describe("testAndDiscoverBedrock", () => {
     expect(JSON.stringify(result)).not.toContain("AKIA-DO-NOT-ECHO")
     expect(JSON.stringify(result)).not.toContain("secret-do-not-echo")
   })
+})
+
+it("reserves a Bedrock model probe before sending and keeps IAM discovery out of the charge", async () => {
+  const ledger = jest.requireMock<typeof import("@/lib/ai/ledgered-model-call")>(
+    "@/lib/ai/ledgered-model-call"
+  )
+  const reserve = jest
+    .spyOn(ledger, "withLedgeredGeneration")
+    .mockRejectedValue(new Error("budget refused"))
+  const generateText = jest.fn()
+  try {
+    const { test } = await testAndDiscoverBedrock(
+      {
+        providerId: "bedrock",
+        enabled: true,
+        defaultModel: "model-a",
+        bedrock: { authMode: "api-key", apiKey: "fixture", region: "us-east-1" },
+      },
+      { generateText, discover: jest.fn() }
+    )
+    expect(reserve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        binding: expect.objectContaining({ providerId: "bedrock", modelId: "model-a" }),
+        maxOutputTokens: 4,
+      }),
+      expect.any(Function)
+    )
+    expect(test.success).toBe(false)
+    expect(generateText).not.toHaveBeenCalled()
+  } finally {
+    reserve.mockRestore()
+  }
 })

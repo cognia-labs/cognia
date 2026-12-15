@@ -38,6 +38,7 @@ import {
   __setRemoteRunDepsForTests,
   type ExternalRunManager,
   type RemoteRunFrame,
+  type RemoteRunDeps,
 } from "./remote-run-service"
 import { resolveExternalAgentModels } from "../../session/session-models"
 
@@ -98,7 +99,11 @@ let restore: (() => void) | undefined
 let h: Harness
 
 function evt(over: Partial<ExternalAgentEvent> & { type: string }): ExternalAgentEvent {
-  return { timestamp: new Date(0), ...over } as ExternalAgentEvent
+  return {
+    timestamp: new Date(0),
+    ...(over.type === "message_delta" ? { delta: { type: "text", text: "" } } : {}),
+    ...over,
+  } as ExternalAgentEvent
 }
 
 function setup(
@@ -182,6 +187,7 @@ function setup(
     notifyNeedsInput: async () => undefined,
     persistSessionOwner: async () => undefined,
     loadSessionOwner: async () => null,
+    persistRunOutcome: async () => undefined,
     forgetPersistedSessionOwner: async () => undefined,
   })
 
@@ -1117,7 +1123,7 @@ describe("delivery", () => {
   })
 
   it("publishes the terminal frame again after settling, with the same seq", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       await start()
       h.emit(evt({ type: "message_delta" }))
@@ -1134,7 +1140,7 @@ describe("delivery", () => {
   })
 
   it("recovers a terminal frame whose first publish failed through its retransmission", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       failingPublish((frame, attempt) => frame.terminal !== undefined && attempt <= 4)
       await start()
@@ -1151,7 +1157,7 @@ describe("delivery", () => {
   })
 
   it("heartbeats an active run with frame seq 0 and how far its frames went, then stops", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       await start()
       h.emit(evt({ type: "message_delta" }))
@@ -1342,7 +1348,7 @@ describe("reporting the session's models", () => {
 
   it("does not hold the terminal frame for a report that never comes", async () => {
     fetchSessionModelSurface.mockReturnValue(new Promise(() => {}))
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       h.emit(evt({ type: "message_delta", sessionId: "kimi-session" }))
       h.finish()
@@ -1685,7 +1691,7 @@ describe("decisions", () => {
 
 describe("the decision timeout", () => {
   it("denies rather than allows when nobody answers", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     setup()
     await startRemoteExternalRun({
       runId: "run-1",
@@ -1706,7 +1712,7 @@ describe("the decision timeout", () => {
   })
 
   it("cancels an unanswered elicitation instead of declining it", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     setup()
     await startRemoteExternalRun({
       runId: "run-1",
@@ -1721,7 +1727,7 @@ describe("the decision timeout", () => {
   })
 
   it("holds the expiry while an answer is in flight and applies it if that answer fails", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     setup()
     await startRemoteExternalRun({
       runId: "run-1",
@@ -1761,7 +1767,7 @@ describe("the decision timeout", () => {
   })
 
   it("does not fire for a question that was answered", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     setup()
     await startRemoteExternalRun({
       runId: "run-1",
@@ -2402,6 +2408,20 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
         base: { kind: "gitRef", gitRef: "origin/develop" },
         worktreeName: "fix/second",
       })
+      const request = { agentId: "eac_1", chatSessionId: "chat-multi", manager: h.manager }
+      await expect(
+        defaultPlaceRemoteRun(request, {
+          hostWorkingDirectory: async () => "/host/repo-a",
+        })
+      ).rejects.toMatchObject({ code: "host_project_source_unavailable" })
+      await getDb().projects.update("proj-multi", {
+        roots: [{ id: "r-primary", path: "/host/repo-a", isPrimary: true }],
+      })
+      await expect(
+        defaultPlaceRemoteRun(request, {
+          hostWorkingDirectory: async ({ cwd }) => cwd,
+        })
+      ).rejects.toMatchObject({ code: "host_project_source_unavailable" })
       expect(placed.observeInPlace).toBeUndefined()
     } finally {
       await fixture.dispose()
@@ -2435,6 +2455,21 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
         },
         createdAt: 1,
         updatedAt: 1,
+      } as never)
+
+      // A stale pick must not resolve to the project's first enabled
+      // environment or fall through to an unsandboxed host process.
+      await expect(
+        defaultPrepareRemoteExecution(
+          { agentId: "eac_1", chatSessionId: "chat-env", manager: h.manager },
+          { isHeadless: () => false, placeAgentRun: placeAgentRunMock }
+        )
+      ).rejects.toMatchObject({ code: "catalog_entry_unavailable" })
+      expect(placeAgentRunMock).not.toHaveBeenCalled()
+      await getDb().projectEnvironments.put({
+        id: "env-docker-1",
+        projectId: "proj-env",
+        isEnabled: true,
       } as never)
 
       // Refused environment blocks the desktop Host run before spawn.
@@ -2547,6 +2582,8 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
         },
       ])
 
+      h.emit(evt({ type: "message_delta", delta: { type: "text", text: "prefix" } } as never))
+      await flush()
       // Owner device sees running run and pending decision payload via runStatus query.
       const ownerView = (
         await executeRemoteSessionOperation(
@@ -2566,6 +2603,7 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
         state: "running",
         externalSessionId: "ext-push",
       })
+      expect(ownerView.run?.finalResponse).toBe("prefix")
       expect(ownerView.pendingDecisions).toHaveLength(1)
       expect(ownerView.pendingDecisions[0]).toMatchObject({
         decisionId: "run-push:perm-1",
@@ -2715,7 +2753,7 @@ describe("approval push, reopen runStatus query, and Host restart ownership reco
         pushed.push(payload)
       },
     })
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const runPromise = startRemoteExternalRunImpl({
         runId: "run-nonblock",
@@ -2879,7 +2917,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
         stamp: STAMP,
         prompt: "fail me",
       })
-      h.fail(new Error("boom"))
+      h.fail("boom")
       await flush()
 
       await startRemoteExternalRun({
@@ -2889,7 +2927,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
         prompt: "cancel me",
       })
       await cancelRemoteExternalRun("a2-cancel")
-      h.fail(new Error("aborted"))
+      h.fail("aborted")
       await flush()
 
       expect(outcomes).toEqual(["failed", "cancelled"])
@@ -2974,6 +3012,82 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     }
   })
 
+  it("flags a clipped result and bounds all responses in a session together", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({ id: "durable", title: "Test", createdAt: 1, updatedAt: 1 })
+      const entry = { chatSessionId: "durable", agentId: "a", state: "completed" as const, seq: 1 }
+      await defaultPersistRunOutcome({ ...entry, runId: "old", settledAt: 1, finalResponse: "old" })
+      await defaultPersistRunOutcome({
+        ...entry,
+        runId: "big",
+        settledAt: 2,
+        finalResponse: "a".repeat(2_000_000),
+      })
+      const stored = await defaultLoadPersistedRunOutcome("durable", "big")
+      expect(stored?.finalResponse).toHaveLength(20 * 65_536)
+      expect(stored).toHaveProperty("finalResponseTruncated", true)
+      expect(await defaultLoadPersistedRunOutcome("durable", "old")).toBeNull()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("returns an interrupted status only to the owner when the Host restarts mid-run", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const undo = __setRemoteRunDepsForTests({
+      persistRunOutcome: defaultPersistRunOutcome,
+      loadPersistedRunOutcome: defaultLoadPersistedRunOutcome,
+    })
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      const chatSessionId = "interrupted"
+      const runId = "run-interrupted"
+      await getDb().sessions.put({
+        id: chatSessionId,
+        title: "Interrupted",
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const status = async (callerDeviceId: string) =>
+        (
+          await executeRemoteSessionOperation(
+            {
+              chatSessionId,
+              requestId: "check",
+              externalSessionId: "pending",
+              stamp: STAMP,
+              callerDeviceId,
+              action: { operation: "runStatus", runId },
+            },
+            true
+          )
+        ).value
+      await startRemoteExternalRun({
+        chatSessionId,
+        runId,
+        stamp: STAMP,
+        prompt: "hello",
+        callerDeviceId: "phone",
+      })
+      expect(await status("phone")).toMatchObject({ run: { state: "running" } })
+      __resetRemoteRunStateForTests()
+      const result = await status("phone")
+      expect(result).toMatchObject({
+        run: { state: "unknown", error: "external_agent_run_interrupted" },
+        pendingDecisions: [],
+      })
+      expect(result).not.toHaveProperty("run.settledAt")
+      expect(await status("other")).not.toHaveProperty("run.error")
+    } finally {
+      undo()
+      await fixture.dispose()
+    }
+  })
+
   it("F2: persists settled outcome and finalResponse across Host restart for runStatus queries", async () => {
     const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
     await fixture.initialize()
@@ -2997,9 +3111,15 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
         prompt: "summarize",
         callerDeviceId: "phone-f2",
       })
+      expect(await defaultLoadPersistedRunOutcome("chat-f2", "run-f2-durable")).toMatchObject({
+        state: "unknown",
+        error: "external_agent_run_interrupted",
+        deviceId: "phone-f2",
+      })
+      const answer = "a".repeat(70_000) + "Recovered answer after restart"
       h.finish({
         sessionId: "ext-f2",
-        finalResponse: "Recovered answer after restart",
+        finalResponse: answer,
         tokenUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
       })
       await flush()
@@ -3028,7 +3148,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
             runId: "run-f2-durable",
             state: "completed",
             externalSessionId: "ext-f2",
-            finalResponse: "Recovered answer after restart",
+            finalResponse: answer,
             tokenUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
           },
         })
@@ -3059,20 +3179,20 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
 
   it("R-07: keeps runStatus as running instead of unknown while workspace.settle is in flight", async () => {
     let releaseWorkspace!: () => void
+    let notifySettling!: () => void
     const settleStarted = new Promise<void>((resolve) => {
-      // resolved when workspace.settle enters
-      h.workspaceSettle = async () => {
-        resolve()
-        await new Promise<void>((done) => {
-          releaseWorkspace = done
-        })
-      }
+      notifySettling = resolve
     })
     const undo = __setRemoteRunDepsForTests({
       openWorkspace: async () => ({
         workingDirectory: "/tmp/ws",
+        runs: [],
         settle: async () => {
-          await h.workspaceSettle?.()
+          notifySettling()
+          await new Promise<void>((resolve) => {
+            releaseWorkspace = resolve
+          })
+          return []
         },
       }),
       placeRun: async () => ({ workingDirectory: "/tmp/ws" }),
@@ -3112,7 +3232,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
   })
 
   it("R-08: cancelRemoteExternalRun honours cancellation while startRemoteExternalRun is still in startingRuns", async () => {
-    let resolveAdmit!: (v: Awaited<ReturnType<typeof h.admit>>) => void
+    let resolveAdmit!: (v: Awaited<ReturnType<RemoteRunDeps["admit"]>>) => void
     const undo = __setRemoteRunDepsForTests({
       admit: () =>
         new Promise((resolve) => {
@@ -3157,6 +3277,38 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     }
   })
 
+  it("bounds a cancelled partial response and prefers the manager's settled answer", async () => {
+    const request = {
+      chatSessionId: "chat-partial",
+      stamp: STAMP,
+      prompt: "stream",
+      callerDeviceId: "phone",
+    }
+    for (const runId of ["cancelled", "completed"]) {
+      await startRemoteExternalRun({ ...request, runId })
+      h.emit({
+        type: "content_block_start",
+        timestamp: new Date(),
+        role: "assistant",
+        block: { type: "text", text: "prefix" },
+      })
+      h.emit({
+        type: "message_delta",
+        timestamp: new Date(),
+        delta: { type: "text", text: "x".repeat(20 * 65_536) },
+      })
+      if (runId === "cancelled") await cancelRemoteExternalRun(runId, request.callerDeviceId)
+      h.finish({ finalResponse: "settled" })
+      await flush()
+      const { run } = inspectRemoteExternalRuns({ ...request, runId })
+      expect(run?.state).toBe(runId)
+      expect(run?.finalResponseTruncated).toBe(runId === "cancelled" ? true : undefined)
+      expect(run?.finalResponse).toBe(
+        runId === "cancelled" ? "prefix" + "x".repeat(20 * 65_536 - 6) : "settled"
+      )
+    }
+  })
+
   it("P2-4: preserves streamed text deltas into finalResponse when a run fails mid-turn", async () => {
     await startRemoteExternalRun({
       runId: "p2-4-partial",
@@ -3165,19 +3317,28 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
       prompt: "stream",
       callerDeviceId: "phone-p2-4",
     })
+    const base = { sessionId: "ext-p2-4", timestamp: new Date() }
+    h.emit({ ...base, type: "message_delta", delta: { type: "text", text: "partial " } })
+    h.emit({ ...base, type: "message_delta", delta: { type: "thinking", text: "reasoning" } })
     h.emit({
-      type: "message_delta",
-      sessionId: "ext-p2-4",
-      timestamp: new Date(),
-      delta: "partial ",
-    } as never)
+      ...base,
+      type: "content_block_delta",
+      role: "user",
+      block: { type: "text", text: "user echo" },
+    })
     h.emit({
-      type: "message_delta",
-      sessionId: "ext-p2-4",
-      timestamp: new Date(),
-      delta: "answer",
-    } as never)
-    h.fail(new Error("boom mid-stream"))
+      ...base,
+      type: "content_block_delta",
+      channel: "thought",
+      block: { type: "text", text: "thought" },
+    })
+    h.emit({
+      ...base,
+      type: "content_block_delta",
+      role: "assistant",
+      block: { type: "text", text: "answer" },
+    })
+    h.fail("boom mid-stream")
     await flush()
 
     const view = inspectRemoteExternalRuns({

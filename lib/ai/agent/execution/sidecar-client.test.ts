@@ -262,7 +262,7 @@ describe("connector approval review settlement", () => {
     })
 
     it("lets a finished turn's switched-away Host go and then refuses its late controls", async () => {
-      jest.useFakeTimers()
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
       try {
         const a = hostA()
         callSpy.mockResolvedValue(undefined)
@@ -327,7 +327,7 @@ describe("connector approval review settlement", () => {
     })
 
     it("pins a send that names no route to the Host it dispatched to", async () => {
-      jest.useFakeTimers()
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
       const endHandlers: Array<(event: unknown) => void> = []
       const remoteA = {
         call: jest.fn(async (..._args: unknown[]) => undefined),
@@ -369,7 +369,7 @@ describe("connector approval review settlement", () => {
     })
 
     it("keeps an in-flight turn's Host however long it runs", async () => {
-      jest.useFakeTimers()
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
       try {
         const a = hostA()
         callSpy.mockResolvedValue(undefined)

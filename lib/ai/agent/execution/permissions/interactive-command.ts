@@ -103,8 +103,39 @@ function hasAnyFlag(args: string[], specs: FlagSpec[]): boolean {
   return specs.some((s) => hasFlag(args, s))
 }
 
-const EDITORS = new Set(["vi", "vim", "nvim", "nano", "emacs", "pico", "ed", "micro"])
-const PAGERS = new Set(["top", "htop", "less", "more", "man"])
+const EDITORS = new Set([
+  "vi",
+  "vim",
+  "nvim",
+  "nano",
+  "emacs",
+  "pico",
+  "ed",
+  "micro",
+  "hx",
+  "helix",
+])
+const PAGERS = new Set([
+  "top",
+  "htop",
+  "btop",
+  "glances",
+  "less",
+  "more",
+  "man",
+  "lazygit",
+  "tig",
+  "fzf",
+  "tmux",
+  "screen",
+  "ncdu",
+  "ranger",
+  "lf",
+  "yazi",
+  "k9s",
+  "mc",
+])
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "ksh", "tcsh", "csh", "dash"])
 const REPLS = new Set([
   "python",
   "python3",
@@ -333,6 +364,18 @@ function classifySegment(head: string, args: string[]): InteractiveDetection | n
   if (PAGERS.has(head)) {
     return { interactive: true, head, reason: `${head} is a pager / full-screen program` }
   }
+  if (SHELLS.has(head)) {
+    // Bare interactive shell (`zsh`, `bash`, `fish`) with no script or `-c` flag (P42).
+    const disqualified = positionalArgs(args).length > 0 || hasAnyFlag(args, REPL_ACTION_FLAGS)
+    if (!disqualified) {
+      return {
+        interactive: true,
+        head,
+        reason: `${head} with no script or -c starts an interactive shell`,
+      }
+    }
+    return null
+  }
   if (REPLS.has(head)) {
     const disqualified = positionalArgs(args).length > 0 || hasAnyFlag(args, REPL_ACTION_FLAGS)
     if (!disqualified) {
@@ -466,6 +509,99 @@ function stripHeredocBodies(command: string): string {
 }
 
 /**
+ * Inspect a raw segment for `sudo`/`doas` (including behind outer wrappers like
+ * `env FOO=1 sudo ...`, `time sudo ...`, `nohup sudo ...`), scanning ONLY
+ * `sudo`/`doas`'s own option prefix (never the inner command's flags like
+ * `head -n 5`) and flagging `sudo -i`/`-s` interactive root shells (P42).
+ */
+function classifyPrivilegeEscalation(
+  rawHead: string,
+  rawArgs: string[]
+): InteractiveDetection | null {
+  const SUDO_VALUE_FLAGS = new Set(["u", "g", "p", "C", "T", "r", "t", "h", "U", "D", "R"])
+  const DOAS_VALUE_FLAGS = new Set(["u", "C"])
+  const OUTER_WRAPPERS = new Set(["env", "time", "nohup", "nice", "command", "builtin"])
+
+  let head = rawHead
+  let args = rawArgs
+  for (let depth = 0; depth < 6 && OUTER_WRAPPERS.has(head); depth++) {
+    let i = 0
+    while (i < args.length) {
+      const tok = args[i] ?? ""
+      if (tok === "--") {
+        i++
+        break
+      }
+      if (head === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+        i++
+        continue
+      }
+      if (tok.startsWith("-")) {
+        // `-u VAR` on `env` or `-n 10` on `nice` consumes the next token.
+        if (
+          ((head === "env" && tok === "-u") || (head === "nice" && tok === "-n")) &&
+          i + 1 < args.length
+        ) {
+          i += 2
+          continue
+        }
+        i++
+        continue
+      }
+      break
+    }
+    if (i >= args.length) return null
+    head = args[i]!
+    args = args.slice(i + 1)
+  }
+
+  if (head !== "sudo" && head !== "doas") return null
+  const valueFlags = head === "sudo" ? SUDO_VALUE_FLAGS : DOAS_VALUE_FLAGS
+  const ownFlags: string[] = []
+  let idx = 0
+  while (idx < args.length) {
+    const tok = args[idx] ?? ""
+    if (tok === "--") {
+      idx++
+      break
+    }
+    if (!tok.startsWith("-") || tok === "-") break
+    ownFlags.push(tok)
+    if (
+      !tok.startsWith("--") &&
+      tok.length >= 2 &&
+      valueFlags.has(tok[tok.length - 1]!) &&
+      idx + 1 < args.length
+    ) {
+      idx += 2
+      continue
+    }
+    idx++
+  }
+
+  const nonInteractive = hasAnyFlag(ownFlags, [{ short: "n" }, { long: "non-interactive" }])
+  const interactiveShell =
+    head === "sudo" &&
+    hasAnyFlag(ownFlags, [{ short: "i" }, { long: "login" }, { short: "s" }, { long: "shell" }])
+  if (interactiveShell) {
+    return {
+      interactive: true,
+      head,
+      reason: "sudo -i/-s launches an interactive root shell on a TTY",
+    }
+  }
+  const hasInnerCommand = idx < args.length
+  if (hasInnerCommand && !nonInteractive) {
+    return {
+      interactive: true,
+      head,
+      reason: `${head} without -n may prompt for a password on a TTY`,
+    }
+  }
+  return null
+}
+
+/**
  * Decide whether a command line would block on a TTY. Any single segment being
  * interactive makes the whole line interactive.
  */
@@ -474,6 +610,8 @@ export function detectInteractiveCommand(command: string): InteractiveDetection 
     const { head, args } = peelWrappers(seg.head, seg.args)
     const verdict = classifySegment(head, args)
     if (verdict?.interactive) return verdict
+    const priv = classifyPrivilegeEscalation(seg.head, seg.args)
+    if (priv?.interactive) return priv
   }
   return { interactive: false, reason: "no interactive command detected" }
 }

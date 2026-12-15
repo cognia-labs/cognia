@@ -145,6 +145,17 @@ export function renderDispatchOutcomeForModel(
     }
     return `[${label}] Subagent terminated early due to ${envelope.message}`
   }
+  const deliverables = r.deliverables
+  if (deliverables && deliverables.length > 0) {
+    const manifestLines = deliverables.map(
+      (item) =>
+        `- assetId:${item.assetId} | ${item.filename} (${item.mediaType}, ${item.byteSize} B, sha256:${item.sha256.slice(0, 12)}, permission:${item.permission})`
+    )
+    return [
+      `[${label}]\n${r.text}`,
+      `[Deliverables]\n${manifestLines.join("\n")}\nCall deliver_file({assetId:"..."}) to deliver any selected file to the user.`,
+    ].join("\n\n")
+  }
   return `[${label}]\n${r.text}`
 }
 
@@ -154,6 +165,10 @@ export function renderDispatchOutcomeForModel(
  * The text stays with the result; the run journal never sees it.
  */
 export function dispatchResultOutcome(result: SubagentDispatchResultWithPause): ChildRunOutcome {
+  const deliverables =
+    result.deliverables && result.deliverables.length > 0
+      ? { deliverables: result.deliverables }
+      : {}
   if (result.finishReason === "cancelled") return { status: "cancelled", error: result.text }
   if (result.finishReason === "waiting") {
     return {
@@ -165,5 +180,5 @@ export function dispatchResultOutcome(result: SubagentDispatchResultWithPause): 
   if (result.errorEnvelope || result.rejection || result.finishReason === "error") {
     return { status: "failed", error: result.errorEnvelope?.message ?? result.text }
   }
-  return { status: "completed", text: result.text }
+  return { status: "completed", text: result.text, ...deliverables }
 }

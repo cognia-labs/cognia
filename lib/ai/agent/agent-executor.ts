@@ -24,6 +24,9 @@
 import { isPluginInterceptorRefusal } from "@cognia/agent-config-types/plugin-interception"
 import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import { streamText, type ModelMessage } from "ai"
+import { Validator } from "jsonschema"
+import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
+import { uncachedInputTokens } from "@/lib/ai/chat/usage-normalize"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import {
@@ -1112,10 +1115,9 @@ export async function runCompletionRail(
 
   // A per-run `provider` override wins over the snapshot default so a
   // cross-provider subagent targets its own provider on the text channel too.
-  const overrideProvider =
-    config.provider ?? config.defaultProvider ?? liveSettings?.defaultProvider
+  const overrideProvider = config.provider
   const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: overrideProvider,
+    defaultProvider: overrideProvider ?? config.defaultProvider ?? liveSettings?.defaultProvider,
     providerSettings: providerSettings as ExecuteAgentConfig["providerSettings"],
     customProviders: customProviders as ExecuteAgentConfig["customProviders"],
   })
@@ -1213,6 +1215,10 @@ export async function runCompletionRail(
           : {}),
       }
     : basePolicy
+  const ledgerText = [
+    ...(config.priorMessages ?? []).map((message) => message.content),
+    prompt,
+  ].join("\n")
   const plan = await engine.planRoute({
     surface: "agent",
     selection: autoRequested
@@ -1221,7 +1227,7 @@ export async function runCompletionRail(
         ? { kind: "alias", alias: aliasRequested }
         : { kind: "manual", ...manualSelection! },
     promptText: prompt,
-    estimatedInputTokens: estimateCJKTokenCount(prompt),
+    estimatedInputTokens: estimateCJKTokenCount(ledgerText) + estimateCJKTokenCount(system ?? ""),
     taskHints: {
       // What the run config already knows: transcript depth when the caller
       // carried one (text-channel multi-turn), fenced code in the task prompt,
@@ -1252,10 +1258,6 @@ export async function runCompletionRail(
   // is `agentsWorkflows`, and off — the default — no lease is taken and the
   // request below is exactly what it was.
   const { beginLedgeredGeneration, usageOfResult } = await import("@/lib/ai/ledgered-model-call")
-  const ledgerText = [
-    ...(config.priorMessages ?? []).map((message) => message.content),
-    prompt,
-  ].join("\n")
   const operationId = `completion:${globalThis.crypto.randomUUID()}`
   const sessionId = config.sessionId ?? operationId
 
@@ -1269,6 +1271,8 @@ export async function runCompletionRail(
     let budget: import("@/lib/execution/run-budget-rail").RailBudget | undefined
     let sent = false
     let streamed = false
+    let metered: import("@/lib/execution/run-budget-rail").MeteredUsage | undefined
+    let billed: ReturnType<typeof usageOfResult> = null
     try {
       const resolution = resolveFeatureProvider(
         {
@@ -1294,8 +1298,7 @@ export async function runCompletionRail(
         providerSettings,
         customProviders,
       } as AppSettings)
-      // Reserved right before the request leaves; a refusal throws here and the
-      // attempt is treated like any failed candidate (the next one is tried).
+      // A ledger refusal terminates the request before any provider dispatch.
       lease = await beginLedgeredGeneration({
         binding: {
           surface: "agentsWorkflows",
@@ -1368,6 +1371,10 @@ export async function runCompletionRail(
             }
           : undefined
       )
+      const terminal = createTextStreamTerminal()
+      options.onError = terminal.onError
+      const signal = budget?.signal ?? attemptSignal
+      signal.throwIfAborted()
       sent = true
       const result = streamText(options as Parameters<typeof streamText>[0])
       let text = ""
@@ -1382,43 +1389,42 @@ export async function runCompletionRail(
           { type: "text-delta", text: chunk },
           semanticContext
         )
+        signal.throwIfAborted()
         text += projected.text
         config.onDelta?.(projected.text)
         config.onEvent?.({ type: "text-delta", delta: projected.text })
       }
-      const finishReason = await result.finishReason
       const rawUsage = await Promise.resolve(result.usage).catch(() => undefined)
-      const inputTokens = Number(rawUsage?.inputTokens ?? 0) || 0
-      const outputTokens = Number(rawUsage?.outputTokens ?? 0) || 0
       const providerMetadata = await Promise.resolve(result.providerMetadata).catch(() => undefined)
-      const billed = usageOfResult(rawUsage, providerMetadata)
+      // Fusion settles the SDK's inclusive totals. The run budget and Agent
+      // usage price cache reads/writes separately, so split at this boundary.
+      if (rawUsage?.inputTokens !== undefined && rawUsage.outputTokens !== undefined) {
+        billed = usageOfResult(rawUsage, providerMetadata)
+        metered = {
+          inputTokens: uncachedInputTokens(rawUsage),
+          outputTokens: rawUsage.outputTokens,
+          cacheReadTokens: billed?.cacheReadTokens ?? 0,
+          cacheCreationTokens: billed?.cacheWriteTokens ?? 0,
+        }
+      }
+      const finishReason = await terminal.finish(result, signal)
       if (lease) await lease.succeeded(billed)
-      await budget?.finish(
-        rawUsage
-          ? {
-              inputTokens,
-              outputTokens,
-              cacheReadTokens: billed?.cacheReadTokens ?? 0,
-              cacheCreationTokens: billed?.cacheWriteTokens ?? 0,
-            }
-          : undefined,
-        true
-      )
+      await budget?.finish(metered, true)
       controller.complete()
       return {
         text,
-        finishReason: typeof finishReason === "string" ? finishReason : undefined,
+        finishReason,
         channel: "text",
         toolsAvailable: false,
-        ...(rawUsage
+        ...(metered
           ? {
               usage: {
-                inputTokens,
-                outputTokens,
-                totalTokens: inputTokens + outputTokens,
-                ...(billed?.cacheReadTokens ? { cacheReadTokens: billed.cacheReadTokens } : {}),
-                ...(billed?.cacheWriteTokens
-                  ? { cacheCreationTokens: billed.cacheWriteTokens }
+                inputTokens: metered.inputTokens!,
+                outputTokens: metered.outputTokens!,
+                totalTokens: metered.inputTokens! + metered.outputTokens!,
+                ...(metered.cacheReadTokens ? { cacheReadTokens: metered.cacheReadTokens } : {}),
+                ...(metered.cacheCreationTokens
+                  ? { cacheCreationTokens: metered.cacheCreationTokens }
                   : {}),
               },
             }
@@ -1428,13 +1434,13 @@ export async function runCompletionRail(
       }
     } catch (error) {
       lastError = error
-      // A request that never left spent nothing; one that did has no bill here.
-      await budget?.finish(sent ? undefined : { inputTokens: 0, outputTokens: 0 }, !sent)
+      // A terminal error may carry measured usage. Preserve it even though
+      // the text is unusable. Without a measured bill keep the original hold.
+      await budget?.finish(sent ? metered : { inputTokens: 0, outputTokens: 0 }, !sent || !!metered)
       if (lease) {
-        // Text already arrived, so the request was billed and its bill never
-        // read: the money stays held. Before any text the error says what
-        // happened (an abort books unknown, a refused request books failed).
-        await (streamed ? lease.unknown("stream_interrupted") : lease.failed(error))
+        await (streamed && !billed
+          ? lease.unknown("stream_interrupted")
+          : lease.failed(error, billed))
       }
       if (config.abortSignal?.aborted) {
         controller.cancel()
@@ -1442,7 +1448,11 @@ export async function runCompletionRail(
       }
       if (
         error instanceof Error &&
-        (error.name === "InterceptorGuardDeniedError" ||
+        (error.name === "RouterFusionRefusalError" ||
+          error.name === "RunBudgetError" ||
+          error.name === "AI_InvalidPromptError" ||
+          error.name === "AI_InvalidArgumentError" ||
+          error.name === "InterceptorGuardDeniedError" ||
           error.name === "InterceptorFailClosedError")
       ) {
         controller.cancel()
@@ -1491,5 +1501,9 @@ function finalizeStructured(
   if (!outputFormat) return {}
   const { value, error } = parseStructured(text)
   if (error) return { parseError: error }
+  const validation = new Validator().validate(value, outputFormat.schema)
+  if (!validation.valid) {
+    return { parseError: validation.errors.map((issue) => issue.stack).join("; ") }
+  }
   return { object: value }
 }

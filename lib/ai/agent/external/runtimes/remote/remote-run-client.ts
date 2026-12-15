@@ -22,6 +22,7 @@
  * `1, 3, 4` and settled as a success (audit F1).
  */
 
+import type { UIMessage } from "ai"
 import { getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {
   captureTaskWorkspaceOrigin,
@@ -164,6 +165,8 @@ export interface PersistedRemoteExternalRun {
   origin: TaskWorkspaceOrigin
   externalSessionId?: string
   startedAt: number
+  userMessageId?: string
+  assistantMessageId?: string
   outcomeUnknown?: boolean
 }
 
@@ -337,8 +340,15 @@ export async function queryRemoteExternalRunStatus(input: {
   externalSessionId?: string
   origin?: TaskWorkspaceOrigin
 }): Promise<RemoteExternalRunInspection> {
-  const origin = input.origin ?? captureTaskWorkspaceOrigin()
-  if (origin.kind !== "local") {
+  const tracked = getPendingRemoteRun(input.chatSessionId)
+  const origin =
+    input.origin ??
+    (tracked && tracked.runId === input.runId ? tracked.origin : captureTaskWorkspaceOrigin())
+  const currentOrigin = captureTaskWorkspaceOrigin()
+  if (
+    origin.kind !== "local" &&
+    (currentOrigin.kind === "local" || sameTaskWorkspaceOrigin(origin, currentOrigin))
+  ) {
     const statusAvailability = hostConfigsAvailability(HOST_CONFIG_CAPABILITIES.runStatusQuery)
     if (!statusAvailability.ok && statusAvailability.reason === "unsupported") {
       throw new HostConfigsUnsupportedError("unsupported", HOST_CONFIG_CAPABILITIES.runStatusQuery)
@@ -351,7 +361,11 @@ export async function queryRemoteExternalRunStatus(input: {
     {
       requestId,
       chatSessionId: input.chatSessionId,
-      externalSessionId: input.externalSessionId || input.runId || input.chatSessionId,
+      externalSessionId:
+        input.externalSessionId ||
+        (tracked?.runId === input.runId ? tracked?.externalSessionId : undefined) ||
+        input.runId ||
+        input.chatSessionId,
       stamp: { ...input.stamp },
       action: {
         operation: "runStatus",
@@ -396,7 +410,7 @@ async function waitForSessionHydrated(
       if (!state.sessions[chatSessionId]?.messagesLoading) finish(true)
     })
     // Safety cap so a slice that never completes loading cannot wedge recovery.
-    const timer = setTimeout(() => finish(!isCancelled()), 10_000)
+    const timer = setTimeout(() => finish(false), 10_000)
     ;(timer as { unref?: () => void }).unref?.()
     if (isCancelled()) finish(false)
     else if (!useChatStore.getState().sessions[chatSessionId]?.messagesLoading) finish(true)
@@ -410,14 +424,16 @@ async function waitForSessionHydrated(
 async function ensureRecoveredAsyncQuestionsCard(
   chatSessionId: string,
   event: Extract<ExternalAgentEvent, { type: "async_questions" }>,
-  questionRequestId: string
+  questionRequestId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
-  const hydrated = await waitForSessionHydrated(chatSessionId, () => false)
+  const hydrated = await waitForSessionHydrated(chatSessionId, () => isCurrent?.() === false)
   if (!hydrated) return
   const [{ useChatStore }, { applyExternalAgentEventToParts }] = await Promise.all([
     import("@/stores/chat"),
     import("../../session/event-to-parts"),
   ])
+  if (isCurrent?.() === false) return
   const slice = useChatStore.getState().sessions[chatSessionId]
   const messages = slice?.messages ?? []
   const itemKey = event.messageId ?? event.requestId
@@ -475,10 +491,12 @@ export async function rehydrateRemotePendingDecisions(input: {
   chatSessionId: string
   agentId: string
   inspection: RemoteExternalRunInspection
+  isCurrent?: () => boolean
   hostAnswersUnsupported?: boolean
 }): Promise<number> {
   const pendingList = input.inspection.pendingDecisions ?? []
-  if (pendingList.length === 0) return 0
+  const checkedRun = input.inspection.run?.runId
+  if (!checkedRun && pendingList.length === 0) return 0
   const [
     {
       hasStructuredUserInput,
@@ -486,6 +504,7 @@ export async function rehydrateRemotePendingDecisions(input: {
       registerExternalElicitation,
       registerExternalQuestionTarget,
       registerExternalUserInputPermission,
+      releaseExternalApprovals,
     },
     { useChatStore },
     { useExternalElicitationStore },
@@ -495,9 +514,62 @@ export async function rehydrateRemotePendingDecisions(input: {
     import("@/stores/agent/external-elicitation-store"),
   ])
 
+  if (input.isCurrent?.() === false) return 0
+  // Only a snapshot for this run can retire its cards. A session can also
+  // contain local decisions or prompts from a different run.
+  if (
+    checkedRun &&
+    (input.inspection.run?.state !== "unknown" ||
+      input.inspection.run.error === "external_agent_run_interrupted")
+  ) {
+    const live = new Set(pendingList.map((item) => item.decisionId))
+    const stale = (id: string) => id.startsWith(checkedRun + ":") && !live.has(id)
+    const chat = useChatStore.getState()
+    const removed = new Set(releaseExternalApprovals(input.chatSessionId, stale))
+    for (const id of removed) chat.clearApproval(id, input.chatSessionId)
+    const forms = useExternalElicitationStore.getState()
+    for (const form of forms.bySession[input.chatSessionId] ?? []) {
+      if (form.remoteDecisionId && stale(form.remoteDecisionId))
+        forms.remove(input.chatSessionId, form.request.id)
+    }
+    for (const [id, pin] of decisionOrigins) {
+      if (!stale(id)) continue
+      decisionOrigins.delete(id)
+      if (!runOrigins.has(checkedRun))
+        void pin.target.then((target) => target.close()).catch(() => undefined)
+    }
+    const rows = chat.sessions[input.chatSessionId]?.messages
+    const owner = getPendingRemoteRun(input.chatSessionId)
+    const assistantId = owner?.runId === checkedRun ? owner.assistantMessageId : undefined
+    if (rows && (removed.size || assistantId)) {
+      const next = rows.map((row) => {
+        if (row.role !== "assistant") return row
+        const parts = row.parts.map((part) => {
+          if (part.type !== "data-async-questions") return part
+          const data = part.data as {
+            requestId?: string
+            responseRequestId?: string
+            closed?: boolean
+          }
+          if (data.closed) return part
+          const retired = data.requestId && removed.has(data.requestId)
+          const missing =
+            row.id === assistantId &&
+            data.responseRequestId &&
+            !pendingList.some((item) => item.responseRequestId === data.responseRequestId)
+          return retired || missing ? { ...part, data: { ...data, closed: true } } : part
+        })
+        return parts.some((part, i) => part !== row.parts[i]) ? { ...row, parts } : row
+      })
+      if (next.some((row, i) => rows[i] !== row))
+        chat.replaceSessionMessages(input.chatSessionId, next)
+    }
+  }
+
   let restored = 0
   for (const item of pendingList) {
     const event = item.event
+    if (input.isCurrent?.() === false) break
     if (!event) continue
     if (event.type === "permission_request") {
       if (hasStructuredUserInput(event.request)) {
@@ -544,9 +616,12 @@ export async function rehydrateRemotePendingDecisions(input: {
         remoteDecisionId: item.decisionId,
       })
       if (registered) {
-        await ensureRecoveredAsyncQuestionsCard(input.chatSessionId, event, registered).catch(
-          () => undefined
-        )
+        await ensureRecoveredAsyncQuestionsCard(
+          input.chatSessionId,
+          event,
+          registered,
+          input.isCurrent
+        ).catch(() => undefined)
         restored += 1
       }
     }
@@ -579,6 +654,11 @@ function attachRecoveredRunningStream(input: {
   agentId: string
   origin: TaskWorkspaceOrigin
   initialSeq?: number
+  initialText?: string
+  stamp: ExternalAgentConfigStamp
+  assistantMessageId?: string
+  userMessageId?: string
+  isActive: () => boolean
 }): (() => void) | undefined {
   const { runId, chatSessionId, agentId, origin, initialSeq } = input
   // If an in-process turn (or an earlier recovery subscription) already holds
@@ -588,15 +668,42 @@ function attachRecoveredRunningStream(input: {
 
   let disposed = false
   let terminated = false
-  const recoveredAssistantId = `assistant-recovered-${runId}`
-  let recoveredParts: unknown[] = []
-  let seededFromStore = false
-  let wroteAssistant = false
+  const recoveredAssistantId = input.assistantMessageId ?? `assistant-recovered-${runId}`
+  const isStale = () => disposed || terminated || !input.isActive()
   let chain: Promise<void> = Promise.resolve()
 
   const enqueue = (task: () => Promise<void>) => {
-    chain = chain.then(task).catch(() => undefined)
+    chain = chain.then(task).catch(() => {
+      if (!disposed) markPendingRemoteRunUnknown(chatSessionId, runId)
+    })
   }
+
+  const publish = async (update: (parts: UIMessage["parts"]) => UIMessage["parts"]) => {
+    if (!(await waitForSessionHydrated(chatSessionId, isStale))) return
+    const [{ useChatStore }, { turnAdmissionMetaOf }] = await Promise.all([
+      import("@/stores/chat"),
+      import("@/lib/chat/turn-admission"),
+    ])
+    if (isStale()) return
+    const store = useChatStore.getState()
+    const current = store.sessions[chatSessionId]?.messages ?? []
+    const prior = current.find((m) => m.id === recoveredAssistantId && m.role === "assistant")
+    const lastUser = current.findLast((m) => m.role === "user")
+    const meta = turnAdmissionMetaOf(lastUser?.metadata)
+    const ownsQuestion = input.userMessageId
+      ? lastUser?.id === input.userMessageId
+      : meta?.state === "outcome_unknown" && meta.runId === runId
+    if (!prior && !ownsQuestion) return
+    const previous = prior?.parts ?? []
+    const parts = update(previous)
+    if (parts === previous) return
+    const assistant = { ...prior, id: recoveredAssistantId, role: "assistant" as const, parts }
+    const next = prior ? current.map((m) => (m === prior ? assistant : m)) : [...current, assistant]
+    store.replaceSessionMessages(chatSessionId, next)
+    store.setSessionStatus(chatSessionId, "streaming")
+  }
+  const prefix = input.initialText
+  if (prefix) enqueue(() => publish((parts) => withRecoveredText(parts, prefix)))
 
   const unsubscribe = subscribeRemoteExternalRun(
     runId,
@@ -607,15 +714,15 @@ function attachRecoveredRunningStream(input: {
       onControlLost: () => {
         markPendingRemoteRunUnknown(chatSessionId, runId)
         enqueue(async () => {
-          if (disposed || terminated) return
+          if (isStale()) return
           const { useChatStore } = await import("@/stores/chat")
-          if (disposed || terminated) return
+          if (isStale()) return
           useChatStore.getState().setSessionStatus(chatSessionId, "idle")
         })
       },
       onEvent: (event) => {
         enqueue(async () => {
-          if (disposed || terminated) return
+          if (isStale()) return
           const [
             {
               externalApprovalRequestId,
@@ -634,7 +741,7 @@ function attachRecoveredRunningStream(input: {
             import("@/stores/chat"),
             import("@/stores/agent/external-elicitation-store"),
           ])
-          if (disposed || terminated) return
+          if (isStale()) return
 
           if (event.type === "permission_request") {
             const responseRequestId = event.request?.requestId || event.request?.id
@@ -701,126 +808,32 @@ function attachRecoveredRunningStream(input: {
               }) ?? undefined
           }
 
-          // Wait for initial Dexie hydration before touching `messages`, so
-          // `useSessions` never sees a premature live write and drops history.
-          const hydrated = await waitForSessionHydrated(chatSessionId, () => disposed || terminated)
-          if (!hydrated || disposed || terminated) return
-
-          const store = useChatStore.getState()
-          const current = store.sessions[chatSessionId]?.messages ?? []
-          // Seed from an existing recovered assistant message on re-attach so
-          // previously streamed parts are never overwritten.
-          if (!seededFromStore) {
-            seededFromStore = true
-            const prior = current.find((m) => m.id === recoveredAssistantId)
-            if (prior && Array.isArray(prior.parts) && prior.parts.length > 0) {
-              recoveredParts = [...prior.parts]
-            }
-          }
-
-          const nextParts = applyExternalAgentEventToParts(recoveredParts as never, event, {
-            inlineQuestions: true,
-            sessionId: chatSessionId,
-            ...(questionRequestId ? { questionRequestId } : {}),
-          })
-          if (nextParts === recoveredParts) return
-          recoveredParts = nextParts
-          wroteAssistant = true
-          const assistantMsg = {
-            id: recoveredAssistantId,
-            role: "assistant" as const,
-            parts: recoveredParts,
-          }
-          const exists = current.some((m) => m.id === recoveredAssistantId)
-          const nextMessages = exists
-            ? current.map((m) => (m.id === recoveredAssistantId ? assistantMsg : m))
-            : [...current, assistantMsg]
-          store.replaceSessionMessages(chatSessionId, nextMessages as typeof current)
-          store.setSessionStatus(chatSessionId, "streaming")
+          await publish((parts) =>
+            applyExternalAgentEventToParts(parts, event, {
+              inlineQuestions: true,
+              sessionId: chatSessionId,
+              ...(questionRequestId ? { questionRequestId } : {}),
+            })
+          )
         })
       },
-      onTerminal: (terminal, error) => {
-        clearPendingRemoteRun(chatSessionId, runId)
+      onTerminal: () => {
         unsubscribe()
         enqueue(async () => {
+          const { useChatStore } = await import("@/stores/chat")
+          if (isStale()) return
           terminated = true
-          if (disposed) return
-          await waitForSessionHydrated(chatSessionId, () => disposed)
-          if (disposed) return
-          const [
-            { useChatStore },
-            { commitMessageDelta, listMessages },
-            { markTurnAdmission, turnAdmissionMetaOf },
-          ] = await Promise.all([
-            import("@/stores/chat"),
-            import("@/lib/db/messages"),
-            import("@/lib/chat/turn-admission"),
-          ])
-          if (disposed) return
-          const store = useChatStore.getState()
-          const current = store.sessions[chatSessionId]?.messages ?? []
-
-          // Only update a user message whose `turnAdmission` explicitly tracks
-          // THIS `runId` as `outcome_unknown` — never overwrite another turn.
-          // Fall back to Dexie if the user row is outside the in-memory window.
-          let matchingUser = [...current].reverse().find((msg) => {
-            if (msg.role !== "user") return false
-            const meta = turnAdmissionMetaOf(msg.metadata)
-            return meta?.state === "outcome_unknown" && meta.runId === runId
+          useChatStore.getState().setSessionStatus(chatSessionId, "idle")
+          // A subscription can have started mid-reply or missed frames. Only the
+          // Host's settled result can close the turn without committing a suffix.
+          await recoverRemoteExternalRun(chatSessionId, {
+            runId,
+            stamp: input.stamp,
+            agentId,
+            origin,
+            attachLive: false,
+            isCurrent: () => !disposed && input.isActive(),
           })
-          if (!matchingUser) {
-            const stored = await listMessages(chatSessionId).catch(() => [])
-            matchingUser = [...stored].reverse().find((msg) => {
-              if (msg.role !== "user") return false
-              const meta = turnAdmissionMetaOf(msg.metadata)
-              return meta?.state === "outcome_unknown" && meta.runId === runId
-            })
-          }
-          if (disposed) return
-
-          const nextMeta =
-            terminal === "completed"
-              ? null
-              : {
-                  state: "failed" as const,
-                  code: "externalAgentRunFailed",
-                  detail: error ?? terminal,
-                  at: Date.now(),
-                }
-
-          const settled =
-            matchingUser && current.some((m) => m.id === matchingUser.id)
-              ? markTurnAdmission(current, matchingUser.id, nextMeta)
-              : current
-          if (settled !== current) {
-            store.replaceSessionMessages(chatSessionId, settled)
-          }
-          store.setSessionStatus(chatSessionId, "idle")
-
-          const upserts: typeof current = []
-          const updateOnlyIds: string[] = []
-          if (matchingUser) {
-            const updatedUser = markTurnAdmission([matchingUser], matchingUser.id, nextMeta)[0]
-            if (updatedUser) {
-              upserts.push(updatedUser)
-              updateOnlyIds.push(updatedUser.id)
-            }
-          }
-          if (wroteAssistant && recoveredParts.length > 0) {
-            const recoveredMsg = settled.find((m) => m.id === recoveredAssistantId) ?? {
-              id: recoveredAssistantId,
-              role: "assistant" as const,
-              parts: recoveredParts,
-            }
-            upserts.push(recoveredMsg as (typeof current)[number])
-          }
-          if (upserts.length > 0) {
-            await commitMessageDelta(chatSessionId, {
-              upserts,
-              ...(updateOnlyIds.length > 0 ? { updateOnlyIds } : {}),
-              requireSession: true,
-            }).catch(() => undefined)
-          }
         })
       },
     },
@@ -833,15 +846,17 @@ function attachRecoveredRunningStream(input: {
   }
 }
 
+/** Replace only the visible answer, retaining tool calls, decisions, reasoning and attribution. */
+function withRecoveredText(parts: UIMessage["parts"], text: string): UIMessage["parts"] {
+  const first = parts.findIndex((part) => part.type === "text")
+  const retained: UIMessage["parts"] = parts.filter((part) => part.type !== "text")
+  retained.splice(first < 0 ? retained.length : first, 0, { type: "text", text, state: "done" })
+  return retained
+}
+
 /**
- * Reconcile a persisted in-flight or unknown-outcome remote external run after
- * mobile cold start or reopening from a needs-input push (F3, F8, F9).
- */
-/**
- * Surface a recovered completed run's persisted `finalResponse` and `tokenUsage`
- * into the conversation transcript if the assistant reply was lost during
- * disconnect or Host restart (R-06 / F2). Idempotent when the reply is already
- * present after the last user message.
+ * Reconcile exactly one remote turn. New runs pin both message ids before dispatch.
+ * An older run is identifiable only by an explicit outcome marker, never by recency.
  */
 export async function applyRecoveredRemoteRunOutcome(
   chatSessionId: string,
@@ -850,72 +865,140 @@ export async function applyRecoveredRemoteRunOutcome(
         runId: string
         state: string
         finalResponse?: string
+        finalResponseTruncated?: boolean
         tokenUsage?: import("@/types/agent/external-agent").ExternalAgentTokenUsage
+        error?: string
+        settledAt?: number
       }
     | undefined
 ): Promise<boolean> {
-  if (!run || run.state !== "completed") return false
-  const text = run.finalResponse?.trim()
-  if (!text) return false
-
+  if (!run) return false
+  const interrupted = run.state === "unknown" && run.error === "external_agent_run_interrupted"
+  if (!interrupted && !["completed", "failed", "cancelled"].includes(run.state)) return false
+  const incomplete = interrupted || run.finalResponseTruncated
+  const tracked = getPendingRemoteRun(chatSessionId)
+  const owner = tracked?.runId === run.runId ? tracked : undefined
+  const { captureDatabaseScope, getDb } = await import("@/lib/db/schema")
+  const scope = captureDatabaseScope()
   const [
     { useChatStore },
-    { persistMessages },
-    { attachUsageToLastAssistant },
-    { externalTokenUsageToUsageInfo },
+    { commitMessageDelta, listMessages, rowToUIMessage },
+    { turnAdmissionMetaOf, withTurnAdmission },
   ] = await Promise.all([
     import("@/stores/chat"),
     import("@/lib/db/messages"),
-    import("@/lib/chat/message-run-metadata"),
-    import("@/lib/usage/usage-info"),
+    import("@/lib/chat/turn-admission"),
   ])
-
-  const slice = useChatStore.getState().sessions[chatSessionId]
-  const messages = slice?.messages ?? []
-  let lastUserIdx = -1
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === "user") {
-      lastUserIdx = i
-      break
+  scope.assertActive()
+  const current = useChatStore.getState().sessions[chatSessionId]?.messages ?? []
+  const matches = (m: UIMessage) => {
+    const meta = turnAdmissionMetaOf(m.metadata)
+    return m.role === "user" && meta?.state === "outcome_unknown" && meta.runId === run.runId
+  }
+  // New clients read the pinned ids directly, without hydrating an entire long conversation.
+  const marked = current.find(matches)
+  const userId = owner?.userMessageId ?? marked?.id
+  if (!userId && owner && !owner.outcomeUnknown && run.state === "completed" && !run.finalResponse)
+    return true
+  let user: UIMessage | undefined
+  let prior: UIMessage | undefined
+  const answerId = owner?.assistantMessageId ?? `assistant-recovered-${run.runId}`
+  if (userId && owner?.assistantMessageId) {
+    const [question, answer] = await getDb().messages.bulkGet([userId, answerId])
+    if (question?.sessionId !== chatSessionId || question.role !== "user") return false
+    user = rowToUIMessage(question)
+    if (answer?.sessionId === chatSessionId && answer.role === "assistant")
+      prior = rowToUIMessage(answer)
+  } else {
+    const saved = await listMessages(chatSessionId)
+    const index = saved.findIndex((m) =>
+      userId ? m.role === "user" && m.id === userId : matches(m)
+    )
+    if (index < 0) return false
+    user = saved[index]
+    const next = saved[index + 1]
+    if (next?.role === "assistant") prior = next
+    if (!prior && saved.slice(index + 1).some((m) => m.role === "user")) return false
+  }
+  scope.assertActive()
+  const existingMeta = turnAdmissionMetaOf(user.metadata)
+  if (existingMeta?.state === "outcome_unknown" && existingMeta.runId !== run.runId) return false
+  const completed = run.state === "completed"
+  const resolvedUser = withTurnAdmission(
+    user,
+    incomplete
+      ? {
+          ...(existingMeta?.state === "outcome_unknown" ? existingMeta : undefined),
+          ...(owner ? { ...owner.stamp, origin: owner.origin } : undefined),
+          state: "outcome_unknown",
+          runId: run.runId,
+          detail: interrupted
+            ? "external_agent_run_interrupted"
+            : "external_agent_response_too_large",
+          at: run.settledAt ?? Date.now(),
+        }
+      : completed
+        ? null
+        : {
+            state: "failed",
+            code: "externalAgentRunFailed",
+            detail: run.error ?? run.state,
+            at: run.settledAt ?? Date.now(),
+          }
+  )
+  const answer =
+    current.find((m) => m.id === (prior?.id ?? answerId) && m.role === "assistant") ?? prior
+  // A cold start loses the in-memory decision registry. Close the owned
+  // assistant's RPC cards in the transcript too, preserving submitted answers.
+  let reply = answer && {
+    ...answer,
+    parts: answer.parts.map((part) => {
+      if (part.type !== "data-async-questions") return part
+      const data = part.data as { responseRequestId?: string }
+      return data.responseRequestId ? { ...part, data: { ...data, closed: true } } : part
+    }),
+  }
+  if (completed && !incomplete && run.finalResponse?.trim()) {
+    const base = reply ?? { id: answerId, role: "assistant" as const, parts: [] }
+    reply = { ...base, parts: withRecoveredText(base.parts, run.finalResponse) }
+    if (run.tokenUsage) {
+      const [{ attachUsageToLastAssistant }, { externalTokenUsageToUsageInfo }] = await Promise.all(
+        [import("@/lib/chat/message-run-metadata"), import("@/lib/usage/usage-info")]
+      )
+      reply = attachUsageToLastAssistant([reply], {
+        ...externalTokenUsageToUsageInfo(run.tokenUsage),
+      })[0]
     }
   }
-  const trailingAssistant =
-    lastUserIdx >= 0
-      ? messages.slice(lastUserIdx + 1).find((m) => m.role === "assistant")
-      : messages.length > 0 && messages[messages.length - 1]?.role === "assistant"
-        ? messages[messages.length - 1]
-        : undefined
-  const alreadyHasText =
-    trailingAssistant?.parts?.some(
-      (part) =>
-        (part as { type?: string; text?: string }).type === "text" &&
-        Boolean((part as { text?: string }).text?.trim())
-    ) ?? false
-  if (alreadyHasText) return false
-
-  const recoveredPart = { type: "text", text, state: "done" } as const
-  let nextMessages = trailingAssistant
-    ? messages.map((msg) =>
-        msg.id === trailingAssistant.id
-          ? { ...msg, parts: [...(msg.parts ?? []), recoveredPart] }
-          : msg
-      )
-    : [
-        ...messages,
-        {
-          id: `assistant-recovered-${run.runId}`,
-          role: "assistant" as const,
-          parts: [recoveredPart],
-        } as (typeof messages)[number],
-      ]
-  if (run.tokenUsage) {
-    nextMessages = attachUsageToLastAssistant(
-      nextMessages as Parameters<typeof attachUsageToLastAssistant>[0],
-      externalTokenUsageToUsageInfo(run.tokenUsage) as unknown as Record<string, unknown>
-    ) as typeof nextMessages
+  const upserts = [...(resolvedUser !== user ? [resolvedUser] : []), ...(reply ? [reply] : [])]
+  if (upserts.length) {
+    await commitMessageDelta(chatSessionId, {
+      scope,
+      replyToUserId: user.id,
+      requireSession: true,
+      upserts,
+      updateOnlyIds: [user.id, ...(prior ? [prior.id] : [])],
+    })
   }
-  useChatStore.getState().replaceSessionMessages(chatSessionId, nextMessages)
-  await persistMessages(chatSessionId, nextMessages).catch(() => undefined)
+  scope.assertActive()
+  // Re-read after the transaction. Never replace a newer window or an in-flight hydration.
+  const store = useChatStore.getState()
+  const slice = store.sessions[chatSessionId]
+  if (slice && !slice.messagesLoading) {
+    const list = slice.messages
+    const present = reply && list.some((m) => m.id === reply.id)
+    const next = list.flatMap((m) => {
+      if (m.id === reply?.id) return [reply]
+      if (m.id !== user.id) return [m]
+      const updated =
+        matches(m) || !completed || incomplete
+          ? withTurnAdmission(m, turnAdmissionMetaOf(resolvedUser.metadata))
+          : m
+      return !present && reply ? [updated, reply] : [updated]
+    })
+    if (next.length !== list.length || next.some((m, i) => list[i] !== m))
+      store.replaceSessionMessages(chatSessionId, next)
+  }
   return true
 }
 
@@ -928,23 +1011,48 @@ export async function recoverRemoteExternalRun(
     origin?: TaskWorkspaceOrigin
     /** Re-attach live event stream when the run is still executing (default true). */
     attachLive?: boolean
+    isCurrent?: () => boolean
   }
 ): Promise<RecoverRemoteExternalRunResult> {
-  const pendingRun = getPendingRemoteRun(chatSessionId)
+  const tracked = getPendingRemoteRun(chatSessionId)
+  // A delayed push is not a transfer of ownership of the live subscription.
+  if (options?.runId && tracked && options.runId !== tracked.runId) {
+    return { status: "none", restoredDecisions: 0 }
+  }
+  const pendingRun = tracked
   const stamp = options?.stamp ?? pendingRun?.stamp
   const runId = options?.runId ?? pendingRun?.runId
   const agentId = options?.agentId ?? pendingRun?.agentId ?? stamp?.configId ?? ""
   const origin = options?.origin ?? pendingRun?.origin
   if (!stamp) return { status: "none", restoredDecisions: 0 }
 
+  const { captureDatabaseScope } = await import("@/lib/db/schema")
+  const scope = captureDatabaseScope()
   const resolvedOrigin = origin ?? captureTaskWorkspaceOrigin()
-  const inspection = await queryRemoteExternalRunStatus({
+  const ownsRun = () =>
+    scope.isActive() && getPendingRemoteRun(chatSessionId)?.runId === tracked?.runId
+  const isCurrent = () => ownsRun() && options?.isCurrent?.() !== false
+  let inspection = await queryRemoteExternalRunStatus({
     chatSessionId,
     stamp,
     ...(runId ? { runId } : {}),
     ...(pendingRun?.externalSessionId ? { externalSessionId: pendingRun.externalSessionId } : {}),
     origin: resolvedOrigin,
   })
+  if (!isCurrent()) return { status: "none", restoredDecisions: 0 }
+  const discovered = !runId && !inspection.run ? inspection.activeRuns[0]?.runId : undefined
+  if (discovered) {
+    inspection = await queryRemoteExternalRunStatus({
+      chatSessionId,
+      stamp,
+      runId: discovered,
+      origin: resolvedOrigin,
+    })
+    if (!isCurrent() || inspection.run?.runId !== discovered)
+      return { status: "none", restoredDecisions: 0 }
+  }
+  if (runId && inspection.run && inspection.run.runId !== runId)
+    return { status: "none", restoredDecisions: 0 }
   const answersAvailability = hostConfigsAvailability(
     HOST_CONFIG_CAPABILITIES.resolveDecisionAnswers
   )
@@ -956,17 +1064,13 @@ export async function recoverRemoteExternalRun(
     chatSessionId,
     agentId,
     inspection,
+    isCurrent,
     ...(hostAnswersUnsupported ? { hostAnswersUnsupported: true } : {}),
   })
+  if (!isCurrent()) return { status: "none", restoredDecisions: 0 }
   const state = inspection.run?.state
-  const activeRunId =
-    state === "running"
-      ? (inspection.run?.runId ?? runId)
-      : !runId
-        ? inspection.activeRuns[0]?.runId
-        : undefined
-  const activeSeq =
-    state === "running" ? inspection.run?.seq : !runId ? inspection.activeRuns[0]?.seq : undefined
+  const activeRunId = state === "running" ? inspection.run?.runId : undefined
+  const activeSeq = inspection.run?.seq
   if (activeRunId) {
     const stop =
       options?.attachLive !== false
@@ -975,6 +1079,11 @@ export async function recoverRemoteExternalRun(
             chatSessionId,
             agentId: inspection.run?.agentId || inspection.activeRuns[0]?.agentId || agentId,
             origin: resolvedOrigin,
+            stamp,
+            assistantMessageId: pendingRun?.assistantMessageId,
+            userMessageId: pendingRun?.userMessageId,
+            isActive: ownsRun,
+            initialText: inspection.run?.finalResponse,
             ...(typeof activeSeq === "number" ? { initialSeq: activeSeq } : {}),
           })
         : undefined
@@ -987,7 +1096,14 @@ export async function recoverRemoteExternalRun(
     }
   }
   if (state === "completed" || state === "failed" || state === "cancelled") {
-    if (pendingRun) clearPendingRemoteRun(chatSessionId, pendingRun.runId)
+    if (options?.isCurrent?.() === false) return { status: "none", restoredDecisions: 0 }
+    const settled = inspection.run
+    if (settled && (!runId || runId === settled.runId)) {
+      const applied = await applyRecoveredRemoteRunOutcome(chatSessionId, settled)
+      if (isCurrent() && (applied || (!pendingRun?.userMessageId && !settled.finalResponse))) {
+        clearPendingRemoteRun(chatSessionId, settled.runId)
+      }
+    }
     return {
       status: state,
       restoredDecisions,
@@ -996,6 +1112,12 @@ export async function recoverRemoteExternalRun(
     }
   }
   if (pendingRun) {
+    if (
+      inspection.run?.runId === pendingRun.runId &&
+      inspection.run.error === "external_agent_run_interrupted"
+    ) {
+      await applyRecoveredRemoteRunOutcome(chatSessionId, inspection.run)
+    }
     markPendingRemoteRunUnknown(chatSessionId, pendingRun.runId)
     return { status: "interrupted", restoredDecisions, inspection, pendingRun }
   }

@@ -13,7 +13,8 @@ import {
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
 } from "@/lib/ai/provider-consumption"
-import type { AppSettings } from "@cognia/agent-config-types"
+import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
+import { SIWC_PROTOCOL } from "../../../sidecar/src/providers/siwc-fetch"
 
 type ProviderSettingsSlice = Pick<
   AppSettings,
@@ -28,7 +29,8 @@ type ProviderSettingsSlice = Pick<
  */
 export function resolveStandaloneProvider(
   settings: ProviderSettingsSlice | null | undefined,
-  providerId?: string
+  providerId?: string,
+  account?: SendOptions["providerCredentials"]
 ): ProviderResolution {
   const snapshot = createProviderSettingsSnapshot({
     defaultProvider: settings?.defaultProvider,
@@ -36,6 +38,29 @@ export function resolveStandaloneProvider(
       Record<string, ProviderSettingsEntry> | undefined,
     customProviders: settings?.customProviders as RichCustomProviderEntry[] | undefined,
   })
+  // Validate the actual attempt, even if the only credential was selected
+  // upstream. Never fill an absent endpoint/header from another account or
+  // from a same-id custom provider's shadow configuration.
+  if (providerId && account) {
+    const prior = snapshot.providers[providerId]
+    const transport = {
+      apiKey: account.apiKey,
+      baseURL: account.baseURL,
+      customHeaders: account.headers,
+      apiFlavor: account.apiFlavor,
+    }
+    snapshot.providers[providerId] = {
+      enabled: prior?.enabled,
+      defaultModel: prior?.defaultModel,
+      apiProtocol: account.protocol ?? prior?.apiProtocol,
+      ...transport,
+      ...(account.bedrockAuthMode
+        ? { bedrock: { ...account, authMode: account.bedrockAuthMode } }
+        : {}),
+    }
+    const custom = snapshot.customProviders.find((entry) => entry.id === providerId)
+    if (custom) Object.assign(custom, transport, { protocol: account.protocol ?? custom.protocol })
+  }
   return resolveFeatureProvider(
     {
       featureId: "standalone-chat",
@@ -43,6 +68,9 @@ export function resolveStandaloneProvider(
       selectionMode: providerId || snapshot.defaultProvider ? "explicit-provider" : "any",
       providerId: providerId || snapshot.defaultProvider,
       fallbackMode: providerId ? "none" : "first-eligible",
+      acceptsProvider: (candidate) =>
+        (account?.protocol ?? candidate.protocol) !== SIWC_PROTOCOL &&
+        candidate.bedrock?.authMode !== "default-chain",
     },
     snapshot
   )

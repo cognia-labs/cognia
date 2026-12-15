@@ -25,11 +25,49 @@
  * host. Mirrors `lib/ai/routing/runtime-deps.ts`.
  */
 
-import type { ProviderCoreRuntimeAdapters } from "@cognia/provider-core/providers/runtime-adapters"
+import type {
+  GenerationProbe,
+  ProviderCoreRuntimeAdapters,
+} from "@cognia/provider-core/providers/runtime-adapters"
 import { loggers } from "@cognia/logging"
 
 import { isTauri } from "@/lib/tauri"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+
+const generationProbe: GenerationProbe = async ({ providerId, modelId, prompt, signal }, send) => {
+  const { beginLedgeredGeneration, usageOfWire } = await import("@/lib/ai/ledgered-model-call")
+  const lease = await beginLedgeredGeneration({
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId: "provider-connection",
+      providerId,
+      modelId,
+      workspaceId: null,
+    },
+    prompt,
+    signal,
+    maxOutputTokens: 1,
+  })
+  if (!lease) return send()
+  let response: Response
+  try {
+    response = await send()
+  } catch (error) {
+    await lease.unknown("probe_transport_failed")
+    throw error
+  }
+  if (!response.ok) {
+    await lease.failed(Object.assign(new Error("Probe rejected"), { statusCode: response.status }))
+    return response
+  }
+  const body = await response
+    .clone()
+    .json()
+    .catch(() => null)
+  await lease.succeeded(usageOfWire(body?.usage))
+  return response
+}
 
 /**
  * Build the host-backed provider-core runtime adapters.
@@ -43,6 +81,7 @@ import { proxyFetch } from "@/lib/network/proxy-fetch"
  */
 export function buildProviderCoreRuntimeAdapters(): ProviderCoreRuntimeAdapters {
   return {
+    generationProbe,
     isTauri,
     proxyFetch,
     loggers: { ai: loggers.ai },

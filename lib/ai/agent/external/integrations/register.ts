@@ -44,11 +44,20 @@ export function registerBuiltinProtocolAdapters(registry: ProtocolAdapterRegistr
   // Pi's own RPC protocol, not ACP (ADR-0119).
   registry.register("pi-rpc", createPiRpcAdapterFactory(), piRuntimePolicy)
   registry.register("aider-cli", createAiderCliAdapterFactory(), aiderRuntimePolicy)
-  registry.register("openclaude-cli", createOpenClaudeAdapterFactory())
-  registry.register("crush-http", createCrushAdapterFactory())
+  registry.register("openclaude-cli", createOpenClaudeAdapterFactory(), {
+    authoritativeSessions: () => true,
+  })
+  registry.register("crush-http", createCrushAdapterFactory(), {
+    deferredServiceStartup: true,
+  })
   registry.register("continue-cli", createContinueAdapterFactory())
-  registry.register("rovo-http", createRovoDevAdapterFactory())
-  registry.register("codebuff-sdk", createCodebuffAdapterFactory())
+  registry.register("rovo-http", createRovoDevAdapterFactory(), {
+    deferredServiceStartup: true,
+  })
+  registry.register("codebuff-sdk", createCodebuffAdapterFactory(), {
+    authoritativeSessions: () => true,
+    deferredServiceStartup: true,
+  })
 
   // Future: registry.register("http", () => new HttpClientAdapter())
 }

@@ -22,6 +22,13 @@ import { sidecarRoundTrip } from "@/lib/ai/agent/execution/sidecar-client"
  */
 const SESSION_API_TIMEOUT_MS = 20_000
 
+export type SdkSessionApiOptions = Pick<SendOptions, "cwd" | "execution" | "claudeAgentSdk">
+
+type SessionPage = {
+  limit?: number
+  offset?: number
+}
+
 /**
  * Call an allowlisted session-level SDK function and await its result.
  *
@@ -35,16 +42,17 @@ const SESSION_API_TIMEOUT_MS = 20_000
  * `SESSION_API_CAPABILITIES` first — this is IPC, and ADR-0090 constraint 3
  * wants the fail-closed decision made before it.
  */
-export type SdkSessionApiOptions = Pick<SendOptions, "cwd" | "execution" | "claudeAgentSdk">
-
 export async function sessionApi<T = unknown>(
   method: SessionApiMethod,
   params?: Record<string, unknown>,
   sendOptions?: SdkSessionApiOptions
 ): Promise<T> {
+  const workspace = sendOptions?.claudeAgentSdk?.sessionStore?.workspace
+  const dir = workspace === undefined ? sendOptions?.cwd : workspace
+  const scopedParams = method !== "resolveSettings" && dir ? { dir, ...params } : params
   return sidecarRoundTrip<T>(
     "agent_session_api",
-    (requestId) => ({ requestId, method, params, sendOptions }),
+    (requestId) => ({ requestId, method, params: scopedParams, sendOptions }),
     `session api "${method}"`,
     SESSION_API_TIMEOUT_MS
   )
@@ -52,7 +60,7 @@ export async function sessionApi<T = unknown>(
 
 /** Sessions the SDK can see, from the store and/or `dir`'s transcripts. */
 export function listSdkSessions<T = unknown>(
-  params?: { dir?: string },
+  params?: SessionPage & { dir?: string },
   sendOptions?: SdkSessionApiOptions
 ): Promise<T> {
   return sessionApi<T>("listSessions", params, sendOptions)
@@ -75,9 +83,10 @@ export function getSdkSessionInfo<T = unknown>(
  */
 export function getSdkSessionMessages<T = unknown>(
   sessionId: string,
-  sendOptions?: SdkSessionApiOptions
+  sendOptions?: SdkSessionApiOptions,
+  options?: SessionPage & { includeSystemMessages?: boolean }
 ): Promise<T> {
-  return sessionApi<T>("getSessionMessages", { sessionId }, sendOptions)
+  return sessionApi<T>("getSessionMessages", { sessionId, ...options }, sendOptions)
 }
 
 /** Subagents that ran inside a session. */
@@ -92,9 +101,10 @@ export function listSdkSubagents<T = unknown>(
 export function getSdkSubagentMessages<T = unknown>(
   sessionId: string,
   agentId: string,
-  sendOptions?: SdkSessionApiOptions
+  sendOptions?: SdkSessionApiOptions,
+  options?: SessionPage
 ): Promise<T> {
-  return sessionApi<T>("getSubagentMessages", { sessionId, agentId }, sendOptions)
+  return sessionApi<T>("getSubagentMessages", { sessionId, agentId, ...options }, sendOptions)
 }
 
 /** Retitle a session. */
@@ -133,9 +143,10 @@ export function deleteSdkSession(
 /** Copy a session so a new branch can diverge from it. */
 export function forkSdkSession<T = unknown>(
   sessionId: string,
-  sendOptions?: SdkSessionApiOptions
+  sendOptions?: SdkSessionApiOptions,
+  options?: { title?: string; upToMessageId?: string }
 ): Promise<T> {
-  return sessionApi<T>("forkSession", { sessionId }, sendOptions)
+  return sessionApi<T>("forkSession", { sessionId, ...options }, sendOptions)
 }
 
 /**
@@ -153,7 +164,7 @@ export function importSdkSessionToStore<T = unknown>(
 
 /** The effective settings layers the SDK would apply (user/project/local). */
 export function resolveSdkSettings<T = unknown>(
-  params?: { dir?: string },
+  params?: { cwd?: string },
   sendOptions?: SdkSessionApiOptions
 ): Promise<T> {
   return sessionApi<T>("resolveSettings", params, sendOptions)

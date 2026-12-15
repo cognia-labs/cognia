@@ -14,7 +14,12 @@
  * resolution logic pure and unit-testable.
  */
 
-import { instrumentHttpFetch, unwrapInstrumentedFetch } from "@/lib/network/platform-fetch"
+import {
+  createPlatformFetch,
+  instrumentHttpFetch,
+  unwrapInstrumentedFetch,
+} from "@/lib/network/platform-fetch"
+import { providerAudioFactories } from "./provider-audio"
 import { overlayHostProviderKeys } from "@/lib/host-secrets/provider-key-store"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createAzure } from "@ai-sdk/azure"
@@ -216,6 +221,8 @@ export interface ResolveFeatureProviderArgs {
   providerId?: string
   /** When `selectionMode === 'supported-providers'`. */
   supportedProviders?: string[]
+  /** Deployment eligibility checked after resolving local configuration, before dispatch. */
+  acceptsProvider?: (provider: ResolvedProvider) => boolean
   fallbackMode: FeatureFallbackMode
   fallbackProviderOrder?: string[]
   executionMode?: "direct-model" | "client"
@@ -417,7 +424,7 @@ function resolveOne(
   // openai client silently defaults to api.openai.com, so e.g. an OpenRouter key
   // (sk-or-…) gets sent to OpenAI and rejected. Fall back to the catalog default
   // base URL so the request reaches the provider the user actually selected.
-  if (!baseURL && !custom) {
+  if (!baseURL && !custom && (apiKey || headers || bedrock)) {
     baseURL = getBuiltInProviderDefaultBaseURL(providerId)
   }
 
@@ -559,6 +566,12 @@ export function resolveFeatureProvider(
     if (resolution.kind === "blocked")
       return { ...resolution, attemptedProviderIds: [...attempted] }
     if (resolution.kind === "resolved") {
+      if (args.acceptsProvider && !args.acceptsProvider(resolution)) {
+        lastReason = `Provider "${providerId}" cannot serve ${args.featureId}.`
+        lastNextAction = "open_provider_settings"
+        lastCode = "no_candidates"
+        continue
+      }
       // The ledger fields. Declared on the type since the resolver was
       // written and never assigned (a three-axis dormancy: typed, read by
       // nobody, pinned by nothing). The operation executor's audit trail
@@ -599,10 +612,23 @@ function keylessSdkFamily(providerId: string, protocol: string, apiFlavor?: stri
   if (providerId === "deepseek" && protocol === "openai" && apiFlavor !== "responses") {
     return "deepseek"
   }
-  if (["qwen", "xai", "togetherai", "fireworks", "deepinfra", "perplexity"].includes(providerId)) {
+  if (
+    protocol === "openai" &&
+    ["qwen", "xai", "togetherai", "fireworks", "deepinfra", "perplexity"].includes(providerId)
+  ) {
     return providerId
   }
   return protocol
+}
+
+function providerFetch(baseFetch: typeof globalThis.fetch) {
+  const raw = unwrapInstrumentedFetch(baseFetch)
+  return instrumentHttpFetch(
+    "network.provider.headers",
+    "network.provider.fetch",
+    withProviderTimeouts(raw.fetch),
+    { buffered: raw.buffered, reportsHeadersTiming: raw.reportsHeadersTiming }
+  )
 }
 
 export function createFeatureProviderClient(config: FeatureClientConfig) {
@@ -657,15 +683,7 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
   // timeouts so a stalled request can never hang a turn forever. The
   // caller's fetch still performs the request; the wrapper only bounds it.
   const baseFetch = fetchImpl ?? getStreamingFetch()
-  if (baseFetch) {
-    const raw = unwrapInstrumentedFetch(baseFetch)
-    settings.fetch = instrumentHttpFetch(
-      "network.provider.headers",
-      "network.provider.fetch",
-      withProviderTimeouts(raw.fetch),
-      { buffered: raw.buffered, reportsHeadersTiming: raw.reportsHeadersTiming }
-    )
-  }
+  if (baseFetch) settings.fetch = providerFetch(baseFetch)
   if (headers) settings.headers = headers
   // A keyless endpoint (local engine, LAN gateway, header-authenticated
   // relay) must neither throw on a missing `*_API_KEY` variable nor be sent
@@ -692,18 +710,37 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
     return createDeepSeek(settings)
   }
 
-  switch (providerId) {
-    case "qwen":
-      return createAlibaba(settings)
-    case "xai":
-      return createXai(settings)
-    case "togetherai":
-      return createTogetherAI(settings)
-    case "fireworks":
-      return createFireworks(settings)
-    case "deepinfra":
-      return createDeepInfra(settings)
+  // Audio calls are buffered. On desktop the platform bridge is the only
+  // route to the provider under the packaged CSP. Keep chat streaming.
+  const audioSettings = {
+    apiKey,
+    headers,
+    baseURL,
+    transport: () => providerFetch(fetchImpl ?? createPlatformFetch()),
   }
+
+  if (protocol === "openai")
+    switch (providerId) {
+      case "qwen":
+        return Object.assign(
+          createAlibaba(settings),
+          providerAudioFactories(providerId, audioSettings)
+        )
+      case "xai":
+        return createXai(settings)
+      case "togetherai":
+        return Object.assign(
+          createTogetherAI(settings),
+          providerAudioFactories(providerId, audioSettings)
+        )
+      case "fireworks":
+        return createFireworks(settings)
+      case "deepinfra":
+        return Object.assign(
+          createDeepInfra(settings),
+          providerAudioFactories(providerId, audioSettings)
+        )
+    }
 
   switch (protocol) {
     case "anthropic":

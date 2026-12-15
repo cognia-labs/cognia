@@ -24,6 +24,7 @@
 
 import type { PermissionClass, PermissionRequestEvent } from "@cognia/agent-config-types"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
+import { awaitApproval } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import type { RunApprovalOrigin } from "@/lib/execution/run-approval-push"
 import {
   observeActingAuthority,
@@ -34,6 +35,7 @@ import {
   forgetRunApprovalOutbound,
   rememberRunApprovalOutbound,
 } from "@/lib/execution/run-approval-outbound"
+import { isHumanParkControlDecision } from "./unattended-responder"
 
 /** How long a parked request waits for a person before it is denied. */
 export const UNATTENDED_PARK_TTL_MS = 30 * 60 * 1000
@@ -203,13 +205,15 @@ function defaultDeps(): UnattendedParkDeps {
       const { announceRunApprovalResolved } = await import("@/lib/execution/run-approval-push")
       await announceRunApprovalResolved(input)
     },
-    awaitDecision: async (sessionId, requestId, options) => {
-      const { awaitApproval } = await import("@/lib/ai/agent/execution/hitl/approval-registry")
-      const { isHumanParkControlDecision } = await import("./unattended-responder")
-      const decision = await awaitApproval(sessionId, requestId, options)
-      return decision.decision === "allow" && !isHumanParkControlDecision(decision)
-        ? { decision: "deny", message: "needs_approval", attribution: { authority: "system" } }
-        : decision
+    awaitDecision: (sessionId, requestId, options) => {
+      // Register the live waiter synchronously before awaiting so a decision
+      // arriving during `createInterrupt` or `announce` is never rejected.
+      const pending = awaitApproval(sessionId, requestId, options)
+      return pending.then((decision) =>
+        decision.decision === "allow" && !isHumanParkControlDecision(decision)
+          ? { decision: "deny", message: "needs_approval", attribution: { authority: "system" } }
+          : decision
+      )
     },
     newId: () => crypto.randomUUID(),
   }
@@ -222,6 +226,7 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
   let runId: string | null = null
   let opening: Promise<string> | null = null
   let finished = false
+  const activeWaiters = new Set<AbortController>()
 
   const ensureRun = (): Promise<string> => {
     opening ??= (async () => {
@@ -246,42 +251,67 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
     async park(request) {
       if (finished || options.signal?.aborted) return { kind: "withdrawn" }
       const run = await ensureRun()
+      if (finished || options.signal?.aborted) return { kind: "withdrawn" }
       const authoritySnapshot = snapshotActingAuthority(options.sessionId, run)
       const interruptId = parkedInterruptId(run, request.requestId)
       const createdAt = now()
       const expiresAt = createdAt + ttlMs
-      await deps.createInterrupt({
-        id: interruptId,
-        runId: run,
-        title: parkedInterruptTitle(request),
-        toolName: request.toolName,
-        requestDigest: request.requestId,
-        ...(request.permissionClass ? { permissionClass: request.permissionClass } : {}),
-        ...(options.projectId ? { projectId: options.projectId } : {}),
-        expiresAt,
-        createdAt,
-      })
-      // An outbound request's recipients, for the phone that answers it
-      // (ADR-0239). Held in memory only: the interrupt row is metadata-only.
-      if (request.outbound) rememberRunApprovalOutbound(interruptId, request.outbound)
+      // Register the live waiter BEFORE persisting the interrupt row or
+      // broadcasting `announce` so a paired phone answering as soon as the
+      // interrupt becomes visible always finds a live waiter (W09).
+      const waiterAbort = new AbortController()
+      activeWaiters.add(waiterAbort)
+      const forwardAbort = () => waiterAbort.abort()
+      options.signal?.addEventListener("abort", forwardAbort, { once: true })
       try {
-        await deps
-          .announce(
-            { id: interruptId, runId: run, type: "tool_approval", expiresAt },
-            {
-              origin: options.origin,
-              ...(request.permissionClass ? { permissionClass: request.permissionClass } : {}),
-            }
-          )
-          .catch(() => undefined)
+        if (finished || options.signal?.aborted) {
+          waiterAbort.abort()
+          return { kind: "withdrawn" }
+        }
         let expired = false
-        const decision = await deps.awaitDecision(options.sessionId, request.requestId, {
+        const decisionPromise = deps.awaitDecision(options.sessionId, request.requestId, {
           ttlMs,
-          ...(options.signal ? { signal: options.signal } : {}),
+          signal: waiterAbort.signal,
           onExpire: () => {
             expired = true
           },
         })
+        // An outbound request's recipients, for the phone that answers it
+        // (ADR-0239). Held in memory only: the interrupt row is metadata-only.
+        if (request.outbound) rememberRunApprovalOutbound(interruptId, request.outbound)
+        try {
+          await deps.createInterrupt({
+            id: interruptId,
+            runId: run,
+            title: parkedInterruptTitle(request),
+            toolName: request.toolName,
+            requestDigest: request.requestId,
+            ...(request.permissionClass ? { permissionClass: request.permissionClass } : {}),
+            ...(options.projectId ? { projectId: options.projectId } : {}),
+            expiresAt,
+            createdAt,
+          })
+        } catch (error) {
+          waiterAbort.abort()
+          void decisionPromise.catch(() => undefined)
+          throw error
+        }
+        const announcePromise =
+          expired || finished || options.signal?.aborted
+            ? Promise.resolve()
+            : deps
+                .announce(
+                  { id: interruptId, runId: run, type: "tool_approval", expiresAt },
+                  {
+                    origin: options.origin,
+                    ...(request.permissionClass
+                      ? { permissionClass: request.permissionClass }
+                      : {}),
+                  }
+                )
+                .catch(() => undefined)
+        const decision = await decisionPromise
+        await announcePromise
         if (expired) {
           // The registry's TTL fired, or the turn ended with the question open.
           // Either way nobody answered: the interrupt is expired, not denied.
@@ -289,7 +319,7 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
           await deps
             .announceResolved({ interruptId, runId: run, status: "expired" })
             .catch(() => undefined)
-          return options.signal?.aborted ? { kind: "withdrawn" } : { kind: "expired" }
+          return finished || options.signal?.aborted ? { kind: "withdrawn" } : { kind: "expired" }
         }
         // An answer came through the control gate, which already resolved the
         // interrupt row; tell foreground cards it is gone.
@@ -317,12 +347,15 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
                 : {}),
             }
       } finally {
+        activeWaiters.delete(waiterAbort)
+        options.signal?.removeEventListener("abort", forwardAbort)
         forgetRunApprovalOutbound(interruptId)
       }
     },
     async finish(status, summary) {
       if (finished) return
       finished = true
+      for (const waiter of activeWaiters) waiter.abort()
       const run = opening ? await opening.catch(() => null) : null
       if (run) await deps.finishRun(run, status, summary).catch(() => undefined)
     },

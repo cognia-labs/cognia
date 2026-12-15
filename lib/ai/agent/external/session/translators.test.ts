@@ -231,6 +231,12 @@ describe("jsonSchemaToZod (via acpToolToAgentTool)", () => {
     expect(bad.success).toBe(false)
   })
 
+  it("keeps tools registered but rejects fields with unsupported patterns", () => {
+    const schema = build({ properties: { name: { type: "string", pattern: "[" } } })
+    expect(schema.safeParse({}).success).toBe(true)
+    expect(schema.safeParse({ name: "x" }).success).toBe(false)
+  })
+
   it("respects string min/max/pattern", () => {
     const z = build({
       properties: {

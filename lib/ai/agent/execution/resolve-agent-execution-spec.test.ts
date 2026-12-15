@@ -15,18 +15,8 @@ import {
   type AgentExecutionResolveInput,
 } from "./resolve-agent-execution-spec"
 
-/**
- * Some capability the Claude rail genuinely does not serve, picked from the
- * table rather than written down. Hardcoding one is how the previous version
- * of these tests ended up asserting a refusal for `steer` — a capability the
- * rail had all along.
- */
-const UNSERVED_BY_CLAUDE = (() => {
-  const served = new Set(RUNTIME_CAPABILITIES["claude-agent-sdk"])
-  const id = AGENT_CAPABILITY_IDS.find((c) => !served.has(c))
-  if (!id) throw new Error("claude-agent-sdk now serves every capability — pick a new probe")
-  return id
-})()
+// Prewarm is unavailable with the default flags.
+const UNSERVED_BY_CLAUDE = "startup.prewarm"
 
 const flagsOff: Record<AgentExecutionFlag, boolean> = {
   agentTeamRemoteDispatch: false,
@@ -350,19 +340,35 @@ describe("runtime capability tables", () => {
     expect(RUNTIME_CAPABILITIES["ai-sdk"]).not.toContain("steer")
   })
 
-  it("never claims a capability the runtime has not actually implemented", () => {
-    // The 16 SDK-parity ids exist in the vocabulary from contract v2, but a
-    // runtime table entry is a claim that code exists. Each id joins its
-    // adapter's list only when the corresponding stage lands; listing them
-    // early is the "built but dormant" failure this repo keeps hitting.
-    //
-    // Shrinking this list is how a stage records that it finished. What is
-    // left is the two callback surfaces the sidecar does not build yet
-    // (`onElicitation` / `onUserDialog`).
-    const allTabled = new Set(Object.values(RUNTIME_CAPABILITIES).flat())
-    for (const notYetImplemented of ["input.elicitation", "input.dialog"]) {
-      expect(allTabled.has(notYetImplemented as never)).toBe(false)
+  it("allows Claude interaction callbacks only on a host that advertises them", () => {
+    const input = baseInput({ policy: { runtimePolicy: "claude-agent-sdk" } })
+    const spec = resolveAgentExecutionSpec(input).spec
+    expect(spec.capabilities.effective).toEqual(
+      expect.arrayContaining(["input.elicitation", "input.dialog"])
+    )
+    expect(spec.capabilities.effective).not.toContain("startup.prewarm")
+    expect(spec.capabilities.effective).not.toContain("session.store")
+    const limited = resolveAgentExecutionSpec({
+      ...input,
+      environment: { ...input.environment, hostCapabilities: ["streaming"] },
+    }).spec
+    expect(limited.capabilities.effective).not.toContain("input.dialog")
+    const flags = {
+      ...flagsOff,
+      claudeSdkParityV1: true,
+      claudeSdkSessionStore: true,
+      claudeSdkPrewarm: true,
     }
+    const enabled = resolveAgentExecutionSpec({ ...input, flags }).spec
+    expect(enabled.capabilities.effective).toEqual(
+      expect.arrayContaining(["session.store", "startup.prewarm"])
+    )
+    const standalone = resolveAgentExecutionSpec({ ...input, environment: web, flags }).spec
+    for (const cap of ["session.store", "startup.prewarm", "input.elicitation", "input.dialog"]) {
+      expect(standalone.capabilities.effective).not.toContain(cap)
+    }
+    const cli = resolveAgentExecutionSpec({ ...input, environment: headless, flags }).spec
+    expect(cli.capabilities.effective).not.toContain("session.store")
   })
 
   it("claims the Stage 3 capabilities on the claude rail only", () => {
@@ -371,6 +377,8 @@ describe("runtime capability tables", () => {
     // call. That was the `steer` bug, and every control added in Stage 3 is a
     // fresh chance to repeat it.
     for (const implemented of [
+      "input.elicitation",
+      "input.dialog",
       "commands.dynamic",
       "session.manage",
       "plugins.native",
@@ -415,8 +423,7 @@ describe("contract v2 capability verdicts", () => {
           executionKind: "agent",
           runtimePolicy: "claude-agent-sdk",
           routePolicy: "direct",
-          // Derived, not hardcoded: naming a specific id here means the test
-          // quietly stops testing refusal the day that id becomes supported.
+          // Prewarming is implemented but disabled in this execution.
           prefers: [UNSERVED_BY_CLAUDE],
           fallbackPolicy: "none",
         },
@@ -425,7 +432,7 @@ describe("contract v2 capability verdicts", () => {
 
     expect(spec.capabilities.support?.[UNSERVED_BY_CLAUDE]).toEqual({
       support: "unsupported",
-      reason: `runtime adapter "claude-agent-sdk" does not implement "${UNSERVED_BY_CLAUDE}"`,
+      reason: `"${UNSERVED_BY_CLAUDE}" is unavailable for this "claude-agent-sdk" execution`,
     })
     expect(validateResolvedAgentExecutionSpec(spec).ok).toBe(true)
   })
@@ -512,7 +519,11 @@ describe("negotiated external capability profile", () => {
     )
 
     expect(spec.runtimeAdapter).toBe("claude-agent-sdk")
-    expect(spec.capabilities.effective).toEqual([...RUNTIME_CAPABILITIES["claude-agent-sdk"]])
+    expect(spec.capabilities.effective).toEqual(
+      RUNTIME_CAPABILITIES["claude-agent-sdk"].filter(
+        (cap) => cap !== "startup.prewarm" && cap !== "session.store"
+      )
+    )
     expect(spec.compatibility).toEqual({ evidence: "native" })
   })
 

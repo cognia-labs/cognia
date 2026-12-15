@@ -31,6 +31,34 @@ const base = {
 }
 
 describe("provider operation executor", () => {
+  it("filters implicit embedding candidates by operation without changing an explicit selection", async () => {
+    const { exec, registry } = executor({
+      getSettingsSnapshot: () => ({
+        ...snapshot,
+        defaultProvider: "anthropic",
+        providers: { ...snapshot.providers, anthropic: { enabled: true, apiKey: "test" } },
+      }),
+    })
+    const handler = jest.fn(async () => ({ vectors: [] }))
+    registry.register({
+      operationId: "embeddings.create",
+      providerMatch: { kind: "any" },
+      support: "native",
+      handler,
+    })
+    const req = {
+      operationId: "embeddings.create" as const,
+      scopes: ["provider:invoke" as const],
+      surface: "sidecar" as const,
+      input: { model: "e", input: ["x"] },
+    }
+    expect(await exec.execute(req)).toMatchObject({ ok: true, providerId: "openai" })
+    expect(await exec.execute({ ...req, providerId: "anthropic" })).toMatchObject({
+      ok: false,
+      failure: { code: "capability-unsupported" },
+    })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
   it("maps groups to route profiles", () => {
     expect(routeProfileForGroup("language")).toBe("general-text")
     expect(routeProfileForGroup("retrieval")).toBe("embedding")

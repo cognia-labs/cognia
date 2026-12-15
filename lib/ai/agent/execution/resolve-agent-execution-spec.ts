@@ -56,7 +56,9 @@ export function buildCapabilitySupport(
     if (support[cap]) continue
     support[cap] = {
       support: "unsupported",
-      reason: `runtime adapter "${adapter}" does not implement "${cap}"`,
+      reason: RUNTIME_CAPABILITIES[adapter].includes(cap)
+        ? `"${cap}" is unavailable for this "${adapter}" execution`
+        : `runtime adapter "${adapter}" does not implement "${cap}"`,
     }
   }
 
@@ -122,6 +124,8 @@ export const RUNTIME_CAPABILITIES: Record<AgentRuntimeAdapterId, readonly AgentC
     // them, so they are absent from ADAPTER_CAPABILITIES — they are here so a
     // caller can ask the frozen spec whether the session can do this before
     // spending a turn discovering that it cannot.
+    "input.elicitation",
+    "input.dialog",
     "output.structured",
     "sandbox.native",
     "hooks.lifecycle",
@@ -131,11 +135,8 @@ export const RUNTIME_CAPABILITIES: Record<AgentRuntimeAdapterId, readonly AgentC
     // (see `childTelemetryEnv`), which is why the capability is a statement
     // about the RAIL rather than about any one session.
     "observability.child",
-    // Stage 4, stateful: the session mirror (Rust SQLite over host_rpc) and the
-    // warm-subprocess pool. Both are claims that CODE exists — the mirror is
-    // built in `sidecar/dispatch/session-store.mjs` and reaches `query()` as
-    // `options.sessionStore`; the pool is claimed and refilled around the
-    // `query()` call in `anthropic.mjs`.
+    // session-store.ts and warm-pool.ts implement these capabilities.
+    // Release flags and the selected Host narrow the effective list below.
     "session.store",
     "startup.prewarm",
   ],
@@ -445,11 +446,22 @@ export function resolveAgentExecutionSpec(
     !input.environment.isTauri &&
     !input.environment.isHeadlessHost &&
     !input.environment.pairedHost
-  const hostRuntimeCaps = standaloneBuiltin
-    ? theoreticalRuntimeCaps.filter(
-        (capability) => !HOST_ONLY_PORTABLE_CAPABILITIES.has(capability)
+  const hostRuntimeCaps = theoreticalRuntimeCaps.filter((capability) => {
+    if (standaloneBuiltin && HOST_ONLY_PORTABLE_CAPABILITIES.has(capability)) return false
+    if (adapter !== "claude-agent-sdk") return true
+    if (
+      standaloneBuiltin &&
+      ["input.elicitation", "input.dialog", "session.store", "startup.prewarm"].includes(capability)
+    )
+      return false
+    const flags = input.flags
+    if (capability === "startup.prewarm") return flags.claudeSdkParityV1 && flags.claudeSdkPrewarm
+    if (capability === "session.store")
+      return (
+        flags.claudeSdkParityV1 && flags.claudeSdkSessionStore && !input.environment.isHeadlessHost
       )
-    : theoreticalRuntimeCaps
+    return true
+  })
   const runtimeCaps = input.environment.hostCapabilities
     ? hostRuntimeCaps.filter((capability) =>
         input.environment.hostCapabilities!.includes(capability)

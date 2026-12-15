@@ -15,7 +15,10 @@ import { MockLanguageModelV4 } from "ai/test"
 import { abortableStreamModel } from "@/lib/ai/webview-stream-fixtures"
 
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { makeUserMessage } from "@/lib/chat/sdk-message-adapter"
 
+import { resolveProviderAttemptOptions } from "@/lib/ai/providers/provider-attempt-options"
+import { handleRouterFusionSidecarFrame } from "@/lib/router-fusion/gate/chat-events"
 import { resolveStandaloneProvider } from "./resolve-standalone-provider"
 import { providerHttpMetaOf, runStandaloneTurn } from "./standalone-engine"
 import {
@@ -26,6 +29,16 @@ import { createInterceptorRegistration } from "@/lib/plugin/interceptors/normali
 import type { AgentTraceSpan } from "@cognia/agent-trace"
 import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 
+jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
+  resolveProviderAttemptOptions: jest.fn(),
+  applyProviderAttemptLimits: jest.fn(({ modelParams, provider }) => ({
+    modelParams,
+    compaction: { contextWindow: provider === "openai" ? 90 : 5000 },
+  })),
+}))
+jest.mock("@/lib/router-fusion/gate/chat-events", () => ({
+  handleRouterFusionSidecarFrame: jest.fn(),
+}))
 jest.mock("./resolve-standalone-provider", () => ({ resolveStandaloneProvider: jest.fn() }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: jest.fn(() => ({ __model: true })),
@@ -75,13 +88,12 @@ const CLEAN_END = {
 const STOPPED_END = { type: "session_ended", sessionId: "s1", interrupted: true }
 let mockPiiSafe = true
 let mockPiiPrivateToken: string | undefined
-let mockPiiResults: boolean[] = []
 jest.mock("@cognia/redact", () => ({
   ...jest.requireActual("@cognia/redact"),
   hasNoLeakingPiiDeep: (value: unknown) =>
     mockPiiPrivateToken && JSON.stringify(value).includes(mockPiiPrivateToken)
       ? false
-      : (mockPiiResults.shift() ?? mockPiiSafe),
+      : mockPiiSafe,
 }))
 
 const mockResolve = resolveStandaloneProvider as jest.MockedFunction<
@@ -162,10 +174,9 @@ function run(over: Partial<Parameters<typeof runStandaloneTurn>[0]> = {}) {
 beforeEach(() => {
   __resetInterceptorRegistryForTesting()
   jest.clearAllMocks()
-  mockResolve.mockReturnValue(resolved)
+  mockResolve.mockImplementation((_settings, _provider, account) => ({ ...resolved, ...account }))
   mockPiiSafe = true
   mockPiiPrivateToken = undefined
-  mockPiiResults = []
 })
 afterEach(() => __resetInterceptorRegistryForTesting())
 
@@ -177,6 +188,17 @@ const personalHistoryMessage = {
     personalMarks: [{ person: { kind: "local-person" }, source: "lark-user", markedAt: 1 }],
   },
 }
+
+it("forwards the resolved mode's output budget and zero temperature to standalone chat", async () => {
+  const stream = jest.fn(fakeStream([]))
+  await run({
+    sendOptions: { modelParams: { temperature: 0, maxOutputTokens: 256 } } as SendOptions,
+    streamTextImpl: stream as never,
+  }).promise
+  expect(stream).toHaveBeenCalledWith(
+    expect.objectContaining({ temperature: 0, maxOutputTokens: 256 })
+  )
+})
 
 it("filters marked history inside the standalone engine for the live Host readers", async () => {
   const stream = jest.fn(fakeStream([]))
@@ -316,6 +338,490 @@ it("correlates guards and stream chunks within one unique standalone turn", asyn
 })
 
 describe("runStandaloneTurn", () => {
+  it.each([0, 1])("fits history at step %i without a provider usage report", async (stepNumber) => {
+    const messages = [
+      { role: "user", content: "old ".repeat(1000) },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolName: "echo", toolCallId: "old", input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "echo",
+            toolCallId: "old",
+            output: { type: "text", value: "past" },
+          },
+        ],
+      },
+      { role: "user", content: "latest" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolName: "echo", toolCallId: "new", input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "echo",
+            toolCallId: "new",
+            output: { type: "json", value: { long: "x".repeat(3000) } },
+          },
+        ],
+      },
+    ]
+    let prepared: unknown
+    const impl = jest.fn((options) => ({
+      stream: (async function* () {
+        prepared = await options.prepareStep({
+          stepNumber,
+          messages,
+          steps: stepNumber ? [{ usage: {} }] : [],
+        })
+        yield { type: "text-delta", text: "ok" }
+      })(),
+      finishReason: Promise.resolve("stop"),
+    }))
+    await run({
+      sendOptions: { compaction: { enabled: true, contextWindow: 180 } } as SendOptions,
+      streamTextImpl: impl as never,
+    }).promise
+    expect(prepared).toMatchObject({
+      messages: [
+        messages[3],
+        messages[4],
+        {
+          role: "tool",
+          content: [
+            {
+              toolCallId: "new",
+              output: { type: "text", value: expect.stringContaining("truncated") },
+            },
+          ],
+        },
+      ],
+    })
+  })
+
+  it("rotates a directly selected candidate once and never borrows an unresolved account", async () => {
+    mockSettings = { providerSettings: { anthropic: { apiKeyRotationEnabled: true } } }
+    const stream = jest.fn(fakeStream([{ type: "text-delta", text: "ok" }]))
+    jest
+      .mocked(resolveProviderAttemptOptions)
+      .mockResolvedValueOnce({ providerCredentials: { apiKey: "slot-two" } })
+    try {
+      await run({
+        sendOptions: { provider: "anthropic", model: "claude-sonnet-4-6" },
+        streamTextImpl: stream as never,
+      }).promise
+      expect(resolveProviderAttemptOptions).toHaveBeenCalledTimes(1)
+      expect(createFeatureProviderModel).toHaveBeenCalledWith(
+        expect.objectContaining({ apiKey: "slot-two" }),
+        expect.anything()
+      )
+      const { events, promise } = run({
+        sendOptions: { provider: "anthropic", providerCredentials: undefined },
+        streamTextImpl: stream as never,
+      })
+      await promise
+      expect(events.at(-1)).toMatchObject({
+        type: "session_ended",
+        providerUnresolved: { code: "missing_credential" },
+      })
+      expect(stream).toHaveBeenCalledTimes(1)
+      expect(resolveProviderAttemptOptions).toHaveBeenCalledTimes(1)
+    } finally {
+      mockSettings = {}
+    }
+  })
+
+  it("resolves the fallback slot and its own input window after a prepared primary fails", async () => {
+    mockSettings = { providerSettings: { openai: { enabled: true, apiKeyRotationEnabled: true } } }
+    mockResolve.mockImplementation((_settings, id, account) => ({
+      ...resolved,
+      providerId: id!,
+      ...account,
+    }))
+    jest.mocked(resolveProviderAttemptOptions).mockResolvedValueOnce({
+      providerCredentials: { apiKey: "fallback-slot", protocol: "openai" },
+    })
+    let prepared: unknown
+    const stream = jest
+      .fn()
+      .mockImplementationOnce(
+        fakeStream([
+          { type: "error", error: Object.assign(new Error("busy"), { statusCode: 503 }) },
+        ])
+      )
+      .mockImplementationOnce((opts) => ({
+        stream: (async function* () {
+          prepared = await opts.prepareStep({
+            stepNumber: 0,
+            steps: [],
+            messages: [
+              { role: "user", content: "old ".repeat(500) },
+              { role: "user", content: "latest" },
+            ],
+          })
+          yield { type: "text-delta", text: "ok" }
+        })(),
+        finishReason: Promise.resolve("stop"),
+      }))
+    try {
+      await run({
+        sendOptions: {
+          provider: "anthropic",
+          providerCredentials: { apiKey: "prepared" },
+          routingPlan: routingPlan(),
+          compaction: { enabled: true, contextWindow: 5000 },
+        },
+        streamTextImpl: stream as never,
+      }).promise
+      expect(resolveProviderAttemptOptions).toHaveBeenCalledTimes(1)
+      expect(resolveProviderAttemptOptions).toHaveBeenCalledWith(
+        "openai",
+        mockSettings,
+        undefined,
+        false,
+        "gpt-5.6"
+      )
+      expect(createFeatureProviderModel).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ providerId: "openai", apiKey: "fallback-slot" }),
+        expect.anything()
+      )
+      expect(prepared).toMatchObject({ messages: [{ role: "user", content: "latest" }] })
+    } finally {
+      mockSettings = {}
+    }
+  })
+
+  it("keeps tool call pairs while trimming results that exceed the next step's input window", async () => {
+    const tool = {
+      type: "tool-result",
+      toolCallId: "c",
+      toolName: "echo",
+      output: { type: "text", value: "long ".repeat(1000) },
+    }
+    const messages = [
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "c", toolName: "echo", input: {} }],
+      },
+      { role: "tool", content: [tool] },
+    ]
+    let prepared: unknown
+    const impl = jest.fn((options) => ({
+      stream: (async function* () {
+        prepared = await options.prepareStep({
+          stepNumber: 1,
+          steps: [{ usage: { totalTokens: 70 } }],
+          messages,
+        })
+        yield { type: "text-delta", text: "ok" }
+      })(),
+      finishReason: Promise.resolve("stop"),
+    }))
+    await run({
+      sendOptions: {
+        compaction: { enabled: true, contextWindow: 140 },
+        runBudget: { tokens: 100 },
+      } as SendOptions,
+      streamTextImpl: impl as never,
+    }).promise
+    expect(prepared).toMatchObject({
+      maxOutputTokens: 30,
+      messages: [
+        messages[0],
+        {
+          role: "tool",
+          content: [
+            {
+              toolCallId: "c",
+              output: { type: "text", value: expect.stringContaining("truncated") },
+            },
+          ],
+        },
+      ],
+    })
+    expect(tool.output.value.length).toBe(5000)
+  })
+
+  it("drops a transformed delta returned after cancellation", async () => {
+    const ctrl = new AbortController()
+    registerInterceptor(
+      createInterceptorRegistration({
+        pluginId: "cancel-projection",
+        pointId: "model.stream.transform",
+        semantic: "transform",
+        source: "interceptors",
+        handler: (async (value: unknown) => {
+          ctrl.abort()
+          return value
+        }) as never,
+      })
+    )
+    const { events, promise } = run({
+      signal: ctrl.signal,
+      streamTextImpl: fakeStream([{ type: "text-delta", id: "m", text: "late text" }]),
+    })
+    await promise
+    expect(events.at(-1)).toEqual(STOPPED_END)
+    expect(JSON.stringify(events)).not.toContain("late text")
+  })
+  it("projects an attachment card as text and a native PDF as bytes for the real SDK", async () => {
+    jest
+      .mocked(convertToModelMessages)
+      .mockImplementationOnce(jest.requireActual("ai").convertToModelMessages)
+    const content = [
+      { type: "text", text: "document body" },
+      {
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" },
+      },
+      { type: "text", text: "question" },
+    ] as const
+    const message = makeUserMessage([...content], "q", [
+      { mediaType: "text/plain", filename: "example.txt" },
+      { mediaType: "application/pdf", filename: "example.pdf" },
+    ] as never)
+    const impl = jest.fn(fakeStream([{ type: "text-delta", text: "ok" }]))
+    await run({
+      messages: [message],
+      documents: { messageId: "q", blocks: [content[1]] },
+      streamTextImpl: impl as never,
+    }).promise
+    expect(impl).toHaveBeenCalledTimes(1)
+    expect(impl.mock.calls[0][0].messages[0].content).toMatchObject([
+      { type: "text", text: "document body" },
+      {
+        type: "file",
+        mediaType: "application/pdf",
+        data: { type: "url", url: new URL("data:application/pdf;base64,JVBERi0=") },
+      },
+      { type: "text", text: "question" },
+    ])
+    expect(message.parts[1]).not.toHaveProperty("url")
+  })
+
+  it("stops at assistant sealing even after the provider drained", async () => {
+    const ctrl = new AbortController()
+    const events: ClaudeEvent[] = []
+    await run({
+      signal: ctrl.signal,
+      emit: (event) => {
+        events.push(event)
+        if (event.type === "event" && event.event.type === "assistant") ctrl.abort()
+      },
+    }).promise
+    expect(events.at(-1)).toEqual(STOPPED_END)
+    expect(events.filter((e) => e.type === "event" && e.event.type === "result")).toEqual([
+      expect.objectContaining({
+        event: expect.objectContaining({ terminal_reason: "aborted_streaming" }),
+      }),
+    ])
+  })
+
+  it("rehydrates a saved PDF only from the session's matching original", async () => {
+    const { putSessionAsset, clearTemporarySessionAssets } = await import("@/lib/db/session-assets")
+    const asset = await putSessionAsset({
+      sessionId: "s1",
+      assetId: "doc",
+      filename: "saved.pdf",
+      mediaType: "application/pdf",
+      blob: new Blob(["%PDF-"], { type: "application/pdf" }),
+      temporary: true,
+    })
+    const saved = {
+      id: "saved",
+      role: "user",
+      parts: [
+        {
+          type: "file",
+          mediaType: "application/pdf",
+          filename: asset.filename,
+          extractedContent: {
+            attachmentId: asset.assetId,
+            contentHash: asset.contentHash,
+            status: "ready",
+            processor: { id: "pdf", version: "1" },
+            segments: [{ id: "p", text: "page", locator: { type: "page", page: 1 } }],
+          },
+        },
+      ],
+    } as unknown as UIMessage
+    const impl = jest.fn(fakeStream([{ type: "text-delta", text: "ok" }]))
+    try {
+      for (const sessionId of ["s1", "s2"]) {
+        jest
+          .mocked(convertToModelMessages)
+          .mockImplementationOnce(jest.requireActual("ai").convertToModelMessages)
+        await run({
+          sessionId,
+          messages: [saved, makeUserMessage("hello")],
+          streamTextImpl: impl as never,
+        }).promise
+      }
+      expect(impl).toHaveBeenCalledTimes(2)
+      expect(JSON.stringify(impl.mock.calls[0][0].messages)).toContain(
+        "data:application/pdf;base64,JVBERi0="
+      )
+      expect(JSON.stringify(impl.mock.calls[1][0].messages)).not.toContain("JVBERi0=")
+    } finally {
+      clearTemporarySessionAssets()
+    }
+  })
+
+  it("does not copy the first account or vendor options onto a fallback provider", async () => {
+    mockResolve.mockImplementation((_settings, id) => ({
+      ...resolved,
+      providerId: id!,
+      apiKey: id + "-key",
+      protocol: id === "openai" ? "openai" : "anthropic",
+    }))
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(
+        fakeStream([
+          { type: "error", error: Object.assign(new Error("busy"), { statusCode: 503 }) },
+        ])
+      )
+      .mockImplementationOnce(fakeStream([{ type: "text-delta", text: "done" }]))
+    await run({
+      sendOptions: {
+        provider: "anthropic",
+        routingPlan: routingPlan(),
+        providerCredentials: { apiKey: "selected" },
+        modelParams: { providerOptions: { anthropic: { effort: "high" } } },
+      } as SendOptions,
+      streamTextImpl: impl as never,
+    }).promise
+    expect(impl).toHaveBeenCalledTimes(2)
+    expect(createFeatureProviderModel).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ apiKey: "openai-key", providerId: "openai" }),
+      expect.anything()
+    )
+    expect(impl.mock.calls[1][0]).not.toHaveProperty("providerOptions")
+    expect(convertToModelMessages).toHaveBeenCalledTimes(1)
+  })
+  it("uses this attempt's selected account, generation parameters and tighter turn limit", async () => {
+    const stream = jest.fn(fakeStream([{ type: "text-delta", text: "ok" }]))
+    const providerOptions = { anthropic: { effort: "low" } }
+    await run({
+      sendOptions: {
+        provider: "anthropic",
+        providerCredentials: {
+          apiKey: "chosen-slot",
+          baseURL: "https://selected.invalid",
+          headers: { "X-Slot": "two" },
+        },
+        modelParams: { maxOutputTokens: 23, temperature: 0.3, maxRetries: 0, providerOptions },
+        effort: "low",
+        runBudget: { tokens: 17 },
+      } as SendOptions,
+      streamTextImpl: stream as never,
+    }).promise
+    expect(stream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxOutputTokens: 17,
+        temperature: 0.3,
+        maxRetries: 0,
+        providerOptions,
+        reasoning: "low",
+      })
+    )
+    expect(createFeatureProviderModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "chosen-slot",
+        baseURL: "https://selected.invalid",
+        headers: { "X-Slot": "two" },
+      }),
+      expect.anything()
+    )
+  })
+
+  it.each([
+    { type: "file", file: { mediaType: "image/png", base64: "YWJj" } },
+    { type: "source", sourceType: "url", url: "https://source.invalid", id: "s" },
+    { type: "tool-input-start", id: "t", toolName: "echo" },
+  ])("does not replay visible $type output after a 503", async (part) => {
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(
+        fakeStream([
+          part,
+          { type: "error", error: Object.assign(new Error("busy"), { statusCode: 503 }) },
+        ])
+      )
+      .mockImplementationOnce(fakeStream([{ type: "text-delta", text: "duplicate" }]))
+    const { events, promise } = run({
+      sendOptions: { routingPlan: routingPlan() } as SendOptions,
+      streamTextImpl: impl as never,
+    })
+    await promise
+    expect(events.some((e) => e.type === "event" && e.event.type === "assistant")).toBe(true)
+    expect(impl).toHaveBeenCalledTimes(1)
+    expect(events.at(-1)).toMatchObject({ type: "session_ended", httpStatus: 503 })
+  })
+
+  it("seals failed streams with completed-step usage exactly once", async () => {
+    const { events, promise } = run({
+      streamTextImpl: fakeStream([
+        { type: "text-delta", text: "partial" },
+        { type: "finish-step", usage: { inputTokens: 100, outputTokens: 5 } },
+        { type: "error", error: new Error("reader failed") },
+      ]),
+    })
+    await promise
+    expect(events.filter((e) => e.type === "event" && e.event.type === "result")).toEqual([
+      expect.objectContaining({
+        event: expect.objectContaining({
+          is_error: true,
+          usage: expect.objectContaining({
+            input_tokens: 100,
+            output_tokens: 5,
+            context_tokens: 105,
+          }),
+        }),
+      }),
+    ])
+    expect(events.at(-1)).toMatchObject({ error: "reader failed" })
+  })
+
+  it("charges 429 and 503 to separate retry limits", async () => {
+    const plan = routingPlan()
+    plan.orderedCandidates.push({
+      ...plan.orderedCandidates[1],
+      modelId: "other-model",
+      deploymentId: "openai::other-model",
+    })
+    plan.retryPolicy = { "rate-limit": { maxRetries: 1 }, "server-error": { maxRetries: 1 } }
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(
+        fakeStream([
+          { type: "error", error: Object.assign(new Error("rate limit"), { statusCode: 429 }) },
+        ])
+      )
+      .mockImplementationOnce(
+        fakeStream([
+          { type: "error", error: Object.assign(new Error("unavailable"), { statusCode: 503 }) },
+        ])
+      )
+      .mockImplementationOnce(fakeStream([{ type: "text-delta", text: "ok" }]))
+    const { events, promise } = run({
+      streamTextImpl: impl as never,
+      sendOptions: { routingPlan: plan } as SendOptions,
+    })
+    await promise
+    expect(impl).toHaveBeenCalledTimes(3)
+    expect(events.at(-1)).toEqual(CLEAN_END)
+  })
+
   it.each([
     ["extensions.dynamic", { runtimeExtensions: [{ kind: "directory", path: "/trusted/plugin" }] }],
     ["tools.permission-policy", { toolPermissionRules: [{ tool: "Read", decision: "ask" }] }],
@@ -659,7 +1165,8 @@ describe("runStandaloneTurn", () => {
   })
 
   it("fails closed before resending private history to a fallback provider", async () => {
-    mockPiiResults = [true, true, false]
+    // Match the actual content. Derived context may be checked just once per turn.
+    mockPiiPrivateToken = "alice@example.com"
     const impl = jest.fn().mockImplementationOnce(() => {
       throw new Error("primary unavailable")
     })
@@ -985,7 +1492,8 @@ describe("runStandaloneTurn", () => {
     await promise
 
     const args = (impl as unknown as jest.Mock).mock.calls[0][0]
-    expect(Object.keys(args.tools)).toEqual(["web_search", "not_a_valid_name"])
+    // The standalone tool builder sorts the sanitized names for a stable cache prefix.
+    expect(Object.keys(args.tools)).toEqual(["not_a_valid_name", "web_search"])
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -1056,6 +1564,9 @@ describe("runStandaloneTurn", () => {
 
     expect(impl).toHaveBeenCalledTimes(1)
     expect(events.at(-1)).toEqual(CLEAN_END)
+    expect(events.at(-1)).toMatchObject({
+      result: { is_error: true, subtype: "error_during_execution" },
+    })
   })
 
   it("falls back to the next routing candidate after same-provider retries fail", async () => {
@@ -1109,10 +1620,23 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
 
   const drainRejectionReports = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-  it.each(["tool-calls", "length"] as const)(
-    "reports real SDK %s termination with its real terminal state",
-    async (reason) => {
+  it.each([
+    ["tool-calls", false],
+    ["length", false],
+    ["tool-calls", true],
+  ] as const)(
+    "reports real SDK %s termination with its real terminal state (ledgered=%s)",
+    async (reason, ledgered) => {
       let calls = 0
+      const meter = jest.mocked(handleRouterFusionSidecarFrame)
+      if (ledgered)
+        meter.mockImplementation(async (frame, io) => {
+          if (frame.type === "call_reserve_request")
+            await io!.decide!(frame.sessionId, frame.requestId, {
+              decision: "granted",
+              attemptId: "attempt-" + frame.logicalStepId,
+            })
+        })
       const model = new MockLanguageModelV4({
         doStream: async () => {
           calls++
@@ -1153,6 +1677,13 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
         messages: history,
         streamTextImpl: actualAi.streamText,
         sendOptions: {
+          ...(ledgered
+            ? {
+                provider: "anthropic",
+                model: "claude-sonnet-4-6",
+                ledger: { runId: "run", deploymentId: "deployment", transportAttempts: 2 },
+              }
+            : {}),
           permissionMode: "bypassPermissions",
           pluginTools: [
             {
@@ -1175,10 +1706,107 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
         },
       })
       expect(calls).toBe(reason === "tool-calls" ? 8 : 1)
+      if (ledgered) {
+        expect(meter.mock.calls.map(([frame]) => frame)).toMatchObject(
+          Array.from({ length: calls }, (_, i) => [
+            { type: "call_reserve_request", logicalStepId: "leg:" + (i + 1) },
+            {
+              type: "call_attempt_result",
+              attemptId: "attempt-leg:" + (i + 1),
+              status: "succeeded",
+              usage: { inputTokens: 1, outputTokens: 1 },
+            },
+          ]).flat()
+        )
+      } else expect(meter).not.toHaveBeenCalled()
       expect(events.at(-1)).toEqual(CLEAN_END)
       await drainRejectionReports()
     }
   )
+
+  it("refuses an oversized current request before the first provider call or reservation", async () => {
+    const doStream = jest.fn(async () => {
+      throw new Error("must not call")
+    })
+    mockModel.mockReturnValueOnce(new MockLanguageModelV4({ doStream }) as never)
+    const { events, promise } = run({
+      messages: [{ role: "user", content: "你好".repeat(500) }] as unknown as UIMessage[],
+      sendOptions: { compaction: { enabled: true, contextWindow: 100 } } as SendOptions,
+      streamTextImpl: actualAi.streamText,
+    })
+    await promise
+    expect(events.at(-1)).toMatchObject({ error: expect.stringContaining("context window") })
+    expect(doStream).not.toHaveBeenCalled()
+    expect(mockRecordProviderOutcome).not.toHaveBeenCalled()
+    expect(handleRouterFusionSidecarFrame).not.toHaveBeenCalled()
+  })
+
+  it("rechecks the readers when a slow reservation returns before dispatch", async () => {
+    const root = await startToolExecutionRun("s1", { localAuthorization: LOCAL_PERSON_RUN })
+    const doStream = jest.fn(async () => {
+      throw new Error("must not dispatch")
+    })
+    mockModel.mockReturnValueOnce(new MockLanguageModelV4({ doStream }) as never)
+    const meter = jest.mocked(handleRouterFusionSidecarFrame)
+    meter.mockImplementationOnce(async (frame, io) => {
+      if (frame.type === "call_reserve_request") {
+        await recordAbsorbedRequester(root.id, {
+          kind: "platform",
+          platform: "lark",
+          adapterId: "a",
+          remoteUserId: "other",
+        })
+        await io!.decide!(frame.sessionId, frame.requestId, { decision: "granted", attemptId: "a" })
+      }
+    })
+    const { promise } = run({
+      executionRunId: root.id,
+      messages: [personalHistoryMessage, ...history] as never,
+      sendOptions: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        ledger: { runId: "run", deploymentId: "deployment", transportAttempts: 2 },
+      },
+      streamTextImpl: actualAi.streamText,
+    })
+    await promise
+    expect(meter.mock.calls[0]?.[0]).toMatchObject({ type: "call_reserve_request" })
+    expect(doStream).not.toHaveBeenCalled()
+    expect(meter.mock.calls[1]?.[0]).toMatchObject({
+      type: "call_attempt_result",
+      attemptId: "a",
+      errorClass: "not_sent",
+    })
+    expect(meter).toHaveBeenCalledTimes(2)
+  })
+
+  it("obeys a chat ledger refusal before the real SDK provider call and cannot fall through", async () => {
+    const doStream = jest.fn(async () => {
+      throw new Error("must not call")
+    })
+    mockModel.mockReturnValueOnce(new MockLanguageModelV4({ doStream }) as never)
+    jest.mocked(handleRouterFusionSidecarFrame).mockImplementationOnce(async (frame, io) => {
+      if (frame.type === "call_reserve_request")
+        await io!.decide!(frame.sessionId, frame.requestId, {
+          decision: "refused",
+          code: "CAP_EXHAUSTED",
+        })
+    })
+    const { events, promise } = run({
+      messages: history,
+      sendOptions: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        routingPlan: routingPlan(),
+        ledger: { runId: "run", deploymentId: "deployment", transportAttempts: 2 },
+      },
+      streamTextImpl: actualAi.streamText,
+    })
+    await promise
+    expect(events.at(-1)).toMatchObject({ routerFusionRefusal: { code: "CAP_EXHAUSTED" } })
+    expect(doStream).not.toHaveBeenCalled()
+    expect(handleRouterFusionSidecarFrame).toHaveBeenCalledTimes(1)
+  })
 
   it("denies the real SDK model step before any provider call", async () => {
     registerInterceptor(
@@ -1509,4 +2137,33 @@ describe("runStandaloneTurn model-call spans", () => {
       mockSettings = {}
     }
   })
+})
+
+it("aborts an in-flight standalone request at the run deadline and reports it as a failure", async () => {
+  jest.useFakeTimers()
+  try {
+    const stream = jest.fn((_options: { abortSignal: AbortSignal }) => ({
+      stream: (async function* () {
+        yield { type: "text-delta", text: "first" }
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        yield { type: "text-delta", text: "too late" }
+      })(),
+      finishReason: Promise.resolve("stop"),
+    }))
+    const { promise, events } = run({
+      sendOptions: { runBudget: { deadlineAt: Date.now() + 25 } } as SendOptions,
+      streamTextImpl: stream as never,
+    })
+    await jest.advanceTimersByTimeAsync(30)
+    expect(stream.mock.calls[0][0].abortSignal.aborted).toBe(true)
+    await jest.advanceTimersByTimeAsync(100)
+    await promise
+    expect(JSON.stringify(events)).not.toContain("too late")
+    expect(events.at(-1)).toMatchObject({
+      type: "session_ended",
+      error: expect.stringContaining("deadline"),
+    })
+  } finally {
+    jest.useRealTimers()
+  }
 })

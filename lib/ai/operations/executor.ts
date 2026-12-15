@@ -17,6 +17,11 @@
  */
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { getBuiltInProviderCatalogEntry } from "@cognia/provider-types/built-in-provider-catalog"
+import {
+  builtInProviderSurfaceFacts,
+  staticOperationSupport,
+} from "@cognia/provider-core/operations/capability-matrix"
 import type {
   ProviderOperationAvailability,
   ProviderOperationDescriptor,
@@ -195,12 +200,37 @@ export function createProviderOperationExecutor(
         )
       }
       const settings = deps.getSettingsSnapshot()
+      // Generic registrations (e.g. an SDK factory lookup) cannot make a
+      // vendor expose an operation. A plugin binding supplies its own wire.
+      const unsupportedReason = (candidate: ResolvedProvider) => {
+        const entry =
+          !candidate.isCustomProvider && getBuiltInProviderCatalogEntry(candidate.providerId)
+        if (!entry) return
+        const binding = registry.resolve(descriptor.id, candidate.providerId, candidate.protocol)
+        if (binding?.via) return
+        const verdict = staticOperationSupport({
+          id: descriptor.id,
+          providerId: entry.id,
+          facts: builtInProviderSurfaceFacts(entry),
+          protocol: entry.protocol,
+          chat: entry.supportsChat !== false,
+          toolCapable: (entry.models ?? []).some((model) => model.supportsTools),
+          name: entry.name,
+        })
+        return verdict.support === "unsupported" ? verdict.reason : undefined
+      }
       const resolution = resolveProvider(
         {
           featureId: descriptor.id,
           routeProfile: routeProfileForGroup(descriptor.group),
           selectionMode: providerId ? "explicit-provider" : "any",
-          ...(providerId ? { providerId } : {}),
+          ...(providerId
+            ? { providerId }
+            : {
+                acceptsProvider: (candidate: ResolvedProvider) =>
+                  !!registry.resolve(descriptor.id, candidate.providerId, candidate.protocol) &&
+                  !unsupportedReason(candidate),
+              }),
           fallbackMode: pinned || providerId ? "none" : "first-eligible",
         },
         settings
@@ -258,6 +288,13 @@ export function createProviderOperationExecutor(
           { providerId: provider.providerId }
         )
       }
+      const unsupported = providerId ? unsupportedReason(provider) : undefined
+      if (unsupported)
+        return fail(
+          { code: "capability-unsupported", retryable: false, message: unsupported },
+          "unavailable",
+          { providerId: provider.providerId }
+        )
       try {
         const output = (await registration.handler({
           descriptor,

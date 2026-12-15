@@ -4,7 +4,7 @@ jest.mock("ai", () => ({
   rerank: jest.fn(async () => ({ ranking: [] })),
   generateImage: jest.fn(async () => ({ images: [] })),
   generateSpeech: jest.fn(async () => ({ audio: {} })),
-  experimental_transcribe: jest.fn(async () => ({ text: "" })),
+  transcribe: jest.fn(async () => ({ text: "" })),
   experimental_streamTranscribe: jest.fn(() => ({})),
   experimental_generateVideo: jest.fn(async () => ({ videos: [] })),
   generateText: jest.fn(async () => ({ text: "ok" })),
@@ -77,7 +77,7 @@ describe("ai-sdk-surface", () => {
 
   it("does not gate audio-in transcription", async () => {
     await transcribeGated({ model, audio: new Uint8Array([1]) })
-    expect(mocked.experimental_transcribe).toHaveBeenCalledTimes(1)
+    expect(mocked.transcribe).toHaveBeenCalledTimes(1)
   })
 
   it("gates every text leaf of a language request", async () => {

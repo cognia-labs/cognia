@@ -29,3 +29,39 @@ describe("buildProviderCoreRuntimeAdapters", () => {
     expect(buildProviderCoreRuntimeAdapters().proxyFetch).toBe(proxyFetch)
   })
 })
+
+jest.mock("@/lib/ai/ledgered-model-call", () => ({
+  ...jest.requireActual("@/lib/ai/ledgered-model-call"),
+  beginLedgeredGeneration: jest.fn(),
+}))
+it.each([
+  { prompt_tokens: 12, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4 } },
+  { input_tokens: 8, output_tokens: 1, cache_read_input_tokens: 4 },
+])("settles one paid probe using real wire usage %p", async (usage) => {
+  const { beginLedgeredGeneration } = await import("@/lib/ai/ledgered-model-call")
+  const lease = {
+    notSent: jest.fn(),
+    runId: "test",
+    options: { maxOutputTokens: 1, maxRetries: 0 as const },
+    succeeded: jest.fn(),
+    failed: jest.fn(),
+    unknown: jest.fn(),
+  }
+  jest.mocked(beginLedgeredGeneration).mockResolvedValueOnce(lease)
+  const probe = buildProviderCoreRuntimeAdapters().generationProbe!
+  const result = await probe({ providerId: "actual", modelId: "m", prompt: "." }, async () =>
+    Response.json({ usage })
+  )
+  expect(beginLedgeredGeneration).toHaveBeenCalledWith(
+    expect.objectContaining({
+      binding: expect.objectContaining({ providerId: "actual", modelId: "m" }),
+      maxOutputTokens: 1,
+    })
+  )
+  expect(lease.succeeded).toHaveBeenCalledWith({
+    inputTokens: 12,
+    outputTokens: 1,
+    cacheReadTokens: 4,
+  })
+  expect(await result.json()).toEqual({ usage })
+})

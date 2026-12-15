@@ -31,6 +31,7 @@ import type {
   ProviderOperationProviderMatch,
 } from "../registry"
 import { epochMs, handleFor, requireHandle } from "../resource-handle"
+import { submitBatch, reconcileBatch, type BatchWireKind } from "./batch-ledger"
 import { bytesRefOf, type BytesRef } from "./bytes"
 import { geminiRootOf } from "./files"
 import { providerDownload, providerRequest } from "./http"
@@ -53,11 +54,13 @@ export type BatchesGetInput = z.infer<typeof batchesGetInput>
 export type BatchesResultsOutput = z.infer<typeof batchesResultsOutput>
 
 interface BatchesWire {
+  kind: BatchWireKind
   support: "native" | "translated"
   create(
     context: WireContext,
     input: BatchesCreateInput,
-    inputFile: ProviderResourceHandle
+    inputFile: ProviderResourceHandle,
+    lines?: string[]
   ): Promise<BatchObject>
   list(context: WireContext, input: BatchesListInput): Promise<BatchesListOutput>
   get(context: WireContext, batch: ProviderResourceHandle): Promise<BatchObject>
@@ -135,6 +138,7 @@ async function openAiFileBytes(context: WireContext, fileId: string): Promise<By
 }
 
 export const openAiBatchesWire: BatchesWire = {
+  kind: "openai",
   support: "native",
   async create(context, input, inputFile) {
     const { json } = await providerRequest<OpenAiBatch>(context.provider, {
@@ -231,6 +235,7 @@ function mistralBatch(context: WireContext, batch: MistralBatch): BatchObject {
 }
 
 export const mistralBatchesWire: BatchesWire = {
+  kind: "mistral",
   support: "native",
   async create(context, input, inputFile) {
     const model = typeof input.extra?.model === "string" ? input.extra.model : undefined
@@ -352,17 +357,10 @@ export function anthropicBatchRequest(line: string): {
 }
 
 export const anthropicBatchesWire: BatchesWire = {
+  kind: "anthropic",
   support: "translated",
-  async create(context, _input, inputFile) {
-    const { bytes } = await providerDownload(context.provider, {
-      path: `files/${encodeURIComponent(inputFile.id)}/content`,
-      headers: ANTHROPIC_FILES_BETA,
-      signal: context.signal,
-    })
-    const lines = new TextDecoder()
-      .decode(bytes)
-      .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0)
+  async create(context, _input, inputFile, prepared) {
+    const lines = prepared ?? (await inputLines(context, inputFile))
     let requests: Array<{ custom_id: string; params: Record<string, unknown> }>
     try {
       requests = lines.map(anthropicBatchRequest)
@@ -469,6 +467,7 @@ function geminiBatch(context: WireContext, batch: GeminiBatch): BatchObject {
 }
 
 export const geminiBatchesWire: BatchesWire = {
+  kind: "google",
   support: "native",
   async create(context, input, inputFile) {
     // The contract's endpoint names the model resource here (models/<id>).
@@ -549,6 +548,24 @@ const WIRES: Array<{ match: ProviderOperationProviderMatch; wire: BatchesWire }>
   { match: { kind: "protocol", protocol: "google" }, wire: geminiBatchesWire },
 ]
 
+async function inputLines(context: WireContext, file: ProviderResourceHandle) {
+  const google = context.provider.protocol === "google"
+  const { bytes } = await providerDownload(context.provider, {
+    ...(google
+      ? {
+          baseURL: geminiRootOf(context.provider),
+          path: `download/v1beta/${file.id}:download?alt=media`,
+        }
+      : { path: `files/${encodeURIComponent(file.id)}/content` }),
+    ...(context.provider.protocol === "anthropic" ? { headers: ANTHROPIC_FILES_BETA } : {}),
+    signal: context.signal,
+  })
+  return new TextDecoder()
+    .decode(bytes)
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+}
+
 function registrationsFor(
   match: ProviderOperationProviderMatch,
   wire: BatchesWire
@@ -563,7 +580,14 @@ function registrationsFor(
       handler: async (context) => {
         const input = context.request.input as BatchesCreateInput
         const inputFile = requireHandle({ handle: input.inputFile }, "file", context.provider)
-        return wire.create(contextOf(context), input, inputFile)
+        const ctx = contextOf(context)
+        return submitBatch(
+          ctx,
+          wire.kind,
+          input,
+          () => inputLines(ctx, inputFile),
+          (lines) => wire.create(ctx, input, inputFile, lines)
+        )
       },
     },
     {
@@ -589,7 +613,25 @@ function registrationsFor(
       operationId: "batches.results",
       providerMatch: match,
       support: wire.support,
-      handler: async (context) => wire.results(contextOf(context), batchOf(context)),
+      handler: async (context) => {
+        const batch = batchOf(context)
+        const ctx = contextOf(context)
+        const results = await wire.results(ctx, batch)
+        const errorFile = results.errorFile
+        try {
+          await reconcileBatch(
+            batch,
+            results.content?.bytes,
+            errorFile && errorFile.id !== results.outputFile?.id
+              ? async () => (await openAiFileBytes(ctx, errorFile.id)).bytes
+              : undefined
+          )
+        } catch {
+          // A failed settlement leaves the hold pending. The next read can reconcile it.
+          console.warn("[router-fusion] batch usage pending reconciliation")
+        }
+        return results
+      },
     },
   ]
 }

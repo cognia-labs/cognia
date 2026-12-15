@@ -2086,6 +2086,20 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
     const origin: TaskWorkspaceOrigin = { kind: "remote", hostId: "host-A" }
     const stamp = { configId: "eac_1", revision: "r1", lifecycleGeneration: 1 }
     let runState: "running" | "completed" | "unknown" = "running"
+    const { useChatStore } = await import("@/stores/chat")
+    useChatStore.getState().replaceSessionMessages("chat-cold", [
+      { id: "q", role: "user", parts: [] },
+      {
+        id: "a",
+        role: "assistant",
+        parts: [
+          {
+            type: "data-async-questions",
+            data: { responseRequestId: "gone", requestId: "stale", answers: {} },
+          },
+        ],
+      },
+    ])
     jest.mocked(acquireManagementChannel).mockResolvedValue({
       host: {
         id: "host-A",
@@ -2104,8 +2118,18 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
         },
       },
       transport: {
-        call: async (command: string) => {
+        call: async (command: string, payload: { action?: { runId?: string } }) => {
           if (command === "external_agent_session_query") {
+            if (!payload.action?.runId) {
+              return {
+                value: {
+                  activeRuns: [
+                    { runId: "run-cold", chatSessionId: "chat-cold", agentId: "eac_1", seq: 3 },
+                  ],
+                  pendingDecisions: [],
+                },
+              }
+            }
             return {
               value: {
                 run: {
@@ -2113,6 +2137,7 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
                   chatSessionId: "chat-cold",
                   agentId: "eac_1",
                   state: runState,
+                  ...(runState === "running" ? { finalResponse: "Host prefix" } : {}),
                   seq: 4,
                 },
                 activeRuns:
@@ -2164,6 +2189,8 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
       runId: "run-cold",
       chatSessionId: "chat-cold",
       agentId: "eac_1",
+      userMessageId: "q",
+      assistantMessageId: "a",
       stamp,
       origin,
       startedAt: 1,
@@ -2175,17 +2202,70 @@ describe("cold-start run recovery and reopened pending decisions (F3, F8, F9)", 
     expect(running.status).toBe("running")
     expect(running.restoredDecisions).toBe(1)
     expect(typeof running.stop).toBe("function")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(useChatStore.getState().sessions["chat-cold"].messages.at(-1)).toMatchObject({
+      id: "a",
+      role: "assistant",
+      parts: [{ data: { closed: true } }, expect.objectContaining({ text: "Host prefix" })],
+    })
     expect(remoteExternalDecisionOrigin("run-cold:perm-7")).toEqual(origin)
     await expect(resolveRemotePermission("run-cold:perm-7", "allow")).resolves.toEqual({
       resolved: true,
     })
     running.stop?.()
+    const { useExternalElicitationStore } =
+      await import("@/stores/agent/external-elicitation-store")
+    const forms = useExternalElicitationStore.getState()
+    for (const id of ["run-cold", "run-next"])
+      forms.push({
+        chatSessionId: "chat-cold",
+        remoteDecisionId: id + ":form",
+        agentId: "eac_1",
+        request: { id, mode: "form", message: "test", raw: {} },
+      })
 
     // Once Host confirms completed, recovery clears the pending record.
     runState = "completed"
+    recordPendingRemoteRun({
+      runId: "newer",
+      chatSessionId: "chat-cold",
+      agentId: "eac_1",
+      stamp,
+      origin,
+      startedAt: 2,
+    })
+    const old = await recoverRemoteExternalRun("chat-cold", { runId: "run-cold", stamp })
+    expect(old.pendingRun).toBeUndefined()
+    expect(getPendingRemoteRun("chat-cold")?.runId).toBe("newer")
+    recordPendingRemoteRun({
+      runId: "run-cold",
+      chatSessionId: "chat-cold",
+      agentId: "eac_1",
+      stamp,
+      origin,
+      startedAt: 1,
+    })
     const completed = await recoverRemoteExternalRun("chat-cold")
     expect(completed.status).toBe("completed")
+    expect(
+      useExternalElicitationStore.getState().bySession["chat-cold"].map((form) => form.request.id)
+    ).toEqual(["run-next"])
+    forms.clearSession("chat-cold")
     expect(getPendingRemoteRun("chat-cold")).toBeNull()
+
+    // Without local storage, the session lookup supplies only a sequence.
+    // Resolve the run by id before using that sequence to resume mid-answer.
+    runState = "running"
+    const discovered = await recoverRemoteExternalRun("chat-cold", {
+      stamp,
+      origin,
+      attachLive: false,
+    })
+    expect(discovered.inspection?.run).toMatchObject({
+      runId: "run-cold",
+      seq: 4,
+      finalResponse: "Host prefix",
+    })
 
     // Explicit status query works even when no local pending record exists.
     runState = "unknown"

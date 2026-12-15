@@ -176,8 +176,18 @@ describe("detectInteractiveCommand", () => {
     it("peels sudo", () => expectInteractive("sudo vim /etc/hosts", "vim"))
     it("peels nested wrappers", () => expectInteractive("sudo nohup psql mydb", "psql"))
     it("peels env NAME=value", () => expectInteractive("env FOO=bar python", "python"))
-    it("does NOT over-flag a wrapped normal command", () =>
-      expectNonInteractive("sudo apt-get update"))
+    it("flags sudo without -n as interactive, but allows sudo -n (P42)", () => {
+      expectInteractive("sudo apt-get update", "sudo")
+      expectNonInteractive("sudo -n apt-get update")
+    })
+    it("flags bare shells and common TUIs as interactive (P42)", () => {
+      expectInteractive("zsh", "zsh")
+      expectInteractive("bash", "bash")
+      expectNonInteractive("bash -c 'echo hi'")
+      expectInteractive("lazygit", "lazygit")
+      expectInteractive("fzf", "fzf")
+      expectInteractive("btop", "btop")
+    })
     it("does NOT flag a wrapper with no inner command", () => expectNonInteractive("sudo -k"))
   })
 

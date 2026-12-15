@@ -270,4 +270,33 @@ describe("dispatchResultOutcome", () => {
       error: "boom",
     })
   })
+
+  it("renders child deliverables manifest for the parent model and preserves deliverables in outcome", () => {
+    const deliverables = [
+      {
+        assetId: "deliv:child:0:abcdef123456",
+        sessionId: "sess-parent",
+        filename: "summary.xlsx",
+        mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        byteSize: 4096,
+        sha256: "a".repeat(64),
+        permission: "deliver" as const,
+      },
+    ]
+    const rendered = renderDispatchOutcomeForModel("analyst", {
+      ...base,
+      text: "Updated workbook.",
+      deliverables,
+    })
+    expect(rendered).toContain("[Deliverables]")
+    expect(rendered).toContain("assetId:deliv:child:0:abcdef123456")
+    expect(rendered).toContain("summary.xlsx")
+    expect(rendered).toContain('deliver_file({assetId:"..."})')
+
+    expect(dispatchResultOutcome({ ...base, text: "Updated workbook.", deliverables })).toEqual({
+      status: "completed",
+      text: "Updated workbook.",
+      deliverables,
+    })
+  })
 })

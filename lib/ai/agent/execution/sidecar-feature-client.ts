@@ -54,6 +54,7 @@ interface PendingResult {
 interface PendingStream {
   kind: "stream"
   controller: ReadableStreamDefaultController<LanguageModelV3StreamPart>
+  detach: () => void
 }
 
 type Pending = PendingResult | PendingStream
@@ -72,6 +73,13 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
   let listener: (() => void) | Promise<() => void> | undefined
   let disposed: Error | undefined
 
+  function release(requestId: string) {
+    const entry = pending.get(requestId)
+    pending.delete(requestId)
+    if (entry?.kind === "stream") entry.detach()
+    return entry
+  }
+
   function settle(event: FeatureCallEvent) {
     const entry = pending.get(event.requestId)
     if (!entry) return
@@ -79,7 +87,7 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
       entry.controller.enqueue(event.part as LanguageModelV3StreamPart)
       return
     }
-    pending.delete(event.requestId)
+    release(event.requestId)
     if (event.type === "feature_call_result" && entry.kind === "result") {
       entry.resolve(event.result as LanguageModelV3GenerateResult)
       return
@@ -107,6 +115,13 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
     await deps.call("claude_feature_abort", { requestId })
   }
 
+  function cancel(requestId: string) {
+    if (!pending.has(requestId)) return
+    settle({ type: "feature_call_aborted", requestId })
+    // Local cancellation is final even if the Host has disconnected.
+    void sendAbort(requestId).catch(() => undefined)
+  }
+
   async function requestResult(
     request: Omit<FeatureCallRequest, "requestId">,
     abortSignal?: AbortSignal
@@ -118,7 +133,7 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
     const result = new Promise<unknown>((resolve, reject) => {
       pending.set(requestId, { kind: "result", resolve, reject })
     })
-    const onAbort = () => void sendAbort(requestId)
+    const onAbort = () => cancel(requestId)
     abortSignal?.addEventListener("abort", onAbort, { once: true })
     try {
       const [, value] = await Promise.all([
@@ -162,19 +177,20 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
         await ensureListener()
         if (options.abortSignal?.aborted) throw abortError()
         const requestId = deps.randomUUID()
+        const onAbort = () => cancel(requestId)
         const stream = new ReadableStream<LanguageModelV3StreamPart>({
           start(controller) {
-            pending.set(requestId, { kind: "stream", controller })
+            pending.set(requestId, {
+              kind: "stream",
+              controller,
+              detach: () => options.abortSignal?.removeEventListener("abort", onAbort),
+            })
+            options.abortSignal?.addEventListener("abort", onAbort, { once: true })
           },
           cancel() {
-            pending.delete(requestId)
-            return sendAbort(requestId)
+            if (release(requestId)) return sendAbort(requestId)
           },
         })
-        const onAbort = () => {
-          void sendAbort(requestId)
-        }
-        options.abortSignal?.addEventListener("abort", onAbort, { once: true })
         const request: FeatureCallRequest = {
           requestId,
           operation: "language-stream",
@@ -189,8 +205,7 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
         try {
           await deps.call("claude_feature_call", { request })
         } catch (error) {
-          const entry = pending.get(requestId)
-          pending.delete(requestId)
+          const entry = release(requestId)
           if (entry?.kind === "stream") entry.controller.error(error)
           throw error
         }
@@ -207,15 +222,16 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
       maxEmbeddingsPerCall: undefined,
       supportsParallelCalls: true,
       async doEmbed(options: EmbeddingModelV3CallOptions): Promise<EmbeddingModelV3Result> {
+        const { abortSignal, ...wireOptions } = options
         return (await requestResult(
           {
             operation: "embedding",
             providerId: config.providerId ?? "bedrock",
             model: config.modelId,
             credentials: config.credentials,
-            options: options as unknown as Record<string, unknown>,
+            options: wireOptions,
           },
-          options.abortSignal
+          abortSignal
         )) as EmbeddingModelV3Result
       },
     }
@@ -224,11 +240,11 @@ export function createSidecarFeatureCallClient(deps: FeatureCallDependencies) {
   function dispose(error = new Error("Feature call Host disconnected")) {
     if (disposed) return
     disposed = error
-    for (const entry of pending.values()) {
+    for (const [requestId, entry] of pending) {
+      release(requestId)
       if (entry.kind === "result") entry.reject(error)
       else entry.controller.error(error)
     }
-    pending.clear()
     if (listener)
       void Promise.resolve(listener)
         .then((off) => off())

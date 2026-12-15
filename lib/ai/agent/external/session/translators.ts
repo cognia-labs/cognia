@@ -311,7 +311,12 @@ function convertString(schema: Record<string, unknown>): z.ZodTypeAny {
     zodStr = zodStr.max(schema.maxLength)
   }
   if (typeof schema.pattern === "string") {
-    zodStr = zodStr.regex(new RegExp(schema.pattern))
+    try {
+      zodStr = zodStr.regex(new RegExp(schema.pattern))
+    } catch {
+      // Keep the tool registered, but do not silently weaken its input schema.
+      return z.never()
+    }
   }
 
   // Common format mappings

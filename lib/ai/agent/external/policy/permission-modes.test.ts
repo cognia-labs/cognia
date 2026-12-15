@@ -3,6 +3,7 @@ import {
   ALL_PERMISSION_MODES,
   PROTOCOL_PERMISSION_MODE_SUPPORT,
   adaptPermissionMode,
+  approvalRuleSupport,
   isPermissionModeSupported,
   supportedPermissionModes,
 } from "./permission-modes"
@@ -136,5 +137,37 @@ describe("permission modes derived from the capability manifest", () => {
       expect(supportedPermissionModes("dsh-sdk")).toContain(adapted.mode)
       expect(adapted.mode).not.toBe("default")
     }
+  })
+
+  it("narrows ACP permission modes and approval rules by vendor profile (#15)", () => {
+    expect(supportedPermissionModes("acp", { presetId: "minimax-code" })).toEqual([
+      "default",
+      "bypassPermissions",
+      "plan",
+    ])
+    expect(supportedPermissionModes("acp", { presetId: "auggie" })).toEqual([
+      "default",
+      "bypassPermissions",
+    ])
+    expect(supportedPermissionModes("acp", { presetId: "amp" })).toEqual(["bypassPermissions"])
+    expect(supportedPermissionModes("acp", { presetId: "antigravity-acp" })).not.toContain("plan")
+    expect(adaptPermissionMode("plan", "acp", { presetId: "amp" }).mode).toBe("bypassPermissions")
+
+    expect(approvalRuleSupport("acp", { presetId: "minimax-code" }).requireApprovalFor).toBe(false)
+    expect(approvalRuleSupport("acp", { presetId: "auggie" }).requireApprovalFor).toBe(false)
+    expect(approvalRuleSupport("acp", { presetId: "amp" }).requireApprovalFor).toBe(false)
+    expect(approvalRuleSupport("crush-http").requireApprovalFor).toBe(false)
+    expect(approvalRuleSupport("continue-cli")).toMatchObject({
+      requireApprovalFor: false,
+      autoApprovePatterns: false,
+    })
+    expect(approvalRuleSupport("codebuff-sdk")).toMatchObject({
+      requireApprovalFor: false,
+      autoApprovePatterns: false,
+    })
+    expect(approvalRuleSupport("acp", { presetId: "kimi" })).toMatchObject({
+      requireApprovalFor: true,
+      autoApprovePatterns: true,
+    })
   })
 })

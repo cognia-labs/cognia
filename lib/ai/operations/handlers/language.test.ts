@@ -1,4 +1,10 @@
 /** @jest-environment node */
+jest.mock("@/lib/ai/ledgered-model-call", () => ({
+  ...jest.requireActual("@/lib/ai/ledgered-model-call"),
+}))
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () => null,
+}))
 jest.mock("./ai-sdk-surface", () => ({
   generateTextGated: jest.fn(),
   streamTextGated: jest.fn(),
@@ -225,6 +231,71 @@ describe("language handlers", () => {
     )
   })
 
+  describe("runtime JSON schema validation", () => {
+    const schema = {
+      type: "object",
+      properties: { fruit: { type: "string" } },
+      required: ["fruit"],
+      additionalProperties: false,
+    }
+
+    function generate(value: unknown, name = "fruit") {
+      surface.generateTextGated.mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolName: name, toolCallId: "call", input: value }],
+      })
+      return languageToolsHandler.handler(
+        ctx("language.tools", {
+          model: "m",
+          messages: user,
+          tools: [{ name: "fruit", inputSchema: schema }],
+        })
+      )
+    }
+    function structured(value: unknown) {
+      surface.generateObjectGated.mockResolvedValueOnce({ object: value })
+      return LANGUAGE_HANDLERS.find((h) => h.operationId === "language.structured-output")!.handler(
+        ctx("language.structured-output", { model: "m", messages: user, schema })
+      )
+    }
+    const failure = { failure: { code: "schema", retryable: false } }
+    it.each([{}, { fruit: 123 }, { fruit: "apple", extra: true }])(
+      "rejects invalid structured output and arguments %j",
+      async (value) => {
+        await expect(generate(value)).rejects.toMatchObject(failure)
+        await expect(structured(value)).rejects.toMatchObject(failure)
+      }
+    )
+    it("rejects calls for undeclared tools", async () => {
+      await expect(generate({ fruit: "apple" }, "other")).rejects.toMatchObject(failure)
+    })
+    it("preserves valid structured output and arguments", async () => {
+      const value = { fruit: "apple" }
+      await expect(generate(value)).resolves.toMatchObject({ toolCalls: [{ input: value }] })
+      await expect(structured(value)).resolves.toMatchObject({ object: value })
+    })
+  })
+
+  it("propagates aggregate failure to text-only consumers, including delayed consumption", async () => {
+    surface.streamTextGated.mockReturnValueOnce({
+      textStream: (async function* () {
+        yield "partial"
+      })(),
+      text: Promise.reject(new Error("truncated")),
+      finishReason: Promise.resolve("error"),
+      usage: Promise.resolve({}),
+    })
+    const output = await languageStreamHandler.handler(
+      ctx("language.stream", { model: "m", messages: user })
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    const iterator = output.textStream[Symbol.asyncIterator]()
+    await expect(iterator.next()).resolves.toEqual({ value: "partial", done: false })
+    await expect(iterator.next()).rejects.toThrow("truncated")
+    await expect(output.completed).rejects.toThrow("truncated")
+    expect(output.final).toBeUndefined()
+  })
+
   it("streams and writes the terminal aggregate into the contract output", async () => {
     surface.streamTextGated.mockReturnValueOnce({
       textStream: (async function* () {
@@ -284,5 +355,128 @@ describe("language handlers", () => {
       object: { ok: true },
       text: '{"ok":true}',
     })
+  })
+})
+
+describe("per-request language metering", () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it("reserves the actual deployment and reported bound, then settles a text-only consumer", async () => {
+    const ledger = jest.requireMock<typeof import("@/lib/ai/ledgered-model-call")>(
+      "@/lib/ai/ledgered-model-call"
+    )
+    const lease = {
+      notSent: jest.fn(),
+      runId: "stream",
+      options: { maxRetries: 0 as const, maxOutputTokens: 19 },
+      succeeded: jest.fn(),
+      failed: jest.fn(),
+      unknown: jest.fn(),
+    }
+    const reserve = jest.spyOn(ledger, "beginLedgeredGeneration").mockResolvedValue(lease)
+    surface.streamTextGated.mockReturnValueOnce({
+      textStream: (async function* () {
+        yield "ok"
+      })(),
+      text: Promise.resolve("ok"),
+      finishReason: Promise.resolve("stop"),
+      usage: Promise.resolve({ inputTokens: 3, outputTokens: 2 }),
+    })
+    const output = await languageStreamHandler.handler(
+      ctx("language.stream", { model: "served", messages: user })
+    )
+    const texts = []
+    for await (const text of output.textStream) texts.push(text)
+    expect(texts).toEqual(["ok"])
+    expect(reserve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        binding: expect.objectContaining({
+          providerId: "openai",
+          modelId: "served",
+          surface: "utilityLedger",
+        }),
+        prompt: expect.stringContaining("hi"),
+      })
+    )
+    expect(surface.streamTextGated).toHaveBeenLastCalledWith(expect.objectContaining(lease.options))
+    expect(lease.succeeded).toHaveBeenCalledTimes(1)
+    expect(lease.succeeded).toHaveBeenCalledWith(
+      expect.objectContaining({ inputTokens: 3, outputTokens: 2 })
+    )
+    expect(lease.failed).not.toHaveBeenCalled()
+  })
+
+  it("signals the attachment writer only when the operation actually got a lease", async () => {
+    const ledger = jest.requireMock<typeof import("@/lib/ai/ledgered-model-call")>(
+      "@/lib/ai/ledgered-model-call"
+    )
+    jest
+      .spyOn(ledger, "withLedgeredGeneration")
+      .mockImplementationOnce((_input, send) => send({ maxRetries: 0, maxOutputTokens: 20 }))
+    for (const booked of [true, false]) {
+      surface.generateTextGated.mockResolvedValueOnce({
+        text: "ok",
+        finishReason: "stop",
+        toolCalls: [],
+        usage: { inputTokens: 1, outputTokens: 2 },
+      })
+      const result = await languageGenerateHandler.handler(
+        ctx("language.generate", { model: "m", messages: user })
+      )
+      expect(languageGenerateOutput.parse(result).ledgered).toBe(booked ? true : undefined)
+    }
+  })
+
+  it("keeps a broken stream pending once when both consumption paths reject", async () => {
+    const ledger = jest.requireMock<typeof import("@/lib/ai/ledgered-model-call")>(
+      "@/lib/ai/ledgered-model-call"
+    )
+    const lease = {
+      notSent: jest.fn(),
+      runId: "stream",
+      options: { maxRetries: 0 as const, maxOutputTokens: 5 },
+      succeeded: jest.fn(),
+      failed: jest.fn(),
+      unknown: jest.fn(),
+    }
+    jest.spyOn(ledger, "beginLedgeredGeneration").mockResolvedValue(lease)
+    const failure = new Error("stream broken")
+    surface.streamTextGated.mockReturnValueOnce({
+      textStream: (async function* () {
+        yield "a"
+      })(),
+      text: Promise.reject(failure),
+      finishReason: Promise.reject(failure),
+      usage: Promise.reject(failure),
+    })
+    const output = await languageStreamHandler.handler(
+      ctx("language.stream", { model: "m", messages: user })
+    )
+    await expect(output.completed).rejects.toThrow(failure)
+    await expect(Array.fromAsync(output.textStream)).rejects.toThrow(failure)
+    expect(lease.unknown).toHaveBeenCalledTimes(1)
+    expect(lease.succeeded).not.toHaveBeenCalled()
+    expect(lease.failed).not.toHaveBeenCalled()
+  })
+
+  it("refuses generation before the SDK call and includes the tools in the estimate", async () => {
+    const ledger = jest.requireMock<typeof import("@/lib/ai/ledgered-model-call")>(
+      "@/lib/ai/ledgered-model-call"
+    )
+    const book = jest
+      .spyOn(ledger, "withLedgeredGeneration")
+      .mockRejectedValue(new Error("budget refused"))
+    surface.generateTextGated.mockClear()
+    await expect(
+      languageToolsHandler.handler(
+        ctx("language.tools", {
+          model: "m",
+          messages: user,
+          tools: [{ name: "fruit", inputSchema: { type: "object" } }],
+        })
+      )
+    ).rejects.toThrow("budget refused")
+    expect(book.mock.calls[0][0].prompt).toContain("fruit")
+    expect(surface.generateTextGated).not.toHaveBeenCalled()
   })
 })

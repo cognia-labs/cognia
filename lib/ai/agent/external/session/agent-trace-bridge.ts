@@ -79,6 +79,7 @@ export function createExternalAgentTraceBridge(
           operationName: "invoke_agent",
           providerName,
           sessionId: options.sessionId,
+          projectId: typeof merged.projectId === "string" ? merged.projectId : undefined,
           turnId: options.turnId,
           surface: "agent-team",
           traceId: options.traceId,

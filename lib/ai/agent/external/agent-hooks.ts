@@ -11,8 +11,8 @@
  * anyone who could answer it, so nothing can approve what a `PreToolUse` hook
  * is about to deny.
  *
- * Every call here is best-effort: a broken or absent hook bridge (web/mobile,
- * IPC error) must never break agent execution.
+ * A missing bridge on web/mobile is a no-op. A failed bridge reports a
+ * warning and blocks guard events required by managed settings.
  *
  * A shell that installed an external-agent host (the standalone CLI) answers
  * both systems itself through the host's hook plane (ADR-0217).
@@ -22,13 +22,14 @@ import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/tauri"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { createLogger } from "@cognia/logging"
+import { hookToolKind } from "@cognia/hooks-kernel/tool-kind"
+import { piiSafeHookDecision } from "@cognia/hooks-kernel/tool-feedback"
+import { refineEntryEffect, type HookEntryAudit } from "@cognia/hooks-kernel/entry-audit"
 import {
-  hookToolKind,
-  piiSafeHookDecision,
-  refineEntryEffect,
-  type HookEntryAudit,
-} from "@cognia/hooks-kernel"
-import { hookEventEffect, hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
+  HOOK_GUARD_EVENTS,
+  hookEventEffect,
+  hostBridgeHookEffects,
+} from "@cognia/agent-contracts/hook-effects"
 import { emitHookEntrySpans } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
 import type {
   ExternalAgentEvent,
@@ -110,6 +111,8 @@ export interface AgentHookContext {
   agentId: string
   sessionId: string
   cwd?: string
+  /** The Host's managed requirements at connection time, when preflight ran. */
+  managedEvents?: readonly string[]
   /**
    * Which kind of agent this event came from. Required so every producer has to
    * answer it — a silently-defaulted identity is what made `agentId` dead
@@ -357,7 +360,7 @@ function toolPayload(
 
 /**
  * Call the Rust settings.json hook runtime for one external-agent lifecycle
- * event. Returns null on web/mobile or any bridge error. An installed host runs
+ * event. Returns null on web/mobile or no match. An installed host runs
  * the event through its own hook plane. `acts` says what the caller does with
  * the decision (this bridge's row when omitted), which decides whether each
  * entry's decision took effect or was only observed (F09).
@@ -386,7 +389,7 @@ async function runAgentHook(
       return await installed.hooks.run(event, ctx, opts)
     } catch (e) {
       log.warn("installed_agent_hook_failed", { event, host: installed.kind, error: String(e) })
-      return null
+      return failedHookDecision(event, ctx)
     }
   }
   if (!isTauri()) return null
@@ -403,8 +406,21 @@ async function runAgentHook(
     return decision ? piiSafeAgentDecision(decision) : null
   } catch (e) {
     log.warn("run_agent_hook_failed", { event, error: String(e) })
-    return null
+    return failedHookDecision(event, ctx)
   }
+}
+
+async function failedHookDecision(
+  event: string,
+  ctx: AgentHookContext
+): Promise<AgentHookDecision> {
+  const warnings = [`${event} hook execution failed`]
+  if (!HOOK_GUARD_EVENTS.includes(event)) return { warnings }
+  // Direct callers have no connection preflight. If the Host cannot answer
+  // either query, there is no evidence that this guard is optional.
+  const required = ctx.managedEvents ?? (await managedHookEvents(ctx).catch(() => null))
+  if (required && !required.includes(event)) return { warnings }
+  return { block: `Cannot enforce ${event} hook policy`, warnings }
 }
 
 /**

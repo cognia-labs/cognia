@@ -3,6 +3,7 @@ import type { UserProviderSettings } from "@cognia/provider-types"
 import { validateBedrockConnectionSettings } from "@cognia/provider-types"
 import type { ApiTestResult } from "@cognia/provider-core/providers/api-test"
 
+import { withLedgeredGeneration } from "@/lib/ai/ledgered-model-call"
 import { createFeatureProviderModel, type ResolvedProvider } from "@/lib/ai/provider-consumption"
 import {
   discoverBedrockModelsViaSidecar,
@@ -90,12 +91,22 @@ export async function testAndDiscoverBedrock(
     useProxy: bedrock.authMode === "default-chain",
   }
   try {
-    await deps.generateText({
-      model: createFeatureProviderModel(resolved),
-      prompt: "Reply with OK.",
-      maxOutputTokens: 4,
-      temperature: 0,
-    })
+    const model = createFeatureProviderModel(resolved)
+    const probe = { prompt: "Reply with OK.", maxOutputTokens: 4 }
+    await withLedgeredGeneration(
+      {
+        binding: {
+          surface: "utilityLedger",
+          origin: "utility",
+          featureId: "bedrock-connection",
+          providerId: resolved.providerId,
+          modelId: model.modelId,
+          workspaceId: null,
+        },
+        ...probe,
+      },
+      (options) => deps.generateText({ model, ...probe, temperature: 0, ...options })
+    )
     const test: ApiTestResult = {
       success: true,
       outcome: "verified",

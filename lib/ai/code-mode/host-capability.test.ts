@@ -40,7 +40,13 @@ describe("readCodeHostCapability", () => {
     mockCall
       .mockResolvedValueOnce({ codeSandbox: { available: true, backend: "b" } })
       .mockResolvedValueOnce({ codeSandbox: { available: false, reason: "killed" } })
-    await expect(readCodeHostToolPresentations()).resolves.toEqual(["native", "code", "both"])
-    await expect(readCodeHostToolPresentations()).resolves.toEqual(["native"])
+    await expect(readCodeHostToolPresentations()).resolves.toEqual({
+      presentations: ["native", "code", "both"],
+      unavailableReason: null,
+    })
+    await expect(readCodeHostToolPresentations()).resolves.toEqual({
+      presentations: ["native"],
+      unavailableReason: "killed",
+    })
   })
 })

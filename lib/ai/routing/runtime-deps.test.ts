@@ -25,6 +25,11 @@ jest.mock("@/lib/db/tool-routes", () => ({
   cacheToolRouteEmbeddings: jest.fn(async () => {}),
 }))
 jest.mock("@cognia/provider-embedding/embedding", () => ({
+  generateEmbeddings: jest.fn(() => {
+    throw new Error("cloud adapter received local request")
+  }),
+}))
+jest.mock("@cognia/vector/embedding", () => ({
   generateEmbeddings: jest.fn(async (texts: string[]) => ({
     embeddings: texts.map(() => [1, 0]),
   })),
@@ -266,6 +271,18 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
 })
 
 describe("buildRoutingRuntimeAdapters — semantic tool router deps", () => {
+  it("rejects a mixed batch before the cloud adapter receives any text", async () => {
+    const deps = buildRoutingRuntimeAdapters().semanticToolRouterDeps!
+    const cloud = await import("@cognia/provider-embedding/embedding")
+    await expect(
+      deps.embed(["find files", "alice@example.com"], {
+        provider: "openai",
+        model: "text-embedding-3-small",
+      })
+    ).rejects.toThrow("PII")
+    expect(cloud.generateEmbeddings).not.toHaveBeenCalled()
+  })
+
   it("wires listRoutes, embed and cacheRouteEmbeddings", async () => {
     const deps = buildRoutingRuntimeAdapters().semanticToolRouterDeps!
     expect(await deps.listRoutes()).toHaveLength(1)

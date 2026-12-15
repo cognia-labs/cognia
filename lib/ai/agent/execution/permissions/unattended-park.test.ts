@@ -100,13 +100,13 @@ describe("unattended park", () => {
     expect(park.runId()).toBe("unattended:s1:n1")
     expect(calls).toEqual([
       "open unattended:s1:n1 Scheduled task: Digest",
+      `await s1:req-1 ttl=${UNATTENDED_PARK_TTL_MS}`,
       `interrupt tool-interrupt:unattended:s1:n1:req-1 Approve mcp__cognia-plugin-tools__im_send (outbound message) exp=${1_000 + UNATTENDED_PARK_TTL_MS}`,
       "announce tool-interrupt:unattended:s1:n1:req-1 scheduler outbound",
-      `await s1:req-1 ttl=${UNATTENDED_PARK_TTL_MS}`,
       "resolved tool-interrupt:unattended:s1:n1:req-1 approved",
+      `await s1:req-2 ttl=${UNATTENDED_PARK_TTL_MS}`,
       `interrupt tool-interrupt:unattended:s1:n1:req-2 Approve mcp__cognia-plugin-tools__im_send (outbound message) exp=${1_000 + UNATTENDED_PARK_TTL_MS}`,
       "announce tool-interrupt:unattended:s1:n1:req-2 scheduler outbound",
-      `await s1:req-2 ttl=${UNATTENDED_PARK_TTL_MS}`,
       "resolved tool-interrupt:unattended:s1:n1:req-2 approved",
     ])
   })
@@ -217,4 +217,56 @@ it("does not wait for observation before returning an approved resume", async ()
     kind: "approved",
     decision: { decision: "allow" },
   })
+})
+
+it("accepts a phone approval arriving while createInterrupt or announce is still in flight (W09)", async () => {
+  const { resolveApproval, hasPendingApproval } =
+    await import("@/lib/ai/agent/execution/hitl/approval-registry")
+  const { recordHumanParkControlDecision } = await import("./unattended-responder")
+  const { deps } = harness(() => ({ decision: "allow" }))
+  // Use default real approval-registry waiter (omit awaitDecision override).
+  const { awaitDecision: _ignored, ...realWaiterDeps } = deps
+  let resolvedDuringAnnounce = false
+  let pendingDuringCreate = false
+  realWaiterDeps.createInterrupt = jest.fn(async () => {
+    pendingDuringCreate = hasPendingApproval("s-live", "req-fast")
+  })
+  realWaiterDeps.announce = jest.fn(async () => {
+    expect(hasPendingApproval("s-live", "req-fast")).toBe(true)
+    resolvedDuringAnnounce = resolveApproval(
+      "s-live",
+      "req-fast",
+      recordHumanParkControlDecision({ decision: "allow" })
+    )
+  })
+  const park = createUnattendedPark({
+    origin: "bot",
+    sessionId: "s-live",
+    label: "Bot",
+    deps: realWaiterDeps,
+  })
+  const outcome = await park.park(request({ sessionId: "s-live", requestId: "req-fast" }))
+  expect(pendingDuringCreate).toBe(true)
+  expect(resolvedDuringAnnounce).toBe(true)
+  expect(outcome).toMatchObject({ kind: "approved" })
+})
+
+it("unregisters the live waiter if createInterrupt fails (W09)", async () => {
+  const { hasPendingApproval } = await import("@/lib/ai/agent/execution/hitl/approval-registry")
+  const { deps } = harness(() => ({ decision: "allow" }))
+  const { awaitDecision: _ignored, ...realWaiterDeps } = deps
+  realWaiterDeps.createInterrupt = jest.fn(async () => {
+    expect(hasPendingApproval("s-err", "req-err")).toBe(true)
+    throw new Error("db write failed")
+  })
+  const park = createUnattendedPark({
+    origin: "bot",
+    sessionId: "s-err",
+    label: "Bot",
+    deps: realWaiterDeps,
+  })
+  await expect(park.park(request({ sessionId: "s-err", requestId: "req-err" }))).rejects.toThrow(
+    "db write failed"
+  )
+  expect(hasPendingApproval("s-err", "req-err")).toBe(false)
 })

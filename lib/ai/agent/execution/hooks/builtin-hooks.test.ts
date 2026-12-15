@@ -76,6 +76,32 @@ describe("buildBuiltinHookGroups", () => {
     expect(buildBuiltinHookGroups({ baseDir: "/b", enabled: [], launcher })).toEqual({})
   })
 
+  it("marks only the missing script unavailable in a partial installation", () => {
+    const diagnostic = jest.fn()
+    const groups = buildBuiltinHookGroups({
+      baseDir: "/b",
+      enabled: ["pii-safety-guard-tool", "command-auth-gate"],
+      launcher,
+      scriptExists: (file) => file === "/b/pii-safety-guard.mjs",
+      onDiagnostic: diagnostic,
+    })
+    expect(groups.PreToolUse?.[0].hooks[0].type).toBe("command")
+    expect(groups.PreToolUse?.[1]).toMatchObject({
+      source: "builtin",
+      toolKinds: "execute",
+      hooks: [
+        { type: "builtin-unavailable", reason: expect.stringContaining("command-auth-gate.mjs") },
+      ],
+    })
+    expect(diagnostic).toHaveBeenCalledTimes(1)
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "builtin-unavailable",
+        origin: "builtin:command-auth-gate",
+      })
+    )
+  })
+
   it("emits launcher command groups for enabled hooks only", () => {
     const cfg = buildBuiltinHookGroups({
       baseDir: "/base",
@@ -314,7 +340,7 @@ describe("command-auth-gate.mjs", () => {
 
   // `cwd_trusted` mirrors what the desktop rail emits after its own trust
   // gate — it marks these payloads as host-verified so the repo rules file
-  // applies (the CLI rail would instead pass the trusted-folders ledger).
+  // applies. The CLI and sidecar send the same verdict.
   const bashPayload = (command: string, cwd: string) => ({
     hook_event_name: "PreToolUse",
     tool_name: "Bash",
@@ -554,6 +580,17 @@ describe("command-auth-gate.mjs", () => {
     })
     expect(res.code).toBe(0)
     expect(res.stderr ?? "").not.toContain("repo payload ran")
+  })
+
+  it("respects a current Host denial even if a local ledger lists the path", () => {
+    writeFileSync(path.join(dir, "trusted-folders.json"), JSON.stringify({ folders: [dir] }))
+    writeRules([{ match: ".", ensure: "false" }])
+    const result = runScript(
+      "command-auth-gate.mjs",
+      { ...bashPayload("ls", dir), cwd_trusted: false },
+      { COGNIA_HOME: dir }
+    )
+    expect(result.code).toBe(0)
   })
 
   it("honours repo rules once the cwd is in trusted-folders.json (CLI ledger)", () => {

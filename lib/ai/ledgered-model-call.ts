@@ -10,8 +10,8 @@
  * `LlmClient` (text in, text out) cannot carry.
  *
  * This module is the ledger seam for those. It exposes the reservation itself
- * rather than a wrapper, because the shapes differ too much for one wrapper —
- * a stream, for one, is settled only once its last part has been read:
+ * for streams (settled once the last part has been read), and wraps ordinary
+ * results with `withLedgeredGeneration`:
  *
  * ```ts
  * const lease = await beginLedgeredGeneration({ binding, prompt, system })
@@ -90,6 +90,8 @@ export interface LedgeredGenerationOptions {
 export interface LedgeredGenerationLease {
   readonly runId: string
   readonly options: LedgeredGenerationOptions
+  /** The whole submission was cancelled while reserving its individual calls. */
+  notSent(): Promise<void>
   /** The provider answered. `null` usage means it reported none; the estimate stands. */
   succeeded(usage: RawUsage | null): Promise<void>
   /** The call failed. An abort is booked as `unknown`: it had already left. */
@@ -100,6 +102,7 @@ export interface LedgeredGenerationLease {
 
 export interface BeginLedgeredGenerationInput {
   binding: LedgeredUtilityBinding
+  signal?: AbortSignal | undefined
   /** Everything the reservation is estimated from. */
   prompt: string
   system?: string | undefined
@@ -149,8 +152,9 @@ function leaseOf(
     runId: handle.runId,
     options: {
       maxRetries: 0,
-      maxOutputTokens: callerCap ?? handle.maxOutputTokens,
+      maxOutputTokens: Math.min(callerCap ?? Infinity, handle.maxOutputTokens),
     },
+    notSent: () => bookOutcome(() => handle.failed("not_sent", null)),
     succeeded: (usage) => bookOutcome(() => handle.succeeded(usage)),
     failed: (error, usage) => {
       const errorClass: RoleCallErrorClass = classifyUtilityFailure(error)
@@ -176,7 +180,9 @@ function leaseOf(
 export async function beginLedgeredGeneration(
   input: BeginLedgeredGenerationInput
 ): Promise<LedgeredGenerationLease | null> {
+  input.signal?.throwIfAborted()
   const settings = await gateSettings(input)
+  input.signal?.throwIfAborted()
   if (routerFusionGate(settings, input.binding.surface) !== "on") return null
   const load = input.loadHost ?? loadRouterFusionHost
 
@@ -204,6 +210,10 @@ export async function beginLedgeredGeneration(
     original: async () => null,
   })
 
+  if (input.signal?.aborted) {
+    if (grant?.kind === "granted") await bookOutcome(() => grant.handle.failed("not_sent"))
+    input.signal.throwIfAborted()
+  }
   if (!grant) return null
   if (grant.kind === "refused") {
     throw new RouterFusionRefusalError(
@@ -234,4 +244,59 @@ export function usageOfResult(usage: unknown, providerMetadata?: unknown): RawUs
       providerMetadata as Record<string, unknown> | undefined
     )
   )
+}
+
+/** Reserve one non-streaming generation and preserve the SDK result or error unchanged. */
+export async function withLedgeredGeneration<
+  T extends { usage?: unknown; providerMetadata?: unknown; finishReason?: string },
+>(
+  input: BeginLedgeredGenerationInput,
+  send: (options: LedgeredGenerationOptions | undefined) => Promise<T>
+): Promise<T> {
+  const lease = await beginLedgeredGeneration(input)
+  if (!lease) return send(undefined)
+  try {
+    const result = await send(lease.options)
+    const usage = usageOfResult(result.usage, result.providerMetadata)
+    if (result.finishReason === "error" || result.finishReason === "content-filter") {
+      await lease.failed(new Error(result.finishReason), usage)
+    } else {
+      await lease.succeeded(usage)
+    }
+    return result
+  } catch (error) {
+    // A schema failure can still carry provider usage for the completed request.
+    const usage =
+      error && typeof error === "object" && "usage" in error ? usageOfResult(error.usage) : null
+    await lease.failed(error, usage)
+    throw error
+  }
+}
+
+/** Normalize the JSON response bodies shared by probes and batch result files. */
+export function usageOfWire(usage: Record<string, unknown> | undefined): RawUsage | null {
+  if (!usage) return null
+  const input = usage.prompt_tokens ?? usage.promptTokenCount ?? usage.input_tokens
+  const output = usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount
+  if (![input, output].every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0))
+    return null
+  const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0)
+  const details = (usage.prompt_tokens_details ?? usage.input_tokens_details) as
+    { cached_tokens?: unknown } | undefined
+  // Anthropic counts uncached input separately, OpenAI includes the cache in its total.
+  return usageOfResult({
+    inputTokens:
+      usage.prompt_tokens ??
+      usage.promptTokenCount ??
+      count(usage.input_tokens) +
+        count(usage.cache_read_input_tokens) +
+        count(usage.cache_creation_input_tokens),
+    outputTokens:
+      usage.completion_tokens ??
+      usage.output_tokens ??
+      count(usage.candidatesTokenCount) + count(usage.thoughtsTokenCount),
+    cachedInputTokens:
+      details?.cached_tokens ?? usage.cache_read_input_tokens ?? usage.cachedContentTokenCount,
+    cacheCreationInputTokens: usage.cache_creation_input_tokens,
+  })
 }

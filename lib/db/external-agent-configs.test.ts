@@ -1,10 +1,10 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "./test-fixture"
 
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
 
-import { __resetDbForTesting, getDb } from "./schema"
+import { getDb } from "./schema"
 import {
   ExternalAgentConfigConflictError,
   ExternalAgentConfigNotFoundError,
@@ -41,10 +41,8 @@ const stamp = (r: { configId: string; revision: string; lifecycleGeneration: num
   lifecycleGeneration: r.lifecycleGeneration,
 })
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("create", () => {
   it("mints its own id and first revision", async () => {

@@ -259,7 +259,8 @@ describe("executeAgent", () => {
   beforeEach(() => {
     __resetInterceptorRegistryForTesting()
     jest.clearAllMocks()
-    mockLiveSettingsState.settings = undefined
+    mockBeginLedgeredUtilityCall.mockReset()
+    mockLiveSettingsState.settings = { routerFusion: { enabled: false } }
     mockIsTauri.mockReturnValue(false)
     mockPlanRoute.mockResolvedValue(routingPlan())
     mockHasNoLeakingPiiDeep.mockReturnValue(true)
@@ -582,6 +583,25 @@ describe("executeAgent", () => {
       )
     })
 
+    it("uses the full prompt size without making the default provider a hard Auto pin", async () => {
+      primeTextChannel(["ok"])
+      await runCompletionRail("hi", {
+        defaultProvider: "openai",
+        model: "auto",
+        systemPrompt: "s".repeat(400),
+        priorMessages: [{ role: "user", content: "t".repeat(800) }],
+        autoRouting: {
+          enabled: true,
+          dataPolicy: { locality: "any", excludedProviderIds: ["blocked"] },
+        } as never,
+      })
+      expect(mockPlanRoute.mock.calls[0][0].dataPolicy).toEqual({
+        locality: "any",
+        excludedProviderIds: ["blocked"],
+      })
+      expect(mockPlanRoute.mock.calls[0][0].estimatedInputTokens).toBeGreaterThanOrEqual(301)
+    })
+
     it("hands the classifier the run's task hints — depth, code, tools, effort", async () => {
       primeTextChannel(["ok"])
       // runCompletionRail directly: passing `tools` through `executeAgent` would
@@ -796,7 +816,7 @@ describe("executeAgent", () => {
       )
     })
 
-    it("forwards systemPrompt/temperature/abortSignal and tolerates a non-string finishReason", async () => {
+    it("forwards systemPrompt/temperature/abortSignal and rejects a missing finishReason", async () => {
       primeTextChannel(["x"], "stop")
       mockStreamText.mockReturnValue({
         textStream: (async function* () {
@@ -805,12 +825,13 @@ describe("executeAgent", () => {
         finishReason: Promise.resolve(undefined),
       } as never)
       const controller = new AbortController()
-      const result = await executeAgent("hi", {
-        systemPrompt: "be brief",
-        temperature: 0.2,
-        abortSignal: controller.signal,
-      })
-      expect(result.finishReason).toBeUndefined()
+      await expect(
+        executeAgent("hi", {
+          systemPrompt: "be brief",
+          temperature: 0.2,
+          abortSignal: controller.signal,
+        })
+      ).rejects.toThrow("no finish reason")
       expect(mockStreamText).toHaveBeenCalledWith(
         expect.objectContaining({
           system: "be brief",
@@ -1012,6 +1033,39 @@ describe("executeAgent", () => {
       }
     }
 
+    it.each(["error", "other"])("fails %s and settles known usage once", async (reason) => {
+      mockLiveSettingsState.settings = ledgerOn
+      primeTextChannel()
+      mockStreamText.mockReturnValue({
+        textStream: (async function* () {
+          yield "partial"
+        })(),
+        finishReason: Promise.resolve(reason),
+        usage: Promise.resolve({
+          inputTokens: 40,
+          outputTokens: 9,
+          inputTokenDetails: { noCacheTokens: 15, cacheReadTokens: 25 },
+        }),
+      } as never)
+      const first = ledgerHandle("failure")
+      const failed = jest.spyOn(first.grant.handle, "failed")
+      mockBeginLedgeredUtilityCall.mockResolvedValueOnce(first.grant)
+      const finish = jest.fn()
+      mockBeginRailBudget.mockResolvedValueOnce({ signal: new AbortController().signal, finish })
+      await expect(runCompletionRail("hi")).rejects.toThrow(reason)
+      expect(failed).toHaveBeenCalledWith("server_error", {
+        inputTokens: 40,
+        outputTokens: 9,
+        cacheReadTokens: 25,
+      })
+      expect(finish).toHaveBeenCalledTimes(1)
+      expect(finish).toHaveBeenCalledWith(
+        expect.objectContaining({ inputTokens: 15, outputTokens: 9, cacheReadTokens: 25 }),
+        true
+      )
+      expect(first.booked).toEqual([{ kind: "failed:server_error" }])
+    })
+
     it("reserves each attempt on agentsWorkflows and settles it from the stream's usage", async () => {
       mockLiveSettingsState.settings = ledgerOn
       primeTextChannel(["ledgered"])
@@ -1137,6 +1191,12 @@ describe("executeAgent", () => {
     it("does not send a refused attempt", async () => {
       mockLiveSettingsState.settings = ledgerOn
       primeTextChannel()
+      mockPlanRoute.mockResolvedValue(
+        routingPlan([
+          { providerId: "openai", modelId: "gpt-4o" },
+          { providerId: "anthropic", modelId: "claude-sonnet-4-5" },
+        ])
+      )
       mockBeginLedgeredUtilityCall.mockResolvedValue({
         kind: "refused",
         code: "DATA_CLASS_NOT_ALLOWED",
@@ -1145,6 +1205,7 @@ describe("executeAgent", () => {
       await expect(runCompletionRail("hi")).rejects.toMatchObject({
         code: "DATA_CLASS_NOT_ALLOWED",
       })
+      expect(mockBeginLedgeredUtilityCall).toHaveBeenCalledTimes(1)
       expect(mockStreamText).not.toHaveBeenCalled()
     })
 
@@ -1833,6 +1894,23 @@ describe("executeAgent", () => {
   })
 
   describe("structured output (text channel)", () => {
+    it("rejects valid JSON with a wrong shape without replaying tools", async () => {
+      primeTextChannel(['{"wrong":123}'])
+      const result = await executeAgent("hi", {
+        outputFormat: {
+          type: "json_schema",
+          schema: {
+            type: "object",
+            properties: { fruit: { type: "string" } },
+            required: ["fruit"],
+          },
+        },
+      })
+      expect(result.object).toBeUndefined()
+      expect(result.parseError).toMatch(/fruit/)
+      expect(mockStreamText).toHaveBeenCalledTimes(1)
+    })
+
     it("parses a JSON reply onto result.object", async () => {
       primeTextChannel(['{"a":', " 1}"])
       const result = await executeAgent("hi", {

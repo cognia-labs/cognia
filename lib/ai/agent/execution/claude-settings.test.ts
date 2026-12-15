@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 
 import {
+  readHookPreview,
   readClaudeEffectiveSettings,
   readClaudeLocalSettings,
   readClaudeProjectSettings,
@@ -64,6 +65,20 @@ describe("readClaudeProjectSettings / readClaudeLocalSettings", () => {
 })
 
 describe("readClaudeEffectiveSettings", () => {
+  it("requests the saved event from the Host without sending a sample or executing it", async () => {
+    const hookPreview = { entries: [], projectTrusted: false }
+    mockedInvoke.mockResolvedValueOnce({ hookPreview, hookDiagnostics: [] })
+    expect(await readHookPreview("PreToolUse", "/repo")).toEqual({
+      ...hookPreview,
+      diagnostics: [],
+    })
+    expect(mockedInvoke).toHaveBeenCalledTimes(1)
+    expect(mockedInvoke).toHaveBeenCalledWith("read_claude_effective_settings", {
+      cwd: "/repo",
+      hookPreviewEvent: "PreToolUse",
+    })
+  })
+
   const eff: EffectiveSettings = {
     user: { model: "user-model" },
     project: null,
@@ -77,6 +92,15 @@ describe("readClaudeEffectiveSettings", () => {
     await expect(readClaudeEffectiveSettings("/x")).resolves.toEqual(eff)
     expect(mockedInvoke).toHaveBeenCalledWith("read_claude_effective_settings", {
       cwd: "/x",
+    })
+  })
+
+  it("requests hook resolution only when the caller needs diagnostics", async () => {
+    mockedInvoke.mockResolvedValueOnce(eff)
+    await readClaudeEffectiveSettings("/x", { hookDiagnostics: true })
+    expect(mockedInvoke).toHaveBeenCalledWith("read_claude_effective_settings", {
+      cwd: "/x",
+      hookDiagnostics: true,
     })
   })
 

@@ -1,7 +1,7 @@
 jest.mock("ai", () => ({
   __esModule: true,
   generateText: jest.fn(),
-  streamText: jest.fn(),
+  experimental_streamTextLowMemory: jest.fn(),
 }))
 
 jest.mock("@cognia/provider-core/core/client", () => ({
@@ -21,7 +21,7 @@ import {
   executeCanvasActionStreaming,
   type CanvasActionType,
 } from "./canvas-actions"
-import { generateText, streamText } from "ai"
+import { generateText, experimental_streamTextLowMemory } from "ai"
 import {
   __overridePromptsForTests,
   __setPromptOverrideSnapshotForTests,
@@ -32,6 +32,7 @@ import type { PromptDefinitionV1 } from "@/lib/prompts/types"
 import { getProviderModel } from "@cognia/provider-core/core/client"
 import {
   abortableStreamModel,
+  completedStreamModel,
   drainRejectionReports,
   simulateWebviewRuntime,
   truncatedStreamModel,
@@ -206,7 +207,7 @@ describe("a published action prompt reaches the model (ADR-0236)", () => {
 
   beforeEach(() => {
     ;(generateText as jest.Mock).mockReset().mockResolvedValue({ text: "ok" })
-    ;(streamText as jest.Mock).mockReset()
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReset()
   })
   afterEach(() => __setPromptOverrideSnapshotForTests(null))
 
@@ -229,7 +230,8 @@ describe("a published action prompt reaches the model (ADR-0236)", () => {
   it.each(actions)(
     "streamCanvasAction sends the %s override, not the shipped body",
     async (action, def) => {
-      ;(streamText as jest.Mock).mockReturnValue({
+      ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+        finishReason: Promise.resolve("stop"),
         textStream: (async function* () {
           yield "ok"
         })(),
@@ -240,8 +242,8 @@ describe("a published action prompt reaches the model (ADR-0236)", () => {
 
       await streamCanvasAction(model, action, "doc body", () => {}, options)
 
-      expect(streamText).toHaveBeenCalledTimes(1)
-      const { system } = (streamText as jest.Mock).mock.calls[0][0]
+      expect(experimental_streamTextLowMemory).toHaveBeenCalledTimes(1)
+      const { system } = (experimental_streamTextLowMemory as jest.Mock).mock.calls[0][0]
       expect(system).toContain(`SENTINEL-${def.id}`)
       expect(system).not.toContain(shippedMarker(def))
     }
@@ -253,7 +255,7 @@ describe("the shared execution path", () => {
 
   beforeEach(() => {
     ;(generateText as jest.Mock).mockReset()
-    ;(streamText as jest.Mock).mockReset()
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReset()
   })
 
   it("runCanvasAction refuses a prompt that would leak PII, before any dispatch", async () => {
@@ -269,7 +271,7 @@ describe("the shared execution path", () => {
     await expect(
       streamCanvasAction(model, "improve", "mail jane@example.com", () => {})
     ).rejects.toBeInstanceOf(CanvasActionPiiBlockedError)
-    expect(streamText).not.toHaveBeenCalled()
+    expect(experimental_streamTextLowMemory).not.toHaveBeenCalled()
   })
 
   it("forwards the abort signal to the provider", async () => {
@@ -280,7 +282,8 @@ describe("the shared execution path", () => {
   })
 
   it("streamCanvasAction resolves with the full text it streamed", async () => {
-    ;(streamText as jest.Mock).mockReturnValue({
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         yield "He"
         yield "llo"
@@ -464,12 +467,13 @@ describe("executeCanvasAction", () => {
 
 describe("executeCanvasActionStreaming", () => {
   beforeEach(() => {
-    ;(streamText as jest.Mock).mockReset()
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReset()
   })
 
   it("emits tokens and completes with the full text", async () => {
     const tokens = ["He", "llo"]
-    ;(streamText as jest.Mock).mockReturnValue({
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         for (const t of tokens) yield t
       })(),
@@ -489,7 +493,8 @@ describe("executeCanvasActionStreaming", () => {
   })
 
   it("forwards apiFlavor and headers to getProviderModel for streaming actions", async () => {
-    ;(streamText as jest.Mock).mockReturnValue({
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         yield "ok"
       })(),
@@ -520,7 +525,8 @@ describe("executeCanvasActionStreaming", () => {
   })
 
   it("invokes onError on Error throws", async () => {
-    ;(streamText as jest.Mock).mockReturnValue({
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         throw new Error("boom")
       })(),
@@ -536,7 +542,8 @@ describe("executeCanvasActionStreaming", () => {
   })
 
   it("invokes onError with fallback string on non-Error throws", async () => {
-    ;(streamText as jest.Mock).mockReturnValue({
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         throw "not-an-error"
       })(),
@@ -552,7 +559,7 @@ describe("executeCanvasActionStreaming", () => {
   })
 })
 
-// The REAL `streamText` on the webview runtime the canvas UI runs in. A failed
+// The REAL `experimental_streamTextLowMemory` on the webview runtime the canvas UI runs in. A failed
 // or stopped stream must not leak the SDK's tracing `completion` promise as an
 // unhandled rejection (see `webview-safe-telemetry.ts`).
 describe("streamCanvasAction with the real AI SDK stream (webview runtime)", () => {
@@ -560,26 +567,25 @@ describe("streamCanvasAction with the real AI SDK stream (webview runtime)", () 
   let restoreRuntime: () => void
   beforeEach(() => {
     restoreRuntime = simulateWebviewRuntime()
-    ;(streamText as jest.Mock).mockReset()
-    ;(streamText as jest.Mock).mockImplementation(actualAi.streamText)
+    ;(experimental_streamTextLowMemory as jest.Mock).mockReset()
+    ;(experimental_streamTextLowMemory as jest.Mock).mockImplementation(
+      actualAi.experimental_streamTextLowMemory
+    )
   })
   afterEach(() => restoreRuntime())
 
   it("ends a stream cut off mid-response without leaking an unhandled rejection", async () => {
-    // The SDK's default `onError` logs the stream error.
+    // The terminal observer consumes errors without dumping provider payloads.
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
     const deltas: string[] = []
 
-    // `textStream` ends normally here; the failure only reaches `onError` and
-    // the result promises, which this action does not read.
-    const full = await streamCanvasAction(truncatedStreamModel(), "improve", "doc", (d) =>
-      deltas.push(d)
-    )
+    await expect(
+      streamCanvasAction(truncatedStreamModel(), "improve", "doc", (d) => deltas.push(d))
+    ).rejects.toThrow("No output generated")
     await drainRejectionReports()
 
-    expect(full).toBe("")
     expect(deltas).toEqual([])
-    expect(consoleError).toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
 
@@ -587,20 +593,105 @@ describe("streamCanvasAction with the real AI SDK stream (webview runtime)", () 
     const abort = new AbortController()
     const deltas: string[] = []
 
-    const full = await streamCanvasAction(
-      abortableStreamModel(),
-      "improve",
-      "doc",
-      (d) => {
-        deltas.push(d)
-        abort.abort()
-      },
-      { abortSignal: abort.signal }
-    )
+    await expect(
+      streamCanvasAction(
+        abortableStreamModel(),
+        "improve",
+        "doc",
+        (d) => {
+          deltas.push(d)
+          abort.abort()
+        },
+        { abortSignal: abort.signal }
+      )
+    ).rejects.toMatchObject({ name: "AbortError" })
     await drainRejectionReports()
 
     expect(abort.signal.aborted).toBe(true)
     expect(deltas).toEqual(["partial answer"])
-    expect(full).toBe("partial answer")
   })
+})
+
+const mockReserve = jest.fn()
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: async () =>
+    mockReserve.getMockImplementation()
+      ? { routerFusion: { enabled: true, surfaces: { utilityLedger: true } } }
+      : null,
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
+  loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
+}))
+
+it("books a plugin Canvas stream only once with its final usage and requested model", async () => {
+  const succeeded = jest.fn()
+  mockReserve.mockResolvedValue({ kind: "granted", handle: { maxOutputTokens: 31, succeeded } })
+  const usage = { inputTokens: 51, outputTokens: 4 }
+  ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValueOnce({
+    textStream: (async function* () {
+      yield "ok"
+    })(),
+    usage,
+    finishReason: "stop",
+  })
+  const onComplete = jest.fn()
+  await executeCanvasActionStreaming(
+    "fix",
+    "test",
+    { provider: "openai", model: "fixture", apiKey: "k" },
+    { onToken: jest.fn(), onComplete, onError: jest.fn() }
+  )
+  expect(mockReserve).toHaveBeenCalledWith(
+    expect.objectContaining({ providerId: "openai", modelId: "fixture", workspaceId: null })
+  )
+  expect(experimental_streamTextLowMemory).toHaveBeenCalledWith(
+    expect.objectContaining({ maxOutputTokens: 31, maxRetries: 0 })
+  )
+  expect(succeeded).toHaveBeenCalledTimes(1)
+  expect(succeeded).toHaveBeenCalledWith(usage)
+  expect(onComplete).toHaveBeenCalledWith("ok")
+})
+
+it("books actual single-consumer SDK usage after a complete stream", async () => {
+  const succeeded = jest.fn()
+  const failed = jest.fn()
+  const unknown = jest.fn()
+  mockReserve.mockResolvedValue({
+    kind: "granted",
+    handle: { maxOutputTokens: 31, succeeded, failed, unknown },
+  })
+  const actualAi = jest.requireActual<typeof import("ai")>("ai")
+  ;(experimental_streamTextLowMemory as jest.Mock).mockImplementationOnce(
+    actualAi.experimental_streamTextLowMemory
+  )
+  await expect(
+    streamCanvasAction(completedStreamModel("answer"), "improve", "doc", jest.fn())
+  ).resolves.toBe("answer")
+  expect(succeeded).toHaveBeenCalledWith(
+    expect.objectContaining({ inputTokens: 3, outputTokens: 2 })
+  )
+  expect(failed).not.toHaveBeenCalled()
+  expect(unknown).not.toHaveBeenCalled()
+})
+it("settles once when a length-limited stream cannot be used as an edit", async () => {
+  const succeeded = jest.fn()
+  const failed = jest.fn()
+  const unknown = jest.fn()
+  mockReserve.mockResolvedValue({
+    kind: "granted",
+    handle: { maxOutputTokens: 31, succeeded, failed, unknown },
+  })
+  ;(experimental_streamTextLowMemory as jest.Mock).mockReturnValueOnce({
+    textStream: (async function* () {
+      yield "partial"
+    })(),
+    usage: { inputTokens: 3, outputTokens: 31 },
+    finishReason: "length",
+  })
+  await expect(
+    streamCanvasAction(completedStreamModel(), "improve", "doc", jest.fn())
+  ).rejects.toThrow("length")
+  expect(succeeded).toHaveBeenCalledTimes(1)
+  expect(failed).not.toHaveBeenCalled()
+  expect(unknown).not.toHaveBeenCalled()
 })

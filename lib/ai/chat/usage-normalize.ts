@@ -13,6 +13,7 @@
 
 /** Loose provider usage block — every provider spells these differently. */
 export interface RawProviderUsage {
+  incomplete?: unknown
   promptTokens?: number
   inputTokens?: number
   input_tokens?: number
@@ -21,6 +22,7 @@ export interface RawProviderUsage {
   output_tokens?: number
   contextInputTokens?: number
   contextTokens?: number
+  autoCompactThreshold?: number
   cacheCreationInputTokens?: number
   cache_creation_input_tokens?: number
   cache_creation?: {
@@ -57,10 +59,12 @@ export interface CacheCreationSplit {
 
 /** Normalized snake_case usage block, as carried on a `result` message. */
 export interface NormalizedUsageBlock {
+  incomplete?: true
   input_tokens: number
   output_tokens: number
   context_input_tokens?: number
   context_tokens?: number
+  auto_compact_threshold?: number
   cache_creation_input_tokens: number
   cache_creation?: {
     ephemeral_5m_input_tokens: number
@@ -152,6 +156,7 @@ export function normalizeUsageBlock(usage: RawProviderUsage | undefined): Normal
   const cacheCreation = normalizeCacheCreation(u)
   const serverToolUse = normalizeServerToolUse(u)
   return {
+    ...(u.incomplete === true ? { incomplete: true } : {}),
     input_tokens: uncachedInputTokens(u),
     output_tokens: firstNumber(u.completionTokens, u.outputTokens, u.output_tokens),
     ...(typeof u.contextInputTokens === "number"
@@ -161,6 +166,9 @@ export function normalizeUsageBlock(usage: RawProviderUsage | undefined): Normal
     // cache + its output), when the channel measured it per call. Outranks any
     // sum of the billing fields, which add a cache counter totalled over steps.
     ...(typeof u.contextTokens === "number" ? { context_tokens: u.contextTokens } : {}),
+    ...(typeof u.autoCompactThreshold === "number"
+      ? { auto_compact_threshold: u.autoCompactThreshold }
+      : {}),
     cache_creation_input_tokens: cacheCreation.total,
     ...(cacheCreation.ephemeral5m > 0 || cacheCreation.ephemeral1h > 0
       ? {

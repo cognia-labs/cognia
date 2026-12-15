@@ -64,6 +64,7 @@ export function liveCapabilityFacts(
     if (negotiated.steering === false) cells.steer = no("negotiatedNoSteering")
 
     // `multiTurn` is not what its name suggests. `acp-client.ts` sets it from
+    // `initResult.agentCapabilities.sessionCapabilities.resume` or legacy
     // `initResult.agentCapabilities.loadSession`, so it answers "can this agent
     // REOPEN a session?" — the resume capability, not the multi-turn one.
     // Mapping it to `session.multi-turn` would both understate resume and

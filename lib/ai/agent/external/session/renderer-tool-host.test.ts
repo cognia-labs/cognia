@@ -18,6 +18,7 @@ jest.mock("@/lib/plugin/messaging/agent-hook-dispatch", () => ({
 }))
 
 import type { ToolHostEvent, SendOptions } from "@cognia/agent-config-types"
+import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 import {
   createRendererToolHost,
   isTrustedLocalMcpCredential,
@@ -116,6 +117,82 @@ const plugin = {
 describe("renderer Cognia tool host", () => {
   beforeEach(() => jest.useFakeTimers())
   afterEach(() => jest.useRealTimers())
+
+  it("lands lease-bound audits in the owner's trace without answering a tool request", async () => {
+    const { host, call, emit } = setup()
+    const spans: unknown[] = []
+    setAgentTraceWriter((span) => {
+      spans.push(span)
+    })
+    try {
+      await host.start({ sendOptions })
+      const event: ToolHostEvent["event"] = {
+        type: "tool_host_hook_audit",
+        sessionId: "chat-1",
+        audit: {
+          kind: "hook",
+          phase: "completed",
+          hookId: "hk_a",
+          hookName: "command",
+          hookEvent: "PreToolUse",
+          provider: "tool-host",
+          stage: "ran",
+          result: "blocked",
+          handlerResult: "failed",
+          startedAt: 123,
+          spawnMs: 1,
+          latencyMs: 3,
+        },
+      }
+      emit(event, { generation: 2 })
+      emit(event, { leaseId: "other" })
+      emit({ ...event, sessionId: "other" })
+      emit(event)
+      await flush()
+      expect(spans).toHaveLength(1)
+      expect(spans[0]).toMatchObject({
+        sessionId: "chat-1",
+        toolName: "PreToolUse",
+        startTime: 123,
+        durationMs: 3,
+        events: [
+          {
+            attributes: {
+              entryId: "hk_a",
+              provider: "tool-host",
+              handlerResult: "failed",
+              spawnMs: 1,
+            },
+          },
+        ],
+      })
+      emit({
+        ...event,
+        audit: {
+          kind: "hook",
+          phase: "completed",
+          hookId: "hk_b",
+          additionalEntryIds: ["hk_c"],
+          hookName: "command",
+          hookEvent: "PreToolUse",
+          provider: "tool-host",
+          stage: "unmatched",
+          unmatchedBy: "matcher",
+        },
+      })
+      await flush()
+      expect(spans.slice(1)).toMatchObject(
+        ["hk_b", "hk_c"].map((entryId) => ({
+          sessionId: "chat-1",
+          events: [{ attributes: { entryId, stage: "unmatched", unmatchedBy: "matcher" } }],
+        }))
+      )
+      expect(call).toHaveBeenCalledTimes(1)
+    } finally {
+      setAgentTraceWriter(null)
+      await host.close()
+    }
+  })
 
   it("wires production subscriptions and shared execution without dependency overrides", async () => {
     const uuid = jest

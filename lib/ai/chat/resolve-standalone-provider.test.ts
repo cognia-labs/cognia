@@ -5,6 +5,46 @@ import { resolveStandaloneProvider } from "./resolve-standalone-provider"
 type Slice = Pick<AppSettings, "defaultProvider" | "providerSettings" | "customProviders">
 
 describe("resolveStandaloneProvider", () => {
+  it("validates the selected account without mixing in manual endpoint credentials", () => {
+    const settings = {
+      providerSettings: {
+        openai: { enabled: true, customHeaders: { "X-Manual": "private" } },
+      },
+    } as unknown as Slice
+    const account = { apiKey: "selected", baseURL: "https://selected.example/v1" }
+    const resolved = resolveStandaloneProvider(settings, "openai", account)
+    expect(resolved).toMatchObject({ kind: "resolved", ...account })
+    expect(resolved).not.toHaveProperty("headers")
+    expect(
+      resolveStandaloneProvider(
+        {
+          ...settings,
+          providerSettings: { openai: { enabled: false } },
+        } as unknown as Slice,
+        "openai",
+        account
+      )
+    ).toMatchObject({ nextAction: "enable_provider" })
+  })
+
+  it("does not offer a native Host-only authentication chain to the browser", () => {
+    const settings = {
+      providerSettings: {
+        bedrock: {
+          enabled: true,
+          apiProtocol: "bedrock",
+          bedrock: { authMode: "default-chain", region: "us-east-1" },
+        },
+        openai: { enabled: true, apiKey: "byok" },
+      },
+    } as unknown as Slice
+    expect(resolveStandaloneProvider(settings, "bedrock")).not.toMatchObject({ kind: "resolved" })
+    expect(resolveStandaloneProvider(settings)).toMatchObject({
+      kind: "resolved",
+      providerId: "openai",
+    })
+  })
+
   it("resolves the configured default provider when it has a key", () => {
     const settings = {
       defaultProvider: "anthropic",

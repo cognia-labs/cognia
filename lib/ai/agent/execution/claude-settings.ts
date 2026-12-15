@@ -7,7 +7,8 @@ import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
-import type { HookDiagnostic } from "@cognia/hooks-kernel"
+import type { HookDiagnostic, HookSource } from "@cognia/hooks-kernel"
+import type { HookEvent } from "./hooks/types"
 
 /**
  * Fire the `ConfigChange` lifecycle hook after a settings write (ADR-0040
@@ -59,6 +60,34 @@ export interface EffectiveSettings {
   hookDiagnostics: HookDiagnostic[]
 }
 
+export interface HookPreviewEntry {
+  entryId: string
+  source: HookSource
+  origin: string | null
+  matcher: string | null
+  agents: string | null
+  toolKinds: string | null
+  handlerType: string
+  failClosed: boolean
+  detached: boolean
+}
+
+export interface HookPreview {
+  entries: HookPreviewEntry[]
+  projectTrusted: boolean
+  diagnostics: HookDiagnostic[]
+}
+
+/** The sample stays in the renderer. Only the Host resolves the saved sources. */
+export async function readHookPreview(event: HookEvent, cwd?: string): Promise<HookPreview> {
+  const { hookPreview, hookDiagnostics } = await invoke<{
+    hookPreview: Omit<HookPreview, "diagnostics">
+    hookDiagnostics: HookDiagnostic[]
+  }>("read_claude_effective_settings", { cwd: cwd ?? null, hookPreviewEvent: event })
+  if (!hookPreview) throw new Error("Host does not support hook preview")
+  return { ...hookPreview, diagnostics: hookDiagnostics }
+}
+
 export async function readClaudeUserSettings(): Promise<ClaudeSettings | null> {
   return invoke<ClaudeSettings | null>("read_claude_user_settings")
 }
@@ -71,9 +100,13 @@ export async function readClaudeLocalSettings(cwd: string): Promise<ClaudeSettin
   return invoke<ClaudeSettings | null>("read_claude_local_settings", { cwd })
 }
 
-export async function readClaudeEffectiveSettings(cwd?: string | null): Promise<EffectiveSettings> {
+export async function readClaudeEffectiveSettings(
+  cwd?: string | null,
+  options?: { hookDiagnostics?: boolean }
+): Promise<EffectiveSettings> {
   return invoke<EffectiveSettings>("read_claude_effective_settings", {
     cwd: cwd ?? null,
+    ...(options?.hookDiagnostics ? { hookDiagnostics: true } : {}),
   })
 }
 

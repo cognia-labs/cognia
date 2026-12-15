@@ -153,13 +153,87 @@ describe("tool ownership before plugins", () => {
 })
 
 describe("collectContributedTools", () => {
+  it("does not start slow imports excluded by host, session, project, A2UI or settings", async () => {
+    const load = jest.fn(() => new Promise<never>(() => {}))
+    const conditions: ModuleToolsEntry["when"][] = [
+      { hosts: ["cli"] },
+      { requires: ["session"] },
+      { requires: ["project"] },
+      { requires: ["a2ui"] },
+      { selfInvoke: "pet" },
+    ]
+    const entries = conditions.map((when, i) => ({ ...entry(`slow${i}`, {}, load), when }))
+    const surface = jest.fn(() => ({ tools: [tool("crate_list")] }))
+    entries.push({
+      ...crate(family({ surface })),
+      when: { hosts: ["desktop"], requires: ["nonIm"] },
+    })
+    const result = await collectContributedTools(ctx, entries, 20)
+    expect(load).not.toHaveBeenCalled()
+    expect(result.skipped).toEqual([])
+    expect(result.tools.map((t) => t.name)).toEqual(["crate_list"])
+  })
+
+  it("rechecks scene requirements on every turn before loading an opted-in family", async () => {
+    const surface = jest.fn(() => ({ tools: [tool("crate_list")] }))
+    const familyEntry: ModuleToolsEntry = {
+      ...crate(family({ surface })),
+      when: { requires: ["session", "project", "nonIm", "a2ui"], selfInvoke: "pet" },
+    }
+    const enabled = {
+      ...ctx,
+      session: { id: "s" },
+      activeProject: { id: "p" },
+      a2ui: true,
+      settings: { selfInvokeTools: { pet: true } },
+    } as ToolSurfaceContext
+    const im = {
+      ...enabled,
+      session: { id: "s", platformBinding: { adapterId: "a" } },
+    } as ToolSurfaceContext
+    expect((await collectContributedTools(enabled, [familyEntry])).tools).toHaveLength(1)
+    expect((await collectContributedTools(im, [familyEntry])).tools).toHaveLength(0)
+    expect(surface).toHaveBeenCalledTimes(1)
+  })
+
+  it("signals outstanding work at the deadline and skips surfaces that finish importing late", async () => {
+    const late = jest.fn(() => null)
+    let finish!: () => void
+    const loading = new Promise<{ toolFamily: ModuleToolFamily }>((resolve) => {
+      finish = () => resolve({ toolFamily: family({ surface: late }) })
+    })
+    let signal: AbortSignal | undefined
+    const running = crate(
+      family({
+        surface: (ctx) => {
+          signal = ctx.signal
+          return new Promise<never>(() => {})
+        },
+      })
+    )
+    const result = await collectContributedTools(
+      ctx,
+      [{ ...entry("loading", {}, family()), load: () => loading }, running],
+      10
+    )
+    finish()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(late).not.toHaveBeenCalled()
+    expect(signal?.aborted).toBe(true)
+    expect(result.skipped.map(({ module }) => module)).toEqual(["loading", "crate"])
+  })
+
   it("offers what a family surfaces, with the tier derived from those tools alone", async () => {
     const surface = jest.fn(() => ({
       tools: [tool("crate_list"), tool("crate_send")],
       instructions: "  Use the crate tools for crates.  ",
     }))
     const result = await collectContributedTools(ctx, [crate(family({ surface }))])
-    expect(surface).toHaveBeenCalledWith({ ...ctx, sessionState: expect.any(Function) })
+    expect(surface).toHaveBeenCalledWith({
+      ...ctx,
+      signal: expect.any(AbortSignal),
+      sessionState: expect.any(Function),
+    })
     expect(result.skipped).toEqual([])
     expect(result.tools).toEqual([
       { ...tool("crate_list"), pluginId: "cognia-crate-builtin" },
@@ -386,6 +460,17 @@ describe("helpers", () => {
     delete (globalThis as Record<string, unknown>).__COGNIA_CLI__
     ;(globalThis as Record<string, unknown>).__COGNIA_HEADLESS__ = true
     expect(toolSurfaceHost()).toBe("brain")
-    delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
+    ;(globalThis as Record<string, unknown>).__COGNIA_CLI__ = true
+    try {
+      expect(toolSurfaceHost()).toBe("brain")
+    } finally {
+      delete (globalThis as Record<string, unknown>).__COGNIA_CLI__
+      delete (globalThis as Record<string, unknown>).__COGNIA_HEADLESS__
+    }
   })
+})
+
+it.each(["create_plan", "update_plan"])("reserves %s for the plan runtime", (name) => {
+  expect(toolOwnerBeforePlugin(name)).toBe("cognia-plan")
+  expect(isHostOwnedReadTool(name)).toBe(false)
 })

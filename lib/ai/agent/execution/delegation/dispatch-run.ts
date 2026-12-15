@@ -40,6 +40,14 @@ import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchResult,
 } from "@/types/plugin/plugin-agent-sdk"
+import type { SubagentDispatchResultWithPause } from "@/types/execution/child-run"
+import type { FileHandoffItem } from "@/types/execution/file-handoff"
+import { openDeliverableTurnScope } from "@/lib/execution/deliverables"
+import {
+  authorizeAndStageChildFileInputs,
+  promoteChildDeliverablesToParent,
+  type DispatchInputFileGrant,
+} from "./file-handoff"
 import { getDispatchContext, getResolvedPermissionCeiling } from "./dispatch-context-registry"
 import { getKnowledgeAccessForSession } from "@/lib/knowledge-base/runtime/session-reader"
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
@@ -337,6 +345,8 @@ export interface StartDispatchRunParams {
   model?: string
   /** Optional explicit skill ids granted to this subagent run (isolated by default). */
   skillIds?: string[]
+  /** Optional permissioned file handoffs from the parent session staged for the child. */
+  inputFiles?: DispatchInputFileGrant[]
 }
 
 export interface DispatchRunHandle {
@@ -344,6 +354,8 @@ export interface DispatchRunHandle {
   runId: string
   /** Model-facing outcome text (or the started-in-background notice). */
   text: string
+  /** Immutable files produced by the child run via `deliver_file`. */
+  deliverables?: FileHandoffItem[]
 }
 
 /**
@@ -449,7 +461,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
   }
 
   let recovery = p.recovery
-  const attemptDispatch = (): Promise<PluginSubagentDispatchResult> => {
+  const attemptDispatch = async (): Promise<SubagentDispatchResultWithPause> => {
     const seen = p.caller.actingAuthority
     if (seen)
       void observeActingAuthority(seen.runId, seen.revision, "child-launch").catch(() => undefined)
@@ -461,6 +473,35 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
             return observeActingAuthority(snapshot.runId, snapshot.revision, "child-launch")
         })
         .catch(() => undefined)
+
+    let childPrompt = p.prompt
+    let allowChildRelayIds: string[] = []
+    if (p.inputFiles && p.inputFiles.length > 0) {
+      const staged = await authorizeAndStageChildFileInputs({
+        parentSessionId: p.parentSessionId,
+        parentExecutionRunId,
+        childRunId,
+        cwd: effectiveCaller.cwd,
+        prompt: p.prompt,
+        inputFiles: p.inputFiles,
+        parentCeiling: effectiveCaller.parentCeiling,
+        signal: abort.signal,
+      })
+      if (!staged.ok) {
+        return {
+          text: staged.message,
+          channel: "text",
+          toolsAvailable: false,
+          runId: childRunId,
+          finishReason: "rejected",
+          rejection: { reason: "policy", message: staged.message },
+          errorEnvelope: { code: "rejection-policy", retryable: false, message: staged.message },
+        }
+      }
+      childPrompt = staged.prompt
+      allowChildRelayIds = staged.allowChildRelayIds
+    }
+
     // Typed separately: the SDK option type omits the host-only approval origin.
     const approvalRoute: SubagentApprovalRoute = {
       parentSessionId: p.parentSessionId,
@@ -470,45 +511,60 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       backgrounded: p.background,
       approvalOrigin,
     }
-    return dispatchSubagent(target, p.prompt, {
-      ...(seen ? { _actingAuthority: seen } : {}),
-      toolsEnabled: p.toolsEnabled,
-      _knowledgeAccess: effectiveCaller.knowledgeAccess ?? { allowedKnowledgeBaseIds: [] },
-      _runId: childRunId,
-      ...(recovery ? { _sessionId: recovery.executionSessionId } : {}),
-      _depth: effectiveCaller.parentDepth,
-      _maxDepth: effectiveCaller.maxDepth,
-      _parentChain: effectiveCaller.parentChain,
-      _onEvent: tracker.sink,
-      abortSignal: abort.signal,
-      _approvalRoute: approvalRoute,
-      ...(effectiveCaller.deadlineMs ? { _deadlineMs: effectiveCaller.deadlineMs } : {}),
-      ...(effectiveCaller.parentCeiling
-        ? { _permissionCeiling: effectiveCaller.parentCeiling }
-        : {}),
-      // The child works where its parent works (P0 before this: an app-dispatched
-      // child started with no cwd, so it never saw the project's CLAUDE.md),
-      // in its remote folder when the parent works in one.
-      ...(effectiveCaller.cwd ? { cwd: effectiveCaller.cwd } : {}),
-      ...(effectiveCaller.remoteWorkspace
-        ? { _remoteWorkspace: effectiveCaller.remoteWorkspace }
-        : {}),
+    const childScope = openDeliverableTurnScope({
+      sessionId: recovery?.executionSessionId ?? `subagent:${childRunId}`,
+      storageSessionId: p.parentSessionId,
+      executionRunId: childRunId,
+      cwd: effectiveCaller.cwd,
+      allowRelayAssetIds: allowChildRelayIds,
     })
-      .then((result) => normalizeDispatchBudgetResult({ ...result, runId: childRunId }))
-      .catch((err): PluginSubagentDispatchResult => {
-        const envelope = toDispatchErrorEnvelope(err, {
-          aborted: abort.signal.aborted,
-          partialText: tracker.partialText() || undefined,
-        })
-        return {
-          text: envelope.message,
-          channel: "text",
-          toolsAvailable: false,
-          runId: childRunId,
-          finishReason: envelope.code === "aborted" ? "cancelled" : "error",
-          errorEnvelope: envelope,
-        }
+    try {
+      const rawResult = await dispatchSubagent(target, childPrompt, {
+        ...(seen ? { _actingAuthority: seen } : {}),
+        toolsEnabled: p.toolsEnabled,
+        _knowledgeAccess: effectiveCaller.knowledgeAccess ?? { allowedKnowledgeBaseIds: [] },
+        _runId: childRunId,
+        ...(recovery ? { _sessionId: recovery.executionSessionId } : {}),
+        _depth: effectiveCaller.parentDepth,
+        _maxDepth: effectiveCaller.maxDepth,
+        _parentChain: effectiveCaller.parentChain,
+        _onEvent: tracker.sink,
+        abortSignal: abort.signal,
+        _approvalRoute: approvalRoute,
+        ...(effectiveCaller.deadlineMs ? { _deadlineMs: effectiveCaller.deadlineMs } : {}),
+        ...(effectiveCaller.parentCeiling
+          ? { _permissionCeiling: effectiveCaller.parentCeiling }
+          : {}),
+        // The child works where its parent works (P0 before this: an app-dispatched
+        // child started with no cwd, so it never saw the project's CLAUDE.md),
+        // in its remote folder when the parent works in one.
+        ...(effectiveCaller.cwd ? { cwd: effectiveCaller.cwd } : {}),
+        ...(effectiveCaller.remoteWorkspace
+          ? { _remoteWorkspace: effectiveCaller.remoteWorkspace }
+          : {}),
       })
+      const childDeliverables = childScope.deliverables()
+      promoteChildDeliverablesToParent(p.parentSessionId, parentExecutionRunId, childDeliverables)
+      const normalized = normalizeDispatchBudgetResult({ ...rawResult, runId: childRunId })
+      return childDeliverables.length > 0
+        ? { ...normalized, deliverables: childDeliverables }
+        : normalized
+    } catch (err) {
+      const envelope = toDispatchErrorEnvelope(err, {
+        aborted: abort.signal.aborted,
+        partialText: tracker.partialText() || undefined,
+      })
+      return {
+        text: envelope.message,
+        channel: "text",
+        toolsAvailable: false,
+        runId: childRunId,
+        finishReason: envelope.code === "aborted" ? "cancelled" : "error",
+        errorEnvelope: envelope,
+      }
+    } finally {
+      childScope.close()
+    }
   }
 
   // Terminal store recording happens exactly once, AFTER the retry loop
@@ -838,11 +894,15 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
     }
   }
 
-  const promise = runWithRetries()
-  const r = await journalRendererForegroundRun(childRunId, journalMeta, promise, {
+  const promise = runWithRetries() as Promise<SubagentDispatchResultWithPause>
+  const r = (await journalRendererForegroundRun(childRunId, journalMeta, promise, {
     onLeaseLost: () => abort.abort(),
-  })
+  })) as SubagentDispatchResultWithPause
   foregroundResultReady = true
   finalize(r)
-  return { runId: childRunId, text: renderDispatchOutcomeForModel(label, r) }
+  return {
+    runId: childRunId,
+    text: renderDispatchOutcomeForModel(label, r),
+    ...(r.deliverables && r.deliverables.length > 0 ? { deliverables: r.deliverables } : {}),
+  }
 }

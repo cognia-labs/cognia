@@ -1221,10 +1221,10 @@ describe("permission policy live-instance sync (A13)", () => {
     )
 
     manager.calls.length = 0
-    await service.updateConfig("agent-1", { declaredCapabilities: { multiTurn: true } })
+    await service.updateConfig("agent-1", { declaredCapabilities: { "session.resume": "native" } })
     expect(manager.calls).toEqual(["removeAgent:agent-1", "addAgent:agent-1"])
     expect(manager.addAgent).toHaveBeenLastCalledWith(
-      expect.objectContaining({ declaredCapabilities: { multiTurn: true } }),
+      expect.objectContaining({ declaredCapabilities: { "session.resume": "native" } }),
       {}
     )
   })

@@ -28,6 +28,11 @@ import { getDb } from "@/lib/db/schema"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { failureForStatus } from "@/lib/provider-diagnostics/probe"
 import { findBalanceAdapter } from "@/lib/subscription/balance/registry"
+import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import { descriptorToSource } from "@/lib/subscription/limits/descriptor/engine"
+import { getSubscriptionUsageParser } from "@/lib/subscription/limits/usage-parser-registry"
+import { getSettingsLanguage } from "@/stores/settings/view"
+import { isDescriptorUsageDefinition } from "@/types/subscription/provider-definition"
 import { resolveLimitsSources } from "@/lib/subscription/limits/registry"
 import { aggregateByModel } from "@/lib/usage/session-analytics"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"
@@ -182,11 +187,32 @@ export const quotaReadHandler: ProviderOperationHandlerRegistration<
   support: "native",
   async handler({ provider, request, signal }) {
     const providerKey = registryProviderKey(provider.providerId)
-    const sources = resolveLimitsSources({
-      provider: provider.providerId,
-      providerKey,
-      baseUrl: provider.baseURL,
-    })
+    const subscriptionDef = getSubscriptionProvider(provider.providerId)
+    const descriptorUsage = isDescriptorUsageDefinition(subscriptionDef?.usage)
+      ? subscriptionDef.usage
+      : undefined
+    const locale = getSettingsLanguage()
+    const sources = descriptorUsage
+      ? [
+          descriptorToSource(
+            {
+              id: provider.providerId,
+              match: { providerKey: provider.providerId },
+              request: descriptorUsage.request,
+              extract: descriptorUsage.extract,
+            },
+            {
+              pluginId: subscriptionDef?.pluginId,
+              parser: getSubscriptionUsageParser(provider.providerId),
+              locale,
+            }
+          ),
+        ]
+      : resolveLimitsSources({
+          provider: provider.providerId,
+          providerKey,
+          baseUrl: provider.baseURL,
+        })
     if (sources.length === 0) {
       throw new ProviderOperationFailureError({
         code: "capability-unsupported",
@@ -205,16 +231,31 @@ export const quotaReadHandler: ProviderOperationHandlerRegistration<
       if (!response.ok) throw new ProviderOperationFailureError(failureForStatus(response.status))
       return body
     }
+    const authedRequest = async (req: {
+      url: string
+      method?: "GET" | "POST"
+      headers?: Record<string, string>
+      body?: string
+    }) => {
+      const response = await proxyFetch(req.url, {
+        method: req.method ?? "GET",
+        headers: req.headers ?? {},
+        ...(req.body !== undefined ? { body: req.body } : {}),
+        ...(signal ? { signal } : {}),
+      })
+      return { status: response.status, body: await response.text() }
+    }
     const now = Date.now()
     for (const source of sources) {
       const limits = await source.fetch({
         provider: provider.providerId as ProviderId,
         accountId: request.input?.deploymentRef ?? request.deploymentRef ?? provider.providerId,
         token,
-        baseUrl: provider.baseURL,
+        baseUrl: descriptorUsage?.baseUrl ?? provider.baseURL ?? subscriptionDef?.baseUrl,
         providerKey,
         ...(provider.headers ? { presetHeaders: provider.headers } : {}),
         authedGet,
+        authedRequest,
         now,
       })
       if (!limits) continue

@@ -321,4 +321,30 @@ describe("dispatch-agent-tool, collect helpers", () => {
     expect(text).toContain('collect:"r-1"')
     expect(text).toContain('cancel:"r-1"')
   })
+
+  it("parses and deduplicates permissioned inputFiles grants on dispatch args", () => {
+    const parsed = parseDispatchAgentArgs({
+      subagentId: "analyst",
+      prompt: "Inspect spreadsheet",
+      inputFiles: [
+        { assetId: "asset-1", permission: "deliver" },
+        { assetId: "asset-1", permission: "read" },
+        { assetId: "asset-2" },
+        "asset-3",
+      ],
+    })
+    expect(parsed).toEqual({
+      mode: "dispatch",
+      dispatches: [
+        expect.objectContaining({
+          subagentId: "analyst",
+          inputFiles: [
+            { assetId: "asset-1", permission: "deliver" },
+            { assetId: "asset-2", permission: "read" },
+            { assetId: "asset-3", permission: "read" },
+          ],
+        }),
+      ],
+    })
+  })
 })

@@ -58,6 +58,7 @@ import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 import { extractUsage, sdkMediaPart, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
+import { mainChainEntryOf, type EngineEntry } from "@/lib/chat/native-rewind"
 import { runChatMiddlewareChain } from "@/lib/plugin/messaging/chat-middleware/runner"
 import { hasInterceptors } from "@/lib/plugin/interceptors"
 import { isChatMiddlewareExecutionEnabled } from "@/lib/plugin/messaging/chat-middleware/feature-flag"
@@ -601,6 +602,7 @@ async function captureAssistantReplyCore(
     // emit a single `assistant` event with the full text. If the model
     // makes multiple assistant turns in one session (rare for our use
     // case), we keep the last non-empty one.
+    let manualCompaction = false
     let assembledText = ""
     let lastMessageId = ""
     // Tracks the last text handed to `cap.onPartial` so we only fire the
@@ -609,6 +611,8 @@ async function captureAssistantReplyCore(
     // Tracks text already surfaced via `cap.onEvent` text-delta events so we
     // emit only the newly-grown suffix.
     let streamedText = ""
+    let sealedClaudeText = ""
+    const completedClaudeBlocks = new Set<string>()
     // Stable SDK message id for the current delta/snapshot sequence. AI SDK
     // rotates it after a tool boundary; resetting suffix state there prevents
     // one assistant segment from being diffed against the previous segment.
@@ -715,6 +719,17 @@ async function captureAssistantReplyCore(
     // SDK-issued session id (sdk_session_id event) — surfaced on the result so
     // headless multi-turn drivers can persist it for resume.
     let capturedSdkSessionId = ""
+    // The newest entry the turn wrote on the main chain, for a lossless rewind.
+    let capturedSdkEntry: EngineEntry | undefined
+    const sdkSessionFields = (): Pick<RunAndCaptureResult, "sdkSessionId" | "sdkEntryId"> =>
+      capturedSdkSessionId
+        ? {
+            sdkSessionId: capturedSdkSessionId,
+            ...(capturedSdkEntry?.sessionId === capturedSdkSessionId
+              ? { sdkEntryId: capturedSdkEntry.entryId }
+              : {}),
+          }
+        : {}
     let capturedStructuredOutput: unknown
     let hasCapturedStructuredOutput = false
     let capturedResultSubtype = ""
@@ -1258,7 +1273,7 @@ async function captureAssistantReplyCore(
             }, 250)
           return
         }
-        if (abortRequested) {
+        if (abortRequested || evt.interrupted) {
           // Some transports attach usage only to the terminal envelope instead
           // of streaming a preceding result event. Surface that final snapshot
           // before reporting the neutral interruption to the caller.
@@ -1272,7 +1287,7 @@ async function captureAssistantReplyCore(
                 ...(Array.isArray(evt.conversationSnapshot)
                   ? { conversationSnapshot: evt.conversationSnapshot }
                   : {}),
-                ...(capturedSdkSessionId ? { sdkSessionId: capturedSdkSessionId } : {}),
+                ...sdkSessionFields(),
               },
             })
           )
@@ -1304,7 +1319,7 @@ async function captureAssistantReplyCore(
                         text,
                         continuationContext: continuationContext(),
                         ...(snapshot ? { conversationSnapshot: snapshot } : {}),
-                        ...(capturedSdkSessionId ? { sdkSessionId: capturedSdkSessionId } : {}),
+                        ...sdkSessionFields(),
                       },
                     }
                   : {}),
@@ -1340,6 +1355,7 @@ async function captureAssistantReplyCore(
         if (
           !text &&
           !budgetExhausted &&
+          !manualCompaction &&
           !hasStructuredOutput &&
           surfaceAcc.surfaces.size === 0 &&
           assistantMediaIds.size === 0 &&
@@ -1375,7 +1391,7 @@ async function captureAssistantReplyCore(
           ...(resultSubtype ? { resultSubtype } : {}),
           ...(turnOutcome ? { turnOutcome } : {}),
           ...(budgetContinuationContext ? { budgetContinuationContext } : {}),
-          ...(capturedSdkSessionId ? { sdkSessionId: capturedSdkSessionId } : {}),
+          ...sdkSessionFields(),
           ...(Array.isArray(evt.conversationSnapshot)
             ? { conversationSnapshot: evt.conversationSnapshot }
             : {}),
@@ -1390,12 +1406,22 @@ async function captureAssistantReplyCore(
         } catch {
           /* observer is best-effort */
         }
-        const inner = evt.event as { type?: string; message?: unknown; uuid?: string }
+        const inner = evt.event as {
+          type?: string
+          message?: unknown
+          uuid?: string
+          parent_tool_use_id?: string | null
+        }
+        if (inner.type === "assistant" || inner.type === "user")
+          capturedSdkEntry = mainChainEntryOf(inner) ?? capturedSdkEntry
+        const delegated = Boolean(inner.parent_tool_use_id)
+        if (delegated && inner.type === "stream_event") return
         // A compaction boundary (auto threshold OR a manual `/compact` that
         // landed mid-turn). Surface it to the typed stream so the CLI marks it;
         // it carries no assistant content, so emit and move on.
         const compactEvent = compactBoundaryFromInner(inner)
         if (compactEvent) {
+          if (compactEvent.trigger === "manual") manualCompaction = true
           if (cap?.preserveBudgetEvidence) {
             const metadata = (
               inner as {
@@ -1488,6 +1514,7 @@ async function captureAssistantReplyCore(
             const messageId = stream.message?.id
             if (messageId && messageId !== activeStreamMessageId) {
               activeStreamMessageId = messageId
+              sealedClaudeText = ""
               streamedText = ""
               streamedThinking = ""
             }
@@ -1526,19 +1553,28 @@ async function captureAssistantReplyCore(
               }
             | undefined
           if (Array.isArray(message?.content)) {
-            const mediaId = message.id ?? inner.uuid ?? "assistant"
-            if (message.content.some((block) => sdkMediaPart(block as BetaContentBlock) !== null))
-              assistantMediaIds.add(mediaId)
-            else assistantMediaIds.delete(mediaId)
-            if (message.id && message.id !== activeStreamMessageId) {
-              activeStreamMessageId = message.id
-              streamedText = ""
-              streamedThinking = ""
+            const claudeBlock =
+              (inner as { __cogniaClaudeBlock?: boolean }).__cogniaClaudeBlock === true
+            if (claudeBlock && inner.uuid) {
+              if (completedClaudeBlocks.has(inner.uuid)) return
+              completedClaudeBlocks.add(inner.uuid)
+            }
+            if (!delegated) {
+              const mediaId = message.id ?? inner.uuid ?? "assistant"
+              if (message.content.some((block) => sdkMediaPart(block as BetaContentBlock) !== null))
+                assistantMediaIds.add(mediaId)
+              else if (!claudeBlock) assistantMediaIds.delete(mediaId)
+              if (message.id && message.id !== activeStreamMessageId) {
+                activeStreamMessageId = message.id
+                sealedClaudeText = ""
+                streamedText = ""
+                streamedThinking = ""
+              }
             }
             const parts: string[] = []
             const flushTextSnapshot = () => {
-              const text = parts.join("")
-              if (text.length === 0) return
+              if (parts.length === 0) return
+              const text = (claudeBlock ? sealedClaudeText : "") + parts.join("")
 
               assembledText = text
               // Emit before the following non-text block. Assistant snapshots
@@ -1557,6 +1593,7 @@ async function captureAssistantReplyCore(
               emitPartial(text)
             }
             for (const block of message.content) {
+              if (delegated && block.type !== "tool_use") continue
               if (block?.type === "text" && typeof block.text === "string") {
                 parts.push(block.text)
               } else if (
@@ -1630,6 +1667,8 @@ async function captureAssistantReplyCore(
               }
             }
             flushTextSnapshot()
+            if (delegated) return
+            if (claudeBlock) sealedClaudeText += parts.join("")
             if (parts.length === 0 && typeof inner.uuid === "string" && inner.uuid.length > 0) {
               // tool-only assistant turn (no text) — still remember the
               // message id so session_ended can attribute correctly.
@@ -1747,6 +1786,11 @@ async function captureAssistantReplyCore(
             subtype?: string
             structured_output?: unknown
           }
+          if (
+            (sdkResult as { __cogniaIntermediateSteerResult?: boolean })
+              .__cogniaIntermediateSteerResult
+          )
+            return
           if (sdkResult.subtype) capturedResultSubtype = sdkResult.subtype
           capturedResultFrame = sdkResult
           if (Object.prototype.hasOwnProperty.call(sdkResult, "structured_output")) {

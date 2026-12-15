@@ -362,6 +362,7 @@ export interface RemoteExternalRunOutcomeSnapshot {
   seq: number
   error?: string
   finalResponse?: string
+  finalResponseTruncated?: true
   tokenUsage?: ExternalAgentTokenUsage
   settledAt?: number
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
@@ -395,27 +396,30 @@ export interface RemoteExternalRunInspection {
 const RECENT_OUTCOME_TTL_MS = 30 * 60_000
 const RECENT_OUTCOME_MAX = 200
 
-interface SettledRunOutcome {
+interface RecordedRunOutcome {
   runId: string
   chatSessionId: string
   agentId: string
   deviceId?: string
   externalSessionId?: string
-  state: "completed" | "failed" | "cancelled"
+  state: "completed" | "failed" | "cancelled" | "unknown"
   seq: number
   error?: string
   finalResponse?: string
+  finalResponseTruncated?: true
   tokenUsage?: ExternalAgentTokenUsage
   settledAt: number
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
 }
 
 const MAX_PERSISTED_OUTCOMES_PER_SESSION = 20
-const MAX_PERSISTED_FINAL_RESPONSE_CHARS = 65_536
+// Keep the old per-session budget, sharing it across responses so a long
+// answer can be recovered in full when the other recent turns are small.
+const SESSION_RESPONSE_CHARS = 65_536 * MAX_PERSISTED_OUTCOMES_PER_SESSION
 
-const recentRunOutcomes = new Map<string, SettledRunOutcome>()
+const recentRunOutcomes = new Map<string, RecordedRunOutcome>()
 
-function recordSettledOutcome(entry: SettledRunOutcome): void {
+function recordSettledOutcome(entry: RecordedRunOutcome): void {
   const cutoff = entry.settledAt - RECENT_OUTCOME_TTL_MS
   for (const [id, existing] of recentRunOutcomes) {
     if (existing.settledAt < cutoff) recentRunOutcomes.delete(id)
@@ -468,6 +472,7 @@ interface ActiveRun {
   execution?: Promise<void>
   workspaceUnavailable?: RemoteRunFrame["workspaceUnavailable"]
   finalResponse?: string
+  finalResponseTruncated?: true
   finalOutcome?: "completed" | "failed" | "cancelled"
   executorStop?: Promise<void>
   confirmExecutorStop?: () => void
@@ -594,13 +599,13 @@ export interface RemoteRunDeps {
     sessionId: string,
     chatSessionId: string
   ) => Promise<void>
-  /** Persist a settled paired run outcome across Host restarts (F2). */
-  persistRunOutcome: (entry: SettledRunOutcome) => Promise<void>
+  /** Persist a start marker or terminal result across Host restarts (F2). */
+  persistRunOutcome: (entry: RecordedRunOutcome) => Promise<void>
   /** Read a persisted paired run outcome by `runId` after Host restart (F2). */
   loadPersistedRunOutcome: (
     chatSessionId: string,
     runId: string
-  ) => Promise<SettledRunOutcome | null>
+  ) => Promise<RecordedRunOutcome | null>
 }
 
 /** The slice of `ExternalAgentManager` this module uses. */
@@ -762,16 +767,19 @@ const defaultDeps: RemoteRunDeps = {
 
 type SessionWithExternalOwners = {
   remoteExternalOwners?: Record<string, { deviceId?: string; revision: string; updatedAt: number }>
-  remoteExternalRunOutcomes?: Record<string, SettledRunOutcome>
+  remoteExternalRunOutcomes?: Record<string, RecordedRunOutcome>
 }
 
-export async function defaultPersistRunOutcome(entry: SettledRunOutcome): Promise<void> {
+export async function defaultPersistRunOutcome(entry: RecordedRunOutcome): Promise<void> {
   const { getDb } = await import("@/lib/db/schema")
   const db = getDb()
-  const compact: SettledRunOutcome = {
+  const compact: RecordedRunOutcome = {
     ...entry,
-    ...(entry.finalResponse && entry.finalResponse.length > MAX_PERSISTED_FINAL_RESPONSE_CHARS
-      ? { finalResponse: entry.finalResponse.slice(0, MAX_PERSISTED_FINAL_RESPONSE_CHARS) }
+    ...(entry.finalResponse && entry.finalResponse.length > SESSION_RESPONSE_CHARS
+      ? {
+          finalResponse: entry.finalResponse.slice(0, SESSION_RESPONSE_CHARS),
+          finalResponseTruncated: true as const,
+        }
       : {}),
   }
   await db.sessions
@@ -780,13 +788,16 @@ export async function defaultPersistRunOutcome(entry: SettledRunOutcome): Promis
     .modify((session) => {
       const target = session as unknown as SessionWithExternalOwners
       const current = target.remoteExternalRunOutcomes ?? {}
-      const next: Record<string, SettledRunOutcome> = { ...current, [entry.runId]: compact }
-      const keys = Object.keys(next)
-      if (keys.length > MAX_PERSISTED_OUTCOMES_PER_SESSION) {
-        keys.sort((a, b) => (next[a]?.settledAt ?? 0) - (next[b]?.settledAt ?? 0))
-        for (const staleKey of keys.slice(0, keys.length - MAX_PERSISTED_OUTCOMES_PER_SESSION)) {
-          delete next[staleKey]
-        }
+      const next: Record<string, RecordedRunOutcome> = { [entry.runId]: compact }
+      let remaining = SESSION_RESPONSE_CHARS - (compact.finalResponse?.length ?? 0)
+      const recent = Object.values(current)
+        .filter((row) => row.runId !== entry.runId)
+        .sort((a, b) => b.settledAt - a.settledAt)
+      for (const row of recent.slice(0, MAX_PERSISTED_OUTCOMES_PER_SESSION - 1)) {
+        const length = row.finalResponse?.length ?? 0
+        if (length > remaining) continue
+        remaining -= length
+        next[row.runId] = row
       }
       target.remoteExternalRunOutcomes = next
     })
@@ -796,7 +807,7 @@ export async function defaultPersistRunOutcome(entry: SettledRunOutcome): Promis
 export async function defaultLoadPersistedRunOutcome(
   chatSessionId: string,
   runId: string
-): Promise<SettledRunOutcome | null> {
+): Promise<RecordedRunOutcome | null> {
   const { getDb } = await import("@/lib/db/schema")
   const session = await getDb()
     .sessions.get(chatSessionId)
@@ -904,10 +915,11 @@ export async function defaultPlaceRemoteRun(
   const projectId = context?.projectId || session?.projectId
   // A workspace whose folder is not on this Host runs in a clone of its
   // repository (ADR-0224 A11).
-  const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
-    import("@/lib/db/schema"),
-    import("@/lib/remote-host/code-supply/host-project-source"),
-  ])
+  const [{ getDb }, { hostWorkingDirectory, HostProjectSourceError, knownHostRoots }] =
+    await Promise.all([
+      import("@/lib/db/schema"),
+      import("@/lib/remote-host/code-supply/host-project-source"),
+    ])
   const project = projectId ? await getDb().projects.get(projectId) : undefined
   const { allRootPaths } = await import("@/lib/workspace/roots")
   const agent = manager.getAgent(agentId) as { config?: ExternalAgentConfig } | undefined
@@ -925,6 +937,14 @@ export async function defaultPlaceRemoteRun(
     context?.rootId && project
       ? project.roots.find((root) => root.id === context.rootId)?.path
       : undefined
+  const requiresSelectedRoot =
+    context?.rootId && !materializedRoot && !(isThreadHandoff && sessionWorkingDir)
+  if (requiresSelectedRoot && !selectedProjectRoot) {
+    throw new HostProjectSourceError(
+      context.projectId,
+      "The selected checkout is no longer available."
+    )
+  }
   const contextRoot = context ? resolveSessionWorkspaceRoot(context) : undefined
   const resolveHostCwd = overrides?.hostWorkingDirectory ?? hostWorkingDirectory
   const cwd = await resolveHostCwd({
@@ -938,6 +958,17 @@ export async function defaultPlaceRemoteRun(
       agent?.config?.process?.cwd,
     project,
   })
+  // A Host may map a primary folder to its repository clone. The same
+  // repository is not a substitute for another root in a multi-root project.
+  if (requiresSelectedRoot && project && cwd !== selectedProjectRoot) {
+    const inPrimaryClone =
+      selectedProjectRoot === allRootPaths(project)[0] &&
+      cwd &&
+      knownHostRoots(project.id).includes(cwd)
+    if (!inPrimaryClone) {
+      throw new HostProjectSourceError(project.id, "The Host resolved a different checkout.")
+    }
+  }
   const support = externalAgentWorkspaceCaptureSupport(agent?.config)
   const base: SessionWorkspaceBaseSpec | undefined =
     context?.execution?.base ??
@@ -995,6 +1026,20 @@ export async function defaultPrepareRemoteExecution(
   const context = session?.executionContext
   const projectId = context?.projectId || session?.projectId
   const environmentId = context?.environmentId ?? context?.execution?.environmentId
+
+  if (environmentId) {
+    // Removal after session creation must not switch an explicit pick to the
+    // project's default environment or to a bare process.
+    const { getDb } = await import("@/lib/db/schema")
+    const environment = await getDb().projectEnvironments.get(environmentId)
+    if (!environment?.isEnabled || environment.projectId !== projectId) {
+      const { RunEnvironmentRefusedError } = await import("@/lib/sandbox/run-environment")
+      throw new RunEnvironmentRefusedError(
+        "catalog_entry_unavailable",
+        "The selected environment is no longer available on this Host."
+      )
+    }
+  }
 
   if ((overrides?.isHeadless ?? isHeadlessHost)()) {
     const { ensureHostAgentPlacement } = await import("@/lib/sandbox/host-agent-placement")
@@ -1381,7 +1426,7 @@ async function settle(
       finalTerminal,
       finalError
     )
-    const outcomeRecord: SettledRunOutcome = {
+    const outcomeRecord: RecordedRunOutcome = {
       runId: run.runId,
       chatSessionId: run.chatSessionId,
       agentId: run.agentId,
@@ -1390,6 +1435,7 @@ async function settle(
       state: finalTerminal,
       seq: frame.seq,
       ...(finalError ? { error: finalError } : {}),
+      ...(run.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
       ...(run.finalResponse !== undefined ? { finalResponse: run.finalResponse } : {}),
       ...(run.tokenUsage ? { tokenUsage: run.tokenUsage } : {}),
       settledAt: deps.now(),
@@ -1724,7 +1770,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     if (!admission.ok) return { started: false, refusal: admission.refusal }
     admittedLease = true
     if (startingEntry.cancelled) {
-      const cancelledOutcome: SettledRunOutcome = {
+      const cancelledOutcome: RecordedRunOutcome = {
         runId: request.runId,
         chatSessionId: request.chatSessionId,
         agentId: admission.run.record.configId,
@@ -1750,7 +1796,7 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
     manager = await deps.getManager()
     record = admission.run.record
     if (startingEntry.cancelled) {
-      const cancelledOutcome: SettledRunOutcome = {
+      const cancelledOutcome: RecordedRunOutcome = {
         runId: request.runId,
         chatSessionId: request.chatSessionId,
         agentId: record.configId,
@@ -1791,8 +1837,24 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       }
     }
 
+    // A live run always wins over its durable marker. If the Host disappears
+    // before the terminal write, a restart can identify this device's lost
+    // process without claiming its side effects stopped or reissuing it.
+    await deps
+      .persistRunOutcome({
+        runId: request.runId,
+        chatSessionId: request.chatSessionId,
+        agentId,
+        ...(request.callerDeviceId ? { deviceId: request.callerDeviceId } : {}),
+        state: "unknown",
+        error: "external_agent_run_interrupted",
+        seq: 0,
+        settledAt: deps.now(),
+      })
+      .catch(() => undefined)
+
     if (startingEntry.cancelled) {
-      const cancelledOutcome: SettledRunOutcome = {
+      const cancelledOutcome: RecordedRunOutcome = {
         runId: request.runId,
         chatSessionId: request.chatSessionId,
         agentId,
@@ -2017,25 +2079,24 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
               } else if (event.type === "elicitation_complete" && event.elicitationId) {
                 forget(remoteDecisionId(run.runId, event.elicitationId))
               }
-              // P2-4: accumulate streamed text deltas so mid-turn cancel/throw
-              // still preserves partial output in the persisted run outcome.
-              if (
-                event.type === "message_delta" ||
-                event.type === "text_delta" ||
-                event.type === "content_block_delta"
+              // Keep only visible assistant text for recovery after a mid-turn
+              // failure or cancellation, matching the chat parts projection.
+              let chunk: string | undefined
+              if (event.type === "message_delta" && event.delta.type === "text") {
+                chunk = event.delta.text
+              } else if (
+                (event.type === "content_block_start" || event.type === "content_block_delta") &&
+                event.role !== "user" &&
+                event.channel !== "thought" &&
+                event.block.type === "text"
               ) {
-                const chunk =
-                  typeof (event as { delta?: unknown }).delta === "string"
-                    ? (event as { delta: string }).delta
-                    : typeof (event as { text?: unknown }).text === "string"
-                      ? (event as { text: string }).text
-                      : ""
-                if (chunk) {
-                  const prev = run.finalResponse ?? ""
-                  if (prev.length < MAX_PERSISTED_FINAL_RESPONSE_CHARS) {
-                    run.finalResponse = (prev + chunk).slice(0, MAX_PERSISTED_FINAL_RESPONSE_CHARS)
-                  }
-                }
+                chunk = event.block.text
+              }
+              if (chunk) {
+                const previous = run.finalResponse ?? ""
+                const remaining = SESSION_RESPONSE_CHARS - previous.length
+                if (chunk.length > remaining) run.finalResponseTruncated = true
+                if (remaining > 0) run.finalResponse = previous + chunk.slice(0, remaining)
               }
               // A dropped frame is a hole the client can see (its `seq` gap) and
               // recover from; a crashed host is neither.
@@ -2063,7 +2124,9 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
       if (settledUsage) run.tokenUsage = settledUsage
       const settledFinalResponse = (result as { finalResponse?: string } | null)?.finalResponse
       if (typeof settledFinalResponse === "string" && settledFinalResponse.length > 0) {
-        run.finalResponse = settledFinalResponse
+        run.finalResponse = settledFinalResponse.slice(0, SESSION_RESPONSE_CHARS)
+        if (settledFinalResponse.length > SESSION_RESPONSE_CHARS) run.finalResponseTruncated = true
+        else delete run.finalResponseTruncated
       }
       await reportSessionModels(run, manager)
       // The manager reports a turn the agent could not run (not connected,
@@ -2226,6 +2289,8 @@ export function inspectRemoteExternalRuns(input: {
         ...(active.externalSessionId ? { externalSessionId: active.externalSessionId } : {}),
         state: "running",
         seq: active.seq,
+        ...(active.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
+        ...(active.finalResponse !== undefined ? { finalResponse: active.finalResponse } : {}),
       }
     } else {
       const settled = recentRunOutcomes.get(input.runId)
@@ -2242,6 +2307,7 @@ export function inspectRemoteExternalRuns(input: {
           state: settled.state,
           seq: settled.seq,
           ...(settled.error ? { error: settled.error } : {}),
+          ...(settled.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
           ...(settled.finalResponse !== undefined ? { finalResponse: settled.finalResponse } : {}),
           ...(settled.tokenUsage ? { tokenUsage: settled.tokenUsage } : {}),
           settledAt: settled.settledAt,
@@ -2566,7 +2632,7 @@ export async function executeRemoteSessionOperation(
     })
     // Fall back to durable session-persisted outcomes when the in-memory map
     // missed (for example after a Host restart, F2).
-    if (action.runId && inspection.run?.state === "unknown") {
+    if (action.runId && inspection.run?.state === "unknown" && !startingRuns.has(action.runId)) {
       const persisted = await deps
         .loadPersistedRunOutcome(request.chatSessionId, action.runId)
         .catch(() => null)
@@ -2585,11 +2651,12 @@ export async function executeRemoteSessionOperation(
           state: persisted.state,
           seq: persisted.seq,
           ...(persisted.error ? { error: persisted.error } : {}),
+          ...(persisted.finalResponseTruncated ? { finalResponseTruncated: true as const } : {}),
           ...(persisted.finalResponse !== undefined
             ? { finalResponse: persisted.finalResponse }
             : {}),
           ...(persisted.tokenUsage ? { tokenUsage: persisted.tokenUsage } : {}),
-          settledAt: persisted.settledAt,
+          ...(persisted.state !== "unknown" ? { settledAt: persisted.settledAt } : {}),
           ...(persisted.workspaceUnavailable
             ? { workspaceUnavailable: persisted.workspaceUnavailable }
             : {}),

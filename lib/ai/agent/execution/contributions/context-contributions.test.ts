@@ -203,6 +203,8 @@ describe("after", () => {
     ["throws", () => Promise.reject(new Error("down"))],
     ["answers null", () => null],
     ["answers without text", () => ({ handoff: { used: 1 } }) as never],
+    ["carries a leaking handoff", () => ({ text: "ok", handoff: { data: ["alice@example.com"] } })],
+    ["leaks in the section", () => ({ text: "alice@example.com", handoff: { data: 1 } })],
     ["hands nothing over", () => ({ text: "facts" })],
   ])("gives no prior when the one waited for %s, and still runs", async (_label, produce) => {
     const prior = jest.fn()
@@ -397,6 +399,13 @@ describe("identity", () => {
     expect(result.tail).toEqual([])
     expect(result.sources).toEqual({})
     expect(seen).toEqual([[]])
+    expect(String(result.skipped[0].error)).toContain("leaks PII")
+  })
+
+  it("checks identity handoff text even with an empty section", async () => {
+    const result = await collectContextContributions(ctx, { cacheOptimization: true }, [
+      entry("twin", [identity({ produce: () => ({ text: "", handoff: ["alice@example.com"] }) })]),
+    ])
     expect(String(result.skipped[0].error)).toContain("leaks PII")
   })
 

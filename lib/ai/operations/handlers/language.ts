@@ -8,6 +8,7 @@
  * emulates a schema through a tool call, and `native` elsewhere.
  */
 
+import { Validator } from "jsonschema"
 import type { z } from "zod"
 import type {
   chatMessageSchema,
@@ -20,6 +21,12 @@ import type {
   languageToolsInput,
   languageToolsOutput,
 } from "@cognia/provider-types"
+import {
+  beginLedgeredGeneration,
+  withLedgeredGeneration,
+  usageOfResult,
+  type BeginLedgeredGenerationInput,
+} from "@/lib/ai/ledgered-model-call"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { createFeatureProviderModel, type ResolvedProvider } from "@/lib/ai/provider-consumption"
 
@@ -171,29 +178,80 @@ function toolsOf(input: LanguageToolsInput): NonNullable<GenerateTextArgs["tools
   )
 }
 
+// Plain SDK jsonSchema declarations describe the wire format. This is the
+// operation boundary where the returned JSON must satisfy that declaration.
+function validateOutput(schema: Record<string, unknown> | undefined, value: unknown) {
+  if (schema && value !== undefined && new Validator().validate(value, schema).valid) return
+  throw new ProviderOperationFailureError({
+    code: "schema",
+    retryable: false,
+    message: schema
+      ? "model output does not match the declared JSON schema"
+      : "model requested an undeclared tool",
+  })
+}
+
+function generationInput(
+  provider: ResolvedProvider,
+  model: string,
+  featureId: string,
+  input: LanguageGenerateInput,
+  signal?: AbortSignal
+): BeginLedgeredGenerationInput {
+  return {
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId,
+      providerId: provider.providerId,
+      modelId: model,
+      workspaceId: null,
+    },
+    // The contract includes messages, instructions and any tools or schema.
+    prompt: JSON.stringify(input),
+    maxOutputTokens: input.maxOutputTokens,
+    signal,
+  }
+}
+
 async function generate(
   provider: ResolvedProvider,
-  input: LanguageGenerateInput,
-  signal: AbortSignal | undefined,
-  tools?: { tools: GenerateTextArgs["tools"]; toolChoice?: LanguageToolsInput["toolChoice"] }
+  input: LanguageGenerateInput | LanguageToolsInput,
+  signal: AbortSignal | undefined
 ): Promise<LanguageGenerateOutput> {
   const { model, handle } = modelFor(provider, input)
-  const result = await generateTextGated({
+  const tools = "tools" in input ? input : undefined
+  const args = {
     model: handle,
     ...callArgsOf(input),
-    ...(tools ? { tools: tools.tools } : {}),
+    ...(tools ? { tools: toolsOf(tools) } : {}),
     ...(tools?.toolChoice ? { toolChoice: tools.toolChoice } : {}),
     ...(signal ? { abortSignal: signal } : {}),
-  })
+  }
+  let ledgered = false
+  const result = await withLedgeredGeneration(
+    generationInput(provider, model, tools ? "language.tools" : "language.generate", input, signal),
+    (options) => {
+      ledgered = options !== undefined
+      return generateTextGated({ ...args, ...options })
+    }
+  )
   return {
+    ...(ledgered ? { ledgered: true as const } : {}),
     model: result.response?.modelId ?? model,
     text: result.text,
     finishReason: finishReasonOf(result.finishReason),
-    toolCalls: result.toolCalls.map((call) => ({
-      id: call.toolCallId,
-      name: call.toolName,
-      input: (call.input ?? {}) as Record<string, unknown>,
-    })),
+    toolCalls: result.toolCalls.map((call) => {
+      if (tools) {
+        const definition = tools.tools.find((tool) => tool.name === call.toolName)
+        validateOutput(definition?.inputSchema, call.invalid ? undefined : call.input)
+      }
+      return {
+        id: call.toolCallId,
+        name: call.toolName,
+        input: (call.input ?? {}) as Record<string, unknown>,
+      }
+    }),
     usage: usageOf(result.usage),
   }
 }
@@ -216,10 +274,7 @@ export const languageToolsHandler: ProviderOperationHandlerRegistration<
   providerMatch: { kind: "any" },
   support: "native",
   async handler({ provider, request, signal }) {
-    return generate(provider, request.input, signal, {
-      tools: toolsOf(request.input),
-      toolChoice: request.input.toolChoice,
-    })
+    return generate(provider, request.input, signal)
   },
 }
 
@@ -234,28 +289,68 @@ export const languageStreamHandler: ProviderOperationHandlerRegistration<
   support: "native",
   async handler({ provider, request, signal }) {
     const { model, handle } = modelFor(provider, request.input)
-    const result = streamTextGated({
-      model: handle,
-      ...callArgsOf(request.input),
-      ...(signal ? { abortSignal: signal } : {}),
-    })
+    const args = callArgsOf(request.input)
+    const lease = await beginLedgeredGeneration(
+      generationInput(provider, model, "language.stream", request.input, signal)
+    )
+    let result: ReturnType<typeof streamTextGated>
+    try {
+      result = streamTextGated({
+        model: handle,
+        ...args,
+        ...lease?.options,
+        ...(signal ? { abortSignal: signal } : {}),
+      })
+    } catch (error) {
+      await lease?.failed(error)
+      throw error
+    }
     streamCounter += 1
+    // The aggregate owns settlement even when the caller never iterates textStream.
+    const completed = Promise.all([
+      result.text,
+      result.finishReason,
+      result.usage,
+      result.providerMetadata,
+    ]).then(
+      async ([text, finishReason, usage, metadata]) => {
+        if (lease) {
+          const actual = usageOfResult(usage, metadata)
+          if (finishReason === "error" || finishReason === "content-filter") {
+            await lease.failed(new Error(finishReason), actual)
+          } else {
+            await lease.succeeded(actual)
+          }
+        }
+        const final = {
+          model,
+          text,
+          finishReason: finishReasonOf(finishReason),
+          usage: usageOf(usage),
+        }
+        output.final = final
+        return final
+      },
+      async (error: unknown) => {
+        await lease?.unknown("stream_interrupted")
+        throw error
+      }
+    )
+    // A caller may read only textStream, even after the aggregate rejected.
+    // Observe the error immediately and replay it at the end of that stream.
+    const failure = completed.then(
+      () => undefined,
+      (error: unknown) => ({ error })
+    )
     const output: LanguageStreamOutput = {
       streamId: `stream-${Date.now().toString(36)}-${streamCounter}`,
       model,
-      textStream: result.textStream,
-      completed: Promise.all([result.text, result.finishReason, result.usage]).then(
-        ([text, finishReason, usage]) => {
-          const final = {
-            model,
-            text,
-            finishReason: finishReasonOf(finishReason),
-            usage: usageOf(usage),
-          }
-          output.final = final
-          return final
-        }
-      ),
+      textStream: (async function* () {
+        yield* result.textStream
+        const failed = await failure
+        if (failed) throw failed.error
+      })(),
+      completed,
     }
     return output
   },
@@ -274,13 +369,18 @@ function structuredOutputHandler(
     support,
     async handler({ provider, request, signal }) {
       const { model, handle } = modelFor(provider, request.input)
-      const result = await generateObjectGated({
+      const args = {
         model: handle,
         schema: jsonSchemaOf(request.input.schema),
         ...(request.input.schemaName ? { schemaName: request.input.schemaName } : {}),
         ...callArgsOf(request.input),
         ...(signal ? { abortSignal: signal } : {}),
-      } as GenerateObjectArgs)
+      } as GenerateObjectArgs
+      const result = await withLedgeredGeneration(
+        generationInput(provider, model, "language.structured-output", request.input, signal),
+        (options) => generateObjectGated({ ...args, ...options })
+      )
+      validateOutput(request.input.schema, result.object)
       return {
         model: result.response?.modelId ?? model,
         text: JSON.stringify(result.object),

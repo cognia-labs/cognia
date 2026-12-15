@@ -241,9 +241,9 @@ export function redactAgentEventEnvelope(envelope: AgentEventEnvelope): AgentEve
 export function captureEventFromCanonical(event: CanonicalAgentEvent): CaptureStreamEvent | null {
   switch (event.kind) {
     case "text-delta":
-      return { type: "text-delta", delta: event.delta }
     case "thinking-delta":
-      return { type: "thinking-delta", delta: event.delta }
+      // A flat reply has no channel for a nested Task's transcript.
+      return event.parentToolCallId ? null : { type: event.kind, delta: event.delta }
     case "commentary-delta":
       return {
         type: "commentary-delta",

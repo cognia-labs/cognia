@@ -1,5 +1,6 @@
 import { toolCallEgressRunId } from "@/lib/execution/acting-authority"
 import type { PermissionRequestEvent, SendOptions, ToolHostEvent } from "@cognia/agent-config-types"
+import { emitHookAuditSpan } from "@/lib/ai/agent/execution/hooks/entry-audit-span"
 import {
   callSidecarToolHost,
   createSidecarFeatureCallClient,
@@ -303,6 +304,10 @@ export function createRendererToolHost(
     if (event.sessionId !== ownerSessionId) return
     const turn = active
     if (!turn || closed || turn.generation !== envelope.generation) return
+    if (event.type === "tool_host_hook_audit") {
+      emitHookAuditSpan({ ...event.audit, entryId: event.audit.hookId, sessionId: ownerSessionId })
+      return
+    }
     if (event.type === "tool_host_cancel") {
       deactivate()
       return

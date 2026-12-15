@@ -26,7 +26,7 @@ import {
 } from "@/lib/policy/action-review/captured-turns"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { approveTool } from "@/lib/ai/agent/execution/sidecar-client"
-import type { AppSettings, ClaudeEvent, PermissionRequestEvent } from "@cognia/agent-config-types"
+import type { ClaudeEvent, PermissionRequestEvent } from "@cognia/agent-config-types"
 import {
   registerChatMiddleware,
   __resetChatMiddlewareRegistryForTesting,
@@ -511,6 +511,62 @@ describe("runAndCaptureAssistantReply", () => {
     await expect(promise).resolves.toEqual(expect.objectContaining({ sdkSessionId: "sdk-issued" }))
   })
 
+  it("reports the last main-chain entry of the SDK conversation for a later fork", async () => {
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 1_000 })
+    await flushUntilSubscribed()
+    const frame = (event: Record<string, unknown>) =>
+      fire({ type: "event", sessionId: SESSION, event } as unknown as ClaudeEvent)
+    fire({
+      type: "sdk_session_id",
+      sessionId: SESSION,
+      sdkSessionId: "sdk-issued",
+    } as unknown as ClaudeEvent)
+    frame({ type: "user", uuid: "prompt-echo", session_id: "sdk-issued", isReplay: true })
+    frame({
+      type: "assistant",
+      uuid: "call-tool",
+      session_id: "sdk-issued",
+      message: { id: "m-1", role: "assistant", content: [{ type: "text", text: "Hello" }] },
+    })
+    frame({ type: "user", uuid: "tool-result", session_id: "sdk-issued", message: { content: [] } })
+    // A subagent's side chain is not where the main conversation stands.
+    frame({
+      type: "assistant",
+      uuid: "child-entry",
+      session_id: "sdk-issued",
+      parent_tool_use_id: "toolu-1",
+      message: { id: "m-2", role: "assistant", content: [] },
+    })
+    fire(sessionEnded())
+
+    await expect(promise).resolves.toEqual(
+      expect.objectContaining({ sdkSessionId: "sdk-issued", sdkEntryId: "tool-result" })
+    )
+  })
+
+  it("carries the last main-chain entry on an interrupted turn's partial", async () => {
+    const ac = new AbortController()
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+      signal: ac.signal,
+      timeoutMs: 1_000,
+    })
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    fire({
+      type: "sdk_session_id",
+      sessionId: SESSION,
+      sdkSessionId: SESSION,
+    } as unknown as ClaudeEvent)
+    fire(assistantEvent("partial reply", { uuid: "entry-before-abort" }))
+    ac.abort()
+    await Promise.resolve()
+    fire(sessionEnded())
+    await expect(promise).rejects.toMatchObject({
+      code: "aborted",
+      partial: { sdkSessionId: SESSION, sdkEntryId: "entry-before-abort" },
+    })
+  })
+
   it("emits a usage stream event from an in-stream result message", async () => {
     const events: Array<{ type: string }> = []
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -886,6 +942,14 @@ describe("runAndCaptureAssistantReply", () => {
     expect(unlistenMock).toHaveBeenCalledTimes(1)
   })
 
+  it("preserves partial output when the runtime confirms a stop independently of this client", async () => {
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 1000 })
+    await Promise.resolve()
+    fire(assistantEvent("partial"))
+    fire({ ...sessionEnded(), interrupted: true } as ClaudeEvent)
+    await expect(promise).rejects.toMatchObject({ code: "aborted", partial: { text: "partial" } })
+  })
+
   it("hands the interrupted turn's text and provider snapshot to the caller", async () => {
     const ac = new AbortController()
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -936,7 +1000,7 @@ describe("runAndCaptureAssistantReply", () => {
   it.each([true, false])(
     "retains opted-in evidence when the aborted sidecar never terminates (preserve=%s)",
     async (preserveBudgetEvidence) => {
-      jest.useFakeTimers()
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
       try {
         const ac = new AbortController()
         const promise = runAndCaptureAssistantReply(SESSION, "research", undefined, {
@@ -998,7 +1062,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("rejects with session_error when no event arrives within timeoutMs and interrupts the sidecar", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 50 })
       // Allow the subscribe + sendPrompt promise chain to settle so the
@@ -1015,7 +1079,7 @@ describe("runAndCaptureAssistantReply", () => {
 
   // ── Idle (read) watchdog ──────────────────────────────────────────────
   it("keeps an active unbounded run alive beyond five minutes with idle protection enabled", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "long research", undefined, {
         timeoutMs: 0,
@@ -1045,7 +1109,7 @@ describe("runAndCaptureAssistantReply", () => {
     }) as unknown as ClaudeEvent
 
   it("interrupts the turn when the stream goes idle after it started (idleTimeoutMs)", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       // Wall-clock off so ONLY the idle watchdog can fire.
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -1063,7 +1127,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("re-arms on each event so a steady stream never trips the idle watchdog", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1087,7 +1151,7 @@ describe("runAndCaptureAssistantReply", () => {
 
   // ── Turn correlation (stale-event isolation) ──────────────────────────
   it("payload-free progress survives canonical preference but genuine silence still times out", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     subscribeAgentEventsMock.mockResolvedValue(jest.fn())
     try {
       const events: CaptureStreamEvent[] = []
@@ -1169,7 +1233,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("does not arm the idle watchdog before the first streamed event", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1187,7 +1251,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("pauses the idle watchdog while a permission request awaits the user", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1208,7 +1272,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("pauses the idle watchdog while a tool executes, then re-arms after the result", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1233,7 +1297,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("stays paused when a later snapshot repeats the in-flight tool_use (long dispatch never trips idle)", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1259,7 +1323,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("keeps the watchdog paused until the LAST of several parallel tools finishes", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1283,7 +1347,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("re-arms the idle watchdog once a permission decision is dispatched", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1311,7 +1375,7 @@ describe("runAndCaptureAssistantReply", () => {
   it("keeps the watchdog paused while a sibling permission prompt still waits", async () => {
     // Two parallel calls each ask; answering the first must not start the idle
     // clock while the second is still on the user's screen.
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const answers = new Map<string, (decision: { decision: "allow" }) => void>()
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -1344,7 +1408,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("does not restart the watchdog when an approved tool is still executing", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1368,7 +1432,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("stops the wall clock while a parked permission request waits (ADR-0224 A7)", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       let answer!: (decision: { decision: "allow" }) => void
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -1413,7 +1477,7 @@ describe("runAndCaptureAssistantReply", () => {
 
   it("stops the wall clock while a browser submission's person decides (ADR-0239 phase 2b)", async () => {
     __resetCapturedTurnsForTesting()
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 1_000,
@@ -1439,7 +1503,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("keeps the wall clock running during a permission wait by default", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 1_000,
@@ -1456,7 +1520,7 @@ describe("runAndCaptureAssistantReply", () => {
   })
 
   it("re-arms the idle watchdog once a tool-result review is dispatched", async () => {
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
         timeoutMs: 0,
@@ -1998,6 +2062,41 @@ describe("runAndCaptureAssistantReply", () => {
       input,
     }) as unknown as ClaudeEvent
 
+  it.each([false, true])(
+    "joins Claude content blocks exactly once (partials %s)",
+    async (partial) => {
+      const chunks: string[] = []
+      const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+        timeoutMs: 1000,
+        onEvent: (event) => {
+          if (event.type === "text-delta") chunks.push(event.delta)
+        },
+      })
+      await Promise.resolve()
+      const send = (event: unknown) =>
+        fire({ type: "event", sessionId: SESSION, event } as ClaudeEvent)
+      send({ type: "stream_event", event: { type: "message_start", message: { id: "same" } } })
+      for (const text of ["A", "B"]) {
+        if (partial)
+          send({
+            type: "stream_event",
+            event: { type: "content_block_delta", delta: { type: "text_delta", text } },
+          })
+        const frame = {
+          type: "assistant",
+          uuid: text,
+          __cogniaClaudeBlock: true,
+          message: { id: "same", role: "assistant", content: [{ type: "text", text }] },
+        }
+        send(frame)
+        send(frame)
+      }
+      fire(sessionEnded())
+      expect((await promise).text).toBe("AB")
+      expect(chunks.join("")).toBe("AB")
+    }
+  )
+
   it("emits text-delta events for the newly-grown suffix only", async () => {
     const events: Array<{ type: string; delta?: string }> = []
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
@@ -2173,6 +2272,41 @@ describe("runAndCaptureAssistantReply", () => {
         compact_metadata: { trigger, pre_tokens: pre, post_tokens: post },
       },
     }) as unknown as ClaudeEvent
+
+  it("keeps delegated streams out of the caller response", async () => {
+    const chunks: string[] = []
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+      timeoutMs: 1000,
+      onEvent: (e) => {
+        if (e.type === "text-delta") chunks.push(e.delta)
+      },
+    })
+    await Promise.resolve()
+    fire(assistantEvent("main"))
+    for (const event of [
+      {
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: "child" } },
+      },
+      { type: "assistant", message: { id: "nested", content: [{ type: "text", text: "child" }] } },
+    ])
+      fire({
+        type: "event",
+        sessionId: SESSION,
+        event: { ...event, parent_tool_use_id: "call" },
+      } as ClaudeEvent)
+    fire(sessionEnded())
+    expect((await promise).text).toBe("main")
+    expect(chunks.join("")).toBe("main")
+  })
+
+  it("accepts a manual compaction boundary without requiring assistant prose", async () => {
+    const promise = runAndCaptureAssistantReply(SESSION, "/compact", undefined, { timeoutMs: 1000 })
+    await Promise.resolve()
+    fire(compactBoundary("manual", 5000, 1000))
+    fire(sessionEnded())
+    await expect(promise).resolves.toMatchObject({ text: "" })
+  })
 
   it("emits a typed compact event when a compaction boundary streams in", async () => {
     const events: CaptureStreamEvent[] = []

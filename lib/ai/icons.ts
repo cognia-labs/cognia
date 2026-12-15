@@ -7,6 +7,7 @@ export {
   getProviderInitial,
   hasLocalProviderIcon,
   getAllProviderIds,
+  resolveProviderIconUrl,
   type ProviderIconInfo,
 } from "@cognia/provider-types/provider-icons"
 

@@ -814,6 +814,28 @@ describe("createSdkEventMapper", () => {
     })
   })
 
+  it("uses the latest step for context and all completed steps when totals are unavailable", () => {
+    const m = createSdkEventMapper(ctx)
+    const first = { inputTokens: 100, outputTokens: 5, inputTokenDetails: { cacheReadTokens: 25 } }
+    const last = { inputTokens: 120, outputTokens: 7, inputTokenDetails: { cacheReadTokens: 25 } }
+    m.handle({ type: "finish-step", usage: first })
+    m.handle({ type: "finish-step", usage: last })
+    const expected = {
+      input_tokens: 170,
+      output_tokens: 12,
+      cache_read_input_tokens: 50,
+      context_tokens: 127,
+    }
+    expect(m.finish({ terminalReason: "aborted_streaming" })[0]).toMatchObject({ usage: expected })
+    expect(
+      m.finish({
+        usage: { inputTokens: 220, outputTokens: 12, inputTokenDetails: { cacheReadTokens: 50 } },
+      })[0]
+    ).toMatchObject({ usage: expected })
+    m.reset()
+    expect(m.finish().at(-1)).toMatchObject({ usage: { input_tokens: 0 } })
+  })
+
   it("maps AI SDK finish.totalUsage when the finish stream part is handled directly", () => {
     const m = createSdkEventMapper(ctx)
     m.handle({ type: "text-delta", text: "x" })

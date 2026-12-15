@@ -17,9 +17,17 @@
  */
 
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
-import { policyForEntry, type HookEntryAudit } from "@cognia/hooks-kernel"
+import {
+  hookTimingsOf,
+  type HookTimings,
+  type HookEntryAudit,
+} from "@cognia/hooks-kernel/entry-audit"
+import { policyForEntry } from "@cognia/hooks-kernel/layers"
 
-export interface HookAuditSpan {
+export interface HookAuditSpan extends HookTimings {
+  handlerResult?: string
+  finalResult?: "blocked"
+  additionalEntryIds?: readonly string[]
   sessionId: string
   hookEvent: string
   /** What ran the entry: a sidecar runtime (`claude`, `ai-sdk`) or the Host bridge (`host`). */
@@ -34,6 +42,7 @@ export interface HookAuditSpan {
   result?: string
   failure?: string
   effect?: string
+  startedAt?: number
   latencyMs?: number
   redacted?: boolean
   blockReason?: string
@@ -41,8 +50,8 @@ export interface HookAuditSpan {
 }
 
 /** The span's attributes: every record field that is set, nothing else. */
-function attributesOf(span: HookAuditSpan): Record<string, string | boolean> {
-  const attributes: Record<string, string | boolean> = {}
+function attributesOf(span: HookAuditSpan): Record<string, string | boolean | number> {
+  const attributes: Record<string, string | boolean | number> = {}
   for (const key of [
     "entryId",
     "stage",
@@ -52,6 +61,8 @@ function attributesOf(span: HookAuditSpan): Record<string, string | boolean> {
     "provider",
     "unmatchedBy",
     "skippedBecause",
+    "handlerResult",
+    "finalResult",
     "result",
     "failure",
     "effect",
@@ -60,14 +71,23 @@ function attributesOf(span: HookAuditSpan): Record<string, string | boolean> {
     if (value) attributes[key] = value
   }
   if (span.redacted !== undefined) attributes.redacted = span.redacted
-  return attributes
+  return { ...attributes, ...hookTimingsOf(span) }
 }
 
 /** Land one entry's record as a finished span. */
 export function emitHookAuditSpan(span: HookAuditSpan): void {
+  writeHookSpan(span)
+  if (span.stage === "unmatched" && Array.isArray(span.additionalEntryIds)) {
+    for (const entryId of span.additionalEntryIds) {
+      if (typeof entryId === "string") writeHookSpan({ ...span, entryId })
+    }
+  }
+}
+
+function writeHookSpan(span: HookAuditSpan): void {
   try {
     const latencyMs = Math.max(0, span.latencyMs ?? 0)
-    const startTime = Date.now() - latencyMs
+    const startTime = span.startedAt ?? Date.now() - latencyMs
     const blocked = span.result === "blocked" || span.blockReason !== undefined
     const failed = !blocked && (span.error !== undefined || span.result === "failed")
     const message = span.blockReason ?? span.error
@@ -109,6 +129,9 @@ export function emitHookEntrySpans(
       hookEvent: record.event,
       entryId: record.entryId,
       stage: record.stage,
+      ...(record.finalResult ? { finalResult: record.finalResult } : {}),
+      ...hookTimingsOf(record),
+      ...(record.handlerResult ? { handlerResult: record.handlerResult } : {}),
       ...(record.handlerType ? { handlerType: record.handlerType } : {}),
       ...(record.source ? { source: record.source } : {}),
       policyClass: policyForEntry(record.source, undefined).policyClass,
@@ -117,6 +140,7 @@ export function emitHookEntrySpans(
       ...(record.result ? { result: record.result } : {}),
       ...(record.failure ? { failure: record.failure } : {}),
       ...(record.effect ? { effect: record.effect } : {}),
+      ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
       ...(record.latencyMs !== undefined ? { latencyMs: record.latencyMs } : {}),
     })
   }

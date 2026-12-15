@@ -4,8 +4,7 @@
  * reranking model when the vendor client has one and otherwise the
  * `POST /rerank` wire shared by the OpenAI-compatible rerank vendors
  * (`{model, query, documents, top_n}` in, `{results: [{index,
- * relevance_score}]}` out). `dimensions` rides `extra.providerOptions`,
- * because each vendor spells it differently and the SDK forwards that map.
+ * relevance_score}]}` out). AI SDK 7 forwards top-level `dimensions`.
  */
 
 import type { z } from "zod"
@@ -16,6 +15,7 @@ import type {
   rerankCreateOutput,
 } from "@cognia/provider-types"
 
+import { ProviderOperationFailureError } from "../failure"
 import type { ProviderOperationHandlerRegistration } from "../registry"
 import { embedManyGated, rerankGated, type EmbedManyArgs, type RerankArgs } from "./ai-sdk-surface"
 import { providerRequest } from "./http"
@@ -49,12 +49,24 @@ export const embeddingsCreateHandler: ProviderOperationHandlerRegistration<
       "embedding"
     )
     const providerOptions = providerOptionsOf(request.input.extra)
+    const { dimensions } = request.input
     const result = await embedManyGated({
       model: make(requireModelId(provider, request.input.model)),
       values: request.input.input,
+      ...(dimensions !== undefined ? { dimensions } : {}),
       ...(providerOptions ? { providerOptions } : {}),
       ...(signal ? { abortSignal: signal } : {}),
     })
+    if (
+      result.embeddings.length !== request.input.input.length ||
+      (dimensions !== undefined && result.embeddings.some((row) => row.length !== dimensions))
+    ) {
+      throw new ProviderOperationFailureError({
+        code: "schema",
+        retryable: false,
+        message: "Embedding count or dimensions do not match the request",
+      })
+    }
     return {
       embeddings: result.embeddings.map((embedding) => [...embedding]),
       usage: { totalTokens: result.usage?.tokens ?? 0 },
@@ -65,6 +77,23 @@ export const embeddingsCreateHandler: ProviderOperationHandlerRegistration<
 interface RerankWire {
   results?: Array<{ index: number; relevance_score?: number; score?: number }>
   usage?: { total_tokens?: number }
+}
+
+function rankingRow(index: number, score: number | undefined, size: number) {
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= size ||
+    typeof score !== "number" ||
+    !Number.isFinite(score)
+  ) {
+    throw new ProviderOperationFailureError({
+      code: "schema",
+      retryable: false,
+      message: "Rerank returned an invalid document index or score",
+    })
+  }
+  return { index, score }
 }
 
 export const rerankCreateHandler: ProviderOperationHandlerRegistration<
@@ -86,7 +115,9 @@ export const rerankCreateHandler: ProviderOperationHandlerRegistration<
         ...(signal ? { abortSignal: signal } : {}),
       })
       return {
-        ranking: result.ranking.map((row) => ({ index: row.originalIndex, score: row.score })),
+        ranking: result.ranking.map((row) =>
+          rankingRow(row.originalIndex, row.score, request.input.documents.length)
+        ),
       }
     }
     const { json } = await providerRequest<RerankWire>(provider, {
@@ -99,11 +130,17 @@ export const rerankCreateHandler: ProviderOperationHandlerRegistration<
       },
       signal,
     })
+    if (!Array.isArray(json.results)) {
+      throw new ProviderOperationFailureError({
+        code: "schema",
+        retryable: false,
+        message: "Rerank response has no results array",
+      })
+    }
     return {
-      ranking: (json.results ?? []).map((row) => ({
-        index: row.index,
-        score: row.relevance_score ?? row.score ?? 0,
-      })),
+      ranking: json.results.map((row) =>
+        rankingRow(row?.index, row?.relevance_score ?? row?.score, request.input.documents.length)
+      ),
       ...(json.usage?.total_tokens !== undefined
         ? { usage: { totalTokens: json.usage.total_tokens } }
         : {}),

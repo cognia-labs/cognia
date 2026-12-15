@@ -1,11 +1,11 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   ...jest.requireActual("@/lib/connectors/tauri/commands"),
   connectorsLarkUserAuth: jest.fn(async () => ({ configured: false })),
 }))
 import { beginCapturedTurn } from "@/lib/policy/action-review/captured-turns"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { getBackgroundTaskRecord } from "@/lib/db/background-tasks"
 import { redispatchBackgroundRun } from "@/lib/background-tasks/redispatch"
@@ -48,13 +48,13 @@ jest.mock("@/lib/background-tasks/renderer-subagent-registry", () => ({
 const personalChecks = new Map<string, boolean>()
 const personalErrors = new Map<string, unknown>()
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.clearAllMocks()
   __clearAllDispatchContextsForTesting()
   personalChecks.clear()
   personalErrors.clear()
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await getDb().sessions.put({ id: "desktop", title: "Desktop", createdAt: 1, updatedAt: 1 })
   jest.mocked(dispatchSubagent).mockImplementation(async (_target, prompt, options) => {
     try {

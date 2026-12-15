@@ -349,6 +349,20 @@ describe("releaseExternalApprovals", () => {
     expect(getExternalApprovalTarget(b.requestId)).toBeDefined()
   })
 
+  it("reconciles only remote requests owned by the queried run", () => {
+    const bind = (id: string, remoteDecisionId?: string) =>
+      registerExternalApproval({
+        agentId: "a",
+        chatSessionId: "shared",
+        event: event({ id }),
+        remoteDecisionId,
+      })!.requestId
+    const stale = bind("old", "A:old")
+    const live = bind("new", "B:new")
+    const local = bind("local")
+    expect(releaseExternalApprovals("shared", (id) => id.startsWith("A:"))).toEqual([stale])
+    expect(releaseExternalApprovals("shared")).toEqual([live, local])
+  })
   it("is safe on a session with nothing pending", () => {
     expect(releaseExternalApprovals("chat-none")).toEqual([])
   })

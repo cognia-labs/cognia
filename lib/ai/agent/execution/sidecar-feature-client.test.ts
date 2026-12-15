@@ -134,8 +134,75 @@ describe("sidecar feature-call LanguageModelV3 proxy", () => {
     const first = await reader.read()
     expect(first.value).toEqual({ type: "text-delta", id: "1", delta: "hello" })
     controller.abort()
+    listener?.({
+      type: "feature_call_stream",
+      requestId: "stream-1",
+      part: { type: "text-delta", id: "1", delta: "late" },
+    })
+    await expect(reader.read()).rejects.toMatchObject({ name: "AbortError" })
     await Promise.resolve()
     expect(calls).toEqual(["claude_feature_call", "claude_feature_abort"])
+  })
+
+  it.each(["end", "error", "cancel", "dispose", "dispatch"])(
+    "detaches stream abort forwarding on %s",
+    async (exit) => {
+      let listener!: (event: ClaudeEvent) => void
+      const calls: string[] = []
+      const client = createSidecarFeatureCallClient({
+        randomUUID: () => "req",
+        subscribe: (_event, handler) => {
+          listener = handler
+          return () => undefined
+        },
+        call: async (command) => {
+          calls.push(command)
+          if (command === "claude_feature_call" && exit === "dispatch") throw new Error("offline")
+        },
+      })
+      const controller = new AbortController()
+      const model = client.languageModel({ modelId: "m", credentials: {} })
+      const request = model.doStream({ prompt: [], abortSignal: controller.signal })
+      if (exit === "dispatch") {
+        await expect(request).rejects.toThrow("offline")
+      } else {
+        const { stream } = await request
+        if (exit === "cancel") await stream.cancel()
+        if (exit === "dispose") client.dispose()
+        if (exit === "end") listener({ type: "feature_call_stream_end", requestId: "req" })
+        if (exit === "error")
+          listener({ type: "feature_call_error", requestId: "req", error: "failed" })
+      }
+      controller.abort()
+      expect(calls.filter((cmd) => cmd === "claude_feature_abort")).toHaveLength(
+        exit === "cancel" ? 1 : 0
+      )
+    }
+  )
+
+  it("rejects a locally aborted embedding before a stale result can resolve it", async () => {
+    let listener!: (event: ClaudeEvent) => void
+    const controller = new AbortController()
+    const client = createSidecarFeatureCallClient({
+      randomUUID: () => "cancel-embed",
+      subscribe: (_event, handler) => {
+        listener = handler
+        return () => undefined
+      },
+      call: async (command) => {
+        if (command !== "claude_feature_call") return
+        controller.abort()
+        listener({
+          type: "feature_call_result",
+          requestId: "cancel-embed",
+          result: { embeddings: [[1]] },
+        })
+      },
+    })
+    const model = client.embeddingModel({ modelId: "m", credentials: {} })
+    await expect(
+      model.doEmbed({ values: ["text"], abortSignal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
   })
 
   it("proxies embedding batches through the same correlated channel", async () => {

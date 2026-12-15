@@ -238,3 +238,28 @@ describe("typed wrappers", () => {
     expect(JSON.stringify(args)).not.toContain("storePath")
   })
 })
+
+it("uses the stored workspace for management, leaving global filesystem scans unscoped", async () => {
+  const spy = jest.spyOn(transport, "call").mockResolvedValue(undefined)
+  const options = {
+    cwd: "/run",
+    claudeAgentSdk: {
+      version: 1 as const,
+      sessionStore: { backend: "host-sqlite" as const, workspace: "/origin" },
+    },
+  }
+  void getSdkSessionMessages("s", options, { limit: 100, offset: 200 })
+  await flush()
+  expect(lastArgs(spy).params).toEqual({ sessionId: "s", dir: "/origin", limit: 100, offset: 200 })
+  void forkSdkSession("s", options, { title: "branch", upToMessageId: "uuid" })
+  await flush()
+  expect(lastArgs(spy).params).toEqual({
+    sessionId: "s",
+    dir: "/origin",
+    title: "branch",
+    upToMessageId: "uuid",
+  })
+  void listSdkSessions()
+  await flush()
+  expect(lastArgs(spy).params).toBeUndefined()
+})

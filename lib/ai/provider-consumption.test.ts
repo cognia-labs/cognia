@@ -8,7 +8,7 @@ import { createXai } from "@ai-sdk/xai"
 import { createTogetherAI } from "@ai-sdk/togetherai"
 import { createFireworks } from "@ai-sdk/fireworks"
 import { createDeepInfra } from "@ai-sdk/deepinfra"
-import type { LanguageModelV4 } from "@ai-sdk/provider"
+import type { LanguageModelV4, SpeechModelV4 } from "@ai-sdk/provider"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import { createNativeSiwcFetch } from "@/lib/subscription/siwc/native-fetch"
 jest.mock("@/lib/subscription/siwc/native-fetch", () => ({
@@ -570,6 +570,33 @@ describe("resolveFeatureProvider — explicit provider", () => {
     expect(r.kind).toBe("unresolved")
     if (r.kind !== "resolved") expect(r.nextAction).toBe("add_api_key")
   })
+
+  it.each(["groq", "openrouter"])(
+    "does not treat the built-in %s URL as user configuration",
+    (providerId) => {
+      const request = {
+        featureId: "chat",
+        routeProfile: "general-text" as const,
+        selectionMode: "explicit-provider" as const,
+        providerId,
+        fallbackMode: "none" as const,
+      }
+      expect(
+        resolveFeatureProvider(request, {
+          defaultProvider: providerId,
+          providers: { [providerId]: { enabled: true } },
+          customProviders: [],
+        })
+      ).toMatchObject({ kind: "unresolved", code: "missing_credential" })
+      expect(
+        resolveFeatureProvider(request, {
+          defaultProvider: providerId,
+          providers: { [providerId]: { enabled: true, baseURL: "https://relay.invalid/v1" } },
+          customProviders: [],
+        })
+      ).toMatchObject({ kind: "resolved", baseURL: "https://relay.invalid/v1" })
+    }
+  )
 })
 
 describe("resolveFeatureProvider — local provider base URL defaults", () => {
@@ -919,6 +946,35 @@ describe("createFeatureProviderClient / createFeatureProviderModel", () => {
     }
   })
 
+  it.each(["qwen", "togetherai", "deepinfra"])(
+    "adds audio to the native %s client",
+    (providerId) => {
+      const client = createFeatureProviderClient({ ...base, providerId, protocol: "openai" })
+      expect(client).toHaveProperty("speechModel", expect.any(Function))
+      expect(client).toHaveProperty("transcriptionModel", expect.any(Function))
+      expect(createOpenAI).not.toHaveBeenCalled()
+    }
+  )
+
+  it("respects an explicit buffered transport on a keyless audio relay", async () => {
+    const fetch = jest.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3])))
+    const client = createFeatureProviderClient({
+      ...base,
+      providerId: "deepinfra",
+      protocol: "openai",
+      apiKey: undefined,
+      baseURL: "https://relay.example/v1",
+      fetch,
+    }) as unknown as { speechModel(id: string): SpeechModelV4 }
+    await client.speechModel("tts").doGenerate({ text: "Hi" })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("https://relay.example/v1/audio/speech")
+    expect(init.binaryResponse).toBe(true)
+    expect(init.headers.has("authorization")).toBe(false)
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+  })
+
   it("uses the native Alibaba AI SDK provider for Qwen", () => {
     createFeatureProviderClient({
       ...base,
@@ -935,6 +991,20 @@ describe("createFeatureProviderClient / createFeatureProviderModel", () => {
     })
     expect(createOpenAI).not.toHaveBeenCalled()
   })
+
+  it.each(["qwen", "xai", "deepinfra", "fireworks", "togetherai"])(
+    "respects the explicit Anthropic protocol for %s",
+    (providerId) => {
+      const client = createFeatureProviderClient({
+        ...base,
+        providerId,
+        protocol: "anthropic",
+        apiKey: "relay-key",
+        baseURL: "https://relay.invalid",
+      })
+      expect(client("test")).toMatchObject({ __provider: "anthropic" })
+    }
+  )
 
   it.each([
     ["deepseek", createDeepSeek],

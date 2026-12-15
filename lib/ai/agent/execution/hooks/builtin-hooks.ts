@@ -25,6 +25,12 @@
  */
 
 import type { HookEvent, HookGroup, HooksConfig } from "@/lib/ai/agent/execution/hooks/types"
+import type { HookDiagnostic } from "@cognia/hooks-kernel"
+
+/** A Host-only failure entry cannot be authored in settings.json. */
+type RuntimeHandler = HookGroup["hooks"][number] | { type: "builtin-unavailable"; reason: string }
+type RuntimeGroup = Omit<HookGroup, "hooks"> & { hooks: RuntimeHandler[] }
+type RuntimeHooks = Partial<Record<HookEvent, RuntimeGroup[]>>
 
 /** One bundled hook contribution. */
 export interface BuiltinHookDef {
@@ -131,26 +137,46 @@ function joinPath(baseDir: string, script: string): string {
  * never a bare `node` looked up on PATH, which a machine may not have.
  */
 export function buildBuiltinHookGroups(opts: {
-  baseDir: string
+  baseDir: string | null
+  /** Probe individual scripts if no complete installation was found. */
+  scriptExists?: (path: string) => boolean
+  onDiagnostic?: (diagnostic: HookDiagnostic) => void
   enabled: readonly string[]
   launcher: readonly string[]
   /** Shell quoting target; defaults to the running platform. */
   platform?: string
-}): HooksConfig {
+}): RuntimeHooks {
   const enabled = new Set(opts.enabled)
   const platform = opts.platform ?? currentPlatform()
-  const out: HooksConfig = {}
+  const out: RuntimeHooks = {}
   for (const def of BUILTIN_HOOKS) {
     if (!enabled.has(def.id)) continue
-    const command = [...opts.launcher, joinPath(opts.baseDir, def.script)]
-      .map((word) => quoteHookArg(word, platform))
-      .join(" ")
-    const group: HookGroup = {
+    const origin = `builtin:${def.id}`
+    const script = opts.baseDir && joinPath(opts.baseDir, def.script)
+    let handler: RuntimeHandler
+    if (!script || (opts.scriptExists && !opts.scriptExists(script))) {
+      const reason = `Built-in hook script is missing: ${def.script}`
+      opts.onDiagnostic?.({
+        code: "builtin-unavailable",
+        severity: "error",
+        source: "builtin",
+        origin,
+        event: def.event,
+        detail: reason,
+      })
+      handler = { type: "builtin-unavailable", reason }
+    } else {
+      const command = [...opts.launcher, script]
+        .map((word) => quoteHookArg(word, platform))
+        .join(" ")
+      handler = { type: "command", command }
+    }
+    const group: RuntimeGroup = {
       ...(def.matcher ? { matcher: def.matcher } : {}),
       ...(def.toolKinds ? { toolKinds: def.toolKinds } : {}),
       source: "builtin",
-      origin: `builtin:${def.id}`,
-      hooks: [{ type: "command", command }],
+      origin,
+      hooks: [handler],
     }
     ;(out[def.event] ??= []).push(group)
   }
@@ -161,8 +187,8 @@ export function buildBuiltinHookGroups(opts: {
  * Append built-in hook groups after an existing config's: for each event the
  * settings and plugin groups run first, then the built-in groups. Pure.
  */
-export function mergeBuiltinUnder(base: HooksConfig, builtin: HooksConfig): HooksConfig {
-  const merged: HooksConfig = {}
+export function mergeBuiltinUnder(base: HooksConfig, builtin: RuntimeHooks): RuntimeHooks {
+  const merged: RuntimeHooks = {}
   const events = new Set<HookEvent>([
     ...(Object.keys(base) as HookEvent[]),
     ...(Object.keys(builtin) as HookEvent[]),

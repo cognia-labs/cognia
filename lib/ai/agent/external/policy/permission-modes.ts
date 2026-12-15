@@ -1,4 +1,10 @@
-import type { AcpPermissionMode, ExternalAgentProtocol } from "@/types/agent/external-agent"
+import type {
+  AcpPermissionMode,
+  ExternalAgentConfig,
+  ExternalAgentProtocol,
+} from "@/types/agent/external-agent"
+import { resolveAcpVendorProfile, type AcpVendorProfile } from "@cognia/agent-acp/vendor-profile"
+import { ACP_VENDOR_PROFILES } from "@cognia/agent-acp/vendor-profiles"
 import { isCapabilityUsable } from "@cognia/agent-config-types/external-agent-capability"
 import {
   clampPermissionModeTo,
@@ -88,12 +94,45 @@ export const PROTOCOL_PERMISSION_MODE_SUPPORT: Record<
   custom: ALL_PERMISSION_MODES,
 }
 
+/** Optional vendor identity used to narrow ACP protocol capabilities. */
+export interface PermissionModeContext {
+  presetId?: string
+  command?: string
+}
+
+/** Whether a protocol/vendor honors Cognia's per-tool approval rule lists. */
+export interface ApprovalRuleSupport {
+  requireApprovalFor: boolean
+  autoApprovePatterns: boolean
+  reason?: string
+}
+
+function resolveAcpVendor(
+  protocol: ExternalAgentProtocol,
+  context?: PermissionModeContext
+): AcpVendorProfile | undefined {
+  if (protocol !== "acp" || !context) return undefined
+  const preset = context.presetId && context.presetId !== "custom" ? context.presetId : undefined
+  const command = context.command?.trim() || undefined
+  if (!preset && !command) return undefined
+  return resolveAcpVendorProfile(
+    {
+      ...(preset ? { metadata: { preset } } : {}),
+      ...(command ? { process: { command, args: [] } } : {}),
+    },
+    ACP_VENDOR_PROFILES
+  )
+}
+
 /**
  * The permission modes a backend can enforce, in display order. Unknown /
- * plugin-contributed protocols fall back to the full canonical set.
+ * plugin-contributed protocols fall back to the full canonical set. When an
+ * ACP vendor context (`presetId` / `command`) is supplied, modes the vendor
+ * explicitly rejects at startup/session prep are filtered out.
  */
 export function supportedPermissionModes(
-  protocol: ExternalAgentProtocol
+  protocol: ExternalAgentProtocol,
+  context?: PermissionModeContext
 ): readonly AcpPermissionMode[] {
   const declared = PROTOCOL_PERMISSION_MODE_SUPPORT[protocol] ?? ALL_PERMISSION_MODES
   // `default` means "ask me per tool call" for any backend that has a local
@@ -107,10 +146,91 @@ export function supportedPermissionModes(
   // them `default` is not a promise to ask, it is the pass-through: the remote
   // agent owns its own policy and there is no other mode to offer. Stripping it
   // would leave the picker empty and clamp to nothing.
-  if (declared.length > 1 && declared.includes("default") && !protocolCanAskMidTurn(protocol)) {
-    return declared.filter((mode) => mode !== "default")
+  let modes =
+    declared.length > 1 && declared.includes("default") && !protocolCanAskMidTurn(protocol)
+      ? declared.filter((mode) => mode !== "default")
+      : declared
+
+  const vendor = resolveAcpVendor(protocol, context)
+  if (vendor?.permissionModes) {
+    const vendorModes = vendor.permissionModes
+    if (vendorModes.supportedCanonicalModes) {
+      const allowed = new Set(vendorModes.supportedCanonicalModes)
+      modes = modes.filter((mode) => allowed.has(mode))
+    }
+    modes = modes.filter((mode) => {
+      try {
+        vendorModes.toNative(mode)
+        return true
+      } catch {
+        return false
+      }
+    })
   }
-  return declared
+  return modes.length > 0 ? modes : ["default"]
+}
+
+/**
+ * Whether `protocol` (and resolved ACP vendor, if any) can enforce Cognia's
+ * per-tool `requireApprovalFor` and `autoApprovePatterns` rules at runtime.
+ */
+export function approvalRuleSupport(
+  protocol: ExternalAgentProtocol,
+  context?: PermissionModeContext
+): ApprovalRuleSupport {
+  if (protocol === "crush-http") {
+    return {
+      requireApprovalFor: false,
+      autoApprovePatterns: true,
+      reason: "Crush cannot force an approval for native tools that do not request permission",
+    }
+  }
+  if (protocol === "continue-cli") {
+    return {
+      requireApprovalFor: false,
+      autoApprovePatterns: false,
+      reason: "Continue headless mode cannot enforce per-tool approval rules",
+    }
+  }
+  if (protocol === "codebuff-sdk") {
+    return {
+      requireApprovalFor: false,
+      autoApprovePatterns: false,
+      reason:
+        "Codebuff SDK cannot enforce arbitrary native tool-rule matching; use operation approvals",
+    }
+  }
+  const vendor = resolveAcpVendor(protocol, context)
+  if (vendor) {
+    if (vendor.id === "minimax-code") {
+      return {
+        requireApprovalFor: false,
+        autoApprovePatterns: true,
+        reason:
+          "MiniMax ACP cannot enforce requireApprovalFor: native tools can bypass ACP approval",
+      }
+    }
+    if (vendor.validateConfiguration) {
+      try {
+        vendor.validateConfiguration({
+          id: "probe",
+          name: vendor.label,
+          enabled: true,
+          protocol: "acp",
+          transport: "stdio",
+          stateIsolation: "isolated",
+          requireApprovalFor: ["*"],
+        } as ExternalAgentConfig)
+      } catch (error) {
+        return {
+          requireApprovalFor: false,
+          autoApprovePatterns: true,
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
+  }
+  return { requireApprovalFor: true, autoApprovePatterns: true }
 }
 
 /**
@@ -131,13 +251,14 @@ function protocolCanAskMidTurn(protocol: ExternalAgentProtocol): boolean {
 }
 
 /**
- * Whether `mode` is natively enforceable by `protocol`.
+ * Whether `mode` is natively enforceable by `protocol` (and optional vendor).
  */
 export function isPermissionModeSupported(
   mode: AcpPermissionMode,
-  protocol: ExternalAgentProtocol
+  protocol: ExternalAgentProtocol,
+  context?: PermissionModeContext
 ): boolean {
-  return supportedPermissionModes(protocol).includes(mode)
+  return supportedPermissionModes(protocol, context).includes(mode)
 }
 
 /**
@@ -154,7 +275,8 @@ export interface AdaptedPermissionMode {
 }
 
 /**
- * Map a requested mode onto the nearest mode `protocol` can enforce.
+ * Map a requested mode onto the nearest mode `protocol` (and optional vendor)
+ * can enforce.
  *
  * When the request is already supported it passes through unchanged. Otherwise
  * we clamp to the nearest supported mode whose authority (`PERMISSION_MODE_RANK`)
@@ -166,9 +288,10 @@ export interface AdaptedPermissionMode {
  */
 export function adaptPermissionMode(
   requested: AcpPermissionMode,
-  protocol: ExternalAgentProtocol
+  protocol: ExternalAgentProtocol,
+  context?: PermissionModeContext
 ): AdaptedPermissionMode {
-  const supported = supportedPermissionModes(protocol)
+  const supported = supportedPermissionModes(protocol, context)
   if (supported.includes(requested)) {
     return { mode: requested, requested, adapted: false }
   }

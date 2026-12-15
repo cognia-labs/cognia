@@ -35,7 +35,7 @@
  */
 
 import { timeDispatchSegment } from "@/lib/perf/app-timing"
-import { hasNoLeakingPii } from "@cognia/redact"
+import { hasNoLeakingPii, hasNoLeakingPiiDeep } from "@cognia/redact"
 import { loggers } from "@cognia/logging"
 import { MODULE_CONTEXT_CONTRIBUTIONS } from "@/lib/modules/generated/context"
 import type {
@@ -178,11 +178,13 @@ function withDeadline<T>(work: () => T | Promise<T>, ms: number): Promise<T> {
 }
 
 /** What a settled section handed over; nothing from a malformed one. */
-function handoffOf(section: unknown): unknown {
+function handoffOf(section: ContextSection | null, contribution: ContextContribution): unknown {
   return section !== null &&
     typeof section === "object" &&
-    typeof (section as ContextSection).text === "string"
-    ? (section as ContextSection).handoff
+    typeof section.text === "string" &&
+    !leaks(contribution, section.text) &&
+    hasNoLeakingPiiDeep(section.handoff)
+    ? section.handoff
     : undefined
 }
 
@@ -289,7 +291,7 @@ export async function collectContextContributions(
         (entry) => entry.key === `${owner}.${contribution.after}`
       ) as LoadedContribution
       pending = start(waited).then(
-        (section) => run(handoffOf(section)),
+        (section) => run(handoffOf(section, waited.contribution)),
         () => run(undefined)
       )
     }
@@ -367,7 +369,10 @@ async function placeIdentity(
     typeof section.cacheSplit.dynamic === "string"
       ? section.cacheSplit
       : undefined
-  if (leaks(contribution, section.text, split?.stable ?? "", split?.dynamic ?? "")) {
+  if (
+    leaks(contribution, section.text, split?.stable ?? "", split?.dynamic ?? "") ||
+    !hasNoLeakingPiiDeep(section.handoff)
+  ) {
     report(result, key, new Error(`${key}: the section leaks PII; left out`))
     return null
   }

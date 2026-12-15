@@ -22,6 +22,7 @@ import type {
 import {
   beginLedgeredGeneration,
   usageOfResult,
+  withLedgeredGeneration,
   type LedgeredUtilityBinding,
 } from "./ledgered-model-call"
 
@@ -245,4 +246,75 @@ describe("usageOfResult", () => {
     expect(usageOfResult(undefined)).toBeNull()
     expect(usageOfResult({ inputTokens: 0, outputTokens: 0 })).toBeNull()
   })
+})
+
+describe("withLedgeredGeneration", () => {
+  const input = { binding: BINDING, prompt: "draft", settings: ON, maxOutputTokens: 400 }
+
+  it("honors the tighter reservation and returns the complete result after booking", async () => {
+    const { handle, booked } = fakeHandle(40)
+    const { loadHost } = fakeHost({ kind: "granted", handle })
+    const result = { object: { title: "test" }, usage: { inputTokens: 5, outputTokens: 3 } }
+    const send = jest.fn(async () => result)
+    await expect(withLedgeredGeneration({ ...input, loadHost }, send)).resolves.toBe(result)
+    expect(send).toHaveBeenCalledWith({ maxRetries: 0, maxOutputTokens: 40 })
+    expect(booked).toEqual([{ kind: "succeeded", usage: result.usage }])
+  })
+
+  it("never sends on refusal or when cancelled while reserving", async () => {
+    const send = jest.fn()
+    const refusal = fakeHost({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+    await expect(
+      withLedgeredGeneration({ ...input, loadHost: refusal.loadHost }, send)
+    ).rejects.toBeInstanceOf(RouterFusionRefusalError)
+    const { handle, booked } = fakeHandle()
+    const abort = new AbortController()
+    const loadHost = async () => {
+      abort.abort()
+      return fakeHost({ kind: "granted", handle }).loadHost()
+    }
+    await expect(
+      withLedgeredGeneration({ ...input, loadHost, signal: abort.signal }, send)
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(booked).toEqual([{ kind: "failed:not_sent", usage: null }])
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it("books usage from structured output failures and preserves the SDK error", async () => {
+    const { handle, booked } = fakeHandle()
+    const { loadHost } = fakeHost({ kind: "granted", handle })
+    const usage = { inputTokens: 40, outputTokens: 12 }
+    const error = Object.assign(new Error("invalid object"), { usage })
+    await expect(
+      withLedgeredGeneration({ ...input, loadHost }, async () => {
+        throw error
+      })
+    ).rejects.toBe(error)
+    expect(booked).toEqual([{ kind: "failed:server_error", usage }])
+  })
+})
+
+it("accounts for inclusive OpenAI, separate Anthropic cache, and Gemini reasoning totals", async () => {
+  const { usageOfWire } = await import("./ledgered-model-call")
+  expect(
+    usageOfWire({ input_tokens: 7, output_tokens: 3, input_tokens_details: { cached_tokens: 4 } })
+  ).toEqual({ inputTokens: 7, outputTokens: 3, cacheReadTokens: 4 })
+  expect(
+    usageOfWire({
+      input_tokens: 1,
+      output_tokens: 3,
+      cache_read_input_tokens: 4,
+      cache_creation_input_tokens: 2,
+    })
+  ).toEqual({ inputTokens: 7, outputTokens: 3, cacheReadTokens: 4, cacheWriteTokens: 2 })
+  expect(
+    usageOfWire({ promptTokenCount: 7, candidatesTokenCount: 2, thoughtsTokenCount: 1 })
+  ).toEqual({ inputTokens: 7, outputTokens: 3 })
+  expect(usageOfWire({})).toBeNull()
+})
+
+it("keeps one-sided usage pending", async () => {
+  const { usageOfWire } = await import("./ledgered-model-call")
+  expect(usageOfWire({ prompt_tokens: 9 })).toBeNull()
+  expect(usageOfWire({ output_tokens: 9 })).toBeNull()
 })

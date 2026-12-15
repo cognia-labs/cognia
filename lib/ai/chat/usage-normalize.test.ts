@@ -167,3 +167,12 @@ describe("toLanguageModelUsage", () => {
     expect(out.outputTokens.text).toBe(0)
   })
 })
+
+test("carries the runtime compaction threshold separately from token counts", () => {
+  expect(normalizeUsageBlock({ autoCompactThreshold: 0.97 }).auto_compact_threshold).toBe(0.97)
+})
+
+it("only forwards explicit partial accounting", () => {
+  expect(normalizeUsageBlock({ incomplete: true }).incomplete).toBe(true)
+  expect(normalizeUsageBlock({ incomplete: "false" })).not.toHaveProperty("incomplete")
+})

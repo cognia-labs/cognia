@@ -4146,6 +4146,26 @@ describe("Delegation rules", () => {
     expect(m.checkDelegation("anything").shouldDelegate).toBe(false)
   })
 
+  it.each(["keyword", "tool-needed"])(
+    "skips malformed %s rules and continues matching",
+    async (condition) => {
+      const m = await setup()
+      for (const [index, matcher] of ["[", "echo"].entries()) {
+        m.addDelegationRule({
+          id: String(index),
+          name: condition,
+          enabled: true,
+          priority: 10 - index,
+          condition,
+          matcher,
+          targetAgentId: "agent-1",
+        } as never)
+      }
+      expect(m.checkDelegation("echo").shouldDelegate).toBe(true)
+      expect(m.checkDelegation("other").shouldDelegate).toBe(false)
+    }
+  )
+
   it("matches a tool-needed rule", async () => {
     const m = await setup()
     m.addDelegationRule({
@@ -6574,6 +6594,53 @@ describe("non-streaming permission requests", () => {
       .mocked(sessionHooks.gateExternalAgentPermission)
       .mockImplementation(jest.requireActual("./agent-hooks").gateExternalAgentPermission)
 
+  it.each(["allowed", "denied"] as const)(
+    "waits for a delayed %s decision and answers a callback-backed request exactly once",
+    async (result) => {
+      const approve = jest.fn().mockResolvedValue({ requestId: "perm-1", granted: true })
+      const respond = jest.spyOn(currentMock, "respondToPermission")
+      const manager = freshManager()
+      await manager.addAgent(buildBaseConfig())
+      const execute = currentMock.execute.bind(currentMock)
+      const order: string[] = []
+      jest
+        .mocked(sessionHooks.gateExternalAgentPermission)
+        .mockImplementationOnce(async (_ctx, event, deny) => {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          order.push("hook")
+          if (result === "denied") await deny(event.request.id, "blocked")
+          return result
+        })
+      jest.spyOn(currentMock, "execute").mockImplementationOnce(async (id, message, options) => {
+        // BaseProtocolAdapter notifies the listener before consulting its callback.
+        const event = permission(id)
+        options?.onEvent?.(event)
+        if (event.type === "permission_request" && options?.onPermissionRequest) {
+          await currentMock.respondToPermission(
+            id,
+            await options.onPermissionRequest(event.request)
+          )
+        }
+        return execute(id, message, options)
+      })
+      const seen: string[] = []
+      await manager.execute("agent-1", "work", {
+        onEvent: (event) => seen.push(event.type),
+        onPermissionRequest: () => {
+          order.push("callback")
+          return approve()
+        },
+      })
+      expect(order).toEqual(result === "allowed" ? ["hook", "callback"] : ["hook"])
+      expect(seen).not.toContain("permission_request")
+      expect(respond).toHaveBeenCalledTimes(1)
+      expect(respond).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ requestId: "perm-1", granted: result === "allowed" })
+      )
+    }
+  )
+
   it("reaches the consumer only after the PreToolUse hook decided, in arrival order", async () => {
     let decide!: (result: "allowed") => void
     jest.mocked(sessionHooks.gateExternalAgentPermission).mockImplementationOnce(
@@ -6609,6 +6676,26 @@ describe("non-streaming permission requests", () => {
     } finally {
       restoreGate()
     }
+  })
+
+  it("never sends a second decision if the transport loses an automatic response", async () => {
+    const respond = jest
+      .spyOn(currentMock, "respondToPermission")
+      .mockRejectedValueOnce(new Error("lost ack"))
+    const manager = freshManager()
+    await manager.addAgent(buildBaseConfig({ autoApprovePatterns: ["bash"] }))
+    const execute = currentMock.execute.bind(currentMock)
+    jest.spyOn(currentMock, "execute").mockImplementationOnce(async (id, message, options) => {
+      options?.onEvent?.(permission(id))
+      return execute(id, message, options)
+    })
+    await manager.execute("agent-1", "work")
+    expect(respond).toHaveBeenCalledTimes(1)
+    expect(respond).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ granted: true })
+    )
+    expect(currentMock.cancelImpl).toHaveBeenCalled()
   })
 
   it("never shows a request the hook denied", async () => {
@@ -6766,7 +6853,9 @@ it("Q3 person-agent replay binds its real Host run: clean unchanged, marked refu
   const { default: Dexie } = await import("dexie")
   Dexie.dependencies.indexedDB = indexedDB
   Dexie.dependencies.IDBKeyRange = IDBKeyRange
-  const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+  const fixture = (await import("@/lib/db/test-fixture")).createRecreatedDbTestFixture({
+    seeded: false,
+  })
   await fixture.initialize()
   const actual = jest.requireActual<typeof import("@/lib/execution/personal-sink")>(
     "@/lib/execution/personal-sink"
@@ -7454,6 +7543,13 @@ describe("managed hooks an agent must enforce (ADR-0040, D12, D24)", () => {
       })
     const seen: string[] = []
     await manager.execute("agent-1", "work", { onEvent: (event) => seen.push(event.type) })
+    expect(sessionHooks.gateExternalAgentPermission).toHaveBeenCalledWith(
+      expect.objectContaining({ managedEvents: ["PreToolUse"] }),
+      expect.any(Object),
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function)
+    )
     expect(seen).not.toContain("permission_request")
     expect(respond).toHaveBeenCalledWith(
       expect.any(String),
@@ -7515,5 +7611,34 @@ describe("managed hooks an agent must enforce (ADR-0040, D12, D24)", () => {
       })()
     ).rejects.toThrow(/not on fridays/)
     expect(currentMock.lastMessage).toBeUndefined()
+  })
+
+  it("keeps healthStatus unknown on connect for deferredServiceStartup protocols until a live session runs (#16)", async () => {
+    const manager = freshManager()
+    const protocol = "deferred-probe-proto" as ExternalAgentConfig["protocol"]
+    const mockAdapter = new MockAdapter()
+    protocolAdapterRegistry.register(protocol, () => mockAdapter as never, {
+      deferredServiceStartup: true,
+    })
+    try {
+      await manager.addAgent({
+        ...buildBaseConfig(),
+        id: "deferred-agent",
+        protocol,
+      })
+      await manager.connect("deferred-agent")
+      expect(manager.getAgent("deferred-agent")?.validity?.healthStatus).toBe("unknown")
+
+      // Periodic health check must not falsely flip to healthy or unhealthy before a session starts.
+      await manager.performHealthCheck()
+      expect(manager.getAgent("deferred-agent")?.validity?.healthStatus).toBe("unknown")
+
+      // Manual checkAgentHealth before first session keeps healthStatus unknown and executable true.
+      await expect(manager.checkAgentHealth("deferred-agent")).resolves.toBe(false)
+      expect(manager.getAgent("deferred-agent")?.validity?.healthStatus).toBe("unknown")
+      expect(manager.getAgent("deferred-agent")?.validity?.executable).toBe(true)
+    } finally {
+      protocolAdapterRegistry.unregister(protocol)
+    }
   })
 })

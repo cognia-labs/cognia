@@ -1,3 +1,9 @@
+import {
+  compileSafePattern,
+  REGEX_INPUT_CAP,
+  safePatternTest,
+  validateSafePattern,
+} from "@/lib/utils/safe-pattern"
 import { externalAuthorityStepGuard } from "./policy/run-authority"
 import { bindPersonalOperationSources } from "@/lib/execution/personal-operation"
 import {
@@ -556,6 +562,7 @@ export class ExternalAgentManager {
    * setting it on the wire.
    */
   private hookCheckedAgents = new Set<string>()
+  private managedEventsByAgent = new Map<string, readonly string[]>()
   private eventListeners: Map<string, Set<(event: ExternalAgentEvent) => void>> = new Map()
   private lifecycleListeners: Set<(event: ExternalAgentLifecycleEvent) => void> = new Set()
   private processExitUnlisten?: Promise<() => void>
@@ -1734,6 +1741,7 @@ export class ExternalAgentManager {
         sessionId: target.sessionId,
         agentKind: "external",
         agentRef: target.agentId,
+        managedEvents: this.managedEventsByAgent.get(target.agentId),
         cwd: typeof sessionCwd === "string" ? sessionCwd : target.instance.config.process?.cwd,
       },
       {
@@ -1810,6 +1818,7 @@ export class ExternalAgentManager {
         sessionId,
         agentKind: "external" as const,
         agentRef: agentId,
+        managedEvents: this.managedEventsByAgent.get(agentId),
         cwd:
           typeof current.metadata?.cwd === "string"
             ? current.metadata.cwd
@@ -1842,8 +1851,13 @@ export class ExternalAgentManager {
             () => this.stopTurnForUndeliveredDeny(agentId, sessionId)
           )
           if (gate !== "allowed" || !active || this.adapters.get(agentId) !== adapter) return
-          if (await this.answerHookCheck(agentId, sessionId, event)) return
-          if (await this.applyConfiguredAutoApproval(agentId, sessionId, event)) return
+          const approval = this.automaticApproval(agentId, event)
+          if (approval) {
+            await this.respondToPermission(agentId, sessionId, approval).catch(() =>
+              this.cancelSessionQuietly(agentId, sessionId, "permission response failed")
+            )
+            return
+          }
           if (active) this.emitEvent(agentId, { ...event, delivery: "out_of_band" })
         })().catch(() => {
           // A failed policy evaluation must never expose an approval that can
@@ -1887,6 +1901,7 @@ export class ExternalAgentManager {
       sessionId,
       agentKind: "external",
       agentRef: agentId,
+      managedEvents: this.managedEventsByAgent.get(agentId),
       cwd: typeof cwd === "string" ? cwd : instance?.config.process?.cwd,
     }
     const emit: EmitHookNotice = (notice) =>
@@ -3813,6 +3828,7 @@ export class ExternalAgentManager {
       })
       throw new Error(reason)
     }
+    this.managedEventsByAgent.set(agentId, managedHooks.events)
     if (managedHooks.action === "force-approvals") this.hookCheckedAgents.add(agentId)
     else this.hookCheckedAgents.delete(agentId)
 
@@ -4018,6 +4034,7 @@ export class ExternalAgentManager {
   private async disconnectAdapter(agentId: string): Promise<void> {
     this.detachSessionEvents(agentId)
     this.hookCheckedAgents.delete(agentId)
+    this.managedEventsByAgent.delete(agentId)
     const adapter = this.adapters.get(agentId)
     const instance = this.instances.get(agentId)
     this.nesSessions.delete(agentId)
@@ -4721,7 +4738,7 @@ export class ExternalAgentManager {
   private async assessManagedHooks(
     agentId: string,
     config: ExternalAgentConfig
-  ): Promise<ManagedHookEnforcement> {
+  ): Promise<ManagedHookEnforcement & { events: readonly string[] }> {
     let events: string[] | null
     try {
       events = await managedHookEvents({
@@ -4738,9 +4755,12 @@ export class ExternalAgentManager {
         { cause: error }
       )
     }
-    if (!events) return { action: "run" }
+    if (!events) return { action: "run", events: [] }
     const presetId = externalAgentPresetIdOf(config)
-    return managedHookEnforcement(externalHookEffects(config.protocol, presetId), events)
+    return {
+      ...managedHookEnforcement(externalHookEffects(config.protocol, presetId), events),
+      events,
+    }
   }
 
   /**
@@ -4778,42 +4798,24 @@ export class ExternalAgentManager {
   }
 
   /**
-   * Answer a hook-check ask the hooks let through (D24): the agent would have
-   * run the call without asking, so the host answers for it and nobody sees
-   * the ask. Resolves `true` when it was answered.
+   * A hook-check ask (D24) would run without asking. A configured automatic
+   * approval also needs no dialog. Keep deciding separate from delivery so a
+   * failed send never falls back to sending a second decision.
    */
-  private async answerHookCheck(
+  private automaticApproval(
     agentId: string,
-    sessionId: string,
     event: Extract<ExternalAgentEvent, { type: "permission_request" }>
-  ): Promise<boolean> {
-    if (!event.request.hookCheck) return false
-    await this.respondToPermission(agentId, sessionId, {
-      requestId: event.request.requestId ?? event.request.id,
-      granted: true,
-      reason: "no hook objected; the agent runs this call without asking",
-    })
-    return true
-  }
-
-  /**
-   * Answer a permission request the configuration's `autoApprovePatterns`
-   * cover (and its `requireApprovalFor` does not). Resolves `true` when it was
-   * answered and must not reach the user.
-   */
-  private async applyConfiguredAutoApproval(
-    agentId: string,
-    sessionId: string,
-    event: Extract<ExternalAgentEvent, { type: "permission_request" }>
-  ): Promise<boolean> {
+  ): AcpPermissionResponse | undefined {
     const config = this.instances.get(agentId)?.config
-    if (configuredApprovalPolicy(config, event.request) !== "approve") return false
-    await this.respondToPermission(agentId, sessionId, {
+    if (!event.request.hookCheck && configuredApprovalPolicy(config, event.request) !== "approve")
+      return undefined
+    return {
       requestId: event.request.requestId ?? event.request.id,
       granted: true,
-      reason: "approved by this agent's auto-approval list",
-    })
-    return true
+      reason: event.request.hookCheck
+        ? "no hook objected; the agent runs this call without asking"
+        : "approved by this agent's auto-approval list",
+    }
   }
 
   /**
@@ -5326,6 +5328,7 @@ export class ExternalAgentManager {
       agentId,
       agentKind: "external",
       agentRef: agentId,
+      managedEvents: this.managedEventsByAgent.get(agentId),
       sessionId: session.id,
       cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
     }
@@ -5455,12 +5458,15 @@ export class ExternalAgentManager {
           )
           // Denied or stopped: nobody may see — and so approve — this request.
           if (gate !== "allowed") continue
-          if (await this.answerHookCheck(agentId, session.id, event)) continue
           // The configuration's own auto-approval list, for runtimes that
           // decide permissions in their own process and only send Cognia the
           // prompt (OpenCode, plugin adapters). ACP, Codex and Pi apply it
           // before a request is ever emitted.
-          if (await this.applyConfiguredAutoApproval(agentId, session.id, event)) continue
+          const approval = this.automaticApproval(agentId, event)
+          if (approval) {
+            await this.respondToPermission(agentId, session.id, approval)
+            continue
+          }
         } else {
           void observeExternalAgentEvent(hookCtx, event, emitHookNotice)
         }
@@ -5930,6 +5936,7 @@ export class ExternalAgentManager {
         agentId,
         agentKind: "external",
         agentRef: agentId,
+        managedEvents: this.managedEventsByAgent.get(agentId),
         sessionId: session.id,
         cwd: options?.workingDirectory || instance.config.process?.cwd || undefined,
       }
@@ -6017,8 +6024,7 @@ export class ExternalAgentManager {
               ...notice,
             }
             this.emitEvent(agentId, hookEvent)
-            options?.onEvent?.(hookEvent)
-            void traceBridge.onEvent(hookEvent)
+            forwardToConsumer(hookEvent)
           }
           let attemptStopped = false
           // Events in arrival order, each handed to the consumer once the one
@@ -6038,6 +6044,9 @@ export class ExternalAgentManager {
           }
           const wrappedOptions: ExternalAgentExecutionOptions = {
             ...options,
+            // BaseProtocolAdapter otherwise answers independently of the
+            // queued permission event, before its hooks have decided.
+            onPermissionRequest: undefined,
             ...(protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
               .passEffectivePermissionMode
               ? {
@@ -6096,9 +6105,8 @@ export class ExternalAgentManager {
               // event so the chat shows an inline hook-notice row.
               if (event.type === "permission_request") {
                 this.dropUnlaunchedHookCheck(agentId, event)
-                if (!event.request.hookCheck && options?.inheritedRunAuthority?.permissionProfile)
-                  return
                 deliverToConsumer = deliverToConsumer.then(async () => {
+                  let response: AcpPermissionResponse
                   try {
                     const gate = await gateExternalAgentPermission(
                       hookCtx,
@@ -6113,19 +6121,25 @@ export class ExternalAgentManager {
                       () => this.stopTurnForUndeliveredDeny(agentId, session.id)
                     )
                     if (gate !== "allowed") return
-                    if (await this.answerHookCheck(agentId, session.id, event)) return
-                    if (await this.applyConfiguredAutoApproval(agentId, session.id, event)) return
+                    if (!event.request.hookCheck && options?.onPermissionRequest) {
+                      response = await options.onPermissionRequest(event.request)
+                    } else {
+                      const approval = this.automaticApproval(agentId, event)
+                      if (!approval) return forwardToConsumer(event)
+                      response = approval
+                    }
                   } catch {
                     // A failed policy evaluation must never expose an approval
                     // that could allow the waiting native operation.
-                    await this.respondToPermission(agentId, session.id, {
+                    response = {
                       requestId: event.request.requestId ?? event.request.id,
                       granted: false,
                       reason: "Permission policy evaluation failed",
-                    }).catch(() => undefined)
-                    return
+                    }
                   }
-                  forwardToConsumer(event)
+                  await this.respondToPermission(agentId, session.id, response).catch(() =>
+                    this.cancelSessionQuietly(agentId, session.id, "permission response failed")
+                  )
                 })
                 return
               }
@@ -6539,7 +6553,7 @@ export class ExternalAgentManager {
           break
 
         case "keyword":
-          matched = new RegExp(rule.matcher, "i").test(task)
+          matched = safePatternTest(rule.matcher, true, task)
           break
 
         case "task-type":
@@ -6597,11 +6611,7 @@ export class ExternalAgentManager {
         return false
       }
     }
-    try {
-      return new RegExp(matcher, "i").test(task)
-    } catch {
-      return false
-    }
+    return safePatternTest(matcher, true, task)
   }
 
   /** Recursively evaluate a structured custom-matcher spec against the task. */
@@ -6621,7 +6631,8 @@ export class ExternalAgentManager {
     if (typeof s.regex === "string") {
       try {
         const flags = typeof s.flags === "string" ? s.flags : "i"
-        return new RegExp(s.regex, flags).test(task)
+        if (validateSafePattern(s.regex)) return false
+        return new RegExp(s.regex, flags).test(task.slice(0, REGEX_INPUT_CAP))
       } catch {
         return false
       }
@@ -6671,8 +6682,9 @@ export class ExternalAgentManager {
   ): boolean {
     if (!instance.tools) return false
 
-    const regex = new RegExp(toolPattern, "i")
-    const hasMatchingTool = instance.tools.some((t) => regex.test(t.name))
+    const regex = compileSafePattern(toolPattern, true)
+    if (!regex) return false
+    const hasMatchingTool = instance.tools.some((t) => regex.test(t.name.slice(0, REGEX_INPUT_CAP)))
 
     // Also check if task mentions the tool
     const taskMentionsTool = instance.tools.some((t) =>

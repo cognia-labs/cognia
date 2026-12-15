@@ -218,4 +218,22 @@ describe("media handlers", () => {
     })
     expect(surface.transcribeGated).toHaveBeenCalledWith(expect.objectContaining({ audio: "AAAA" }))
   })
+
+  it.each([
+    [{ dataUrl: "data:audio/wav;base64,AAAA" }, new Uint8Array([0, 0, 0])],
+    [{ bytes: new Uint8Array([0, 0, 0]) }, new Uint8Array([0, 0, 0])],
+    [{ url: "https://example.test/voice.wav" }, new URL("https://example.test/voice.wav")],
+  ] as const)("passes SDK audio input and language for %j", async (audio, expected) => {
+    client.transcriptionModel = (id: string) => ({ id })
+    surface.transcribeGated.mockResolvedValueOnce({ text: "hello", segments: [] })
+    await transcriptionCreateHandler.handler(
+      ctx("transcription.create", { model: "w", audio, language: "en" })
+    )
+    expect(surface.transcribeGated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audio: expected,
+        providerOptions: { openai: { language: "en" } },
+      })
+    )
+  })
 })

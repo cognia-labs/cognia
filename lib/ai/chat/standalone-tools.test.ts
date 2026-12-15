@@ -5,9 +5,11 @@ import type { SendOptions } from "@cognia/agent-config-types"
 import { generateText, isStepCount } from "ai"
 import { MockLanguageModelV4 } from "ai/test"
 import { loggers } from "@cognia/logging"
-import { createToolPermissionGate } from "../../../sidecar/src/policy/permission/ai-sdk-gate"
-import { sanitizeModelToolName } from "../../../sidecar/src/policy/tool-catalog/model-names"
-import { builtinToModelOutput } from "../../../sidecar/src/tools/adapters/ai-sdk-output"
+import {
+  loadParityPermissionGate,
+  sanitizeModelToolName,
+  builtinToModelOutput,
+} from "@/sidecar/test-support/ai-sdk-parity"
 import { resolveForToolCall } from "../../../sidecar/src/policy/permission/resolver"
 
 const handlePluginToolExec = jest.fn()
@@ -646,6 +648,7 @@ describe("standalone sidecar policy parity", () => {
     expect(standalonePermissionDecision(options, manifest, {})).toBe(expected)
     let asked = false
     const pending = new Map()
+    const createToolPermissionGate = await loadParityPermissionGate()
     const gate = createToolPermissionGate({
       sessionId: "parity",
       sendOptions: options,

@@ -77,8 +77,9 @@ export interface ContributedTools {
 
 /** The host a run is being resolved on, as a family sees it. */
 export function toolSurfaceHost(): ToolSurfaceHost {
-  if (isCliHost()) return "cli"
+  // The CLI's serve command installs both markers, but owns a brain session store.
   if (isHeadlessHost()) return "brain"
+  if (isCliHost()) return "cli"
   const platform = detectPlatform()
   if (platform === "tauri") return "desktop"
   if (platform === "mobile") return "mobile"
@@ -96,6 +97,8 @@ const HOST_TOOL_OWNERS: Readonly<Record<string, string>> = {
   web_search: "cognia-web-builtin",
   web_fetch: "cognia-web-builtin",
   ask_user: "cognia-ask-user",
+  create_plan: "cognia-plan",
+  update_plan: "cognia-plan",
   dispatch_agent: "cognia-dispatch-agent",
   Task: "cognia-dispatch-agent",
   Skill: "cognia-skill-builtin",
@@ -106,6 +109,7 @@ const HOST_TOOL_OWNERS: Readonly<Record<string, string>> = {
   attachment_list: "cognia-attachment-builtin",
   attachment_search: "cognia-attachment-builtin",
   attachment_read: "cognia-attachment-builtin",
+  deliver_file: "cognia-deliverable-builtin",
   working_set: "cognia-working-set-builtin",
 }
 
@@ -250,6 +254,22 @@ function checkEntry(
   }
 }
 
+/** Filter only declared prerequisites, before paying for the family import. */
+function appliesToTurn(entry: ModuleToolsEntry, ctx: ToolSurfaceContext): boolean {
+  if (entry.stage === "experimental") return false
+  const { when } = entry
+  if (!when) return true
+  if (when.hosts && !when.hosts.includes(ctx.host)) return false
+  if (when.selfInvoke && ctx.settings?.selfInvokeTools?.[when.selfInvoke] !== true) return false
+  for (const requirement of when.requires ?? []) {
+    if (requirement === "session" && !ctx.session?.id) return false
+    if (requirement === "project" && !ctx.activeProject) return false
+    if (requirement === "a2ui" && ctx.a2ui !== true) return false
+    if (requirement === "nonIm" && ctx.session?.platformBinding?.adapterId) return false
+  }
+  return true
+}
+
 /**
  * What every active module offers this run, in module id order and then the
  * order each family offers its tools.
@@ -259,32 +279,44 @@ export async function collectContributedTools(
   entries: readonly ModuleToolsEntry[] = MODULE_TOOLS,
   deadlineMs: number = TOOL_SURFACE_DEADLINE_MS
 ): Promise<ContributedTools> {
-  const active = entries.filter((entry) => entry.stage !== "experimental")
+  const active = entries.filter((entry) => appliesToTurn(entry, ctx))
   const result: ContributedTools = { tools: [], ruleset: {}, instructions: [], skipped: [] }
   if (active.length === 0) return result
 
+  const controller = new AbortController()
+  const durationsMs: Record<string, number> = {}
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${deadlineMs} ms`)), deadlineMs)
+    timer = setTimeout(() => {
+      const reason = new Error(`no answer within ${deadlineMs} ms`)
+      reject(reason)
+      controller.abort(reason)
+    }, deadlineMs)
   })
   deadline.catch(() => undefined)
   try {
     const surfaces = await Promise.allSettled(
-      active.map((entry) =>
-        Promise.race([
-          loadFamily(entry).then((family) =>
-            family.surface({
+      active.map((entry) => {
+        const start = performance.now()
+        return Promise.race([
+          loadFamily(entry).then((family) => {
+            controller.signal.throwIfAborted()
+            return family.surface({
               ...ctx,
+              signal: controller.signal,
               sessionState: (contributionId) =>
                 ctx.session
                   ? readContextSessionState(ctx.session.id, `${entry.module}.${contributionId}`)
                   : undefined,
             })
-          ),
+          }),
           deadline,
-        ])
-      )
+        ]).finally(() => {
+          durationsMs[entry.module] = performance.now() - start
+        })
+      })
     )
+    loggers.agent.debug("tool surface timings", { host: ctx.host, durationsMs })
     const offered: { name: string; declaration: ModuleToolDeclaration }[] = []
     const taken = new Set<string>()
     surfaces.forEach((outcome, index) => {
@@ -311,10 +343,6 @@ export async function collectContributedTools(
         const instructions = surface.instructions?.trim()
         if (instructions) result.instructions.push(instructions)
       } catch (error) {
-        loggers.agent.warn("tool family skipped", {
-          module: entry.module,
-          error: error instanceof Error ? error.message : String(error),
-        })
         result.skipped.push({ module: entry.module, error })
       }
     })

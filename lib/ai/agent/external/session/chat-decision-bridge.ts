@@ -373,10 +373,15 @@ export async function deliverExternalApproval(
  * Returns the chat-side request ids so the caller can clear the store entries
  * it pushed.
  */
-export function releaseExternalApprovals(chatSessionId: string): string[] {
+export function releaseExternalApprovals(
+  chatSessionId: string,
+  shouldRelease?: (decisionId: string) => boolean
+): string[] {
   const released: string[] = []
   for (const [requestId, target] of targets) {
     if (target.chatSessionId !== chatSessionId) continue
+    if (shouldRelease && (!target.remoteDecisionId || !shouldRelease(target.remoteDecisionId)))
+      continue
     released.push(requestId)
     targets.delete(requestId)
   }

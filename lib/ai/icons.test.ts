@@ -92,5 +92,7 @@ describe("app compatibility helpers", () => {
     expect(app.getModelDisplayName("private-model")).toBe("private-model")
     expect(app.resolveProviderFromModel("claude-example")).toBe("anthropic")
     expect(app.resolveProviderFromModel("private-model")).toBeNull()
+    expect(app.resolveProviderIconUrl("openai")).toBe("/icons/lobe/openai.svg")
+    expect(app.resolveProviderIconUrl("cognia-kimi-subscription:kimi-code")).toBeNull()
   })
 })

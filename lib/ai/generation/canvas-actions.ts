@@ -13,9 +13,16 @@
  * unskippable: a new caller cannot forget a step it never had to write.
  */
 
-import { generateText, streamText } from "ai"
+import { generateText, experimental_streamTextLowMemory } from "ai"
+import {
+  beginLedgeredGeneration,
+  withLedgeredGeneration,
+  usageOfResult,
+  type BeginLedgeredGenerationInput,
+} from "@/lib/ai/ledgered-model-call"
 import { getProviderModel } from "@cognia/provider-core/core/client"
 import type { CanvasActionAttachment } from "@/types/artifact/artifact"
+import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { frameExternalContent } from "@cognia/content-safety"
@@ -48,6 +55,7 @@ export type {
 
 /** What the app's own runs add: cancellation and the document's prompt context. */
 export interface CanvasActionRunOptions extends CanvasActionExecutionOptions {
+  deployment?: { providerId: string; modelId: string }
   abortSignal?: AbortSignal
   /**
    * The canvas document's session and workspace, so a customized action
@@ -315,6 +323,31 @@ function assertPromptIsSendable(systemPrompt: string, userPrompt: string): void 
   }
 }
 
+function actionReservation(
+  model: LanguageModel,
+  system: string,
+  prompt: string,
+  options?: CanvasActionRunOptions
+): BeginLedgeredGenerationInput {
+  const deployment =
+    options?.deployment ??
+    (typeof model === "string"
+      ? { providerId: model.split("/")[0], modelId: model }
+      : { providerId: model.provider, modelId: model.modelId })
+  return {
+    binding: {
+      surface: "utilityLedger",
+      origin: "utility",
+      featureId: "canvas-action",
+      ...deployment,
+      workspaceId: options?.promptContext?.workspaceId ?? null,
+    },
+    system,
+    prompt,
+    signal: options?.abortSignal,
+  }
+}
+
 /**
  * Run an action against an already-resolved model. This is the single
  * execution path: the hook resolves the user's configured provider, the plugin
@@ -336,13 +369,18 @@ export async function runCanvasAction(
   options?.abortSignal?.throwIfAborted()
   assertPromptIsSendable(systemPrompt, userPrompt)
 
-  const result = await generateText({
-    model,
-    system: systemPrompt,
-    prompt: userPrompt,
-    temperature: temperatureFor(actionType),
-    abortSignal: options?.abortSignal,
-  })
+  const result = await withLedgeredGeneration(
+    actionReservation(model, systemPrompt, userPrompt, options),
+    (limits) =>
+      generateText({
+        model,
+        system: systemPrompt,
+        prompt: userPrompt,
+        temperature: temperatureFor(actionType),
+        abortSignal: options?.abortSignal,
+        ...limits,
+      })
+  )
   return result.text
 }
 
@@ -363,22 +401,41 @@ export async function streamCanvasAction(
   options?.abortSignal?.throwIfAborted()
   assertPromptIsSendable(systemPrompt, userPrompt)
 
-  const result = streamText({
-    model,
-    system: systemPrompt,
-    prompt: userPrompt,
-    temperature: temperatureFor(actionType),
-    abortSignal: options?.abortSignal,
-    // A failed or stopped canvas stream must not leak the SDK's tracing
-    // promise in the webview (see webview-safe-telemetry).
-    telemetry: webviewSafeTelemetry(),
-  })
-
+  const terminal = createTextStreamTerminal()
+  // This action consumes text once and needs only the terminal metadata.
+  // Keep the assembled document here without retaining a second replay buffer.
+  const lease = await beginLedgeredGeneration(
+    actionReservation(model, systemPrompt, userPrompt, options)
+  )
   let full = ""
-  for await (const delta of result.textStream) {
-    full += delta
-    onDelta(delta)
+  let reason: string
+  try {
+    const result = experimental_streamTextLowMemory({
+      ...lease?.options,
+      onError: terminal.onError,
+      model,
+      system: systemPrompt,
+      prompt: userPrompt,
+      temperature: temperatureFor(actionType),
+      abortSignal: options?.abortSignal,
+      // A failed or stopped canvas stream must not leak the SDK's tracing
+      // promise in the webview (see webview-safe-telemetry).
+      telemetry: webviewSafeTelemetry(),
+    })
+
+    for await (const delta of result.textStream) {
+      full += delta
+      onDelta(delta)
+    }
+    reason = await terminal.finish(result, options?.abortSignal)
+    await lease?.succeeded(usageOfResult(await result.usage))
+  } catch (error) {
+    if (full) await lease?.unknown("stream_interrupted")
+    else await lease?.failed(error)
+    throw error
   }
+  // A length-limited answer was billed even though it cannot replace the document.
+  if (reason !== "stop") throw new TextStreamFinishError(reason)
   return full
 }
 
@@ -407,7 +464,10 @@ export async function executeCanvasAction(
 
   try {
     const modelInstance = getProviderModel({ provider, model, apiKey, baseURL, apiFlavor, headers })
-    const text = await runCanvasAction(modelInstance, actionType, content, pluginOptions(options))
+    const text = await runCanvasAction(modelInstance, actionType, content, {
+      ...pluginOptions(options),
+      deployment: { providerId: provider, modelId: model },
+    })
 
     return {
       success: true,
@@ -502,7 +562,7 @@ export async function executeCanvasActionStreaming(
       actionType,
       content,
       callbacks.onToken,
-      pluginOptions(options)
+      { ...pluginOptions(options), deployment: { providerId: provider, modelId: model } }
     )
     callbacks.onComplete(fullText)
   } catch (error) {

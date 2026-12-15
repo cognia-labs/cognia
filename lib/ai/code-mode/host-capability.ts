@@ -11,9 +11,12 @@
  */
 
 import { transport } from "@/lib/tauri"
-import { parseCodeSandboxReport, supportedToolPresentations } from "./availability"
+import {
+  parseCodeSandboxReport,
+  supportedToolPresentations,
+  codeModeUnavailableReason,
+} from "./availability"
 import type { CodeHostCapability } from "./availability"
-import type { ToolPresentationMode } from "@cognia/agent-config-types/agent-composition"
 
 /** The status command the capability rides on. */
 export const CODE_HOST_STATUS_COMMAND = "claude_sidecar_status"
@@ -29,6 +32,10 @@ export async function readCodeHostCapability(): Promise<CodeHostCapability> {
 }
 
 /** The presentations the execution Host can run right now. */
-export async function readCodeHostToolPresentations(): Promise<ToolPresentationMode[]> {
-  return supportedToolPresentations(await readCodeHostCapability())
+export async function readCodeHostToolPresentations() {
+  const capability = await readCodeHostCapability()
+  return {
+    presentations: supportedToolPresentations(capability),
+    unavailableReason: codeModeUnavailableReason(capability),
+  }
 }

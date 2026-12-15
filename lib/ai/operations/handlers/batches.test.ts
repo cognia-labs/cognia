@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
+  currentRouterFusionGateSettings: jest.fn(async () => null),
+}))
+jest.mock("@/lib/router-fusion/gate/load-engine", () => ({ loadRouterFusionHost: jest.fn() }))
 jest.mock("./http", () => ({
   ...jest.requireActual("./http"),
   providerRequest: jest.fn(),
@@ -295,6 +299,125 @@ describe("batch handlers", () => {
     expect(http.providerRequest).toHaveBeenCalledWith(
       provider,
       expect.objectContaining({ path: "batch/jobs?page=0&page_size=1" })
+    )
+  })
+})
+
+describe("batch generation ledger", () => {
+  const provider = resolved("openai", "openai", "https://example.test")
+  const inputFile = handleFor({ kind: "file", id: "input", owner: provider })
+  const settingsGate = jest.requireMock(
+    "@/lib/router-fusion/gate/current-settings"
+  ).currentRouterFusionGateSettings
+  const host = jest.requireMock("@/lib/router-fusion/gate/load-engine").loadRouterFusionHost
+  const grant = jest.fn()
+  const row = (id: string) => ({
+    custom_id: id,
+    body: { model: "m", messages: [{ role: "user", content: "hello" }], max_tokens: 19 },
+  })
+  const file = (...rows: unknown[]) => ({
+    bytes: new TextEncoder().encode(rows.map((r) => JSON.stringify(r)).join("\n")),
+  })
+  const pending = new Map<string, string>()
+  const settleCall = jest.fn(async (id: string) => {
+    pending.delete(id)
+  })
+  const handle = (id: string) => ({
+    runId: id,
+    maxOutputTokens: 19,
+    failed: jest.fn(),
+    succeeded: jest.fn(),
+    unknown: jest.fn(async (reason: string) => {
+      pending.set(id, reason)
+    }),
+  })
+  beforeEach(() => {
+    jest.clearAllMocks()
+    pending.clear()
+    settingsGate.mockResolvedValue({
+      routerFusion: { enabled: true, surfaces: { utilityLedger: true } },
+    })
+    host.mockResolvedValue({
+      beginLedgeredUtilityCall: grant,
+      currentFusionStore: async () => ({
+        db: {
+          fusionCallAttempts: {
+            where: () => ({
+              equals: () => ({
+                toArray: async () =>
+                  Array.from(pending, ([attemptId, unknownReason]) => ({
+                    attemptId,
+                    unknownReason,
+                  })),
+              }),
+            }),
+          },
+        },
+        settleCall,
+      }),
+    })
+    http.providerDownload.mockResolvedValueOnce(file(row("a"), row("b")))
+  })
+  afterEach(() => {
+    settingsGate.mockResolvedValue(null)
+    http.providerDownload.mockReset()
+    http.providerRequest.mockReset()
+  })
+  it("uses the actual Anthropic request despite unrelated endpoint and model hints", async () => {
+    const anthropic = resolved("anthropic", "anthropic")
+    const source = handleFor({ kind: "file", id: "file", owner: anthropic })
+    grant.mockResolvedValueOnce({ kind: "refused", code: "BUDGET" })
+    await expect(
+      run("batches.create", anthropic, {
+        inputFile: source,
+        endpoint: "/v1/embeddings",
+        extra: { model: "fake" },
+      })
+    ).rejects.toThrow("BUDGET")
+    expect(grant).toHaveBeenCalledWith(expect.objectContaining({ modelId: "m" }))
+    expect(http.providerRequest).not.toHaveBeenCalled()
+  })
+  it("releases the first hold and never submits when the second row is refused", async () => {
+    const first = handle("first")
+    grant
+      .mockResolvedValueOnce({ kind: "granted", handle: first })
+      .mockResolvedValueOnce({ kind: "refused", code: "BUDGET" })
+    await expect(
+      run("batches.create", provider, { inputFile, endpoint: "/v1/chat/completions" })
+    ).rejects.toThrow("BUDGET")
+    expect(first.failed).toHaveBeenCalledWith("not_sent", null)
+    expect(http.providerRequest).not.toHaveBeenCalled()
+  })
+  it("reconciles unordered results exactly once without billing the submission receipt", async () => {
+    const first = handle("first"),
+      second = handle("second")
+    grant
+      .mockResolvedValueOnce({ kind: "granted", handle: first })
+      .mockResolvedValueOnce({ kind: "granted", handle: second })
+    http.providerRequest.mockResolvedValueOnce({ json: { id: "batch-1", status: "validating" } })
+    const created = batchesCreateOutput.parse(
+      await run("batches.create", provider, { inputFile, endpoint: "/v1/chat/completions" })
+    )
+    expect(grant).toHaveBeenCalledTimes(2)
+    expect(first.succeeded).not.toHaveBeenCalled()
+    expect(pending.size).toBe(2)
+    const result = (id: string, tokens: number) => ({
+      custom_id: id,
+      response: { body: { usage: { prompt_tokens: tokens, completion_tokens: 1 } } },
+    })
+    for (let i = 0; i < 2; i++) {
+      http.providerRequest.mockResolvedValueOnce({ json: { id: "batch-1", output_file_id: "out" } })
+      http.providerDownload.mockResolvedValueOnce(file(result("b", 8), result("a", 3)))
+      await run("batches.results", provider, { handle: created.handle })
+    }
+    expect(settleCall).toHaveBeenCalledTimes(2)
+    expect(settleCall).toHaveBeenCalledWith(
+      "first",
+      expect.objectContaining({ status: "succeeded", usage: { inputTokens: 3, outputTokens: 1 } })
+    )
+    expect(settleCall).toHaveBeenCalledWith(
+      "second",
+      expect.objectContaining({ status: "succeeded", usage: { inputTokens: 8, outputTokens: 1 } })
     )
   })
 })
