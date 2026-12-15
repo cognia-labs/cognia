@@ -59,6 +59,27 @@ function grantHeader(call: Call): string | undefined {
 }
 
 describe("CollabClient", () => {
+  it("reads and saves a personal reminder window and confirms only the displayed directory plan", async () => {
+    const { calls, fetchImpl } = harness()
+    const client = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "test",
+      now: () => 0,
+      fetchImpl: async (url, init) => {
+        const response = await fetchImpl(url, init)
+        return url.endsWith("seat-reminders") ? jsonResponse({ days: 14 }) : response
+      },
+    })
+    await expect(client.seatReminderDays(ORG)).resolves.toBe(14)
+    await client.seatReminderDays(ORG, 14)
+    await client.reviewDirectory(ORG)
+    await client.reviewDirectory(ORG, "displayed")
+    const writes = calls.filter(({ url }) => !url.endsWith("/grants"))
+    expect(writes.map((c) => c.init?.method)).toEqual(["GET", "PUT", "GET", "POST"])
+    expect(writes[1].init?.body).toBe(JSON.stringify({ days: 14 }))
+    expect(writes[3].url).toContain(`/orgs/${ORG}/directory/reconciliation`)
+    expect(writes[3].init?.body).toBe(JSON.stringify({ plan: "displayed" }))
+  })
   it("authorizes exports on the server without caching the decision", async () => {
     const { calls, fetchImpl } = harness()
     const client = new CollabClient({
@@ -403,9 +424,36 @@ describe("CollabClient", () => {
     expect(calls).toHaveLength(2)
     expect(calls[0].url).toBe(`https://collab.test/v1/orgs/${ORG}/grants`)
     expect(grantHeader(calls[0])).toBe("Bearer logto-token")
-    expect(calls[1].url).toBe(`https://collab.test/v1/orgs/${ORG}/issues`)
+    expect(calls[1].url).toBe(`https://collab.test/v1/orgs/${ORG}/issues?limit=200`)
     expect(grantHeader(calls[1])).toBe("Bearer grant-1")
   })
+
+  it.each(["listIssues", "listPlans", "listRuns"] as const)(
+    "drains every %s page with the original filters",
+    async (method) => {
+      const { fetchImpl } = harness()
+      const client = new CollabClient({
+        baseUrl: "https://collab.test",
+        accessToken: async () => "token",
+        fetchImpl: async (url, init) => {
+          if (url.endsWith("/grants")) return fetchImpl(url, init)
+          const params = new URL(url).searchParams
+          expect(params.get("workspaceId")).toBe("workspace")
+          expect(params.get("limit")).toBe("200")
+          return jsonResponse(
+            params.get("cursor") === "next/+"
+              ? { items: [{ id: "b" }] }
+              : { items: [{ id: "a" }], nextCursor: "next/+" }
+          )
+        },
+        now: () => 0,
+      })
+      await expect(client[method](ORG, { workspaceId: "workspace" })).resolves.toEqual([
+        { id: "a" },
+        { id: "b" },
+      ])
+    }
+  )
 
   it("reuses a cached grant across requests", async () => {
     const { fetchImpl, exchanges } = harness({ grantExpiresAt: 1_000 })
@@ -1401,11 +1449,30 @@ describe("membership administration (grant routes)", () => {
     await c.removeWorkspaceMember(ORG, "proj_1", "usr_cleo", "left the team")
     await c.setOrgMemberRole(ORG, "usr_cleo", { role: "admin", reason: "promoted" })
     await c.offboardOrgMember(ORG, "usr_cleo", "离职")
+    await c.setOrgMemberPaused(ORG, "usr_cleo", { paused: true, reason: "leave" })
+    const pause = seen.at(-1)!
+    expect(pause.url).toBe(`https://collab.test/v1/orgs/${ORG}/members/usr_cleo/pause`)
+    expect(pause.init?.method).toBe("PUT")
+    expect(JSON.parse(String(pause.init?.body))).toEqual({ paused: true, reason: "leave" })
 
     const [, set, remove, patch, offboard] = seen
     expect(set!.url).toBe(`https://collab.test/v1/orgs/${ORG}/workspaces/proj_1/members/usr_cleo`)
     expect(set!.init?.method).toBe("POST")
     expect(JSON.parse(String(set!.init?.body))).toEqual({ role: "maintainer", reason: "lead" })
+    await c.setWorkspaceMember(ORG, "proj_2", "usr_ada", {
+      role: "member",
+      reason: "invite",
+      createOnly: true,
+    })
+    const assignment = seen.at(-1)!
+    expect(assignment.url).toBe(
+      `https://collab.test/v1/orgs/${ORG}/workspaces/proj_2/members/usr_ada`
+    )
+    expect(assignment.init?.method).toBe("PUT")
+    expect(JSON.parse(String(assignment.init?.body))).toEqual({
+      role: "member",
+      reason: "invite",
+    })
     expect(remove!.init?.method).toBe("DELETE")
     expect((remove!.init?.headers as Record<string, string>)["x-cognia-reason"]).toBe(
       "left the team"
@@ -1494,10 +1561,20 @@ describe("membership administration (grant routes)", () => {
       }
       return jsonResponse(roster)
     }
-    const result = await client(fetchImpl).listOrgRoster(ORG)
+    const c = client(fetchImpl)
+    const result = await c.listOrgRoster(ORG)
     expect(result).toEqual(roster)
     expect(seen[1]!.url).toBe(`https://collab.test/v1/orgs/${ORG}/members`)
     expect(seen[1]!.init?.method).toBeUndefined()
+    const signal = new AbortController().signal
+    await c.listOrgRoster(ORG, { q: "A & B", after: "user/+1", pausedOnly: true, signal })
+    const last = seen.at(-1)!
+    const search = new URL(last.url).searchParams
+    expect(search.get("q")).toBe("A & B")
+    expect(search.get("after")).toBe("user/+1")
+    expect(search.get("pausedOnly")).toBe("true")
+    expect(last.init?.signal).toBe(signal)
+    await expect(c.listOrgRoster(ORG, { after: "usr_cleo" })).rejects.toThrow("cursor")
   })
 
   it("leaves a workspace through the members/me route, naming a successor in the query", async () => {
@@ -1574,6 +1651,8 @@ describe("membership administration (grant routes)", () => {
     const [list, reclaim] = calls.slice(1)
     expect(list!.url).toMatch(/\/v1\/orgs\/[^/]+\/ownerless-chat-sessions$/)
     expect(reclaim!.url).toMatch(/\/chat-sessions\/ses%2F1\/ownership\/reclaim$/)
+    await c.listOwnerlessSessions(ORG, "workspace/1")
+    expect(calls.at(-1)!.url).toMatch(/ownerless-chat-sessions\?workspaceId=workspace%2F1$/)
     expect(reclaim!.init?.method).toBe("POST")
     expect(JSON.parse(String(reclaim!.init?.body))).toEqual({ reason: "Ada left the team" })
   })

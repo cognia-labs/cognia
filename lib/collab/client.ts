@@ -101,6 +101,8 @@ export interface CollabMemberships {
 export type CollabWorkspaceState = "active" | "archived" | "retired"
 
 export interface CollabWorkspace {
+  /** Present when this server can read a group of roster IDs at once. */
+  rosterBatch?: boolean
   /** The local `projectId`, unchanged. */
   id: string
   orgId: string
@@ -131,6 +133,8 @@ export interface CollabWorkspaceMember {
   displayName: string
   role: WorkspaceRole
   orgMember: boolean
+  /** Only present when the caller can read organizational roles. */
+  orgRole?: OrgRole | null
   /** When the seat ends (F06); absent for a seat without an end. */
   expiresAt?: number
 }
@@ -524,6 +528,22 @@ export interface CollabCanvasPresence {
   lastActive: number
 }
 
+export type DirectoryReview =
+  | { configured: false }
+  | {
+      configured: true
+      users: number
+      groups: number
+      mappingChanges: number
+      unmapped: string[]
+      plan: string
+      changes: {
+        user: string
+        operation: "join" | "pause" | "resume" | "update"
+        updates: Record<string, "member" | "viewer" | "maintainer" | null>
+      }[]
+    }
+
 // ── Per-recipient notifications (ADR-0207) ──────────────────────────────────
 
 /** What a notification row says happened to its reader. */
@@ -534,6 +554,7 @@ export type CollabNotificationKind =
   | "chat.invited"
   /** A conversation you are in was read under an emergency grant (once per grant). */
   | "chat.break_glass_read"
+  | "workspace.seat_expiring"
 
 /**
  * One row addressed to the signed-in person. References only, never content:
@@ -546,7 +567,7 @@ export interface CollabNotification {
   kind: CollabNotificationKind
   workspaceId?: string
   /** The thing to open. */
-  subject: { entity: "issue" | "chat_session" | "chat_invite"; id: string }
+  subject: { entity: "issue" | "chat_session" | "chat_invite" | "workspace_seat"; id: string }
   /** Who caused it (`usr_…`); never the reader. */
   actorUserId?: string
   /** Unique per reader; derived from the write that produced the row. */
@@ -762,6 +783,9 @@ export interface CollabOrgRosterSeat {
  * guest), every workspace seat, and the shared conversations they own.
  */
 export interface CollabOrgRosterPerson {
+  /** The role and seats below are retained, currently inactive, when present. */
+  pausedAt?: number
+  pausedByDirectory?: boolean
   userId: string
   displayName: string
   orgRole?: OrgRole
@@ -783,6 +807,8 @@ export interface SetCollabOrgMemberRoleInput {
 }
 
 export interface SetCollabWorkspaceMemberInput {
+  /** Refuse a batch assignment if this person already holds the seat. */
+  createOnly?: boolean
   role: WorkspaceRole
   reason: string
 }
@@ -982,16 +1008,32 @@ export class CollabClient {
     )
   }
 
+  private async listAll<T>(
+    orgId: string,
+    resource: "issues" | "plans" | "runs",
+    query: Record<string, string | boolean | undefined>
+  ): Promise<T[]> {
+    const items: T[] = []
+    let cursor: string | undefined
+    do {
+      const suffix = searchSuffix({ ...query, limit: "200", cursor })
+      const page: T[] | { items: T[]; nextCursor?: string } = await this.json(
+        orgId,
+        "/v1/orgs/" + encodeURIComponent(orgId) + "/" + resource + suffix
+      )
+      // Older servers ignore limit and return the complete array.
+      if (Array.isArray(page)) return page
+      items.push(...page.items)
+      cursor = page.nextCursor
+    } while (cursor)
+    return items
+  }
+
   async listIssues(
     orgId: string,
     query: { workspaceId?: string; issueProjectId?: string; assigneeId?: string } = {}
   ): Promise<CollabIssue[]> {
-    const search = new URLSearchParams()
-    for (const [key, value] of Object.entries(query)) {
-      if (value) search.set(key, value)
-    }
-    const suffix = search.toString() ? `?${search}` : ""
-    return this.json<CollabIssue[]>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/issues${suffix}`)
+    return this.listAll<CollabIssue>(orgId, "issues", query)
   }
 
   /**
@@ -1051,6 +1093,16 @@ export class CollabClient {
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}`,
       { method: "PATCH", body: JSON.stringify(input) }
     )
+  }
+
+  async listWorkspaceRosters(
+    orgId: string,
+    ids: readonly string[]
+  ): Promise<Record<string, CollabWorkspaceMember[]>> {
+    return this.json(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/workspace-rosters`, {
+      method: "POST",
+      body: JSON.stringify(ids),
+    })
   }
 
   /** Everyone in one workspace. Requires read access to it, not just its id. */
@@ -1126,12 +1178,33 @@ export class CollabClient {
    */
   async listOrgRoster(
     orgId: string,
-    options: { signal?: AbortSignal } = {}
+    options: { signal?: AbortSignal; after?: string; q?: string; pausedOnly?: boolean } = {}
   ): Promise<CollabOrgRoster> {
-    return this.json<CollabOrgRoster>(
+    const query = new URLSearchParams()
+    if (options.after) query.set("after", options.after)
+    if (options.q) query.set("q", options.q)
+    if (options.pausedOnly) query.set("pausedOnly", "true")
+    const page = await this.json<CollabOrgRoster>(
       orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/members`,
+      `/v1/orgs/${encodeURIComponent(orgId)}/members${query.size ? `?${query}` : ""}`,
       options.signal ? { signal: options.signal } : {}
+    )
+    // Pre-pagination servers ignore the exclusive cursor and repeat page one.
+    if (options.after && page.people.some((person) => person.userId === options.after)) {
+      throw new Error("The organization roster cursor did not advance.")
+    }
+    return page
+  }
+
+  async setOrgMemberPaused(
+    orgId: string,
+    userId: string,
+    input: { paused: boolean; reason: string }
+  ): Promise<void> {
+    await this.json<unknown>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}/pause`,
+      { method: "PUT", body: JSON.stringify(input) }
     )
   }
 
@@ -1179,10 +1252,13 @@ export class CollabClient {
     userId: string,
     input: SetCollabWorkspaceMemberInput
   ): Promise<void> {
+    // An older server must reject an assignment instead of treating it as
+    // an upsert that can overwrite a seat changed by another administrator.
+    const { createOnly, ...body } = input
     await this.json<unknown>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
-      { method: "POST", body: JSON.stringify(input) }
+      { method: createOnly ? "PUT" : "POST", body: JSON.stringify(body) }
     )
   }
 
@@ -1631,6 +1707,25 @@ export class CollabClient {
 
   // ── Notifications (ADR-0207) ────────────────────────────────────────────
 
+  /** Applying a plan requires the exact, current preview. */
+  async reviewDirectory(orgId: string, plan?: string): Promise<DirectoryReview> {
+    return this.json<DirectoryReview>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/directory/reconciliation`,
+      plan === undefined ? { method: "GET" } : { method: "POST", body: JSON.stringify({ plan }) }
+    )
+  }
+
+  /** Personal reminder window shared by this person's devices in this organization. */
+  async seatReminderDays(orgId: string, days?: number): Promise<number> {
+    const result = await this.json<{ days: number }>(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/notifications/seat-reminders`,
+      days === undefined ? { method: "GET" } : { method: "PUT", body: JSON.stringify({ days }) }
+    )
+    return result.days
+  }
+
   /**
    * The signed-in person's notification rows after `afterSeq`, and the rows
    * read after the read cursor. Scoped to the caller by the server; it never
@@ -1974,10 +2069,14 @@ export class CollabClient {
   }
 
   /** Org owners and admins: the conversations no member owns. */
-  async listOwnerlessSessions(orgId: string): Promise<CollabOwnerlessSession[]> {
+  async listOwnerlessSessions(
+    orgId: string,
+    workspaceId?: string
+  ): Promise<CollabOwnerlessSession[]> {
+    const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ""
     return this.json<CollabOwnerlessSession[]>(
       orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/ownerless-chat-sessions`
+      `/v1/orgs/${encodeURIComponent(orgId)}/ownerless-chat-sessions${query}`
     )
   }
 
@@ -2338,10 +2437,7 @@ export class CollabClient {
     orgId: string,
     query: { workspaceId?: string; status?: PlanStatus } = {}
   ): Promise<CollabPlan[]> {
-    return this.json<CollabPlan[]>(
-      orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/plans${searchSuffix(query)}`
-    )
+    return this.listAll<CollabPlan>(orgId, "plans", query)
   }
 
   /**
@@ -2363,10 +2459,7 @@ export class CollabClient {
     orgId: string,
     query: { workspaceId?: string; issueId?: string; planId?: string; active?: boolean } = {}
   ): Promise<CollabRun[]> {
-    return this.json<CollabRun[]>(
-      orgId,
-      `/v1/orgs/${encodeURIComponent(orgId)}/runs${searchSuffix(query)}`
-    )
+    return this.listAll<CollabRun>(orgId, "runs", query)
   }
 
   async listEvents(orgId: string, issueId: string): Promise<CollabIssueEvent[]> {

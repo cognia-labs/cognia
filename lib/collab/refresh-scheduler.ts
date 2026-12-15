@@ -1,6 +1,10 @@
 "use client"
 
-import { refreshCollabPlaneQuietly, type RefreshCollabPlaneResult } from "./refresh"
+import {
+  refreshCollabPlaneQuietly,
+  type CollabRefreshLeg,
+  type RefreshCollabPlaneResult,
+} from "./refresh"
 
 export const COLLAB_REFRESH_INTERVAL_MS = 60_000
 export const COLLAB_REFRESH_MAX_BACKOFF_MS = 15 * 60_000
@@ -13,6 +17,22 @@ export interface CollabRefreshState {
   inFlight: boolean
 }
 
+export interface CollabRefreshScope {
+  orgId?: string | null
+  workspaceId?: string | null
+  leg?: CollabRefreshLeg
+}
+
+interface ScopeProgress {
+  // A failed first read has no organization yet. Preserve those failures
+  // until each leg actually succeeds under the first resolved organization.
+  orgId?: string
+  legs: Map<CollabRefreshLeg, CollabRefreshState>
+  rosters: Map<string, CollabRefreshState>
+  failedBeforeListing?: CollabRefreshState
+}
+
+const progress = new Map<string, ScopeProgress>()
 const states = new Map<string, CollabRefreshState>()
 const inFlight = new Map<string, Promise<RefreshCollabPlaneResult | null>>()
 const listeners = new Set<() => void>()
@@ -33,8 +53,79 @@ export function subscribeCollabRefreshState(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-export function getCollabRefreshState(localAccountId: string): CollabRefreshState {
-  return states.get(localAccountId) ?? EMPTY_REFRESH_STATE
+export function getCollabRefreshState(
+  localAccountId: string,
+  scope?: CollabRefreshScope
+): CollabRefreshState {
+  const all = states.get(localAccountId) ?? EMPTY_REFRESH_STATE
+  if (!scope?.workspaceId && !scope?.leg) return all
+  const current = progress.get(localAccountId)
+  // Before the first settled read, only account-level progress exists.
+  if (!current) return all
+  if (scope.orgId && current.orgId && scope.orgId !== current.orgId) return EMPTY_REFRESH_STATE
+  if (scope.workspaceId)
+    return (
+      current.rosters.get(scope.workspaceId) ?? current.failedBeforeListing ?? EMPTY_REFRESH_STATE
+    )
+  return current.legs.get(scope.leg!) ?? EMPTY_REFRESH_STATE
+}
+
+function completed(
+  previous: CollabRefreshState | undefined,
+  time: number,
+  failed: boolean
+): CollabRefreshState {
+  return {
+    lastSuccessAt: failed ? (previous?.lastSuccessAt ?? null) : time,
+    lastAttemptAt: time,
+    inFlight: false,
+    failures: failed ? (previous?.failures ?? 0) + 1 : 0,
+  }
+}
+
+function failRosters(current: ScopeProgress, time: number) {
+  current.failedBeforeListing = completed(current.failedBeforeListing, time, true)
+  for (const [id, prev] of current.rosters) current.rosters.set(id, completed(prev, time, true))
+}
+
+function failBeforeScope(account: string, time: number) {
+  let current = progress.get(account)
+  if (!current) {
+    current = { legs: new Map(), rosters: new Map() }
+    progress.set(account, current)
+  }
+  for (const leg of ["workspaces", "issues", "activity"] as const)
+    current.legs.set(leg, completed(current.legs.get(leg), time, true))
+  failRosters(current, time)
+}
+
+function recordProgress(
+  localAccountId: string,
+  result: Exclude<RefreshCollabPlaneResult, { status: "skipped" }>,
+  time: number
+) {
+  let current = progress.get(localAccountId)
+  if (!current || (current.orgId && current.orgId !== result.orgId)) {
+    current = { legs: new Map(), rosters: new Map() }
+    progress.set(localAccountId, current)
+  }
+  current.orgId = result.orgId
+  for (const leg of result.legs) {
+    const failed =
+      result.failedLegs?.includes(leg) ?? (leg === "workspaces" && result.status === "partial")
+    if (leg === "workspaces" && failed && !result.rosters) failRosters(current, time)
+    current.legs.set(leg, completed(current.legs.get(leg), time, failed))
+  }
+  if (!result.rosters) return
+  const { targeted, updated, failed, removed } = result.rosters
+  const previous = current.rosters
+  if (!targeted) {
+    current.rosters = new Map()
+    current.failedBeforeListing = undefined
+  }
+  for (const id of updated) current.rosters.set(id, completed(previous.get(id), time, false))
+  for (const id of failed) current.rosters.set(id, completed(previous.get(id), time, true))
+  for (const id of removed) current.rosters.delete(id)
 }
 
 /**
@@ -45,9 +136,14 @@ export function getCollabRefreshState(localAccountId: string): CollabRefreshStat
  * has not attempted anything yet is still reported fresh — there is nothing to
  * warn about before the scheduler's first tick.
  */
-export function isCollabRefreshStale(localAccountId: string, now = Date.now()): boolean {
-  const { lastSuccessAt, lastAttemptAt, failures, inFlight } = getCollabRefreshState(localAccountId)
-  if (lastSuccessAt === null) return lastAttemptAt !== null && !inFlight && failures > 0
+export function isCollabRefreshStale(
+  localAccountId: string,
+  now = Date.now(),
+  scope?: CollabRefreshScope
+): boolean {
+  const { lastSuccessAt, failures } = getCollabRefreshState(localAccountId, scope)
+  if (failures > 0) return true
+  if (lastSuccessAt === null) return false
   return now - lastSuccessAt > COLLAB_REFRESH_STALE_AFTER_MS
 }
 
@@ -64,19 +160,21 @@ export async function requestCollabRefresh(
   const promise = refresh(localAccountId)
     .then((result) => {
       const current = getCollabRefreshState(localAccountId)
-      if (result?.status === "refreshed") {
-        setRefreshState(localAccountId, {
-          lastAttemptAt: current.lastAttemptAt,
-          lastSuccessAt: now(),
-          failures: 0,
-          inFlight: false,
-        })
-      } else {
+      if (result?.status === "skipped") {
         setRefreshState(localAccountId, { ...current, inFlight: false })
+      } else {
+        const time = now()
+        if (result) recordProgress(localAccountId, result, time)
+        else failBeforeScope(localAccountId, time)
+        setRefreshState(localAccountId, {
+          ...completed(current, time, result?.status !== "refreshed"),
+          lastAttemptAt: current.lastAttemptAt,
+        })
       }
       return result
     })
     .catch(() => {
+      failBeforeScope(localAccountId, now())
       const current = getCollabRefreshState(localAccountId)
       setRefreshState(localAccountId, {
         ...current,
@@ -88,6 +186,19 @@ export async function requestCollabRefresh(
     .finally(() => inFlight.delete(localAccountId))
   inFlight.set(localAccountId, promise)
   return promise
+}
+
+/** A completed write or scope change requires a read that starts after it. */
+export async function requestFreshCollabRefresh(
+  localAccountId: string,
+  refresh?: (localAccountId: string) => Promise<RefreshCollabPlaneResult | null>
+): Promise<RefreshCollabPlaneResult | null> {
+  let active = inFlight.get(localAccountId)
+  while (active) {
+    await active
+    active = inFlight.get(localAccountId)
+  }
+  return requestCollabRefresh(localAccountId, refresh)
 }
 
 /**

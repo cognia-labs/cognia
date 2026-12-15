@@ -139,6 +139,61 @@ describe("pullCollabIssues", () => {
 })
 
 describe("pullCollabWorkspaces", () => {
+  it("publishes the active seat before starting bounded batch reads for the remaining directory", async () => {
+    const workspaces = Array.from({ length: 40 }, (_, i) => ({
+      id: `proj-${i}`,
+      name: "One",
+      orgId: ORG,
+      createdAt: 1,
+      updatedAt: 2,
+      rosterBatch: true,
+    }))
+    const order: string[] = []
+    const client = {
+      listWorkspaces: async () => workspaces,
+      listWorkspaceMembers: async (_: string, id: string) => {
+        order.push(id)
+        return []
+      },
+      listWorkspaceRosters: async (_: string, ids: string[]) => {
+        order.push("batch-" + ids.length)
+        return Object.fromEntries(ids.map((id) => [id, []]))
+      },
+    } as unknown as CollabClient
+    const result = await pullCollabWorkspaces(client, {
+      orgId: ORG,
+      priorityWorkspaceId: "proj-39",
+    })
+    expect(order).toEqual(["proj-39", "batch-20", "batch-19"])
+    expect(result.rosters.updated).toHaveLength(40)
+  })
+  it("bounds concurrent roster reads and returns every workspace outcome", async () => {
+    const workspaces = Array.from({ length: 12 }, (_, i) => ({
+      id: "ws" + i,
+      orgId: ORG,
+      name: "Workspace " + i,
+      createdAt: 1,
+      updatedAt: 1,
+    }))
+    let pending = 0
+    let peak = 0
+    const client = {
+      listWorkspaces: async () => workspaces,
+      listWorkspaceMembers: async (_: string, id: string) => {
+        peak = Math.max(peak, ++pending)
+        await Promise.resolve()
+        pending--
+        if (id === "ws0") throw new Error("offline")
+        return []
+      },
+    } as unknown as CollabClient
+    const result = await pullCollabWorkspaces(client, { orgId: ORG })
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(result.rosters.failed).toEqual(["ws0"])
+    expect(result.rosters.updated).toHaveLength(11)
+  })
+
   it("mirrors each workspace's lifecycle state where the shared view reads it (F01)", async () => {
     const workspaces: CollabWorkspace[] = [
       { id: "proj-a", orgId: ORG, name: "Active", createdAt: 1, updatedAt: 2, state: "active" },

@@ -222,6 +222,27 @@ describe("refreshCollabPlane — a configured, signed-in profile", () => {
     expect(await resolvePersonStanding(ADA)).toBe("guest")
   })
 
+  it("keeps the caller's unchanged seats and role intact when only issues change", async () => {
+    const { options } = deps({
+      memberships: {
+        userId: ADA,
+        orgId: ORG,
+        orgRole: "member",
+        workspaces: [
+          { workspaceId: "proj-1", role: "member" },
+          { workspaceId: "proj-2", role: "viewer", expiresAt: 88888 },
+        ],
+      },
+    })
+    await refreshCollabPlane({ ...options, legs: ["issues"] })
+    await refreshCollabPlane({ ...options, legs: ["issues"], now: () => 9_000 })
+    const db = getDb()
+    expect((await db.orgMemberships.toArray()).map((row) => row.updatedAt)).toEqual([1000])
+    expect((await db.workspaceMemberships.toArray()).map((row) => row.updatedAt)).toEqual([
+      1000, 1000,
+    ])
+  })
+
   it("drops a workspace the server no longer lists", async () => {
     const before = deps({
       memberships: {
@@ -266,6 +287,32 @@ describe("refreshCollabPlane — a configured, signed-in profile", () => {
 })
 
 describe("refreshCollabPlaneQuietly", () => {
+  it("retains independent roster outcomes when an issue read also fails", async () => {
+    saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" })
+    const { options } = deps({
+      workspaces: ["first", "second"].map((id) => ({
+        id,
+        orgId: ORG,
+        name: id,
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+      rosters: { first: [] },
+      rosterStatus: { second: 503 },
+    })
+    const result = await refreshCollabPlaneQuietly({
+      ...options,
+      fetchImpl: (url) =>
+        url.includes("/issues")
+          ? Promise.resolve(new Response("{}", { status: 503 }))
+          : options.fetchImpl(url),
+    })
+    expect(result).toMatchObject({
+      status: "partial",
+      rosters: { updated: ["first"], failed: ["second"] },
+      failedLegs: ["workspaces", "issues"],
+    })
+  })
   it("swallows a failure so a boot path is never blocked by it", async () => {
     saveCollabConnection(ACCOUNT, { baseUrl: "https://collab.example" })
     const options = {
@@ -297,6 +344,43 @@ describe("refreshCollabPlane — workspaces and their rosters", () => {
       rosters,
     }
   }
+
+  it("refreshes only the requested roster after a seat edit and leaves the directory intact", async () => {
+    const full = deps(workspaceRoutes({ "proj-1": [] }))
+    await refreshCollabPlane(full.options)
+    const { options, calls } = deps(
+      workspaceRoutes({
+        "proj-1": [
+          {
+            userId: "usr_cleo",
+            displayName: "Cleo",
+            role: "viewer",
+            orgMember: true,
+            orgRole: "admin",
+          },
+        ],
+      })
+    )
+    const result = await refreshCollabPlane({
+      ...options,
+      legs: ["workspaces"],
+      rosterWorkspaceIds: ["proj-1"],
+    })
+    expect(result).toMatchObject({
+      status: "refreshed",
+      rosters: { updated: ["proj-1"], failed: [], targeted: true },
+    })
+    expect(await listCollabWorkspaces(ORG)).toHaveLength(1)
+    expect(
+      calls.some(
+        (url) => url.endsWith("/workspaces") || url.includes("/issues") || url.includes("/plans")
+      )
+    ).toBe(false)
+    expect(calls.some((url) => url.endsWith("/proj-1/members"))).toBe(true)
+    expect((await getDb().orgMemberships.where("userId").equals("usr_cleo").first())?.role).toBe(
+      "admin"
+    )
+  })
 
   it("mirrors the name a guest has no other way to learn", async () => {
     // Somebody invited into a workspace they did not create holds no local
@@ -359,7 +443,7 @@ describe("refreshCollabPlane — workspaces and their rosters", () => {
 
     const failing = deps({ ...workspaceRoutes({}), rosterStatus: { "proj-1": 503 } })
     const result = await refreshCollabPlane(failing.options)
-    expect(result).toMatchObject({ members: 0 })
+    expect(result).toMatchObject({ status: "partial", members: 0, rosters: { failed: ["proj-1"] } })
     expect(await listCollabWorkspaces(ORG)).toHaveLength(1)
     expect(await listWorkspaceRoster(ORG, "proj-1")).toHaveLength(1)
   })

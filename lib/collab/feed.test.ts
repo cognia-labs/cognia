@@ -90,7 +90,7 @@ describe("installCollabFeed", () => {
       refreshLegs,
       install: (account: string) =>
         installCollabFeed(account, {
-          resolve: async () => ({ client, orgId: ORG }),
+          resolve: async () => ({ client, orgId: ORG, userId: "self" }),
           refreshLegs,
           ...(onNotification ? { onNotification } : {}),
         }),
@@ -115,6 +115,36 @@ describe("installCollabFeed", () => {
     stop()
     expect(isCollabFeedLive("acct-burst")).toBe(false)
     expect(h.closed).toHaveBeenCalled()
+  })
+
+  it("groups peer seat changes by workspace and broadens to a full read when my own seat changes", async () => {
+    const h = harness()
+    const stop = h.install("acct-peer")
+    await jest.advanceTimersByTimeAsync(0)
+    const emit = (userId: string, workspaceId: string) =>
+      h.handlers[0]!.onMessage!(
+        JSON.stringify({
+          kind: "invalidate",
+          entity: "membership",
+          userId,
+          workspaceId,
+          id: userId,
+        })
+      )
+    emit("other", "a")
+    emit("third", "a")
+    emit("other", "b")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenCalledWith("acct-peer", ["workspaces"], ["a", "b"])
+    emit("other", "a")
+    emit("self", "b")
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-peer", [
+      "workspaces",
+      "issues",
+      "activity",
+    ])
+    stop()
   })
 
   it("waits out a refresh already running before it starts its own", async () => {

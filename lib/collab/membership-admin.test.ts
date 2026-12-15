@@ -1,9 +1,15 @@
 jest.mock("./refresh", () => ({
-  refreshCollabPlaneQuietly: jest.fn(async () => ({ status: "refreshed" })),
+  refreshCollabPlaneQuietly: jest.fn(async () => ({
+    status: "refreshed",
+    orgId: "org",
+    legs: ["workspaces"],
+  })),
 }))
 
 import { refreshCollabPlaneQuietly } from "./refresh"
+import { requestCollabRefresh } from "./refresh-scheduler"
 import {
+  assignWorkspaceSeats,
   changeOrgRole,
   changeSharedWorkspace,
   changeWorkspaceRole,
@@ -14,6 +20,7 @@ import {
   listInvitations,
   renewWorkspaceSeat,
   offboardFromOrg,
+  setOrgMemberPaused,
   removeFromWorkspace,
   revokeInvitation,
   transferOrgOwnership,
@@ -42,6 +49,7 @@ function stubClient(overrides: Partial<MembershipAdminClient> = {}) {
     leaveWorkspace: jest.fn(async () => undefined),
     setWorkspaceSeatExpiry: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
+    setOrgMemberPaused: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
     createSharedWorkspace: jest.fn(async () => ({
@@ -74,6 +82,49 @@ function context(client: ReturnType<typeof stubClient>): CurrentCollabContext {
 }
 
 describe("membership administration", () => {
+  it("adds missing seats without replacing existing terms, reports partial results and refreshes once", async () => {
+    const client = stubClient({
+      setWorkspaceMember: jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("failed"))
+        .mockResolvedValueOnce(undefined),
+    })
+    const refresh = jest.fn(async () => null)
+    const rows = await assignWorkspaceSeats(
+      context(client),
+      {
+        people: [
+          {
+            userId: "usr_a",
+            seats: [
+              {
+                workspaceId: "w1",
+                workspaceName: "Mercury",
+                role: "viewer",
+                expiresAt: Date.UTC(2030, 0, 1),
+              },
+            ],
+          },
+          {
+            userId: "usr_b",
+            seats: [{ workspaceId: "w1", workspaceName: "Mercury", role: "viewer", expiresAt: 50 }],
+          },
+        ],
+        workspaceIds: ["w1", "w2"],
+        reason: "project",
+      },
+      { refresh }
+    )
+    expect(rows.map((row) => row.status)).toEqual(["existing", "assigned", "failed", "assigned"])
+    expect(client.setWorkspaceMember).toHaveBeenCalledTimes(3)
+    expect(client.setWorkspaceMember).toHaveBeenNthCalledWith(1, ORG, "w2", "usr_a", {
+      role: "member",
+      reason: "project",
+      createOnly: true,
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
   it("shapes a workspace invitation and passes the token straight through", async () => {
     const client = stubClient()
     const issued = await inviteToWorkspace(context(client), {
@@ -165,6 +216,68 @@ describe("membership administration", () => {
    * The projection is a mirror with one writer. A role change here is a
    * server call followed by a refresh, and nothing else.
    */
+  it("queues a roster read behind a pre-write issues refresh", async () => {
+    const client = stubClient()
+    let finish!: () => void
+    const read = requestCollabRefresh(
+      "acct_a",
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "refreshed", legs: ["issues"] } as never)
+        })
+    )
+    const refresh = jest.fn(async () => null)
+    const write = changeWorkspaceRole(
+      context(client),
+      { workspaceId: "ws", userId: "usr_cleo", role: "viewer", reason: "assigned" },
+      { refresh }
+    )
+    await Promise.resolve()
+    finish()
+    await Promise.all([read, write])
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("restricts a seat change to the affected roster", async () => {
+    await changeWorkspaceRole(context(stubClient()), {
+      workspaceId: "ws",
+      userId: "usr_cleo",
+      role: "viewer",
+      reason: "assigned",
+    })
+    expect(refreshCollabPlaneQuietly).toHaveBeenCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+      rosterWorkspaceIds: ["ws"],
+    })
+  })
+
+  it("lets People re-read an organization role while the other roster mirrors catch up", async () => {
+    let finish!: () => void
+    const refresh = jest.fn(
+      () =>
+        new Promise<null>((resolve) => {
+          finish = () => resolve(null)
+        })
+    )
+    let completed = false
+    const change = changeOrgRole(
+      context(stubClient()),
+      { userId: "usr_cleo", role: "admin", reason: "lead" },
+      { refresh }
+    ).then(() => {
+      completed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    try {
+      expect(refresh).toHaveBeenCalled()
+      expect(completed).toBe(true)
+    } finally {
+      finish()
+      await change
+    }
+  })
+
   it("follows every membership write with a refresh of the projection", async () => {
     const client = stubClient()
     const refresh = jest.fn(async () => null)
@@ -190,6 +303,21 @@ describe("membership administration", () => {
     expect(client.offboardOrgMember).toHaveBeenCalledWith(ORG, "usr_cleo", "left")
     expect(refresh).toHaveBeenCalledTimes(4)
     expect(refresh).toHaveBeenCalledWith("acct_a")
+  })
+
+  it("refreshes every affected roster only after a pause is saved", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    const input = { userId: "usr_cleo", paused: true, reason: "leave" }
+    await setOrgMemberPaused(context(client), input, { refresh })
+    expect(client.setOrgMemberPaused).toHaveBeenCalledWith(ORG, "usr_cleo", {
+      paused: true,
+      reason: "leave",
+    })
+    expect(refresh).toHaveBeenCalledWith("acct_a")
+    jest.mocked(client.setOrgMemberPaused).mockRejectedValueOnce(new Error("offline"))
+    await expect(setOrgMemberPaused(context(client), input, { refresh })).rejects.toThrow("offline")
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it("leaves a workspace with or without a successor, then refreshes", async () => {
@@ -251,7 +379,29 @@ describe("membership administration", () => {
   it("refreshes through the quiet plane refresh when nothing is injected", async () => {
     const client = stubClient()
     await changeOrgRole(context(client), { userId: "usr_cleo", role: "admin", reason: "promoted" })
-    expect(refreshCollabPlaneQuietly).toHaveBeenCalledWith({ localAccountId: "acct_a" })
+    expect(refreshCollabPlaneQuietly).toHaveBeenCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+    })
+  })
+
+  it("refreshes a changed peer org role from their current workspace", async () => {
+    const client = stubClient()
+    await changeOrgRole(context(client), {
+      userId: "usr_cleo",
+      role: "admin",
+      reason: "promoted",
+      workspaceId: "proj-a",
+    })
+    expect(refreshCollabPlaneQuietly).toHaveBeenLastCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+      rosterWorkspaceIds: ["proj-a"],
+    })
+    expect(client.setOrgMemberRole).toHaveBeenCalledWith(ORG, "usr_cleo", {
+      role: "admin",
+      reason: "promoted",
+    })
   })
 
   it("lists invitations straight from the server", async () => {

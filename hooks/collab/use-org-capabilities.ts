@@ -79,7 +79,12 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
-const inflight = new Map<string, Promise<OrgCapabilitiesResult>>()
+const inflight = new Map<string, { repeat: boolean }>()
+const listeners = new Map<string, Set<(view: OrgCapabilitiesView) => void>>()
+
+function publish(key: string, view: OrgCapabilitiesView) {
+  listeners.get(key)?.forEach((listener) => listener(view))
+}
 let cacheEpoch = 0
 
 /** Test seam: forget every cached answer. */
@@ -140,15 +145,19 @@ export function useOrgCapabilities(
   workspaceId: string | null | undefined,
   deps: UseOrgCapabilitiesDeps = {}
 ): OrgCapabilitiesView & { refresh: () => void } {
-  const [view, setView] = useState<OrgCapabilitiesView>({ status: "loading" })
+  const workspace = workspaceId ?? null
+  const [loaded, setLoaded] = useState<{
+    workspace: string | null
+    view: OrgCapabilitiesView
+  } | null>(null)
+  const view: OrgCapabilitiesView =
+    loaded?.workspace === workspace ? loaded.view : { status: "loading" }
   const [scopeVersion, setScopeVersion] = useState(0)
   const [tick, setTick] = useState(0)
   const depsRef = useRef(deps)
   useEffect(() => {
     depsRef.current = deps
   })
-  /** Bumped per load, so only the newest load may write the view. */
-  const generation = useRef(0)
   const lastTick = useRef(0)
 
   const refresh = useCallback(() => setTick((value) => value + 1), [])
@@ -156,7 +165,7 @@ export function useOrgCapabilities(
   useEffect(
     () =>
       subscribeCollabScopeChanged(() => {
-        setView({ status: "loading" })
+        setLoaded(null)
         setScopeVersion((value) => value + 1)
       }),
     []
@@ -174,15 +183,16 @@ export function useOrgCapabilities(
   }, [refresh])
 
   useEffect(() => {
-    const current = ++generation.current
+    const epoch = cacheEpoch
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
     const forced = tick !== lastTick.current
     lastTick.current = tick
-    const workspace = workspaceId ?? null
     const d = depsRef.current
     const now = d.now ?? Date.now
 
     const apply = (next: OrgCapabilitiesView) => {
-      if (generation.current === current) setView(next)
+      if (!disposed && epoch === cacheEpoch) setLoaded({ workspace, view: next })
     }
 
     void (async () => {
@@ -193,11 +203,19 @@ export function useOrgCapabilities(
         apply(failureView(cause))
         return
       }
+      if (disposed || epoch !== cacheEpoch) return
       if (!context) {
         apply({ status: "unavailable", reason: "not-configured" })
         return
       }
       const key = scopeKey(context, workspace)
+      const subscribers = listeners.get(key) ?? new Set()
+      listeners.set(key, subscribers)
+      subscribers.add(apply)
+      unsubscribe = () => {
+        subscribers.delete(apply)
+        if (!subscribers.size) listeners.delete(key)
+      }
       const cached = cache.get(key)
       if (cached) {
         // Show what is known at once; only skip the request while it is fresh
@@ -207,48 +225,52 @@ export function useOrgCapabilities(
           return
         }
       }
-      const myEpoch = cacheEpoch
-      let pending = inflight.get(key)
-      if (!pending) {
-        const created = (d.fetch ?? fetchOrgCapabilities)(context.client, {
-          orgId: context.orgId,
-          workspaceId: workspace,
-        })
-        pending = created
-        inflight.set(key, created)
-        const cleanup = () => {
-          if (inflight.get(key) === created) inflight.delete(key)
-        }
-        void created.then(cleanup, cleanup)
+      const current = inflight.get(key)
+      if (current) {
+        // A write can invalidate a request that started before it committed.
+        // All readers share one trailing read and discard the earlier answer.
+        if (forced) current.repeat = true
+        return
       }
+      const request = { repeat: false }
+      inflight.set(key, request)
       try {
-        const result = await pending
-        const entry: CacheEntry = { at: now(), result }
-        if (myEpoch === cacheEpoch) cache.set(key, entry)
-        apply(viewOf(entry))
-      } catch (cause) {
-        const current = myEpoch === cacheEpoch ? cache.get(key) : undefined
-        if (isAuthoritativeRefusal(cause)) {
-          // The server answered "no": whatever was cached is no longer true.
-          if (current) cache.delete(key)
-          apply(failureView(cause))
-          return
-        }
-        if (!current) {
-          apply(failureView(cause))
-          return
-        }
-        // Transient: keep the last confirmed answer on screen, marked stale,
-        // and try again on the next tick.
-        const stale: CacheEntry = { ...current, refreshError: messageOf(cause) }
-        cache.set(key, stale)
-        apply(viewOf(stale))
+        do {
+          request.repeat = false
+          try {
+            const result = await (d.fetch ?? fetchOrgCapabilities)(context.client, {
+              orgId: context.orgId,
+              workspaceId: workspace,
+            })
+            if (epoch !== cacheEpoch) return
+            if (request.repeat) continue
+            const entry: CacheEntry = { at: now(), result }
+            cache.set(key, entry)
+            publish(key, viewOf(entry))
+          } catch (cause) {
+            if (epoch !== cacheEpoch) return
+            if (request.repeat) continue
+            if (!cached || isAuthoritativeRefusal(cause)) {
+              cache.delete(key)
+              publish(key, failureView(cause))
+            } else {
+              const stale = { ...cached, refreshError: messageOf(cause) }
+              cache.set(key, stale)
+              publish(key, viewOf(stale))
+            }
+          }
+        } while (request.repeat)
+      } finally {
+        if (epoch === cacheEpoch) inflight.delete(key)
       }
     })()
 
-    // No abort on cleanup: the request may be shared with other subscribers.
-    // A superseded load's answer still fills the cache and is dropped by `apply`.
-  }, [workspaceId, scopeVersion, tick])
+    // A request can outlive its first reader. Other readers still need its result.
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [workspace, scopeVersion, tick])
 
   return { ...view, refresh }
 }

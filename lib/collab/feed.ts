@@ -162,13 +162,20 @@ export function publishCollabNotificationSignal(
   }
 }
 
+interface FeedTarget {
+  client: CollabClient
+  orgId: string
+  userId?: string
+}
+
 export interface CollabFeedDeps {
   /** Resolve the client and org; defaults to the refresh's own resolution. */
-  resolve?: () => Promise<{ client: CollabClient; orgId: string } | null>
+  resolve?: () => Promise<FeedTarget | null>
   /** Refresh the given legs; defaults to `refreshCollabPlaneQuietly`. */
   refreshLegs?: (
     localAccountId: string,
-    legs: readonly CollabRefreshLeg[]
+    legs: readonly CollabRefreshLeg[],
+    rosterWorkspaceIds?: string[]
   ) => Promise<RefreshCollabPlaneResult | null>
   setTimeout?: (fn: () => void, ms: number) => unknown
   clearTimeout?: (handle: unknown) => void
@@ -195,7 +202,11 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
     (async () => {
       const resolved = await resolveCollabClient({ ...deps.refreshDeps, localAccountId })
       return resolved.status === "ready"
-        ? { client: resolved.client, orgId: resolved.binding.orgId }
+        ? {
+            client: resolved.client,
+            orgId: resolved.binding.orgId,
+            userId: resolved.binding.userId,
+          }
         : null
     })
   const onNotification =
@@ -203,8 +214,13 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
     ((signal: CollabNotificationSignal) => publishCollabNotificationSignal(localAccountId, signal))
   const refreshLegs =
     deps.refreshLegs ??
-    ((id, legs) =>
-      refreshCollabPlaneQuietly({ ...deps.refreshDeps, localAccountId: id, legs: [...legs] }))
+    ((id, legs, rosterWorkspaceIds) =>
+      refreshCollabPlaneQuietly({
+        ...deps.refreshDeps,
+        localAccountId: id,
+        legs: [...legs],
+        rosterWorkspaceIds,
+      }))
 
   let stopped = false
   let socket: PlatformWebSocket | null = null
@@ -212,6 +228,8 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
   let coalesceTimer: unknown = null
   let attempt = 0
   const pending = new Set<CollabRefreshLeg>()
+  // A full workspace refresh dominates scoped seat updates in the same batch.
+  let rosterScope: Set<string> | null = new Set()
   let draining: Promise<void> | null = null
 
   const drain = async () => {
@@ -219,14 +237,23 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
       // A refresh that started before these frames may predate the changes
       // they announce, so wait it out and then run one of our own.
       const running = collabRefreshInFlight(localAccountId)
-      if (running) await running.catch(() => null)
+      if (running) {
+        await running.catch(() => null)
+        continue
+      }
       const legs = [...pending]
+      const rosters = rosterScope?.size ? [...rosterScope] : undefined
+      rosterScope = new Set()
       pending.clear()
-      await requestCollabRefresh(localAccountId, (id) => refreshLegs(id, legs))
+      await requestCollabRefresh(localAccountId, (id) =>
+        rosters ? refreshLegs(id, legs, rosters) : refreshLegs(id, legs)
+      )
     }
   }
 
-  const invalidate = (legs: readonly CollabRefreshLeg[]) => {
+  const invalidate = (legs: readonly CollabRefreshLeg[], peerWorkspace?: string) => {
+    if (peerWorkspace) rosterScope?.add(peerWorkspace)
+    else if (legs.includes("workspaces")) rosterScope = null
     for (const leg of legs) pending.add(leg)
     if (coalesceTimer !== null) return
     coalesceTimer = setTimer(() => {
@@ -262,7 +289,7 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
 
   const connect = async () => {
     if (stopped) return
-    let target: { client: CollabClient; orgId: string } | null
+    let target: FeedTarget | null
     try {
       target = await resolve()
     } catch (error) {
@@ -282,6 +309,17 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
               recipientUserId: frame.recipientUserId,
               seq: frame.seq,
             })
+            return
+          }
+          if (
+            frame.kind === "invalidate" &&
+            frame.entity === "membership" &&
+            frame.workspaceId &&
+            frame.userId &&
+            target.userId &&
+            frame.userId !== target.userId
+          ) {
+            invalidate(["workspaces"], frame.workspaceId)
             return
           }
           const legs = legsForFrame(frame)

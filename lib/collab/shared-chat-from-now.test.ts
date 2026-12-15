@@ -4,10 +4,6 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { SharedChatTeamSessionUnsupportedError } from "./shared-chat-conversion"
 import { shareConversationFromNow } from "./shared-chat-from-now"
 
-jest.mock("@/lib/db/schema", () => {
-  const actual = jest.requireActual("@/lib/db/schema")
-  return { ...actual, getDb: jest.fn(actual.getDb) }
-})
 jest.mock("./shared-chat-feature", () => ({ assertSharedChatClientEnabled: jest.fn() }))
 jest.mock("./shared-chat-sync", () => ({
   syncSharedSession: jest.fn(async (_client, orgId: string, sessionId: string) => {

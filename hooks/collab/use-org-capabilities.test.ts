@@ -252,3 +252,79 @@ describe("useOrgCapabilities", () => {
     expect(second.current.status === "ready" && second.current.capabilities.orgId).toBe("org_a")
   })
 })
+
+it("stops displaying the previous workspace while the next answer is pending", async () => {
+  let finish!: (r: OrgCapabilitiesResult) => void
+  const fetch = jest
+    .fn()
+    .mockResolvedValueOnce(ready("org_a", "old"))
+    .mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          finish = done
+        })
+    )
+  const deps = { resolveContext: async () => contextFor("org_a"), fetch }
+  const { result, rerender } = renderHook((id: string) => useOrgCapabilities(id, deps), {
+    initialProps: "old",
+  })
+  await waitFor(() => expect(result.current.status).toBe("ready"))
+  rerender("new")
+  expect(result.current.status).toBe("loading")
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  await act(async () => finish(ready("org_a", "new")))
+  expect(result.current).toMatchObject({ status: "ready", capabilities: { workspaceId: "new" } })
+})
+
+it("shares both a new role and a refresh failure between simultaneous readers", async () => {
+  let answer = ready("org_a", "one")
+  const fetch = jest.fn(async () => answer)
+  const deps = { resolveContext: async () => contextFor("org_a"), fetch }
+  const first = renderHook(() => useOrgCapabilities("one", deps))
+  const second = renderHook(() => useOrgCapabilities("one", deps))
+  await waitFor(() => expect(second.result.current.status).toBe("ready"))
+  answer = ready("org_a", "one", "admin")
+  act(() => first.result.current.refresh())
+  await waitFor(() =>
+    expect(first.result.current).toMatchObject({ capabilities: { standing: { orgRole: "admin" } } })
+  )
+  expect(second.result.current).toMatchObject({ capabilities: { standing: { orgRole: "admin" } } })
+  fetch.mockRejectedValueOnce(new Error("offline"))
+  act(() => second.result.current.refresh())
+  await waitFor(() => expect(first.result.current).toMatchObject({ refreshError: "offline" }))
+})
+
+it("coalesces forced reads during an older request and never publishes the old role", async () => {
+  let finish!: (result: OrgCapabilitiesResult) => void
+  const fetch = jest
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          finish = done
+        })
+    )
+    .mockResolvedValueOnce(ready("org_a", "ws_1", "admin"))
+  const deps = { resolveContext: async () => contextFor("org_a"), fetch }
+  const seen: string[] = []
+  const first = renderHook(() => {
+    const state = useOrgCapabilities("ws_1", deps)
+    if (state.status === "ready") seen.push(state.capabilities.standing.orgRole ?? "")
+    return state
+  })
+  const second = renderHook(() => useOrgCapabilities("ws_1", deps))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  await act(async () => {
+    first.result.current.refresh()
+    second.result.current.refresh()
+  })
+  await act(async () => finish(ready("org_a", "ws_1", "member")))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  for (const reader of [first, second]) {
+    expect(reader.result.current).toMatchObject({
+      status: "ready",
+      capabilities: { standing: { orgRole: "admin" } },
+    })
+  }
+  expect(seen).not.toContain("member")
+})

@@ -51,7 +51,6 @@ jest.mock("@/lib/execution/personal-sink", () => ({
 import { CollabConflictError, CollabError } from "./client"
 import { SHARED_STREAMING_WINDOW } from "./shared-assistant-projection"
 import {
-  canAutomaticallyDrainSharedQueue,
   beginSharedSessionRun,
   getSharedRunRequester,
   finishSharedSessionRun,
@@ -1180,18 +1179,65 @@ describe("designated idle executor queue wakeup", () => {
     payload: {},
   }
   const eligibility = (events: unknown[], device = "device-a", user = "user-a") =>
-    canAutomaticallyDrainSharedQueue(
-      {
-        orgId: "org",
-        userId: user,
-        client: {
-          listSessionEvents: jest.fn().mockResolvedValue(events),
-        },
-      } as never,
+    sharedRequestTranscript(
+      { listSessionEvents: jest.fn().mockResolvedValue(events) } as never,
+      "org",
       "shared",
       3,
-      device
+      { boundary: 3, userId: user, deviceId: device }
+    ).then((content) => content !== null)
+
+  it("reads 10,000 events once when executor and transcript share the boundary", async () => {
+    const listSessionEvents = jest.fn(async (_orgId: string, _sessionId: string, cursor: number) =>
+      Array.from({ length: 200 }, (_, index) => {
+        const sequence = cursor + index + 1
+        return sequence === 1 ? start : sequence === 2 ? complete : { ...queued, sequence }
+      })
     )
+    const transcript = await sharedRequestTranscript(
+      { listSessionEvents } as never,
+      "org",
+      "shared",
+      10_000,
+      { boundary: 10_000, userId: "user-a", deviceId: "device-a" }
+    )
+    expect(transcript).not.toBeNull()
+    expect(listSessionEvents).toHaveBeenCalledTimes(50)
+    expect(listSessionEvents).toHaveBeenLastCalledWith("org", "shared", 9800)
+  })
+
+  it("checks the executor and projects only the requested prefix in one pass", async () => {
+    const listSessionEvents = jest
+      .fn()
+      .mockResolvedValueOnce([
+        start,
+        {
+          ...queued,
+          sequence: 2,
+          kind: "message.created",
+          payload: { messageId: "m", role: "assistant", parts: [{ type: "text", text: "before" }] },
+        },
+      ])
+      .mockResolvedValueOnce([
+        { ...complete, sequence: 3 },
+        {
+          ...queued,
+          sequence: 4,
+          kind: "message.corrected",
+          payload: { targetMessageId: "m", parts: [{ type: "text", text: "after" }] },
+        },
+      ])
+    const result = await sharedRequestTranscript(
+      { listSessionEvents } as never,
+      "org",
+      "shared",
+      2,
+      { boundary: 4, userId: "user-a", deviceId: "device-a" }
+    )
+    expect(listSessionEvents.mock.calls.map((args) => args[2])).toEqual([0, 2])
+    expect(JSON.stringify(result)).toContain("before")
+    expect(JSON.stringify(result)).not.toContain("after")
+  })
 
   it("wakes the last successful device for another participant's queue event", async () => {
     expect(await eligibility([start, complete, queued])).toBe(true)
@@ -1392,13 +1438,14 @@ describe("ADR-0241 WP0 publication defects", () => {
       .listMessages.mockResolvedValue([
         { id: "a", role: "assistant", createdAt: 1, parts: [{ type: "text", text: "one" }] },
       ])
-    let fail!: () => void
-    client.appendSessionRunEvent.mockImplementationOnce(
-      () => new Promise((_, reject) => (fail = () => reject(new Error("blip"))))
-    )
+    const started = new Promise<() => void>((resolve) => {
+      client.appendSessionRunEvent.mockImplementationOnce(
+        () => new Promise((_, reject) => resolve(() => reject(new Error("blip"))))
+      )
+    })
     const first = publishSharedSessionRun(session.id)
     const retry = publishSharedSessionRun(session.id)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const fail = await started
     fail()
     await expect(Promise.all([first, retry])).resolves.toBeDefined()
     expect(client.appendSessionRunEvent.mock.calls.at(-1)?.[4]).toMatchObject({

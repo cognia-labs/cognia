@@ -3,6 +3,8 @@ import {
   COLLAB_REFRESH_MAX_BACKOFF_MS,
   collabRefreshDelay,
   collabRefreshInFlight,
+  isCollabRefreshStale,
+  getCollabRefreshState,
   installCollabRefreshScheduler,
   isCollabFeedLive,
   requestCollabRefresh,
@@ -107,4 +109,90 @@ describe("the change feed and the timed poll (ADR-0206)", () => {
     await running
     expect(collabRefreshInFlight("acct-inflight")).toBeUndefined()
   })
+})
+
+it("counts quiet failures, leaves skipped attempts neutral and resets after recovery", async () => {
+  const account = "quiet-failure"
+  for (let i = 0; i < 3; i++)
+    await requestCollabRefresh(
+      account,
+      async () => null,
+      () => 1
+    )
+  expect(getCollabRefreshState(account).failures).toBe(3)
+  expect(isCollabRefreshStale(account, 2)).toBe(true)
+  await requestCollabRefresh(account, async () => ({ status: "skipped", reason: "no-org" }))
+  expect(getCollabRefreshState(account).failures).toBe(3)
+  await requestCollabRefresh(
+    account,
+    async () => ({ status: "refreshed", orgId: "org", legs: ["issues"] }) as const as never,
+    () => 3
+  )
+  expect(getCollabRefreshState(account)).toMatchObject({ failures: 0, lastSuccessAt: 3 })
+  expect(isCollabRefreshStale(account, 4)).toBe(false)
+  expect(isCollabRefreshStale(account, 4, { leg: "issues" })).toBe(false)
+  expect(isCollabRefreshStale(account, 4, { workspaceId: "unread" })).toBe(true)
+  expect(getCollabRefreshState(account, { leg: "activity" }).failures).toBe(3)
+})
+
+it("does not hide an offline refresh after only issues were initialized", async () => {
+  const id = "only-issues"
+  await requestCollabRefresh(
+    id,
+    async () => ({ status: "refreshed", orgId: "org", legs: ["issues"] }) as never
+  )
+  await requestCollabRefresh(id, async () => null)
+  expect(isCollabRefreshStale(id, 0, { workspaceId: "first", orgId: "org" })).toBe(true)
+  expect(getCollabRefreshState(id, { leg: "issues" }).failures).toBe(1)
+  await requestCollabRefresh(
+    id,
+    async () =>
+      ({
+        status: "partial",
+        orgId: "org",
+        legs: ["workspaces", "issues"],
+        failedLegs: ["issues"],
+        rosters: { targeted: false, updated: ["first"], removed: [], failed: [] },
+      }) as never
+  )
+  expect(isCollabRefreshStale(id, Date.now(), { workspaceId: "first" })).toBe(false)
+  expect(getCollabRefreshState(id, { leg: "issues" }).failures).toBe(2)
+  expect(getCollabRefreshState(id, { leg: "workspaces" }).failures).toBe(0)
+})
+
+it("tracks failed and recovered roster timestamps independently of issues and other rosters", async () => {
+  const account = "rosters"
+  const a = { orgId: "org", workspaceId: "a" }
+  const b = { orgId: "org", workspaceId: "b" }
+  const refresh = async (time: number, updated: string[], failed: string[], targeted = false) =>
+    requestCollabRefresh(
+      account,
+      async () =>
+        ({
+          status: failed.length ? "partial" : "refreshed",
+          orgId: "org",
+          legs: ["workspaces"],
+          rosters: { targeted, updated, failed, removed: [] },
+        }) as never,
+      () => time
+    )
+  await refresh(10, ["a", "b"], [])
+  await refresh(20, ["a"], ["b"])
+  expect(getCollabRefreshState(account)).toMatchObject({ failures: 1, lastSuccessAt: 10 })
+  await requestCollabRefresh(
+    account,
+    async () => ({ status: "refreshed", orgId: "org", legs: ["issues"] }) as never,
+    () => 25
+  )
+  expect(isCollabRefreshStale(account, 25, a)).toBe(false)
+  expect(isCollabRefreshStale(account, 25, b)).toBe(true)
+  expect(getCollabRefreshState(account, b).lastSuccessAt).toBe(10)
+  await refresh(30, ["b"], [], true)
+  expect(isCollabRefreshStale(account, 30, b)).toBe(false)
+  expect(getCollabRefreshState(account, a).lastSuccessAt).toBe(20)
+  expect(getCollabRefreshState(account, b).lastSuccessAt).toBe(30)
+  expect(
+    getCollabRefreshState(account, { orgId: "other", workspaceId: "b" }).lastSuccessAt
+  ).toBeNull()
+  expect(getCollabRefreshState(account, { leg: "issues" }).lastSuccessAt).toBe(25)
 })

@@ -23,13 +23,10 @@ import { removeCollabWorkspace, replaceCollabWorkspaces } from "@/lib/db/collab-
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import {
   pruneWorkspaceRosters,
-  putOrgMembership,
-  putWorkspaceMembership,
-  removeOrgMembership,
   removeOrgMembershipProjection,
   removeWorkspaceRoster,
   replaceWorkspaceRoster,
-  retainWorkspacesForUser,
+  replaceUserMemberships,
 } from "@/lib/db/identity"
 
 import {
@@ -38,6 +35,7 @@ import {
   type CollabIssue,
   type CollabPlan,
   type CollabRun,
+  type CollabWorkspaceMember,
 } from "./client"
 
 /**
@@ -155,35 +153,7 @@ export async function pullCollabMemberships(
   }
   const userId = memberships.userId
 
-  if (memberships.orgRole) {
-    await putOrgMembership({
-      orgId: scope.orgId,
-      userId,
-      role: memberships.orgRole,
-      now: at,
-    })
-  } else {
-    // Absent means absent. Leaving a stale org membership behind is exactly
-    // what would stop somebody reading as a guest after they were removed from
-    // the org but kept in a workspace.
-    await removeOrgMembership(scope.orgId, userId)
-  }
-
-  await retainWorkspacesForUser({
-    userId,
-    orgId: scope.orgId,
-    keep: new Set(memberships.workspaces.map((entry) => entry.workspaceId)),
-  })
-  for (const entry of memberships.workspaces) {
-    await putWorkspaceMembership({
-      workspaceId: entry.workspaceId,
-      orgId: scope.orgId,
-      userId,
-      role: entry.role,
-      ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
-      now: at,
-    })
-  }
+  await replaceUserMemberships(memberships, at)
 
   return {
     userId,
@@ -192,7 +162,15 @@ export async function pullCollabMemberships(
   }
 }
 
+export interface RosterRefresh {
+  targeted: boolean
+  updated: string[]
+  failed: string[]
+  removed: string[]
+}
+
 export interface PullCollabWorkspacesResult {
+  rosters: RosterRefresh
   /** Workspaces the mirror now holds for this org. */
   workspaces: number
   /** People across every roster pulled, counting somebody in two once each. */
@@ -211,12 +189,9 @@ export interface PullCollabWorkspacesResult {
  * reports only the caller, so without this the projection knows exactly one
  * person per workspace — which is not a roster.
  *
- * # One request per workspace, and that is the cost
- *
- * The server scopes a roster to the workspace it belongs to, so there is no
- * single call that returns all of them. The fan-out is bounded by how many
- * workspaces this person can see, which is small by construction — but it is a
- * real cost and it is why this runs on refresh rather than per render.
+ * Publish the active workspace first. New services return up to 20 other
+ * rosters per request. For older services bound concurrent single reads.
+ * Apply each batch in directory order because workspaces can share members.
  *
  * A roster that fails leaves that workspace's rows alone and does not abort the
  * rest: one workspace losing read access must not blank the others. A roster
@@ -229,7 +204,7 @@ export interface PullCollabWorkspacesResult {
  */
 export async function pullCollabWorkspaces(
   client: CollabClient,
-  scope: { orgId: string; callerId?: string },
+  scope: { orgId: string; callerId?: string; priorityWorkspaceId?: string | null },
   deps: PullCollabIssuesDeps = {}
 ): Promise<PullCollabWorkspacesResult> {
   const now = deps.now ?? (() => Date.now())
@@ -261,41 +236,78 @@ export async function pullCollabWorkspaces(
     ...(scope.callerId ? { exceptUserId: scope.callerId } : {}),
   })
 
+  const result = await pullCollabRosters(
+    client,
+    scope.orgId,
+    rows.map((row) => row.id),
+    fetchedAt,
+    false,
+    scope.priorityWorkspaceId,
+    workspaces[0]?.rosterBatch === true
+  )
+  return { workspaces: rows.length, ...result, fetchedAt }
+}
+
+const ROSTER_CONCURRENCY = 4
+
+export async function pullCollabRosters(
+  client: CollabClient,
+  orgId: string,
+  workspaceIds: readonly string[],
+  fetchedAt: number,
+  targeted: boolean,
+  priorityWorkspaceId?: string | null,
+  supportsBatch = false
+): Promise<{ members: number; rosters: RosterRefresh }> {
+  const rosters: RosterRefresh = { targeted, updated: [], failed: [], removed: [] }
   let members = 0
-  for (const workspace of rows) {
-    let roster
-    try {
-      roster = await client.listWorkspaceMembers(scope.orgId, workspace.id)
-    } catch (cause) {
-      if (isAccessRefusal(cause)) {
-        // Read access went between the listing and the roster call, and the
-        // server said so: the newer answer wins, and this workspace leaves
-        // the directory with its roster.
-        await removeWorkspaceRoster(scope.orgId, workspace.id)
-        await removeCollabWorkspace(scope.orgId, workspace.id)
+  async function apply(workspaceId: string, people: CollabWorkspaceMember[] | undefined) {
+    if (people === undefined) {
+      await removeWorkspaceRoster(orgId, workspaceId)
+      await removeCollabWorkspace(orgId, workspaceId)
+      rosters.removed.push(workspaceId)
+      return
+    }
+    await replaceWorkspaceRoster({ workspaceId, orgId, members: people, now: fetchedAt })
+    rosters.updated.push(workspaceId)
+    members += people.length
+  }
+  async function singles(ids: readonly string[]) {
+    for (let i = 0; i < ids.length; i += ROSTER_CONCURRENCY) {
+      const batch = ids.slice(i, i + ROSTER_CONCURRENCY)
+      const results = await Promise.allSettled(
+        batch.map(async (id) => client.listWorkspaceMembers(orgId, id))
+      )
+      for (const [index, result] of results.entries()) {
+        const id = batch[index]
+        if (result.status === "fulfilled") await apply(id, result.value)
+        else if (isAccessRefusal(result.reason)) await apply(id, undefined)
+        else rosters.failed.push(id)
+      }
+    }
+  }
+  // Publish the open workspace before waiting for any unrelated roster.
+  const priority =
+    priorityWorkspaceId && workspaceIds.includes(priorityWorkspaceId) ? priorityWorkspaceId : null
+  if (priority) await singles([priority])
+  const rest = priority ? workspaceIds.filter((id) => id !== priority) : workspaceIds
+  if (supportsBatch && rest.length > 1) {
+    for (let i = 0; i < rest.length; i += 20) {
+      const ids = rest.slice(i, i + 20)
+      let page: Record<string, CollabWorkspaceMember[]>
+      try {
+        page = await client.listWorkspaceRosters(orgId, ids)
+      } catch (error) {
+        // A rolling deployment can still route this page to the previous service.
+        if (error instanceof CollabError && (error.status === 404 || error.status === 405))
+          await singles(ids)
+        else rosters.failed.push(...ids)
         continue
       }
-      // Anything else (offline, a 5xx) is not an answer about access. Leaving
-      // the rows untouched is right: the alternative is emptying a roster
-      // because a request failed.
-      continue
+      for (const id of ids) await apply(id, Object.hasOwn(page, id) ? page[id] : undefined)
     }
-    await replaceWorkspaceRoster({
-      workspaceId: workspace.id,
-      orgId: scope.orgId,
-      members: roster.map((member) => ({
-        userId: member.userId,
-        displayName: member.displayName,
-        role: member.role,
-        orgMember: member.orgMember,
-        ...(member.expiresAt !== undefined ? { expiresAt: member.expiresAt } : {}),
-      })),
-      now: fetchedAt,
-    })
-    members += roster.length
-  }
-
-  return { workspaces: rows.length, members, fetchedAt }
+  } else await singles(rest)
+  return { members, rosters }
 }
 
 /**

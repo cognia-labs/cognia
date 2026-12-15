@@ -22,10 +22,11 @@
  */
 
 import { refreshCollabPlaneQuietly, type RefreshCollabPlaneResult } from "./refresh"
-import { requestCollabRefresh } from "./refresh-scheduler"
+import { requestFreshCollabRefresh } from "./refresh-scheduler"
 import type {
   CollabClient,
   CollabWorkspace,
+  CollabOrgRosterPerson,
   CollabWorkspaceState,
   CollabInvitation,
   CollabInvitationQuery,
@@ -34,7 +35,7 @@ import type {
 } from "./client"
 import type { CurrentCollabContext } from "./runtime-client"
 
-import type { OrgRole, WorkspaceRole } from "@/types/identity"
+import { isWorkspaceSeatActive, type OrgRole, type WorkspaceRole } from "@/types/identity"
 
 export interface MembershipAdminDeps {
   /** Injectable so a test observes the refresh without a network. */
@@ -43,11 +44,18 @@ export interface MembershipAdminDeps {
 
 function refreshAfter(
   context: CurrentCollabContext,
-  deps: MembershipAdminDeps
+  deps: MembershipAdminDeps,
+  rosterWorkspaceIds?: string[]
 ): Promise<RefreshCollabPlaneResult | null> {
   const refresh =
-    deps.refresh ?? ((localAccountId: string) => refreshCollabPlaneQuietly({ localAccountId }))
-  return requestCollabRefresh(context.localAccountId, refresh)
+    deps.refresh ??
+    ((localAccountId: string) =>
+      refreshCollabPlaneQuietly({
+        localAccountId,
+        legs: ["workspaces"],
+        ...(rosterWorkspaceIds ? { rosterWorkspaceIds } : {}),
+      }))
+  return requestFreshCollabRefresh(context.localAccountId, refresh)
 }
 
 export interface InviteToWorkspaceInput {
@@ -139,7 +147,56 @@ export async function changeWorkspaceRole(
     role: input.role,
     reason: input.reason,
   })
-  await refreshAfter(context, deps)
+  await refreshAfter(context, deps, [input.workspaceId])
+}
+
+export interface AssignWorkspaceSeatsInput {
+  people: Pick<CollabOrgRosterPerson, "userId" | "seats">[]
+  workspaceIds: string[]
+  reason: string
+}
+
+export type SeatAssignmentResult = { userId: string; workspaceId: string } & (
+  { status: "existing" | "assigned" } | { status: "failed"; cause: unknown }
+)
+
+/** An assignment adds a new member seat only. Existing roles and end dates
+ * stay as they are, including seats granted since the roster was read. */
+export async function assignWorkspaceSeats(
+  context: CurrentCollabContext,
+  input: AssignWorkspaceSeatsInput,
+  deps: MembershipAdminDeps = {}
+): Promise<SeatAssignmentResult[]> {
+  const results: SeatAssignmentResult[] = []
+  const changed = new Set<string>()
+  for (const person of input.people) {
+    const now = Date.now()
+    const existing = new Set(
+      person.seats
+        .filter((seat) => isWorkspaceSeatActive(seat, now))
+        .map((seat) => seat.workspaceId)
+    )
+    for (const workspaceId of input.workspaceIds) {
+      const seat = { userId: person.userId, workspaceId }
+      if (existing.has(workspaceId)) {
+        results.push({ ...seat, status: "existing" })
+        continue
+      }
+      try {
+        await context.client.setWorkspaceMember(context.orgId, workspaceId, person.userId, {
+          role: "member",
+          reason: input.reason,
+          createOnly: true,
+        })
+        changed.add(workspaceId)
+        results.push({ ...seat, status: "assigned" })
+      } catch (cause) {
+        results.push({ ...seat, status: "failed", cause })
+      }
+    }
+  }
+  if (changed.size) await refreshAfter(context, deps, [...changed])
+  return results
 }
 
 export interface RemoveFromWorkspaceInput {
@@ -159,7 +216,7 @@ export async function removeFromWorkspace(
     input.userId,
     input.reason
   )
-  await refreshAfter(context, deps)
+  await refreshAfter(context, deps, [input.workspaceId])
 }
 
 export interface RenewWorkspaceSeatInput {
@@ -180,10 +237,12 @@ export async function renewWorkspaceSeat(
     expiresAt: input.expiresAt,
     reason: input.reason,
   })
-  await refreshAfter(context, deps)
+  await refreshAfter(context, deps, [input.workspaceId])
 }
 
 export interface ChangeOrgRoleInput {
+  /** Refresh the open workspace immediately when the edit started there. */
+  workspaceId?: string
   userId: string
   role: OrgRole
   reason: string
@@ -198,7 +257,10 @@ export async function changeOrgRole(
     role: input.role,
     reason: input.reason,
   })
-  await refreshAfter(context, deps)
+  // People re-reads its own server page as soon as the role commits.
+  // A workspace panel needs its changed seat before reporting completion.
+  if (input.workspaceId) await refreshAfter(context, deps, [input.workspaceId])
+  else void refreshAfter(context, deps)
 }
 
 export interface TransferOrgOwnershipInput {
@@ -221,6 +283,21 @@ export async function transferOrgOwnership(
     previousOwnerRole: input.previousOwnerRole,
     reason: input.reason,
   })
+  await refreshAfter(context, deps)
+}
+
+export interface SetOrgMemberPausedInput {
+  userId: string
+  paused: boolean
+  reason: string
+}
+
+export async function setOrgMemberPaused(
+  context: CurrentCollabContext,
+  { userId, paused, reason }: SetOrgMemberPausedInput,
+  deps: MembershipAdminDeps = {}
+): Promise<void> {
+  await context.client.setOrgMemberPaused(context.orgId, userId, { paused, reason })
   await refreshAfter(context, deps)
 }
 
@@ -325,6 +402,7 @@ export type MembershipAdminClient = Pick<
   | "leaveWorkspace"
   | "setWorkspaceSeatExpiry"
   | "setOrgMemberRole"
+  | "setOrgMemberPaused"
   | "transferOrgOwnership"
   | "offboardOrgMember"
   | "createSharedWorkspace"

@@ -282,6 +282,23 @@ describe("presentation", () => {
   }
   const context = { orgId: ORG, endpoint: ENDPOINT }
 
+  it("routes an expiring seat to its org's members panel and renewal action", async () => {
+    const shown = await describeCollabNotification(
+      row(1, {
+        kind: "workspace.seat_expiring",
+        dedupeKey: "seat:w/1:usr_1:500",
+        subject: { entity: "workspace_seat", id: "usr_1" },
+        workspaceId: "w/1",
+      }),
+      context,
+      describeDeps()
+    )
+    expect(shown.href).toBe(
+      "/workspace/shared?org=org_acme&id=w%2F1&renew=usr_1&end=500#workspace-members"
+    )
+    expect(shown.title).toContain("seatExpiringTitle")
+  })
+
   it("names the actor and the issue from the mirrors, linking to the shared issue", async () => {
     await expect(describeCollabNotification(row(1), context, describeDeps())).resolves.toEqual({
       title: 'issueAssignedTitle({"actor":"Bob"})',

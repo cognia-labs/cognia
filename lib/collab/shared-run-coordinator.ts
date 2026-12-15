@@ -359,64 +359,58 @@ export function sharedMessageSendContent(parts: unknown[]): SendContent {
   })
 }
 
-/** Only the last successful executor may automatically drain another participant's request.
- * The atomic server claim remains the authority for released/expired lease fencing.
- */
-export async function canAutomaticallyDrainSharedQueue(
-  context: CurrentCollabContext,
-  sessionId: string,
-  boundary: number,
+interface AutomaticDrain {
+  boundary: number
+  userId: string
   deviceId: string | null
-): Promise<boolean> {
-  if (!deviceId || !Number.isSafeInteger(boundary) || boundary < 1) return false
-  let cursor = 0
-  let started: SessionEvent | undefined
-  let completed = false
-  while (cursor < boundary) {
-    const events = await context.client.listSessionEvents(context.orgId, sessionId, cursor)
-    const previous = cursor
-    for (const event of events) {
-      if (event.sequence > boundary) break
-      if (event.sessionId !== sessionId || event.sequence !== cursor + 1) return false
-      cursor = event.sequence
-      if (event.kind === "run.started") {
-        started = event
-        completed = false
-      } else if (started && event.actor.id === started.actor.id) {
-        if (event.kind === "run.completed") completed = true
-        if (event.kind === "run.failed") completed = false
-      }
-    }
-    if (cursor === previous) return false
-  }
-  return (
-    !!started &&
-    completed &&
-    started.payload.deviceId === deviceId &&
-    started.payload.executorUserId === context.userId
-  )
 }
 
-/** Replay only authoritative events at the queued boundary, then seed a fresh runtime. */
+/**
+ * Replay the queued transcript and, for an automatic wakeup, the latest
+ * executor in one pass. A newer executor boundary must not extend the prompt.
+ * The server claim remains authoritative for lease fencing.
+ */
 export async function sharedRequestTranscript(
   client: CollabClient,
   orgId: string,
   sessionId: string,
-  contextSequence: number
-): Promise<SendContent> {
+  contextSequence: number,
+  automatic?: AutomaticDrain
+): Promise<SendContent | null> {
   if (!Number.isSafeInteger(contextSequence) || contextSequence < 1)
     throw new Error("Invalid shared request context boundary")
+  if (
+    automatic &&
+    (!automatic.deviceId ||
+      !Number.isSafeInteger(automatic.boundary) ||
+      automatic.boundary < contextSequence)
+  )
+    return null
+  const boundary = automatic?.boundary ?? contextSequence
   const messages = new Map<string, { role: string; parts: unknown[] }>()
+  let started: SessionEvent | undefined
+  let completed = false
   let cursor = 0
-  while (cursor < contextSequence) {
+  while (cursor < boundary) {
     const previousCursor = cursor
     const events = await client.listSessionEvents(orgId, sessionId, cursor)
-    if (!events.length) throw new Error("Shared request context is incomplete")
     for (const event of events) {
-      if (event.sequence > contextSequence) break
-      if (event.sessionId !== sessionId || event.sequence !== cursor + 1)
+      if (event.sequence > boundary) break
+      if (event.sessionId !== sessionId || event.sequence !== cursor + 1) {
+        if (automatic) return null
         throw new Error("Shared request context has a sequence gap")
+      }
       cursor = event.sequence
+      if (automatic) {
+        if (event.kind === "run.started") {
+          started = event
+          completed = false
+        } else if (started && event.actor.id === started.actor.id) {
+          if (event.kind === "run.completed") completed = true
+          if (event.kind === "run.failed") completed = false
+        }
+        if (cursor > contextSequence) continue
+      }
       const payload = event.payload as Record<string, unknown>
       if (
         event.kind === "message.created" &&
@@ -435,8 +429,22 @@ export async function sharedRequestTranscript(
         messages.delete(payload.targetMessageId)
       }
     }
-    if (cursor === previousCursor) throw new Error("Shared request context boundary is unavailable")
+    if (cursor === previousCursor) {
+      if (automatic) return null
+      throw new Error(
+        events.length
+          ? "Shared request context boundary is unavailable"
+          : "Shared request context is incomplete"
+      )
+    }
   }
+  if (
+    automatic &&
+    (!completed ||
+      started?.payload.deviceId !== automatic.deviceId ||
+      started.payload.executorUserId !== automatic.userId)
+  )
+    return null
   const content: SendContentBlock[] = [
     {
       type: "text",

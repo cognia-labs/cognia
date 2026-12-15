@@ -83,6 +83,7 @@ import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { CollabClient, CollabNotification, CollabNotificationReadCursor } from "./client"
 import { subscribeCollabNotificationSignals, type CollabNotificationSignal } from "./feed"
 import { resolveCollabClient } from "./refresh"
+import { sharedWorkspaceHref } from "./shared-workspaces"
 import { targetedInviteHref } from "./targeted-invite-link"
 
 const log = loggers.shell
@@ -329,6 +330,16 @@ export async function describeCollabNotification(
   }
 
   switch (row.kind) {
+    case "workspace.seat_expiring": {
+      const end = Number(row.dedupeKey.split(":").at(-1))
+      return {
+        title: t("seatExpiringTitle"),
+        body: t("seatExpiringBody"),
+        href: row.workspaceId
+          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&renew=${encodeURIComponent(row.subject.id)}${end > 0 ? `&end=${end}` : ""}#workspace-members`
+          : undefined,
+      }
+    }
     case "issue.assigned":
       return {
         title: t("issueAssignedTitle", { actor }),
@@ -969,7 +980,7 @@ export function installCollabNotificationsSync(
   localAccountId: string,
   deps: InstallCollabNotificationsSyncDeps = {}
 ): () => void {
-  // The brain's IndexedDB shim exposes window without DOM event methods.
+  // Older brain shims expose window without DOM event methods.
   const windowRef =
     deps.window ??
     (typeof window === "undefined" || typeof window.addEventListener !== "function"

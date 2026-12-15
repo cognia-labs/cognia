@@ -41,6 +41,8 @@ import {
   pullCollabIssues,
   pullCollabMemberships,
   pullCollabWorkspaces,
+  pullCollabRosters,
+  type RosterRefresh,
 } from "./sync"
 
 const log = loggers.shell
@@ -69,7 +71,9 @@ export const ALL_COLLAB_REFRESH_LEGS: readonly CollabRefreshLeg[] = [
 export type RefreshCollabPlaneResult =
   | { status: "skipped"; reason: CollabSkipReason }
   | {
-      status: "refreshed"
+      status: "refreshed" | "partial"
+      rosters?: RosterRefresh
+      failedLegs?: CollabRefreshLeg[]
       orgId: string
       userId: string
       /**
@@ -109,6 +113,8 @@ export interface RefreshCollabPlaneDeps {
   now?: () => number
   /** Refresh only these legs; every leg when absent. */
   legs?: readonly CollabRefreshLeg[]
+  /** Limit a workspace leg to the seats touched by a membership write. */
+  rosterWorkspaceIds?: readonly string[]
 }
 
 /**
@@ -194,6 +200,13 @@ async function forgettingRefusedOrg<T>(orgId: string, step: () => Promise<T>): P
 export async function refreshCollabPlane(
   deps: RefreshCollabPlaneDeps = {}
 ): Promise<RefreshCollabPlaneResult> {
+  return runRefresh(deps, false)
+}
+
+async function runRefresh(
+  deps: RefreshCollabPlaneDeps,
+  quiet: boolean
+): Promise<RefreshCollabPlaneResult> {
   const localAccountId = deps.localAccountId ?? getActiveAccountId()
 
   const resolved = await resolveCollabClient({ ...deps, localAccountId })
@@ -237,33 +250,56 @@ export async function refreshCollabPlane(
   // and doing that before this caller's own memberships are settled would let
   // a roster's `orgMember` fact race the authoritative answer about oneself.
   const legs = new Set(deps.legs ?? ALL_COLLAB_REFRESH_LEGS)
-  const workspaces = legs.has("workspaces")
-    ? await pullCollabWorkspaces(
+  const failedLegs: CollabRefreshLeg[] = []
+  async function run<T>(leg: CollabRefreshLeg, empty: T, pull: () => Promise<T>): Promise<T> {
+    if (!legs.has(leg)) return empty
+    try {
+      return await pull()
+    } catch (error) {
+      if (!quiet) throw error
+      log.warn("collab: refresh leg failed", { leg, error: String(error) })
+      failedLegs.push(leg)
+      return empty
+    }
+  }
+  const workspaces = await run<{ members: number; rosters?: RosterRefresh }>(
+    "workspaces",
+    { members: 0 },
+    async () => {
+      if (deps.rosterWorkspaceIds)
+        return pullCollabRosters(
+          client,
+          binding.orgId,
+          deps.rosterWorkspaceIds,
+          deps.now?.() ?? Date.now(),
+          true
+        )
+      const { loadActiveProjectId } = await import("@/lib/db/projects")
+      return pullCollabWorkspaces(
         client,
-        { orgId: binding.orgId, callerId: memberships.userId },
-        ...(deps.now ? [{ now: deps.now }] : [])
+        {
+          orgId: binding.orgId,
+          callerId: memberships.userId,
+          priorityWorkspaceId: await loadActiveProjectId(),
+        },
+        deps.now ? { now: deps.now } : {}
       )
-    : { members: 0 }
-  const issues = legs.has("issues")
-    ? await pullCollabIssues(
-        client,
-        { orgId: binding.orgId },
-        ...(deps.now ? [{ now: deps.now }] : [])
-      )
-    : { count: 0 }
-  // Last, because it is the only leg the board does not need. Issues are what
-  // a person opens the app for; plans and runs say what is happening TO them,
-  // and a slow activity listing must not delay the rows it annotates.
-  const activity = legs.has("activity")
-    ? await pullCollabActivity(
-        client,
-        { orgId: binding.orgId },
-        ...(deps.now ? [{ now: deps.now }] : [])
-      )
-    : { plans: 0, runs: 0 }
-
+    }
+  )
+  if (workspaces.rosters?.failed.length) failedLegs.push("workspaces")
+  const issues = await run<{ count: number }>("issues", { count: 0 }, () =>
+    pullCollabIssues(client, { orgId: binding.orgId }, ...(deps.now ? [{ now: deps.now }] : []))
+  )
+  const activity = await run<{ plans: number; runs: number }>(
+    "activity",
+    { plans: 0, runs: 0 },
+    () =>
+      pullCollabActivity(client, { orgId: binding.orgId }, ...(deps.now ? [{ now: deps.now }] : []))
+  )
   return {
-    status: "refreshed",
+    status: failedLegs.length ? "partial" : "refreshed",
+    ...(failedLegs.length ? { failedLegs } : {}),
+    ...(workspaces.rosters ? { rosters: workspaces.rosters } : {}),
     orgId: binding.orgId,
     userId: memberships.userId,
     ...(reconciledFrom ? { reconciledFrom } : {}),
@@ -288,7 +324,7 @@ export async function refreshCollabPlaneQuietly(
   deps: RefreshCollabPlaneDeps = {}
 ): Promise<RefreshCollabPlaneResult | null> {
   try {
-    return await refreshCollabPlane(deps)
+    return await runRefresh(deps, true)
   } catch (error) {
     log.warn("collab: refresh failed", { error: String(error) })
     return null
