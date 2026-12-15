@@ -192,6 +192,7 @@ describe("collectRoutingSamples", () => {
 
     const [row] = await listRoutingSamples(db)
     expect(row).toEqual({
+      sourceUpdatedAt: NOW - 5_000,
       sampleId: sampleIdFor("run-a", "decision-run-a"),
       runId: "run-a",
       groupId: "session-run-a",
@@ -381,5 +382,46 @@ describe("collectRoutingSamples", () => {
     const result = await collectRoutingSamples(db, dependencies, { since: NOW, limit: 2 })
     expect(result.scanned).toBe(2)
     expect(dependencies.readArtifact.mock.calls.map(([runId]) => runId)).toEqual(["run-b", "run-c"])
+  })
+})
+
+it("uses the indexed end window and reads inputs only for changed runs on a maintenance sweep", async () => {
+  const old = run("old", { terminalAt: NOW - 100_000, updatedAt: NOW - 100_000 })
+  const fresh = run("fresh")
+  await seedRun(old)
+  await seedRun(fresh)
+  const d = deps()
+  const scan = jest.spyOn(db.fusionRuns, "toArray")
+  const options = { since: NOW - 10_000, incremental: true }
+  expect((await collectRoutingSamples(db, d, options)).collected).toBe(1)
+  expect((await collectRoutingSamples(db, d, options)).collected).toBe(0)
+  expect(scan).not.toHaveBeenCalled()
+  expect(d.readArtifact).toHaveBeenCalledTimes(1)
+  await db.fusionRuns.update(fresh.runId, { updatedAt: NOW })
+  expect((await collectRoutingSamples(db, d, options)).collected).toBe(1)
+  expect(d.readArtifact).toHaveBeenCalledTimes(2)
+})
+
+it("resumes after restart without scanning unchanged runs and retries a locked artifact", async () => {
+  for (let i = 0; i < 40; i++) await seedRun(run("history-" + i))
+  const options = { incremental: true }
+  const first = await collectRoutingSamples(
+    db,
+    deps({ "input-history-3": new Error("locked") }),
+    options
+  )
+  expect(first).toMatchObject({ scanned: 40, collected: 39 })
+  db.close()
+  await db.open()
+  const second = await collectRoutingSamples(db, deps({}, NOW + 1), options)
+  expect(second).toMatchObject({ scanned: 1, collected: 1 })
+  expect(await collectRoutingSamples(db, deps({}, NOW + 2), options)).toMatchObject({
+    scanned: 0,
+    collected: 0,
+  })
+  await db.fusionRuns.update("history-7", { updatedAt: NOW + 2 })
+  expect(await collectRoutingSamples(db, deps({}, NOW + 3), options)).toMatchObject({
+    scanned: 1,
+    collected: 1,
   })
 })

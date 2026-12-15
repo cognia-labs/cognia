@@ -1168,3 +1168,48 @@ describe("committed call results", () => {
     ).toEqual({ text: "t" })
   })
 })
+
+it("seals a queued utility row on its result and releases a confirmed unbilled cancellation", async () => {
+  const { store, db } = harness()
+  const runId = "batch"
+  const fence = await running(store, runId, { origin: "utility", surface: "utilityLedger" })
+  const id = await dispatch(store, runId, fence, 10000, "utility:batches.create")
+  await store.markUnknown(id, "batch:" + "a".repeat(64))
+  await store.settleCall(id, {
+    status: "failed",
+    usage: { inputTokens: 0, outputTokens: 0 },
+    semantics: SEMANTICS,
+    providerRequestId: null,
+    errorClass: "cancelled",
+  })
+  expect(await store.getRun(runId)).toMatchObject({
+    status: "cancelled",
+    costStatus: "actual",
+    budget: { spentMicrousd: 0 },
+  })
+  expect((await db.fusionCallAttempts.get(id))?.state).toBe("RECONCILED")
+})
+
+it("estimates only overdue batch rows once without resolving other UNKNOWN calls", async () => {
+  const { store, clock, db } = harness()
+  const batch = "utility:batches.create"
+  const windowMs = 48 * 60 * 60 * 1000
+  const fence = await running(store, "unread", { origin: "utility", surface: "utilityLedger" })
+  const id = await dispatch(store, "unread", fence, 10000, batch)
+  await store.markUnknown(id, "batch:" + "d".repeat(64))
+  const other = await dispatch(store, "chat", await running(store, "chat"), 15000)
+  await store.markUnknown(other, "timeout_after_send")
+  clock.t += windowMs - 1
+  expect(await store.reconcileExpiredUnknown(windowMs, batch)).toBe(0)
+  clock.t++
+  expect(await store.reconcileExpiredUnknown(windowMs, batch)).toBe(1)
+  expect(await store.reconcileExpiredUnknown(windowMs, batch)).toBe(0)
+  expect(await store.getRun("unread")).toMatchObject({
+    status: "failed",
+    costStatus: "estimated",
+    budget: { spentMicrousd: 10000 },
+  })
+  expect((await store.runSummary("unread"))?.uncertainMicrousd).toBe(0)
+  expect((await db.fusionCallAttempts.get(other))?.state).toBe("UNKNOWN")
+  expect((await db.fusionLedger.toArray()).filter((row) => row.kind === "settle")).toHaveLength(1)
+})

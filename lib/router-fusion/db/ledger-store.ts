@@ -1681,6 +1681,9 @@ export class FusionLedgerStore {
       : null
 
     const db = this.db
+    const submittedBatch =
+      attempt0.logicalStepId === "utility:batches.create" &&
+      attempt0.unknownReason?.startsWith("batch:")
     return db.transaction(
       "rw",
       [
@@ -1691,6 +1694,7 @@ export class FusionLedgerStore {
         db.fusionCallAttempts,
         db.fusionLedger,
         db.fusionOutbox,
+        ...(submittedBatch ? [db.fusionSessionLocks] : []),
       ],
       async (): Promise<SettleOutcome> => {
         const attempt = await db.fusionCallAttempts.get(attemptId)
@@ -1810,7 +1814,16 @@ export class FusionLedgerStore {
             providerRequestId: input.providerRequestId,
             settledAt: now,
           })
+        if (submittedBatch) run.costStatus = priced.status
         await this.saveRun(run)
+        if (submittedBatch && !isTerminalRunStatus(run.status)) {
+          await this.finalizeRun(run.runId, run.fencingToken, {
+            status: input.errorClass === "cancelled" ? "cancelled" : input.status,
+            ...(input.errorClass
+              ? { error: { code: input.errorClass, message: "batches.create" } }
+              : {}),
+          })
+        }
         return {
           actualMicrousd: priced.amount,
           frozen: run.budget.frozen,
@@ -1939,11 +1952,12 @@ export class FusionLedgerStore {
    * for the provider): after `maxAgeMs` the held reservation is booked as an
    * estimated cost. Never zero — UNKNOWN is not free.
    */
-  async reconcileExpiredUnknown(maxAgeMs: number): Promise<number> {
+  async reconcileExpiredUnknown(maxAgeMs: number, logicalStepId?: string): Promise<number> {
     const cutoff = this.now() - maxAgeMs
     const unknown = await this.db.fusionCallAttempts.where("state").equals("UNKNOWN").toArray()
     let reconciled = 0
     for (const attempt of unknown) {
+      if (logicalStepId !== undefined && attempt.logicalStepId !== logicalStepId) continue
       if ((attempt.dispatchedAt ?? attempt.createdAt) > cutoff) continue
       await this.settleCall(attempt.attemptId, {
         status: "failed",

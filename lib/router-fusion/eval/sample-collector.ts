@@ -28,7 +28,7 @@ import { isTerminalRunStatus } from "@cognia/router-fusion"
 
 import type { FusionDB } from "../db/fusion-db"
 import { decodeRunInput } from "../db/run-input"
-import type { FusionRoutingSampleRow, FusionRunRow } from "../db/types"
+import type { FusionRoutingSampleRow, FusionRunRow, FusionRouteDecisionRow } from "../db/types"
 import { runFeatures } from "../routing/run-route"
 import {
   encodeRoutingFeatures,
@@ -68,6 +68,8 @@ export interface CollectRoutingSamplesOptions {
   since?: number
   /** Stop after this many runs are scanned. */
   limit?: number
+  /** Maintenance sweeps skip samples already current for the source revision. */
+  incremental?: boolean
 }
 
 export interface CollectRoutingSamplesResult {
@@ -81,25 +83,24 @@ export async function qualityStatusOf(
   db: FusionDB,
   runId: string
 ): Promise<"accepted" | "degraded" | "unknown" | null> {
-  const events = await db.fusionRunEvents.where("runId").equals(runId).toArray()
-  events.sort((left, right) => left.seq - right.seq)
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    if (events[index].type !== "answer.completed") continue
-    const status = events[index].payload.quality_status
-    if (status === "accepted" || status === "degraded" || status === "unknown") return status
-    return null
-  }
-  return null
+  const latest = await db.fusionRunEvents
+    .where("runId")
+    .equals(runId)
+    .reverse()
+    .filter((event) => event.type === "answer.completed")
+    .first()
+  const status = latest?.payload.quality_status
+  return status === "accepted" || status === "degraded" || status === "unknown" ? status : null
 }
 
 async function sampleOf(
   db: FusionDB,
   run: FusionRunRow,
+  decisionRow: FusionRouteDecisionRow | undefined,
   deps: CollectRoutingSamplesDeps
 ): Promise<FusionRoutingSampleRow | RoutingSampleSkipReason> {
   if (!isTerminalRunStatus(run.status)) return "not_terminal"
   if (run.costStatus === "pending") return "cost_pending"
-  const decisionRow = await db.fusionRouteDecisions.get(run.decisionId)
   if (!decisionRow) return "no_decision"
   const propensity = rulesPropensity(decisionRow.decision, run.actionId)
   if (propensity === null || propensity === 0) return "no_action_selected"
@@ -118,6 +119,7 @@ async function sampleOf(
   const qualityStatus = await qualityStatusOf(db, run.runId)
   const now = deps.now()
   return {
+    sourceUpdatedAt: run.updatedAt,
     sampleId: sampleIdFor(run.runId, run.decisionId),
     runId: run.runId,
     groupId: run.sessionId ?? run.runId,
@@ -155,24 +157,79 @@ export async function collectRoutingSamples(
   deps: CollectRoutingSamplesDeps,
   options: CollectRoutingSamplesOptions = {}
 ): Promise<CollectRoutingSamplesResult> {
-  const runs = await db.fusionRuns.toArray()
+  const { since, limit } = options
+  // Checkpoint only complete scans. Read the lower bound BEFORE scanning,
+  // inclusively, so a concurrent write in the same millisecond is retried.
+  const track = options.incremental && limit === undefined
+  const startAt = deps.now()
+  const id = since === undefined ? "all" : "window"
+  const cursor = track ? await db.fusionRoutingCursors.get(id) : undefined
+  const resume =
+    cursor &&
+    cursor.featuresVersion === ROUTING_FEATURES_VERSION &&
+    cursor.since <= (since ?? 0) &&
+    cursor.startAt <= startAt
+  const retryRunIds: string[] = []
+  const collection = db.fusionRuns.orderBy("createdAt")
+  const runs = resume
+    ? await db.fusionRuns
+        .where("updatedAt")
+        .aboveOrEqual(cursor.startAt)
+        .or("runId")
+        .anyOf(cursor.retryRunIds)
+        .and((run) => (run.terminalAt ?? run.updatedAt) >= (since ?? 0))
+        .toArray()
+    : since === undefined
+      ? await (limit === undefined ? collection : collection.limit(limit)).toArray()
+      : await db.fusionRuns
+          .where("terminalAt")
+          .aboveOrEqual(since)
+          .or("updatedAt")
+          .aboveOrEqual(since)
+          .and((run) => (run.terminalAt ?? run.updatedAt) >= since)
+          .toArray()
   runs.sort(
     (left, right) => left.createdAt - right.createdAt || left.runId.localeCompare(right.runId)
   )
-  const candidates = runs
-    .filter(
-      (run) => options.since === undefined || (run.terminalAt ?? run.updatedAt) >= options.since
-    )
-    .slice(0, options.limit ?? runs.length)
-
-  const rows: FusionRoutingSampleRow[] = []
+  const candidates = runs.slice(0, limit)
+  let collected = 0
   const skipped: RoutingSampleSkip[] = []
-  for (const run of candidates) {
-    const result = await sampleOf(db, run, deps)
-    if (typeof result === "string") skipped.push({ runId: run.runId, reason: result })
-    else rows.push(result)
+  for (let start = 0; start < candidates.length; start += 32) {
+    const batch = candidates.slice(start, start + 32)
+    const existing = options.incremental
+      ? await db.fusionRoutingSamples.bulkGet(
+          batch.map((run) => sampleIdFor(run.runId, run.decisionId))
+        )
+      : []
+    const changed = batch.filter(
+      (run, index) =>
+        existing[index]?.sourceUpdatedAt !== run.updatedAt ||
+        existing[index]?.featuresVersion !== ROUTING_FEATURES_VERSION
+    )
+    if (!changed.length) continue
+    const decisions = await db.fusionRouteDecisions.bulkGet(changed.map((run) => run.decisionId))
+    const samples = await Promise.all(
+      changed.map((run, index) => sampleOf(db, run, decisions[index], deps))
+    )
+    const rows: FusionRoutingSampleRow[] = []
+    samples.forEach((result, index) => {
+      if (typeof result === "string") {
+        const run = changed[index]
+        skipped.push({ runId: run.runId, reason: result })
+        // Unlocking the vault does not change a run's updatedAt.
+        if (result === "input_unavailable" && run.inputArtifactId) retryRunIds.push(run.runId)
+      } else rows.push(result)
+    })
+    collected += await putRoutingSamples(db, rows)
   }
-  const collected = await putRoutingSamples(db, rows)
+  if (track)
+    await db.fusionRoutingCursors.put({
+      id,
+      featuresVersion: ROUTING_FEATURES_VERSION,
+      startAt,
+      since: since ?? 0,
+      retryRunIds,
+    })
   return { scanned: candidates.length, collected, skipped }
 }
 
@@ -207,6 +264,6 @@ export async function collectRoutingSamplesBeforeRetention(
         (await source.artifactStore(runId).get(artifactId))?.content ?? null,
       now: () => now,
     },
-    { since: now - contentWindowMs }
+    { since: now - contentWindowMs, incremental: true }
   )
 }

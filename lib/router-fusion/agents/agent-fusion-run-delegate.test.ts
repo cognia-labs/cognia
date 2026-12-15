@@ -15,7 +15,7 @@
  * on the workflow's own run, that the cockpit's answer resumes it, and that
  * the step that was waiting gets its answer.
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import { RoutingNoCandidatesError } from "@cognia/provider-routing"
@@ -38,7 +38,7 @@ import {
 import { normalizeRouterFusionSettings } from "@cognia/router-fusion/settings/settings"
 
 import { createExecutionRun, getExecutionRun } from "@/lib/db/execution-runs"
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { installExecutionRunControlHandlers } from "@/lib/execution/control-handlers"
 import { executeRunControlCommand } from "@/lib/execution/run-control"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
@@ -357,9 +357,9 @@ async function answer(
   })
 }
 
+const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await restoreDb()
   await seedWorkflowRun()
 })
 

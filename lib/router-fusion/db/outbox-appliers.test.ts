@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
   AccountContentCipher,
@@ -71,10 +71,10 @@ function usageEffect(overrides: Record<string, unknown> = {}): FusionOutboxRow {
 }
 
 describe("account database outbox appliers", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const dbFixture = createRecreatedDbTestFixture({ seeded: false })
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(dbFixture.restore)
 
   it("maps a settled call onto one ledger-costed usage row", () => {
     expect(usageRowFromOutbox(usageEffect())).toMatchObject({

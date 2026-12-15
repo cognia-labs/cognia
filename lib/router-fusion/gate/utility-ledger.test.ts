@@ -530,3 +530,13 @@ describe("ledgerUtilityCalls", () => {
     expect(getBreakerSnapshot("utilityLedger").consecutiveFaults).toBe(0)
   })
 })
+
+it("shares immutable inclusive usage semantics with chat and delayed settlements", async () => {
+  const { AI_SDK_USAGE_SEMANTICS } = await import("./utility-ledger")
+  expect(AI_SDK_USAGE_SEMANTICS).toEqual({
+    inputIncludesCacheRead: true,
+    inputIncludesCacheWrite: true,
+    outputIncludesReasoning: true,
+  })
+  expect(Object.isFrozen(AI_SDK_USAGE_SEMANTICS)).toBe(true)
+})

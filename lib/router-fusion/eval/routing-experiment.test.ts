@@ -668,3 +668,121 @@ describe("runRoutingExperiment", () => {
     )
   })
 })
+
+it("replays matching action revisions only", () => {
+  const predictor = stubPredictor({ "hash-cheap": { pPass: 1 } })
+  const replay = replayPromotionObservations(
+    [cheap("v1", { actionHash: "old" })],
+    predictor,
+    costs(CHEAP_COST)
+  )
+  expect(replay.candidateMatched).toBe(0)
+})
+it("corrects nonuniform action selection on the same test groups", () => {
+  const predictor = stubPredictor({ "hash-cheap": { pPass: 1 } })
+  const rows: FusionRoutingSampleRow[] = []
+  for (let g = 0; g < 30; g++) {
+    for (const [features, action, n, pass] of [
+      [LOW, cheap, 90, 90],
+      [LOW, row, 10, 10],
+      [HIGH, cheap, 10, 1],
+      [HIGH, row, 90, 45],
+    ] as const) {
+      for (let j = 0; j < n; j++)
+        rows.push(
+          action(String(rows.length), {
+            groupId: String(g),
+            features,
+            propensity: n / 100,
+            accepted: j < pass,
+          })
+        )
+    }
+  }
+  const result = routingPromotionGate(rows, predictor, costs(CHEAP_COST, PRICEY_COST), { seed: 42 })
+  expect(result.passed).toBe(false)
+  expect(result.gate?.candidate.passRate).toBeCloseTo(0.55)
+  expect(result.gate?.baseline.passRate).toBeCloseTo(0.75)
+  expect(result.support).toEqual({
+    estimator: "SNIPS",
+    randomized: 6000,
+    minPropensity: 0.1,
+    maxPropensity: 0.9,
+  })
+  expect(result.gate?.candidate.effectiveSampleSize).toBeCloseTo(1080)
+})
+
+it("freezes router prices before the holdout while measuring its actual cost", async () => {
+  const rows = liveRows(7, 200)
+  const config = { createdAt: CREATED_AT, seed: 1, iterations: 100 }
+  const original = (await runRoutingExperiment(rows, config)).report.gate
+  const altered = (
+    await runRoutingExperiment(
+      rows.map((row, i) =>
+        i >= rows.length - 16 && row.actionHash === "hash-cheap"
+          ? { ...row, costMicrousd: 100_000_000 }
+          : row
+      ),
+      config
+    )
+  ).report.gate
+  expect(original.gate?.candidate.totalCostMicrousd).toBeGreaterThan(0)
+  expect(altered.candidateMatched).toBe(original.candidateMatched)
+  expect(altered.gate?.candidate.passRate).toEqual(original.gate?.candidate.passRate)
+  expect(altered.gate?.candidate.totalCostMicrousd).toBeGreaterThan(
+    original.gate!.candidate.totalCostMicrousd
+  )
+})
+
+it("retains singleton sessions in the randomized replay population", () => {
+  const rows: FusionRoutingSampleRow[] = []
+  for (let g = 0; g < 30; g++) {
+    for (let i = 0; i < 30; i++) {
+      const candidate = i < 6 || (i >= 10 && i < 22)
+      rows.push(
+        (candidate ? cheap : row)(String(rows.length), {
+          groupId: i < 10 ? `easy-${g}` : `hard-${g}-${i}`,
+          propensity: candidate ? 0.6 : 0.4,
+          costMicrousd: candidate ? 100 : 200,
+          accepted: i < 8 || i >= 22,
+        })
+      )
+    }
+  }
+  const predictor = stubPredictor({ "hash-cheap": { pPass: 1 } })
+  const result = routingPromotionGate(rows, predictor, costs(CHEAP_COST), {
+    seed: 1,
+    iterations: 500,
+  })
+  expect(result.gate?.candidate.passRate).toBeCloseTo(1 / 3)
+  expect(result.gate?.baseline.passRate).toBeCloseTo(5 / 6)
+  expect(result.gate?.costPerAcceptedDeltaMicrousd.estimate).toBeCloseTo(60)
+  expect(result.gate).toMatchObject({
+    verdict: "fail",
+    pairedGroupCount: 30,
+    unpairedGroupCount: 600,
+  })
+})
+
+it("keeps excluded cross-boundary sessions out of the frozen price table", async () => {
+  const sample = liveRows(7, 200)
+  const evaluate = async (costMicrousd: number) =>
+    (
+      await runRoutingExperiment(
+        [
+          ...sample,
+          cheap("future", {
+            groupId: "g-0",
+            decidedAt: START + 201 * 60_000,
+            costMicrousd,
+          }),
+        ],
+        { createdAt: CREATED_AT, seed: 1, iterations: 100 }
+      )
+    ).report
+  const first = await evaluate(1000)
+  const changed = await evaluate(10_000_000)
+  expect(first.split.partitions.excluded.samples).toBe(5)
+  expect(first.gate.passed).toBe(true)
+  expect(changed.gate).toEqual(first.gate)
+})

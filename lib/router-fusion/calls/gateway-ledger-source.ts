@@ -171,6 +171,15 @@ export async function reservePassthroughCall(
     }
   }
   const prepared = route.prepared
+  // Passthrough cannot lower a caller's explicit bound without changing the
+  // request. Reject it before creating the run if the route priced less.
+  if (
+    input.kind !== "embeddings" &&
+    input.maxOutputTokens !== undefined &&
+    input.maxOutputTokens > prepared.maxOutputTokens
+  ) {
+    return { kind: "refused", code: "OUTPUT_TOKEN_LIMIT_EXCEEDED" }
+  }
   const refusal = prepared.liveRefusal(prepared.deploymentId)
   if (refusal) return { kind: "refused", code: refusal }
 

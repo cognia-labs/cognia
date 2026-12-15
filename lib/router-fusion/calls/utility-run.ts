@@ -13,31 +13,19 @@
  * the client's own snapshot once the call (or the stream) has settled.
  */
 
-import { type RawUsage, type RoleCallErrorClass, type UsageSemantics } from "@cognia/router-fusion"
+import { type RawUsage, type RoleCallErrorClass } from "@cognia/router-fusion"
 import { sha256Hex } from "@cognia/router-fusion"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 
 import type { FusionLedgerStore } from "../db/ledger-store"
 import type { FusionRunOrigin } from "../db/types"
+import { AI_SDK_USAGE_SEMANTICS, BATCH_RESULT_WINDOW_MS } from "../gate/utility-ledger"
+export { AI_SDK_USAGE_SEMANTICS } from "../gate/utility-ledger"
 import { RouterFusionInfrastructureError } from "../gate/faults"
 import type { PreparedUtilityCall } from "./utility-route"
 
 /** A utility run is one call long; the lease only has to outlive that call. */
 export const UTILITY_RUN_LEASE_MS = 300_000
-
-/**
- * Usage semantics of the AI SDK's normalized `LanguageModelUsage` (v6/v7):
- * the totals are inclusive. The sidecar's AI SDK lane reads the same shape
- * through its own copy of this constant in `sidecar/dispatch/call-ledger-gate.mjs`
- * (the sidecar is a separate Node project and cannot import `@cognia/*`), so
- * the two lanes bill one provider bill the same way. If a live smoke shows a
- * provider reporting exclusive totals, both copies move together.
- */
-export const AI_SDK_USAGE_SEMANTICS: UsageSemantics = Object.freeze({
-  inputIncludesCacheRead: true,
-  inputIncludesCacheWrite: true,
-  outputIncludesReasoning: true,
-})
 
 export interface UtilityRunDeps {
   store: () => Promise<FusionLedgerStore>
@@ -92,6 +80,9 @@ export async function beginUtilityCall(
   const newId = deps.newId ?? uuid
   const store = await deps.store()
   const runId = newId()
+  // A vendor batch can outlive the submitting process. Each row holds only
+  // its own estimate instead of tying up a full utility cap for the job.
+  const batch = binding.featureId === "batches.create"
   const created = await store.createRun({
     runId,
     // Session-less by construction: a utility call must never make the session
@@ -104,7 +95,7 @@ export async function beginUtilityCall(
     ruleId: null,
     roleDeployments: route.roleDeployments,
     config: route.config,
-    capMicrousd: route.capMicrousd,
+    capMicrousd: batch ? Math.min(route.reserveMicrousd, route.capMicrousd) : route.capMicrousd,
     maxModelCalls: route.maxModelCalls,
     deadlineMs: route.deadlineMs,
     budgetMode: route.budgetMode,
@@ -113,7 +104,11 @@ export async function beginUtilityCall(
   })
   if (!created.ok) return { kind: "refused", code: created.code }
 
-  const lease = await store.acquireLease(runId, deps.leaseOwner, UTILITY_RUN_LEASE_MS)
+  const lease = await store.acquireLease(
+    runId,
+    deps.leaseOwner,
+    batch ? BATCH_RESULT_WINDOW_MS : UTILITY_RUN_LEASE_MS
+  )
   if (!lease.ok) {
     // Nobody else can hold the lease of a run created moments ago in this window.
     throw new RouterFusionInfrastructureError(
@@ -203,6 +198,9 @@ export async function beginUtilityCall(
       unknown: (reason) =>
         once(async () => {
           await store.markUnknown(attemptId, reason)
+          // Acknowledged batch rows are pending. settleCall seals the run
+          // atomically with the eventual row, even after a restart.
+          if (batch && reason.startsWith("batch:")) return
           await store.finalizeRun(runId, fencingToken, {
             status: "failed",
             error: { code: "CALL_OUTCOME_UNKNOWN", message: binding.featureId },

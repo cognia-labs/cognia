@@ -88,7 +88,19 @@ export function guardedRedirectFetch(
         options.onFinalUrl?.(current)
         return response
       }
-      current = new URL(location, current).toString()
+      await response.body?.cancel?.().catch(() => {})
+      let nextUrl: URL
+      try {
+        nextUrl = new URL(location, current)
+      } catch {
+        options.audit({ host: decision.host ?? "", reason: "redirect-unreadable", hop })
+        throw new RedirectRefusedError(current, decision.host ?? "", "redirect-unreadable")
+      }
+      if (nextUrl.username || nextUrl.password) {
+        options.audit({ host: nextUrl.hostname, reason: "redirect-unreadable", hop: hop + 1 })
+        throw new RedirectRefusedError(nextUrl.toString(), nextUrl.hostname, "redirect-unreadable")
+      }
+      current = nextUrl.toString()
     }
     const last = evaluateFetchTarget(current, { allowPrivateHosts: false })
     options.audit({ host: last.host ?? "", reason: "too-many-redirects", hop: maxRedirects + 1 })
@@ -276,10 +288,19 @@ export async function hostWebEvidence(): Promise<WebEvidence | null> {
   let transport: FetchLike
   if (isTauriWindow()) {
     // Not the chat transport: that one honours the user's "allow private
-    // hosts". Evidence always asks the native proxy to refuse them.
-    const { createProxyFetch } = await import("@/lib/network/proxy-fetch")
+    // hosts". Evidence always asks the native proxy to refuse them and caps
+    // response buffering at the shared 8 MiB ceiling before base64 IPC.
+    const [{ createProxyFetch }, { RESPONSE_BYTE_CEILING }] = await Promise.all([
+      import("@/lib/network/proxy-fetch"),
+      import("@cognia/web-search/operation-policy"),
+    ])
     const proxied = createProxyFetch()
-    transport = (input, init) => proxied(input, { ...init, blockPrivateHosts: true })
+    transport = (input, init) =>
+      proxied(input, {
+        ...init,
+        blockPrivateHosts: true,
+        maxResponseBytes: RESPONSE_BYTE_CEILING,
+      })
   } else {
     // A headless brain is a Node process: no WebView CSP, no renderer proxy
     // store, and a fetch that reports redirects instead of hiding them.

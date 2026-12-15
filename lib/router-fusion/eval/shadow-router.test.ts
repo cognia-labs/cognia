@@ -729,3 +729,13 @@ describe("the learned router never acts (ROLE 7 dormancy)", () => {
     expect(offenders).toEqual([])
   })
 })
+
+it("does not count the same action name at another revision as shadow agreement", () => {
+  const row = sampleRow({ sampleId: "v1", actionId: "economy", actionHash: HASH_HEADLESS })
+  const [decision] = shadowDecisionsFor([row], fakePredictor(BOTH_IN_RANGE), SHA, COSTS, { now: 1 })
+  expect(decision).toMatchObject({
+    actualActionId: "economy",
+    shadowActionId: "economy",
+    agreed: false,
+  })
+})

@@ -83,7 +83,8 @@ export function shadowDecisionsFor(
       shadowActionId: choice?.actionId ?? null,
       shadowPPass: choice?.pPass ?? null,
       actualPPass: actualPrediction?.pPass ?? null,
-      agreed: choice !== null && choice.actionId === row.actionId,
+      agreed:
+        choice !== null && choice.actionId === row.actionId && choice.actionHash === row.actionHash,
       // Out of distribution when the predictor had no in-range opinion at all,
       // or when the action that ran was itself outside its head's range.
       inDistribution:

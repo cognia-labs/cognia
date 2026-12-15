@@ -132,11 +132,17 @@ describe("Router + Fusion retention schedule", () => {
   function fakeHost() {
     const db = { name: "fusion" }
     const pruneFusionDatabase = jest.fn().mockResolvedValue(report)
-    const currentFusionStore = jest.fn().mockResolvedValue({ db })
+    const reconcileExpiredUnknown = jest.fn().mockResolvedValue(0)
+    const currentFusionStore = jest.fn().mockResolvedValue({ db, reconcileExpiredUnknown })
     return {
       db,
       pruneFusionDatabase,
-      host: { pruneFusionDatabase, currentFusionStore } as unknown as RouterFusionHost,
+      reconcileExpiredUnknown,
+      host: {
+        pruneFusionDatabase,
+        currentFusionStore,
+        collectRoutingSamplesBeforeRetention: jest.fn(),
+      } as unknown as RouterFusionHost,
     }
   }
 
@@ -156,6 +162,15 @@ describe("Router + Fusion retention schedule", () => {
       pruneRouterFusionData(only({ notASurface: true }) as never, loadHost)
     ).resolves.toBeNull()
     expect(loadHost).not.toHaveBeenCalled()
+  })
+
+  it("reconciles unread batch rows on the existing schedule even after utility is disabled", async () => {
+    const { host, reconcileExpiredUnknown } = fakeHost()
+    await pruneRouterFusionData(on, async () => host)
+    expect(reconcileExpiredUnknown).toHaveBeenCalledWith(
+      48 * 60 * 60 * 1000,
+      "utility:batches.create"
+    )
   })
 
   it("prunes the current fusion database", async () => {
@@ -266,7 +281,10 @@ describe("Router + Fusion retention schedule", () => {
     )
     const host = {
       pruneFusionDatabase,
-      currentFusionStore: jest.fn().mockResolvedValue({ db: {} }),
+      currentFusionStore: jest
+        .fn()
+        .mockResolvedValue({ db: {}, reconcileExpiredUnknown: jest.fn() }),
+      collectRoutingSamplesBeforeRetention: jest.fn(),
     } as unknown as RouterFusionHost
     let tick: (() => void) | null = null
     const stop = startRouterFusionRetention(() => on, {

@@ -28,6 +28,7 @@ import { recordFusionFault } from "./breaker"
 import { toInfrastructureFault } from "./faults"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+import { BATCH_RESULT_WINDOW_MS } from "./utility-ledger"
 
 type FusionRetentionReport = Awaited<ReturnType<RouterFusionHost["pruneFusionDatabase"]>>
 
@@ -86,6 +87,9 @@ export async function pruneRouterFusionData(
     const host = await loadHost()
     const store = await host.currentFusionStore()
     const at = now()
+    // Submitted rows have no live caller once the user leaves the results page.
+    // Settle only those overdue calls at their estimate before pruning history.
+    await store.reconcileExpiredUnknown(BATCH_RESULT_WINDOW_MS, "utility:batches.create")
     // Routing samples first: they are rebuilt from run inputs this very sweep
     // may reap, so collecting afterwards would lose them for good. A failure
     // here costs the day's samples, never the retention sweep.

@@ -141,12 +141,12 @@ describe("toRawUsage", () => {
 })
 
 describe("mapFinishReason", () => {
-  it("keeps the three the contract distinguishes and treats anything else as a stop", () => {
+  it("keeps only contractual terminal reasons", () => {
     expect(mapFinishReason("length")).toBe("length")
     expect(mapFinishReason("tool-calls")).toBe("tool_calls")
     expect(mapFinishReason("tool_calls")).toBe("tool_calls")
-    expect(mapFinishReason("content-filter")).toBe("stop")
-    expect(mapFinishReason(undefined)).toBe("stop")
+    expect(() => mapFinishReason("content-filter")).toThrow("content-filter")
+    expect(() => mapFinishReason(undefined)).toThrow()
   })
 })
 
@@ -233,6 +233,27 @@ describe("createRoleCallExecutor", () => {
       message: "slow down",
       retryAfterMs: 12_000,
     })
+  })
+
+  it("reports an explicit filter with its known usage without producing a candidate", async () => {
+    const generate = async () => ({ ...OK, finishReason: "content-filter" })
+    const response = await executor({ generate }).call(request(), new AbortController().signal)
+    expect(response).toMatchObject({ outcome: "error", errorClass: "refusal", usage: OK.usage })
+  })
+
+  it("keeps an interrupted stream out of the replayable failure classes", async () => {
+    const stream = () => ({
+      textStream: (async function* () {
+        yield "partial"
+      })(),
+      finishReason: Promise.resolve("other"),
+    })
+    const response = await executor({ stream }).call(
+      request({ onDelta: jest.fn() }),
+      new AbortController().signal
+    )
+    expect(response).toMatchObject({ outcome: "error", errorClass: "timeout_after_send" })
+    expect(response).not.toHaveProperty("usage")
   })
 
   it("streams deltas to the caller and settles the usage once the stream ends", async () => {
@@ -487,6 +508,21 @@ describe("createRoleCallExecutor: tools", () => {
     ])
   })
 
+  it("blocks unredacted messages before any role call", async () => {
+    const model = mockModel(() => ({
+      content: [],
+      finishReason: { unified: "stop", raw: "stop" },
+      usage: V4_USAGE,
+      warnings: [],
+    }))
+    const response = await executor(model).call(
+      request({ messages: [{ role: "user", content: "alice@example.com" }] }),
+      new AbortController().signal
+    )
+    expect(response).toMatchObject({ outcome: "error", errorClass: "invalid_request" })
+    expect(model.seen).toHaveLength(0)
+  })
+
   it("refuses a call with nothing but system content rather than sending it", async () => {
     const model = mockModel(() => ({
       content: [],
@@ -539,7 +575,7 @@ describe("createRoleCallExecutor streaming with the real AI SDK (webview runtime
   afterEach(() => restoreRuntime())
 
   it("settles a stream cut off mid-response without leaking an unhandled rejection", async () => {
-    // The SDK's default `onError` logs the stream error.
+    // The terminal observer consumes errors without dumping provider payloads.
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
     const deltas: string[] = []
 
@@ -549,9 +585,9 @@ describe("createRoleCallExecutor streaming with the real AI SDK (webview runtime
     }).call(request({ onDelta: (text) => deltas.push(text) }), new AbortController().signal)
     await drainRejectionReports()
 
-    expect(response.outcome).toBeDefined()
+    expect(response.outcome).toBe("error")
     expect(deltas).toEqual([])
-    expect(consoleError).toHaveBeenCalled()
+    expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
 
@@ -573,7 +609,7 @@ describe("createRoleCallExecutor streaming with the real AI SDK (webview runtime
     )
     await drainRejectionReports()
 
-    expect(response.outcome).toBeDefined()
+    expect(response.outcome).toBe("error")
     expect(abort.signal.aborted).toBe(true)
     expect(deltas).toEqual(["partial answer"])
   })

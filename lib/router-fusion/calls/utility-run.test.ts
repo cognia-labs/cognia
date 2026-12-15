@@ -171,3 +171,36 @@ describe("beginUtilityCall", () => {
     )
   })
 })
+
+it("reconciles late usage for a submitted batch row only once and seals the pending run", async () => {
+  const { db, store } = harness()
+  const started = await beginUtilityCall(deps(store), preparedRoute(), {
+    ...BINDING,
+    featureId: "batches.create",
+  })
+  if (started.kind !== "granted") throw new Error(started.code)
+  const handle = started.handle
+  const reason = "batch:" + "c".repeat(64)
+  await handle.unknown(reason)
+  const pending = await store.getRun(handle.runId)
+  expect(pending?.status).toBe("running")
+  expect(pending!.leaseExpiresAt - pending!.createdAt).toBeGreaterThanOrEqual(48 * 60 * 60 * 1000)
+  const [attempt] = await db.fusionCallAttempts.where("state").equals("UNKNOWN").toArray()
+  expect(attempt.unknownReason).toBe(reason)
+  const { AI_SDK_USAGE_SEMANTICS } = await import("./utility-run")
+  for (const count of [1, 2]) {
+    await store.settleCall(attempt.attemptId, {
+      status: "succeeded",
+      usage: { inputTokens: 7, outputTokens: count },
+      semantics: AI_SDK_USAGE_SEMANTICS,
+      providerRequestId: null,
+    })
+  }
+  const settled = await db.fusionCallAttempts.get(attempt.attemptId)
+  expect(settled?.state).toBe("RECONCILED")
+  expect(await store.getRun(handle.runId)).toMatchObject({
+    status: "succeeded",
+    costStatus: "actual",
+  })
+  expect((await db.fusionLedger.toArray()).filter((row) => row.kind === "settle")).toHaveLength(1)
+})

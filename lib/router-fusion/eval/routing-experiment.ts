@@ -159,12 +159,19 @@ export interface RoutingPromotionGateResult {
   baselineMatched: number
   /** Samples logged with propensity 1: a deterministic decision, not a draw. */
   deterministicSamples: number
+  /** Observed randomized support only. Unlogged actions are not identifiable. */
+  support?: {
+    estimator: "SNIPS" | "uniform"
+    randomized: number
+    minPropensity: number
+    maxPropensity: number
+  }
 }
 
 /**
  * Replay arms for the bootstrap gate: each policy keeps the logged samples it
- * would itself have chosen (Li et al.'s replay estimator), and the gate pairs
- * them by group.
+ * would itself have chosen (Li et al.'s replay estimator), and the gate resamples
+ * sessions, retaining singleton matches in either arm.
  */
 export function replayPromotionObservations(
   rows: readonly FusionRoutingSampleRow[],
@@ -174,10 +181,22 @@ export function replayPromotionObservations(
   const observations: PromotionObservation[] = []
   let candidateMatched = 0
   let baselineMatched = 0
+  // Legacy logs record the baseline id but not its revision. Only use
+  // that id when the replay window resolves it to one action hash.
+  const revision = new Map<string, string | null>()
   for (const row of rows) {
-    if (row.baselineActionId === row.actionId) {
+    if (!revision.has(row.actionId)) revision.set(row.actionId, row.actionHash)
+    else if (revision.get(row.actionId) !== row.actionHash) revision.set(row.actionId, null)
+  }
+  // With a uniform logger the weights cancel exactly. For other policies
+  // carry the observed propensity into every resampled group (SNIPS).
+  const uniform = rows.every((row) => row.propensity === rows[0].propensity)
+  for (const row of rows) {
+    const weighting = uniform ? {} : { propensity: row.propensity }
+    if (row.baselineActionId === row.actionId && revision.get(row.actionId) === row.actionHash) {
       baselineMatched += 1
       observations.push({
+        ...weighting,
         groupId: row.groupId,
         arm: "baseline",
         costMicrousd: row.costMicrousd,
@@ -185,9 +204,10 @@ export function replayPromotionObservations(
       })
     }
     const choice = learnedRoutingChoice(predictor, row.features, costs)
-    if (choice && choice.actionId === row.actionId) {
+    if (choice && choice.actionId === row.actionId && choice.actionHash === row.actionHash) {
       candidateMatched += 1
       observations.push({
+        ...weighting,
         groupId: row.groupId,
         arm: "candidate",
         costMicrousd: row.costMicrousd,
@@ -243,12 +263,19 @@ export function routingPromotionGate(
     }
   }
   const randomized = rows.filter((row) => row.propensity < 1)
+  let minPropensity = 1,
+    maxPropensity = 0
+  for (const { propensity } of randomized) {
+    minPropensity = Math.min(minPropensity, propensity)
+    maxPropensity = Math.max(maxPropensity, propensity)
+  }
   const { observations, candidateMatched, baselineMatched } = replayPromotionObservations(
     randomized,
     predictor,
     costs
   )
   const gate = groupedBootstrapGate(observations, {
+    population: "randomized-replay",
     seed: options.seed,
     ...(options.iterations === undefined ? {} : { iterations: options.iterations }),
     ...(options.confidenceLevel === undefined ? {} : { confidenceLevel: options.confidenceLevel }),
@@ -267,6 +294,16 @@ export function routingPromotionGate(
     candidateMatched,
     baselineMatched,
     deterministicSamples,
+    ...(randomized.length
+      ? {
+          support: {
+            estimator: minPropensity === maxPropensity ? ("uniform" as const) : ("SNIPS" as const),
+            randomized: randomized.length,
+            minPropensity,
+            maxPropensity,
+          },
+        }
+      : {}),
   }
 }
 
@@ -401,7 +438,12 @@ export async function runRoutingExperiment(
   // fitted nor calibrated on (EVAL-01).
   const testIds = new Set(training.split.test.map((sample) => sample.sampleId))
   const testRows = rows.filter((row) => testIds.has(row.sampleId))
-  const costs = actionCostTable(rows)
+  // Sessions straddling the cut are excluded from every fitted component,
+  // including prices. Their later bills were unknown at the decision time.
+  const priceIds = new Set(
+    [...training.split.train, ...training.split.calibration].map((sample) => sample.sampleId)
+  )
+  const costs = actionCostTable(rows.filter((row) => priceIds.has(row.sampleId)))
   const gate = routingPromotionGate(testRows, predictor, costs, {
     seed: options.seed,
     ...(options.iterations === undefined ? {} : { iterations: options.iterations }),
@@ -409,6 +451,14 @@ export async function runRoutingExperiment(
   })
 
   const caveats: string[] = []
+  if (
+    gate.gate?.candidate.effectiveSampleSize !== undefined ||
+    gate.gate?.baseline.effectiveSampleSize !== undefined
+  ) {
+    caveats.push(
+      "Replay uses self-normalized inverse propensity weights on all randomized matches clustered by session. The logged probabilities must be correct and both policies must have support in each context."
+    )
+  }
   if (label === "simulated") caveats.push(SIMULATED_ROUTING_DISCLAIMER)
   if (gate.refusals.includes("DETERMINISTIC_LOGGING")) {
     caveats.push(

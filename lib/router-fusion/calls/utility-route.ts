@@ -170,8 +170,11 @@ export function routeUtilityCall(host: RouteFactsHost, input: UtilityRouteInput)
       deadlineMs: extension.limits.deadline_ms,
       budgetMode: host.settings.budgetMode,
       unknownPriceCallReserveMicrousd: usdToMicrousd(host.settings.unknownPriceCallReserveUsd),
-      maxOutputTokens:
-        input.maxOutputTokens ?? Math.min(extension.role_output_tokens, deployment.maxOutputTokens),
+      maxOutputTokens: Math.min(
+        input.maxOutputTokens ?? Infinity,
+        extension.role_output_tokens,
+        deployment.maxOutputTokens
+      ),
       priceKnown: estimate.priceKnown,
       liveRefusal: (called) => liveRefusalFor(host, called, dataClass, input.surface),
     },

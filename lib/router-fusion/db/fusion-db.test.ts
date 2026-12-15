@@ -118,9 +118,11 @@ describe("fusion database lifecycle", () => {
     older.close()
 
     const upgraded = await openFusionDb("main-upgrade-v6")
-    expect(FUSION_DB_SCHEMA_VERSION).toBe(6)
+    expect(FUSION_DB_SCHEMA_VERSION).toBe(7)
     expect(FUSION_SCHEMA).toEqual({
       ...v5Schema,
+      fusionRuns: `${v5Schema.fusionRuns}, terminalAt, updatedAt`,
+      fusionRoutingCursors: "&id",
       fusionOutbox: `${v5Schema.fusionOutbox}, [status+nextAttemptAt]`,
     })
     const due = await upgraded.fusionOutbox

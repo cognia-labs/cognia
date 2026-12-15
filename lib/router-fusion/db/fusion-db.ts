@@ -36,6 +36,7 @@ import type {
   FusionReservationRow,
   FusionRouteDecisionRow,
   FusionRoutingSampleRow,
+  RoutingCollectorCursor,
   FusionRunEventRow,
   FusionRunRow,
   FusionSessionLockRow,
@@ -68,10 +69,11 @@ export { FUSION_DB_SUFFIX, fusionDatabaseName, isFusionDatabaseName } from "../g
  *
  * v6 adds `[status+nextAttemptAt]` to the outbox and upgrades legacy rows so
  * pending effects remain visible and exhausted retries become dead letters.
+ * v7 indexes run timestamps and stores incremental routing collection progress.
  */
-export const FUSION_DB_SCHEMA_VERSION = 6
+export const FUSION_DB_SCHEMA_VERSION = 7
 
-export const FUSION_SCHEMA = {
+const V6_SCHEMA = {
   fusionAccount: "&id",
   fusionRuns: "&runId, sessionId, status, surface, actorKeyId, createdAt, [sessionId+createdAt]",
   fusionRunEvents: "[runId+seq], runId, createdAt",
@@ -95,6 +97,13 @@ export const FUSION_SCHEMA = {
   fusionShadowDecisions: "&shadowId, sampleId, manifestSha256, createdAt, expiresAt",
 } as const
 
+// Index both clamped end-time paths so maintenance reads only its window.
+export const FUSION_SCHEMA = {
+  ...V6_SCHEMA,
+  fusionRuns: `${V6_SCHEMA.fusionRuns}, terminalAt, updatedAt`,
+  fusionRoutingCursors: "&id",
+} as const
+
 export const FUSION_TABLE_NAMES = Object.keys(FUSION_SCHEMA) as Array<keyof typeof FUSION_SCHEMA>
 
 export class FusionDB extends Dexie {
@@ -116,14 +125,15 @@ export class FusionDB extends Dexie {
   fusionAcceptanceApprovals!: Table<FusionAcceptanceApprovalRow, string>
   fusionPatchSets!: Table<FusionPatchSetRow, string>
   fusionDelegateSteps!: Table<DelegateStepRow, [string, string]>
+  fusionRoutingCursors!: Table<RoutingCollectorCursor, string>
   fusionRoutingSamples!: Table<FusionRoutingSampleRow, string>
   fusionPredictorManifests!: Table<FusionPredictorManifestRow, string>
   fusionShadowDecisions!: Table<FusionShadowDecisionRow, string>
 
   constructor(name: string) {
     super(name)
-    this.version(FUSION_DB_SCHEMA_VERSION)
-      .stores(FUSION_SCHEMA)
+    this.version(6)
+      .stores(V6_SCHEMA)
       .upgrade(async (tx) => {
         const now = Date.now()
         await tx
@@ -137,6 +147,7 @@ export class FusionDB extends Dexie {
             }
           })
       })
+    this.version(FUSION_DB_SCHEMA_VERSION).stores(FUSION_SCHEMA)
     this.on("close", () => cancelFusionOutboxWake(this))
     // Another context needs to upgrade: step aside instead of blocking it.
     this.on("versionchange", () => {

@@ -25,7 +25,7 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { RawUsage, RoleCallErrorClass } from "@cognia/router-fusion"
+import type { RawUsage, RoleCallErrorClass, UsageSemantics } from "@cognia/router-fusion"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import type {
   LlmClient,
@@ -39,6 +39,24 @@ import { RouterFusionRefusalError } from "./faults"
 import { breakerThresholdOf, routerFusionGate, type RouterFusionGateSettings } from "./feature-gate"
 import { runOrdinaryWithFallback } from "./guard"
 import { loadRouterFusionHost, type RouterFusionHost } from "./load-engine"
+
+/**
+ * Usage semantics of the AI SDK's normalized `LanguageModelUsage` (v6/v7):
+ * the totals are inclusive. The sidecar's AI SDK lane reads the same shape
+ * through its own copy of this constant in `sidecar/dispatch/call-ledger-gate.mjs`
+ * (the sidecar is a separate Node project and cannot import `@cognia/*`), so
+ * the two lanes bill one provider bill the same way. If a live smoke shows a
+ * provider reporting exclusive totals, both copies move together.
+ */
+export const AI_SDK_USAGE_SEMANTICS: UsageSemantics = Object.freeze({
+  inputIncludesCacheRead: true,
+  inputIncludesCacheWrite: true,
+  outputIncludesReasoning: true,
+})
+
+// Allow one day for execution and another to retrieve row-level usage.
+// Boot recovery must not take the run lease before this window ends.
+export const BATCH_RESULT_WINDOW_MS = 48 * 60 * 60 * 1000
 
 /** Where a utility run came from, for the run list and the governance catalog. */
 export type UtilityRunOrigin = "utility" | "agent" | "workflow" | "chat"

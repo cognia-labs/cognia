@@ -500,6 +500,8 @@ export interface FusionPatchSetRow {
  * their cost still counts (EVAL-03).
  */
 export interface FusionRoutingSampleRow {
+  /** A per-run cursor allows retries for locked or missing inputs without rescoring successful runs. */
+  sourceUpdatedAt?: number
   /** `uuidFromName(<runId> <decisionId>)`: collecting the same run twice is one row. */
   sampleId: string
   runId: string
@@ -642,4 +644,13 @@ export interface FusionOutboxRow {
   nextAttemptAt: number
   appliedAt: number | null
   deadletteredAt?: number | null
+}
+
+/** Separate full-history and moving retention window checkpoints. */
+export interface RoutingCollectorCursor {
+  id: "all" | "window"
+  featuresVersion: string
+  startAt: number
+  since: number
+  retryRunIds: string[]
 }

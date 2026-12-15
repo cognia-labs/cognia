@@ -150,3 +150,10 @@ describe("routeUtilityCall", () => {
     expect(route.kind).toBe("refused")
   })
 })
+
+it("never offers an SDK bound larger than the action or deployment was priced for", () => {
+  const base = routeUtilityCall(makeHost(), input())
+  const raised = routeUtilityCall(makeHost(), input({ maxOutputTokens: 1000000 }))
+  if (base.kind !== "routed" || raised.kind !== "routed") throw new Error("refused")
+  expect(raised.prepared.maxOutputTokens).toEqual(base.prepared.maxOutputTokens)
+})

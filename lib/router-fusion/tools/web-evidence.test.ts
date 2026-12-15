@@ -70,6 +70,21 @@ describe("guardedRedirectFetch", () => {
     expect(looping).toEqual([
       { host: "example.com", reason: "too-many-redirects", hop: MAX_EVIDENCE_REDIRECTS + 1 },
     ])
+
+    const credentialed: SsrfAuditEntry[] = []
+    const cancel = jest.fn(async () => {})
+    const credRedirect = guardedRedirectFetch(
+      async () =>
+        ({
+          status: 302,
+          headers: new Headers({ location: "https://user:pass@other.example/x" }),
+          body: { cancel },
+        }) as unknown as Response,
+      { audit: (entry) => credentialed.push(entry) }
+    )
+    await expect(credRedirect("https://example.com/")).rejects.toThrow("redirect-unreadable")
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(credentialed[0]).toMatchObject({ reason: "redirect-unreadable" })
   })
 
   it("returns a redirect without a location as the answer it is", async () => {
@@ -274,5 +289,37 @@ describe("webEvidenceAvailable", () => {
     expect(webEvidenceAvailable()).toBe(false)
     scope.window = { __TAURI_INTERNALS__: {} }
     expect(webEvidenceAvailable()).toBe(true)
+  })
+
+  it("caps desktop Tauri evidence fetches at RESPONSE_BYTE_CEILING before base64 IPC (#5)", async () => {
+    scope.window = { __TAURI_INTERNALS__: {} }
+    const { RESPONSE_BYTE_CEILING } = await import("@cognia/web-search/operation-policy")
+    const proxied = jest.fn(async () => page("Desktop evidence body"))
+    jest.resetModules()
+    jest.doMock("@/lib/network/proxy-fetch", () => ({
+      createProxyFetch: () => proxied,
+    }))
+    jest.doMock("@/lib/plugin/bridge/agent-tool-dispatch", () => ({
+      resolveWebToolDeps: async () => ({ enabled: true }),
+    }))
+    try {
+      const mod = await import("./web-evidence")
+      const evidence = await mod.hostWebEvidence()
+      expect(evidence).not.toBeNull()
+      const res = await evidence!.fetchPage("https://example.com/a", new AbortController().signal)
+      expect(res.ok).toBe(true)
+      expect(proxied).toHaveBeenCalledWith(
+        "https://example.com/a",
+        expect.objectContaining({
+          blockPrivateHosts: true,
+          maxResponseBytes: RESPONSE_BYTE_CEILING,
+          redirect: "manual",
+        })
+      )
+    } finally {
+      jest.dontMock("@/lib/network/proxy-fetch")
+      jest.dontMock("@/lib/plugin/bridge/agent-tool-dispatch")
+      jest.resetModules()
+    }
   })
 })

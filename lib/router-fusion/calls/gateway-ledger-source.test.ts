@@ -117,6 +117,20 @@ describe("reservePassthroughCall", () => {
     expect(attempt).toMatchObject({ state: "DISPATCHED", runId: reserved.runId })
   })
 
+  it("refuses an unpriced output bound before it creates a run or forwards a request", async () => {
+    await expect(
+      reservePassthroughCall(reserve({ maxOutputTokens: 1_000_000 }), ON)
+    ).resolves.toEqual({
+      kind: "refused",
+      code: "OUTPUT_TOKEN_LIMIT_EXCEEDED",
+    })
+    expect(await store.db.fusionRuns.count()).toBe(0)
+    expect(await store.db.fusionCallAttempts.count()).toBe(0)
+    await expect(
+      reservePassthroughCall(reserve({ maxOutputTokens: 64 }), ON)
+    ).resolves.toMatchObject({ kind: "reserved" })
+  })
+
   it("keeps a failover attempt on the same run, as its own step", async () => {
     const first = await reservePassthroughCall(reserve(), ON)
     const second = await reservePassthroughCall(reserve({ attempt: 1 }), ON)

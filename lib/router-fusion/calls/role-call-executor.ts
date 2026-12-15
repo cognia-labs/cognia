@@ -30,7 +30,13 @@ import type {
   ToolIntent,
 } from "@cognia/router-fusion"
 import type { ModelMessage } from "ai"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
+import {
+  createTextStreamTerminal,
+  TextStreamFinishError,
+  textFinishReason,
+} from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import { resolveDeploymentLlmConfig } from "@/lib/ai/renderer-llm-client"
 import { createTwinLanguageModel, readUsageDelta, type LlmConfig } from "@/lib/twin/distill/llm"
@@ -98,11 +104,7 @@ export function toRawUsage(
 }
 
 /** The AI SDK's finish reasons, in the three the contract distinguishes. */
-export function mapFinishReason(reason: string | undefined): "stop" | "length" | "tool_calls" {
-  if (reason === "length") return "length"
-  if (reason === "tool-calls" || reason === "tool_calls") return "tool_calls"
-  return "stop"
-}
+export const mapFinishReason = textFinishReason
 
 /** Seconds or an HTTP date in a `retry-after` header, as milliseconds from now. */
 export function retryAfterMs(error: unknown, now: number): number | undefined {
@@ -255,11 +257,20 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
       )
       if (!config) return { outcome: "error", errorClass: "auth", message: NO_CREDENTIALS }
 
+      if (!hasNoLeakingPiiDeep([request.messages, request.jsonSchema, request.tools])) {
+        return {
+          outcome: "error",
+          errorClass: "invalid_request",
+          message: "Role call blocked by the PII gate",
+        }
+      }
       const prompt = sdkPrompt(request.messages, request.jsonSchema)
       if (!prompt.ok) {
         return { outcome: "error", errorClass: "invalid_request", message: prompt.message }
       }
 
+      let published = false
+      let reported: RawUsage | undefined
       try {
         const sdk = await import("ai")
         const model = await (deps.languageModel ?? createTwinLanguageModel)(config)
@@ -281,7 +292,9 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
         }
         if (request.onDelta) {
           const streamText = deps.stream ?? sdk.streamText
+          const terminal = createTextStreamTerminal()
           const result = streamText({
+            onError: terminal.onError,
             ...common,
             model,
             // A failed or stopped stream must not leak the SDK's tracing
@@ -290,52 +303,55 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
           } as Parameters<StreamText>[0])
           let text = ""
           for await (const delta of result.textStream) {
+            if (delta) published = true
             text += delta
             request.onDelta(delta)
           }
-          const toolCalls = toToolIntents(
-            (await Promise.resolve(result.toolCalls).catch(() => [])) ?? []
-          )
+          const raw = await Promise.resolve(result.usage).catch(() => undefined)
+          const metadata = await Promise.resolve(result.providerMetadata).catch(() => undefined)
+          const usage = toRawUsage(raw, metadata)
+          if (raw?.inputTokens !== undefined && raw.outputTokens !== undefined) reported = usage
+          const reason = await terminal.finish(result, signal)
+          const toolCalls = toToolIntents((await result.toolCalls) ?? [])
           return {
             outcome: "ok",
             text,
-            usage: toRawUsage(
-              (await Promise.resolve(result.usage).catch(() => undefined)) as
-                Record<string, unknown> | undefined,
-              (await Promise.resolve(result.providerMetadata).catch(() => undefined)) as
-                Record<string, unknown> | undefined
-            ),
+            usage,
             semantics: AI_SDK_USAGE_SEMANTICS,
             providerRequestId:
               (await Promise.resolve(result.response).catch(() => undefined))?.id ?? null,
-            finishReason: finishReasonWithTools(
-              await Promise.resolve(result.finishReason).catch(() => undefined),
-              toolCalls
-            ),
+            finishReason: finishReasonWithTools(reason, toolCalls),
             ...(toolCalls.length > 0 ? { toolCalls } : {}),
           }
         }
         const generateText = deps.generate ?? sdk.generateText
         const result = await generateText({ ...common, model } as Parameters<GenerateText>[0])
         const toolCalls = toToolIntents(result.toolCalls ?? [])
+        const usage = toRawUsage(result.usage, result.providerMetadata)
+        if (result.usage?.inputTokens !== undefined && result.usage.outputTokens !== undefined)
+          reported = usage
         return {
           outcome: "ok",
           text: result.text,
-          usage: toRawUsage(
-            result.usage as Record<string, unknown> | undefined,
-            result.providerMetadata as Record<string, unknown> | undefined
-          ),
+          usage,
           semantics: AI_SDK_USAGE_SEMANTICS,
           providerRequestId: result.response?.id ?? null,
           finishReason: finishReasonWithTools(result.finishReason, toolCalls),
           ...(toolCalls.length > 0 ? { toolCalls } : {}),
         }
       } catch (error) {
-        const errorClass = classifyUtilityFailure(error)
+        const errorClass = signal.aborted
+          ? "cancelled"
+          : error instanceof TextStreamFinishError && error.reason === "content-filter"
+            ? "refusal"
+            : published
+              ? "timeout_after_send"
+              : classifyUtilityFailure(error)
         const after = retryAfterMs(error, now())
         return {
           outcome: "error",
           errorClass,
+          ...(reported ? { usage: reported, semantics: AI_SDK_USAGE_SEMANTICS } : {}),
           message: error instanceof Error ? error.message : String(error),
           ...(after !== undefined ? { retryAfterMs: after } : {}),
         }
