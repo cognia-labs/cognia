@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const emitPetEvent = jest.fn()
 jest.mock("@/lib/pet/events/pet-event-bus", () => ({
@@ -15,7 +15,6 @@ jest.mock("@/lib/platform/detect", () => ({
 }))
 
 import { detectPlatform, isTauri } from "@/lib/platform/detect"
-import { getDb, __resetDbForTesting, whenSeeded } from "@/lib/db/schema"
 import { upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { dispatchPetSubcommand, parsePetArgs, type PetCommandDeps } from "./slash-command"
@@ -56,10 +55,9 @@ async function seedProfile(patch: Partial<PetProfile> = {}) {
   return profile
 }
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
+  await restoreDb()
   emitPetEvent.mockClear()
   setMockPlatform("web")
 })

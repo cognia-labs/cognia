@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 // Plugin hook fan-out — asserted per dispatch kind; the real hooks system is
 // deep-tested in lib/plugin/messaging/hooks-system.test.ts.
@@ -19,7 +19,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 }))
 
 import { commitPetEvent, handlePetEvent, whenPetEventsSettled } from "./pet-controller"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { getPetProfile, listPetAchievements, resetPet, upsertPetProfile } from "@/lib/db/pet"
 import { renamePet } from "./rename-pet"
 import { requestPetInteraction, remainingPetAllowance } from "@/lib/pet/access/gate"
@@ -44,11 +44,11 @@ afterEach(() => {
 
 // Cold fake-indexeddb open of the full (v100+) schema can exceed jest's 5s
 // default on the first test — same allowance as the other Dexie-cold suites.
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await Promise.all([
     getDb().petProfile.clear(),
     getDb().petActivityLog.clear(),

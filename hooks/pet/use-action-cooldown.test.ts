@@ -1,17 +1,15 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { useActionCooldown } from "./use-action-cooldown"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { INTERACTION_COOLDOWN_MS } from "@/lib/pet/interaction/gate"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await restoreDb()
   await getDb().petProfile.clear()
 }, 30_000)
 
@@ -57,7 +55,7 @@ describe("the countdown ticker", () => {
     // The whole point of the 250ms interval. Nothing else re-renders this
     // hook, so without it the button stays greyed out at a stale number until
     // some unrelated render happens to come along.
-    jest.useFakeTimers()
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
     try {
       const startedAt = Date.now()
       await seedGate({ treated: startedAt })

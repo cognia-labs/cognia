@@ -118,6 +118,7 @@ export default defineHostModule({
   // (a summon enables, ADR-0058 D9). An explicit user rule overrides either
   // way. None of the runners honour a cancel signal.
   tools: {
+    when: { hosts: ["desktop"], selfInvoke: "pet" },
     declare: {
       pet_status: { consent: "allow", effect: "read", cancellable: false },
       pet_care: { consent: "allow", effect: "write", cancellable: false },

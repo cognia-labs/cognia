@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 // The controller's plugin fan-out is not under test here.
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
@@ -17,12 +17,10 @@ jest.mock("@/lib/pet/chat/respond", () => ({ respondAsPet: jest.fn() }))
 jest.mock("@/lib/pet/runtime/hatch", () => ({ hatchPetOnce: jest.fn() }))
 
 import {
-  __resetDbForTesting,
   activateAccountDatabase,
   activeDatabaseName,
   clearAccountDatabaseSelection,
   getDb,
-  whenSeeded,
 } from "@/lib/db/schema"
 import {
   AccountContentCipher,
@@ -75,11 +73,11 @@ function hostDeps(over: Partial<PetHostDispatchDeps> = {}): PetHostDispatchDeps 
 
 let offController: () => void
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   // What `usePetEventBus` does on the desktop.
   offController = getPetEventBus().subscribe((event) => {
     void handlePetEvent(event)

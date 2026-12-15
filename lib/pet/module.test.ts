@@ -82,6 +82,7 @@ describe("pet module manifest", () => {
       // The runners take no cancel signal.
       expect(declaration.cancellable).toBe(false)
     }
+    expect(petModule.tools?.when).toEqual({ hosts: ["desktop"], selfInvoke: "pet" })
     const { toolFamily } = await petModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
   })

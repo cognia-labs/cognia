@@ -1,14 +1,12 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { canAfford, consumeItem, purchaseItem } from "./shop"
 import { getPetItem } from "./item-catalog"
 import {
-  __resetDbForTesting,
   activateAccountDatabase,
   activeDatabaseName,
   clearAccountDatabaseSelection,
   getDb,
-  whenSeeded,
 } from "@/lib/db/schema"
 import {
   AccountContentCipher,
@@ -32,11 +30,11 @@ afterEach(() => {
 
 // Cold fake-indexeddb open of the full schema can exceed jest's 5s default
 // under parallel suite load — same allowance as the other Dexie-cold suites.
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await Promise.all([
     getDb().petProfile.clear(),
     getDb().petActivityLog.clear(),

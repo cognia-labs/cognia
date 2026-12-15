@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => ({
@@ -11,7 +11,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   }),
 }))
 
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   PET_ACTIVITY_CAP,
   getPetProfile,
@@ -69,12 +69,10 @@ function transportAnswering(delta: SyncDelta<unknown>): Transport {
   } as Transport
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-}, 30_000)
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+beforeEach(dbFixture.restore, 30_000)
 
 describe("host projections", () => {
   it("never puts the account fingerprint or the proactive counters on the wire", () => {

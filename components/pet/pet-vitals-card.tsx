@@ -8,6 +8,7 @@
 import { useTranslations } from "next-intl"
 import { HeartPulseIcon, SmileIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { levelProgress } from "@/lib/pet/xp/leveling"
@@ -49,7 +50,7 @@ export function PetVitalsCard({
   const hint = t("condition.recoveryHint", { threshold: WELL_RECOVERY_THRESHOLD })
 
   return (
-    <div
+    <Surface
       data-testid="pet-vitals-card"
       data-variant={variant}
       className={cn(
@@ -96,6 +97,6 @@ export function PetVitalsCard({
         <NeedBar kind="mood" value={needs.mood} label={t("needs.mood")} />
         <NeedBar kind="bond" value={needs.bond} label={t("needs.bond")} />
       </div>
-    </div>
+    </Surface>
   )
 }

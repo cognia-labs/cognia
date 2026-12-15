@@ -8,6 +8,7 @@
 import { useTranslations } from "next-intl"
 import { CoinsIcon, FlameIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { normalizeCoins, normalizeStreak, type PetStreak } from "@/types/pet"
@@ -74,8 +75,12 @@ export function PetWalletStrip({
     )
   }
   return (
-    <div data-testid="pet-wallet-strip" data-variant={variant} className={cn(layout, className)}>
+    <Surface
+      data-testid="pet-wallet-strip"
+      data-variant={variant}
+      className={cn(layout, className)}
+    >
       {content}
-    </div>
+    </Surface>
   )
 }

@@ -9,6 +9,7 @@
 import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Field,
@@ -54,7 +55,7 @@ export function PetFocusControls({ profile }: { profile: PetProfile | undefined 
           <FieldDescription>{t("description")}</FieldDescription>
         </FieldContent>
         {focusing && focusUntil !== null ? (
-          <div
+          <Surface
             data-testid="pet-focus-active"
             role="status"
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm"
@@ -74,7 +75,7 @@ export function PetFocusControls({ profile }: { profile: PetProfile | undefined 
             >
               {t("end")}
             </Button>
-          </div>
+          </Surface>
         ) : null}
         <div
           className="flex flex-wrap gap-2"

@@ -13,6 +13,7 @@ import { useTranslations } from "next-intl"
 import { PawPrintIcon } from "lucide-react"
 import type { UIMessage } from "ai"
 
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import type { ModuleSlotProps } from "@/lib/modules/manifest-types"
 import { messageTypedText } from "@/lib/chat/message-share"
@@ -118,7 +119,7 @@ function HatchImportOffer({
   const appearanceHref = petConsoleHref("appearance")
 
   return (
-    <div
+    <Surface
       className="mt-2 flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-muted/40 px-3 py-2 text-sm"
       data-testid="pet-hatch-import-offer"
     >
@@ -157,6 +158,6 @@ function HatchImportOffer({
           {state.kind === "importing" ? t("importing") : t("import")}
         </Button>
       ) : null}
-    </div>
+    </Surface>
   )
 }

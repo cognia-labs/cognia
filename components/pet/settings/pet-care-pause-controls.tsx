@@ -9,6 +9,7 @@
 import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
   Field,
@@ -106,7 +107,7 @@ export function PetCarePauseControls({ profile }: { profile: PetProfile | undefi
           <FieldDescription>{t("description")}</FieldDescription>
         </FieldContent>
         {active && until !== null ? (
-          <div
+          <Surface
             data-testid="pet-care-pause-active"
             role="status"
             className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm"
@@ -126,7 +127,7 @@ export function PetCarePauseControls({ profile }: { profile: PetProfile | undefi
             >
               {t("resume")}
             </Button>
-          </div>
+          </Surface>
         ) : null}
         <div
           className="flex flex-wrap gap-2"

@@ -4,11 +4,11 @@ import {
   getPetMediaPack,
   listPetMediaPacks,
 } from "./pet-media-packs"
-import { createDbTestFixture } from "./test-fixture"
+import { createRecreatedDbTestFixture } from "./test-fixture"
 import { recordTombstones } from "./tombstones"
 import { getDb, activateAccountDatabase, clearAccountDatabaseSelection } from "./schema"
 import type { MediaPackAsset } from "@/lib/pet/media-packs/manifest"
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(async () => {
   await fixture.restore()

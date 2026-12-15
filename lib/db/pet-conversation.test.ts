@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   PET_CONVERSATION_CAP,
   appendPetTurn,
@@ -7,12 +7,10 @@ import {
   listRecentPetTurns,
 } from "./pet-conversation"
 import {
-  __resetDbForTesting,
   activateAccountDatabase,
   activeDatabaseName,
   clearAccountDatabaseSelection,
   getDb,
-  whenSeeded,
 } from "@/lib/db/schema"
 import {
   AccountContentCipher,
@@ -25,13 +23,13 @@ import {
   PetScopeInvalidatedError,
 } from "@/lib/pet/runtime/pet-scope"
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   lockAccountContentCipher()
-  await getDb().delete()
-  __resetDbForTesting()
   __resetPetScopeForTesting()
-  getDb()
-  await whenSeeded()
+  await dbFixture.restore()
   await getDb().petConversationV2.clear()
 })
 

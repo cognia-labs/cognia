@@ -51,6 +51,7 @@ import {
   WorkflowIcon,
   type LucideIcon,
 } from "lucide-react"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Empty, EmptyDescription } from "@/components/ui/empty"
@@ -182,7 +183,8 @@ export function JournalTab() {
 
   const attentionSection =
     pendingAttention.length > 0 ? (
-      <section
+      <Surface
+        as="section"
         data-testid="pet-attention-list"
         className="flex flex-col gap-2 rounded-lg border bg-card/60 p-3"
       >
@@ -223,7 +225,7 @@ export function JournalTab() {
             </Item>
           ))}
         </ItemGroup>
-      </section>
+      </Surface>
     ) : null
 
   if (!head) {

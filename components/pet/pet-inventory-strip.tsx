@@ -10,6 +10,7 @@
 
 import { useLocale, useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { listPetInventory } from "@/lib/db/pet"
@@ -42,7 +43,7 @@ export function PetInventoryStrip({
   if (owned.length === 0) return null
 
   return (
-    <div
+    <Surface
       data-testid="pet-inventory-strip"
       data-variant={variant}
       className={cn(
@@ -88,6 +89,6 @@ export function PetInventoryStrip({
           )
         })}
       </div>
-    </div>
+    </Surface>
   )
 }
