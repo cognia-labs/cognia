@@ -89,6 +89,17 @@ describe("TerminalScreen", () => {
     expect(s.mouseModes.size).toBe(0)
   })
 
+  it("tracks a synchronized update across reads", () => {
+    const s = screen()
+    s.write("old frame")
+    // The frame is begun, erased and only partly drawn when the read ends.
+    s.write(`${csi("?2026h")}${csi("2J")}${csi("H")}new`)
+    expect(s.synchronizedUpdate).toBe(true)
+    s.write(` frame${csi("?2026l")}`)
+    expect(s.synchronizedUpdate).toBe(false)
+    expect(s.text()).toContain("new frame")
+  })
+
   it("ignores appearance-only sequences", () => {
     const s = screen()
     s.write(`${csi("1m")}${csi("38;2;1;2;3m")}bold${csi("0m")}`)

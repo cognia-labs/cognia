@@ -39,6 +39,13 @@ export class TerminalScreen {
   cursorVisible = true
   /** Mouse tracking modes the app has turned on and not turned off. */
   readonly mouseModes = new Set<string>()
+  /**
+   * Inside a synchronized update (DEC mode 2026): the app has begun a frame
+   * and not finished it. A terminal that supports the mode keeps showing the
+   * previous frame until the end, so the cells here are a half-drawn frame no
+   * user sees. A large frame reaches the PTY reader in several chunks.
+   */
+  synchronizedUpdate = false
   /** Captured OSC payloads (OSC 0/8/9/52/99/777) for protocol assertions (P74). */
   readonly oscLog: string[] = []
 
@@ -271,6 +278,9 @@ export class TerminalScreen {
         case "1049":
           this.altScreen = on
           this.reset()
+          break
+        case "2026":
+          this.synchronizedUpdate = on
           break
         case "1000":
         case "1002":

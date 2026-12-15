@@ -232,13 +232,17 @@ export async function runConversation(
     fallbackDescription: string
   ) =>
     new Promise<void>((resolve, reject) => {
-      if (check()) {
+      // Judge only whole frames: mid-frame, a row the app is redrawing reads
+      // as gone (a "no longer shown" wait passes before the app acted on the
+      // last key, and the next keys race it). Ink closes every frame it opens.
+      const shown = () => !screen.synchronizedUpdate && check()
+      if (shown()) {
         resolve()
         return
       }
       const limit = Math.max(1, Math.min(waitOptions?.timeoutMs ?? remaining(), remaining()))
       const watcher = () => {
-        if (!check()) return
+        if (!shown()) return
         clearTimeout(timer)
         watchers.delete(watcher)
         resolve()
