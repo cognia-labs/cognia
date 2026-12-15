@@ -307,3 +307,25 @@ describe("the fallback probe", () => {
     expect(resolveKeyLogin("deepseek")?.fallbackValidate).toBeUndefined()
   })
 })
+
+it("books only the generation branch, without exposing the API key in the estimate", async () => {
+  const { setProviderCoreRuntimeAdapters, resetProviderCoreRuntimeAdaptersForTesting } =
+    await import("./runtime-adapters")
+  const probe = jest.fn().mockRejectedValue(new Error("budget refused"))
+  setProviderCoreRuntimeAdapters({ generationProbe: probe })
+  try {
+    fetchMock.mockResolvedValue(response({}))
+    await validateProviderApiKey("test-models", "secret")
+    expect(probe).not.toHaveBeenCalled()
+    expect(await validateProviderApiKey("test-chat", "secret")).toMatchObject({
+      status: "unverified",
+    })
+    expect(probe).toHaveBeenCalledWith(
+      { providerId: "test-chat", modelId: "probe-model", prompt: ".", signal: expect.anything() },
+      expect.any(Function)
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  } finally {
+    resetProviderCoreRuntimeAdaptersForTesting()
+  }
+})

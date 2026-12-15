@@ -27,7 +27,7 @@ import {
   buildCustomProviderModelDiscoverySnapshot,
   modelConfigToProviderModelCandidate,
 } from "./model-discovery"
-import { getProviderIconPath } from "./provider-icons"
+import { resolveProviderIconUrl } from "./provider-icons"
 
 export type ProviderProjectionKind = "built-in" | "local" | "custom"
 export type ProviderProjectionCategory = BuiltInProviderCategory | "custom" | undefined
@@ -262,7 +262,7 @@ function buildBuiltInProviderProjection(
     catalogEntry?.website || providerConfig?.website,
     catalogEntry?.apiKeyRequired ?? providerConfig?.apiKeyRequired ?? true,
     models,
-    getProviderIconPath(providerId),
+    resolveProviderIconUrl(providerId) ?? undefined,
     catalogEntry?.pricingUrl
   )
   const kind: ProviderProjectionKind =

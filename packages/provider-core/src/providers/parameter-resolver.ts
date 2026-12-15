@@ -128,7 +128,11 @@ export function shouldShowParameter(
   }
 
   if (modelIdPattern && modelConfig) {
-    if (!new RegExp(modelIdPattern).test(modelConfig.id)) return false
+    try {
+      if (!new RegExp(modelIdPattern).test(modelConfig.id)) return false
+    } catch {
+      return false
+    }
   }
 
   if (dependsOn && currentValues) {
@@ -150,25 +154,14 @@ export function setNestedValue(
   nativeKey?: string
 ): void {
   const parts = key.split(".")
-  if (parts.length === 1) {
-    obj[nativeKey ?? key] = value
-    return
+  if (nativeKey !== undefined) parts[parts.length - 1] = nativeKey
+  if (parts.some((name) => ["__proto__", "constructor", "prototype"].includes(name))) return
+  let current = obj
+  for (const part of parts.slice(0, -1)) {
+    if (!Object.hasOwn(current, part)) current[part] = {}
+    const child = current[part]
+    if (!child || typeof child !== "object" || Array.isArray(child)) return
+    current = child as Record<string, unknown>
   }
-
-  const provider = parts[0]
-  const leafKey = nativeKey ?? parts[parts.length - 1]
-
-  if (!obj[provider]) obj[provider] = {}
-  const nested = obj[provider] as Record<string, unknown>
-
-  if (parts.length === 2) {
-    nested[leafKey] = value
-  } else {
-    let current = nested
-    for (let i = 1; i < parts.length - 1; i++) {
-      if (!current[parts[i]]) current[parts[i]] = {}
-      current = current[parts[i]] as Record<string, unknown>
-    }
-    current[leafKey] = value
-  }
+  current[parts[parts.length - 1]] = value
 }

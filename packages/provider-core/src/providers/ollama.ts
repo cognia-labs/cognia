@@ -189,6 +189,7 @@ export async function copyOllamaModel(
 
 /** Options accepted by `/api/embed`. All verified against the upstream `EmbedRequest`. */
 export interface OllamaEmbedOptions {
+  signal?: AbortSignal
   /** Truncate input past the context window instead of erroring. Server default: true. */
   truncate?: boolean
   /** Matryoshka truncation — shorten output vectors. Only some models honor it. */
@@ -205,6 +206,7 @@ async function postOllamaEmbed(
   options?: OllamaEmbedOptions
 ): Promise<number[][]> {
   const url = `${normalizeBaseUrl(baseUrl)}/api/embed`
+  options?.signal?.throwIfAborted()
 
   const body: Record<string, unknown> = { model, input }
   if (options?.truncate !== undefined) body.truncate = options.truncate
@@ -217,8 +219,10 @@ async function postOllamaEmbed(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: options?.signal,
     })
   } catch (e) {
+    options?.signal?.throwIfAborted()
     const detail = e instanceof Error ? e.message : String(e)
     throw new Error(`Ollama embedding request failed (url=${url}): ${detail}`)
   }
@@ -239,6 +243,7 @@ async function postOllamaEmbed(
   try {
     data = await response.json()
   } catch (e) {
+    options?.signal?.throwIfAborted()
     const detail = e instanceof Error ? e.message : String(e)
     throw new Error(`Ollama embedding response was not valid JSON: ${detail}`)
   }

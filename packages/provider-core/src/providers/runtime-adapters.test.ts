@@ -69,3 +69,19 @@ describe("provider-core runtime adapters", () => {
     expect(second.warn).toHaveBeenCalledWith("second", { providerId: "anthropic" })
   })
 })
+
+it("drops the probe port on reset and preserves it across partial installs", async () => {
+  const { runGenerationProbe } = await import("./runtime-adapters")
+  const generationProbe = jest.fn().mockResolvedValue(new Response("booked"))
+  const send = jest.fn().mockResolvedValue(new Response("standalone"))
+  const input = { providerId: "p", modelId: "m", prompt: "." }
+  setProviderCoreRuntimeAdapters({ generationProbe })
+  try {
+    setProviderCoreRuntimeAdapters({ isTauri: () => false })
+    expect(await (await runGenerationProbe(input, send)).text()).toBe("booked")
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    resetProviderCoreRuntimeAdaptersForTesting()
+  }
+  expect(await (await runGenerationProbe(input, send)).text()).toBe("standalone")
+})

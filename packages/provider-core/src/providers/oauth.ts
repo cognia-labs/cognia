@@ -74,8 +74,10 @@ export function getOAuthState(): OAuthState | null {
   }
 }
 
-export function clearOAuthState(): void {
+/** Asynchronous completions may consume only the attempt that they started with. */
+export function clearOAuthState(expectedState?: string): void {
   if (typeof window === "undefined") return
+  if (expectedState !== undefined && getOAuthState()?.state !== expectedState) return
   localStorage.removeItem(OAUTH_STATE_KEY)
 }
 

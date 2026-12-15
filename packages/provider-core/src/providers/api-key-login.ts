@@ -24,7 +24,7 @@ import {
   type ProviderConfig,
 } from "@cognia/provider-types"
 
-import { getProviderCoreLogger, proxyFetch } from "./runtime-adapters"
+import { getProviderCoreLogger, proxyFetch, runGenerationProbe } from "./runtime-adapters"
 
 const log = getProviderCoreLogger("ai")
 
@@ -313,6 +313,7 @@ interface ProbeOutcome {
 }
 
 async function runProbe(
+  providerId: string,
   validation: ApiKeyValidation,
   apiKey: string,
   options: { signal?: AbortSignal; timeoutMs?: number }
@@ -332,7 +333,14 @@ async function runProbe(
   else options.signal?.addEventListener("abort", onAbort, { once: true })
 
   try {
-    const response = await proxyFetch(probe.url, { ...probe.init, signal: controller.signal })
+    const send = () => proxyFetch(probe.url, { ...probe.init, signal: controller.signal })
+    const response =
+      validation.kind === "models-endpoint"
+        ? await send()
+        : await runGenerationProbe(
+            { providerId, modelId: validation.model, prompt: ".", signal: controller.signal },
+            send
+          )
     if (response.ok) return { result: { status: "valid" }, endpointMissing: false }
 
     let body: unknown = null
@@ -400,7 +408,7 @@ export async function validateProviderApiKey(
   if (!validation) return { status: "unverified", message: "no validation probe declared" }
   if (!apiKey.trim()) return { status: "invalid", message: "empty key" }
 
-  const first = await runProbe(validation, apiKey, options)
+  const first = await runProbe(providerId, validation, apiKey, options)
   if (first.result.status === "unverified") {
     log.warn("api key validation probe was inconclusive", {
       providerId,
@@ -412,6 +420,6 @@ export async function validateProviderApiKey(
   // The free probe is simply not implemented here. Asking again in the shape
   // this provider does implement is the difference between a real answer and
   // a button that can only ever shrug.
-  const second = await runProbe(login.fallbackValidate, apiKey, options)
+  const second = await runProbe(providerId, login.fallbackValidate, apiKey, options)
   return second.result
 }

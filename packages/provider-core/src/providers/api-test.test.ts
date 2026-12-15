@@ -926,3 +926,23 @@ it.each([new Error("connection failed"), "connection failed"])(
     })
   }
 )
+
+it("reserves a custom messages probe under its actual provider before transport", async () => {
+  const probe = jest.fn().mockRejectedValue(new Error("budget refused"))
+  const proxyFetch = jest.fn()
+  setProviderCoreRuntimeAdapters({ generationProbe: probe, proxyFetch })
+  const result = await testCustomProviderConnectionByProtocol(
+    "https://example.test",
+    "secret",
+    "anthropic",
+    "model",
+    undefined,
+    "custom-x"
+  )
+  expect(probe).toHaveBeenCalledWith(
+    { providerId: "custom-x", modelId: "model", prompt: "test" },
+    expect.any(Function)
+  )
+  expect(result.success).toBe(false)
+  expect(proxyFetch).not.toHaveBeenCalled()
+})

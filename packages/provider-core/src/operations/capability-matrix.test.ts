@@ -20,6 +20,20 @@ function cell(providerId: string, operationId: string) {
 }
 
 describe("capability matrix", () => {
+  it.each(["qwen", "togetherai", "deepinfra"])(
+    "offers both audio operations for %s",
+    (providerId) => {
+      for (const op of ["speech.generate", "transcription.create"]) {
+        expect(cell(providerId, op)).toMatchObject({ support: "native", availability: "ready" })
+      }
+    }
+  )
+  it.each(["generate", "get", "content", "cancel"])("offers Together AI video %s", (action) => {
+    expect(cell("togetherai", `videos.${action}`)).toMatchObject({
+      support: "native",
+      availability: "ready",
+    })
+  })
   it("answers every built-in provider × operation without unknown, and every unsupported has a reason", () => {
     let scanned = 0
     for (const providerId of BUILT_IN_PROVIDER_IDS) {
@@ -54,6 +68,8 @@ describe("capability matrix", () => {
     expect(cell("anthropic", "tokens.count").support).toBe("native")
     expect(cell("anthropic", "language.structured-output").support).toBe("translated")
     expect(cell("deepseek", "balance.read").support).toBe("native")
+    expect(cell("xiaomi-mimo", "balance.read").support).toBe("native")
+    expect(cell("xiaomi-mimo-anthropic", "balance.read").support).toBe("native")
     expect(cell("ollama", "usage.local.read").support).toBe("derived")
   })
 

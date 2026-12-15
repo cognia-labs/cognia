@@ -410,3 +410,12 @@ describe("setNestedValue", () => {
     })
   })
 })
+
+it("ignores reserved segments and invalid model patterns", () => {
+  const options = {}
+  setNestedValue(options, "vendor.constructor.x", 1)
+  expect(options).toEqual({})
+  expect(
+    shouldShowParameter({ condition: { modelIdPattern: "[" } } as never, { id: "abc" } as never)
+  ).toBe(false)
+})

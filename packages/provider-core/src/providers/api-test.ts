@@ -10,7 +10,7 @@ import {
   getBuiltInProviderProtocol,
 } from "@cognia/provider-types/built-in-provider-catalog"
 import { LOCAL_PROVIDER_CONFIGS, normalizeBaseUrl } from "./local-providers"
-import { isTauri, proxyFetch } from "./runtime-adapters"
+import { isTauri, proxyFetch, runGenerationProbe } from "./runtime-adapters"
 import { resolveProviderProtocol } from "@cognia/provider-types/provider-protocol"
 
 export interface ApiTestResult {
@@ -133,7 +133,8 @@ export async function testCustomProviderConnectionByProtocol(
   model?: string,
   /** Static transport headers (`customHeaders`) — the probe must send what the
    *  chat path sends, or a gateway that requires them fails the test only. */
-  customHeaders?: Record<string, string>
+  customHeaders?: Record<string, string>,
+  providerId = "custom-provider-draft"
 ): Promise<ApiTestResult> {
   const normalizedBaseUrl = baseUrl?.trim().replace(/\/+$/, "")
   const start = Date.now()
@@ -152,22 +153,27 @@ export async function testCustomProviderConnectionByProtocol(
     let response: Response
 
     if (apiProtocol === "anthropic") {
-      response = await proxyFetch(buildAnthropicMessagesURL(normalizedBaseUrl), {
-        method: "POST",
-        headers: {
-          // Same precedence as the SDK the chat uses: configured static
-          // headers win over the key-derived one; a keyless endpoint gets none.
-          ...(apiKey ? { "x-api-key": apiKey } : {}),
-          "anthropic-version": "2023-06-01",
-          "Content-Type": "application/json",
-          ...extraHeaders,
-        },
-        body: JSON.stringify({
-          model: model?.trim() || ANTHROPIC_PROBE_FALLBACK_MODEL,
-          max_tokens: 1,
-          messages: [{ role: "user", content: "test" }],
-        }),
-      })
+      const modelId = model?.trim() || ANTHROPIC_PROBE_FALLBACK_MODEL
+      if (!modelId) throw new Error("Missing probe model")
+      const prompt = "test"
+      response = await runGenerationProbe({ providerId, modelId, prompt }, () =>
+        proxyFetch(buildAnthropicMessagesURL(normalizedBaseUrl), {
+          method: "POST",
+          headers: {
+            // Same precedence as the SDK the chat uses: configured static
+            // headers win over the key-derived one; a keyless endpoint gets none.
+            ...(apiKey ? { "x-api-key": apiKey } : {}),
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+            ...extraHeaders,
+          },
+          body: JSON.stringify({
+            model: modelId,
+            max_tokens: 1,
+            messages: [{ role: "user", content: prompt }],
+          }),
+        })
+      )
 
       const latency = Date.now() - start
       if (response.ok) {
@@ -279,7 +285,9 @@ export async function testAnthropicConnection(apiKey: string): Promise<ApiTestRe
       getBuiltInProviderDefaultBaseURL("anthropic") || ANTHROPIC_PUBLIC_BASE_URL,
       apiKey,
       "anthropic",
-      getBuiltInProviderDefaultModel("anthropic")
+      getBuiltInProviderDefaultModel("anthropic"),
+      undefined,
+      "anthropic"
     )
   }
 
@@ -679,7 +687,8 @@ export async function probeProviderConnection(
           apiKey,
           protocol,
           input.model ?? getBuiltInProviderDefaultModel(providerId),
-          customHeaders
+          customHeaders,
+          providerId
         )
       )
     }
@@ -697,20 +706,24 @@ export async function probeProviderConnection(
       )
       try {
         // /models is public: only an authenticated request verifies the key and plan.
-        const response = await proxyFetch(`${url}/${path}`, {
-          method: "POST",
-          headers: {
-            ...customHeaders,
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            ...(path === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
-          },
-          body: JSON.stringify({
-            model,
-            max_tokens: 1,
-            messages: [{ role: "user", content: "Reply OK." }],
-          }),
-        })
+        if (!model) throw new Error("Missing probe model")
+        const prompt = "Reply OK."
+        const response = await runGenerationProbe({ providerId, modelId: model, prompt }, () =>
+          proxyFetch(`${url}/${path}`, {
+            method: "POST",
+            headers: {
+              ...customHeaders,
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              ...(path === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
+            },
+            body: JSON.stringify({
+              model,
+              max_tokens: 1,
+              messages: [{ role: "user", content: prompt }],
+            }),
+          })
+        )
         await response.body?.cancel()
         return toAuthoritativeResult({
           success: response.ok,
@@ -811,7 +824,8 @@ export async function probeProviderConnection(
             apiKey,
             protocol,
             input.model ?? getBuiltInProviderDefaultModel(providerId),
-            customHeaders
+            customHeaders,
+            providerId
           )
         )
       }

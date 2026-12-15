@@ -268,7 +268,9 @@ describe("OAuth provider helpers", () => {
     expect(verifyOAuthState("state-1")).toEqual(state)
     expect(verifyOAuthState("different")).toBeNull()
 
-    clearOAuthState()
+    clearOAuthState("older-attempt")
+    expect(getOAuthState()).toEqual(state)
+    clearOAuthState(state.state)
     expect(getOAuthState()).toBeNull()
   })
 

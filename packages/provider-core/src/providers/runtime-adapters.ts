@@ -14,7 +14,14 @@ export interface ProviderCoreLogger {
   error(message: string, error?: Error | unknown, data?: Record<string, unknown>): void
 }
 
+/** Only the generation estimate crosses this port. Credentials stay with the transport. */
+export type GenerationProbe = (
+  input: { providerId: string; modelId: string; prompt: string; signal?: AbortSignal },
+  send: () => Promise<Response>
+) => Promise<Response>
+
 export interface ProviderCoreRuntimeAdapters {
+  generationProbe?: GenerationProbe
   isTauri?: () => boolean
   proxyFetch?: ProviderCoreProxyFetch
   loggers?: {
@@ -51,7 +58,7 @@ const noopLogger: ProviderCoreLogger = {
 }
 
 let adapters: Required<Pick<ProviderCoreRuntimeAdapters, "isTauri" | "proxyFetch">> &
-  Pick<ProviderCoreRuntimeAdapters, "loggers"> = {
+  Pick<ProviderCoreRuntimeAdapters, "loggers" | "generationProbe"> = {
   isTauri: defaultIsTauri,
   proxyFetch: defaultProxyFetch,
   loggers: {},
@@ -59,6 +66,7 @@ let adapters: Required<Pick<ProviderCoreRuntimeAdapters, "isTauri" | "proxyFetch
 
 export function setProviderCoreRuntimeAdapters(next: ProviderCoreRuntimeAdapters): void {
   adapters = {
+    generationProbe: next.generationProbe ?? adapters.generationProbe,
     isTauri: next.isTauri ?? adapters.isTauri,
     proxyFetch: next.proxyFetch ?? adapters.proxyFetch,
     loggers: {
@@ -79,6 +87,9 @@ export function resetProviderCoreRuntimeAdaptersForTesting(): void {
 export function isTauri(): boolean {
   return adapters.isTauri()
 }
+
+export const runGenerationProbe: GenerationProbe = (input, send) =>
+  adapters.generationProbe ? adapters.generationProbe(input, send) : send()
 
 export function proxyFetch(
   input: RequestInfo | URL,

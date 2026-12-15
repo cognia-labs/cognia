@@ -57,6 +57,18 @@ describe("generateOllamaEmbedding", () => {
    * upstream ("superseded by /api/embed") and takes only `prompt: string`,
    * which is what forced the caller to loop one HTTP request per text.
    */
+  it("passes cancellation to the embedding fetch and preserves the abort reason", async () => {
+    const controller = new AbortController()
+    proxyFetch.mockImplementationOnce(async (_url, init) => {
+      expect(init?.signal).toBe(controller.signal)
+      controller.abort()
+      throw controller.signal.reason
+    })
+    await expect(
+      generateOllamaEmbeddings("http://localhost:11434", "m", ["a"], { signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+  })
+
   it("posts JSON to {baseURL}/api/embed and returns the embedding array", async () => {
     proxyFetch.mockResolvedValue(makeResponse({ body: { embeddings: [[0.1, 0.2, 0.3]] } }))
 

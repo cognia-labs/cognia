@@ -367,6 +367,7 @@ const VENDOR_FACTS: Record<string, Partial<ProviderSurfaceFacts>> = {
   },
   volcengine: { embeddings: true, images: true, video: true, speech: true, batches: true },
   xai: { images: true },
+  "xiaomi-mimo": { balance: true },
   yi: {},
   zhipu: {
     embeddings: true,
