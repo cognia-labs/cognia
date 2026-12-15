@@ -1,8 +1,13 @@
 package com.cognia.mobile;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -25,6 +30,9 @@ final class CogniaCrashPolicy {
     );
     private static final Pattern UNIX_HOME = Pattern.compile("/(Users|home)/[^/\\s]+/");
     private static final Pattern WINDOWS_HOME = Pattern.compile("(?i)[A-Z]:\\\\Users\\\\[^\\\\\\s]+\\\\");
+    private static final Pattern CREDENTIAL_FIELD = Pattern.compile(
+        "(?i)api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization"
+    );
     private static final Pattern SAFE_STEM = Pattern.compile("[^A-Za-z0-9._-]");
 
     private CogniaCrashPolicy() {}
@@ -38,6 +46,35 @@ final class CogniaCrashPolicy {
         redacted = CREDENTIAL_ASSIGNMENT.matcher(redacted).replaceAll("$1=[REDACTED_CREDENTIAL]");
         redacted = UNIX_HOME.matcher(redacted).replaceAll("/$1/[REDACTED_USER]/");
         return WINDOWS_HOME.matcher(redacted).replaceAll("C:\\\\Users\\\\[REDACTED_USER]\\\\");
+    }
+
+    /** Redact decoded strings and credential fields, leaving JSON escaping to the serializer. */
+    static Object redactPayload(String payload) throws JSONException {
+        String trimmed = payload.trim();
+        if (trimmed.startsWith("{")) return redactValue(new JSONObject(payload));
+        if (trimmed.startsWith("[")) return redactValue(new JSONArray(payload));
+        return redact(payload);
+    }
+
+    private static Object redactValue(Object value) throws JSONException {
+        if (value instanceof JSONObject) {
+            JSONObject object = (JSONObject) value;
+            JSONObject result = new JSONObject();
+            Iterator<String> keys = object.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                result.put(redact(key), CREDENTIAL_FIELD.matcher(key).matches()
+                    ? "[REDACTED_CREDENTIAL]" : redactValue(object.get(key)));
+            }
+            return result;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray array = (JSONArray) value;
+            JSONArray result = new JSONArray();
+            for (int i = 0; i < array.length(); i++) result.put(redactValue(array.get(i)));
+            return result;
+        }
+        return value instanceof String ? redact((String) value) : value;
     }
 
     static String safeStem(String value) {

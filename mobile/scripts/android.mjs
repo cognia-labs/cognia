@@ -8,13 +8,13 @@ import net from "node:net"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import {
+  buildOfflineWeb,
   sourceFingerprint,
   stampArtifact,
   verifyArtifact,
   verifyOfflineConfig,
 } from "./android-artifact.mjs"
 
-import { pruneMobileAssets } from "./mobile-assets.mjs"
 import { devShellCache, installedDevShellMatches } from "./android-dev-shell.mjs"
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url))
@@ -566,19 +566,11 @@ export async function runAndroid(options, overrides = {}) {
     return
   }
   if (options.mode !== "native") {
-    await run("pnpm", ["run", "mobile:prepare"])
-    const before = await fingerprint()
-    await run(process.execPath, ["scripts/build/with-plugin-artifacts.mjs", "--", "next", "build", "--webpack"])
-    await run("pnpm", ["run", "postbuild"])
-    if ((await fingerprint()) !== before)
-      throw new Error(
-        "Web inputs changed during the build; refusing to stamp mixed-source artifacts"
-      )
-    const pruned = await (overrides.prune ?? pruneMobileAssets)(output)
-    log(`[mobile] Removed ${pruned.removedFiles} non-runtime assets (${pruned.removedBytes} bytes)`)
-    await stamp(output, before)
-    await cap("sync")
-    await verify(copied, before)
+    await buildOfflineWeb({
+      run, fingerprint, output, copied, stamp, verify, log,
+      prune: overrides.prune,
+      sync: () => cap("sync"),
+    })
   } else {
     const current = await fingerprint()
     if (options.refresh !== "none") {

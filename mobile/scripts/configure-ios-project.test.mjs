@@ -1,4 +1,9 @@
 import test from "node:test"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { strict as assert } from "node:assert"
 
 import {
@@ -105,11 +110,61 @@ test("sets an idempotent Cognia launch-screen background", () => {
   assert.equal(second.out, first.out)
 })
 
+test(
+  "the Swift inbox stages, reads, caps, releases and expires actual files",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const work = mkdtempSync(join(tmpdir(), "cognia-inbox-"))
+    t.after(() => rmSync(work, { recursive: true, force: true }))
+    const binary = join(work, "inbox-test")
+    execFileSync("xcrun", [
+      "--sdk",
+      "macosx",
+      "swiftc",
+      "-module-cache-path",
+      join(work, "modules"),
+      "-o",
+      binary,
+      fileURLToPath(new URL("../ios/App/CogniaShare/CogniaShareInbox.swift", import.meta.url)),
+      fileURLToPath(new URL("./ios-share-inbox.test.swift", import.meta.url)),
+    ])
+    execFileSync(binary, [work])
+  }
+)
+
+test("the iOS app embeds the share extension and reads its App Group inbox", () => {
+  const read = (file) => readFileSync(new URL(`../ios/App/${file}`, import.meta.url), "utf8")
+  const project = read("App.xcodeproj/project.pbxproj")
+  assert.match(project, /CogniaShare\.appex in Embed App Extensions \*\//)
+  assert.match(project, /dstSubfolderSpec = 13;/)
+  const sources = Array.from(
+    project.matchAll(/isa = PBXSourcesBuildPhase;[\s\S]*?files = \(([\s\S]*?)\);/g),
+    (m) => m[1]
+  )
+  for (const entry of ["ShareViewController.swift", "CogniaShareIntake.swift"]) {
+    const target = sources.find((source) => source.includes(`${entry} in Sources`))
+    assert.ok(target?.includes("CogniaShareInbox.swift in Sources"))
+  }
+  assert.match(
+    read("App/CogniaCrashDiagnostics.swift"),
+    /registerPluginInstance\(CogniaShareIntakePlugin\(\)\)/
+  )
+  assert.match(read("CogniaShare/Info.plist"), /com\.apple\.share-services/)
+  assert.equal(read("App/App.entitlements"), buildEntitlementsPlist())
+  assert.match(read("CogniaShare/CogniaShare.entitlements"), /group\.com\.cognia\.mobile\.share/)
+  assert.match(
+    read("App/AppDelegate.swift"),
+    /ApplicationDelegateProxy\.shared\.application\(application, continue: userActivity/
+  )
+})
+
 test("the generated entitlements plist declares aps-environment development", () => {
   const plist = buildEntitlementsPlist()
 
   assert.match(plist, /<key>aps-environment<\/key>/u)
   assert.match(plist, /<string>development<\/string>/u)
+  assert.match(plist, /applinks:share\.cognia\.cn/u)
+  assert.match(plist, /group\.com\.cognia\.mobile\.share/u)
   // Xcode derives the real value from the provisioning profile at signing time,
   // so `production` must never be hard-coded here.
   assert.doesNotMatch(plist, /production/u)
@@ -184,4 +239,33 @@ test("linkEntitlementsInPbxproj is idempotent", () => {
   assert.equal(second.settingsAdded, 0)
   assert.equal(second.referenceAdded, false)
   assert.equal(second.out, first.out)
+})
+
+test("the iOS crash store redacts decoded fields without corrupting JSON", {skip: process.platform !== "darwin"}, (t)=>{
+  const work=mkdtempSync(join(tmpdir(),"cognia-redact-"))
+  t.after(()=>rmSync(work,{recursive:true,force:true}))
+  // Compile the actual Foundation-only redaction methods without the iOS SDK.
+  const source=readFileSync(new URL("../ios/App/App/CogniaCrashDiagnostics.swift",import.meta.url),"utf8")
+  const methods=source.slice(source.indexOf("    private func redactJSONObject"),source.indexOf("\n}\n\nfinal class CogniaCrashCollector"))
+  const testPath=join(work,"main.swift")
+  writeFileSync(testPath,String.raw`
+import Foundation
+enum CogniaCrashError: Error { case invalidReport }
+struct Redaction {
+${methods}
+    func check() throws {
+        let input: [String: Any] = ["home": "/Users/test-person/docs", "nested": [["api_key": "private-value", "context": "text=\"ok\""]], "count": 42]
+        let scrubbed = try redactJSONObject(input)
+        let bytes = try JSONSerialization.data(withJSONObject: scrubbed)
+        let result = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        precondition(result["home"] as! String == "/Users/[REDACTED_USER]/docs")
+        precondition(result["count"] as! Int == 42)
+        let row = (result["nested"] as! [[String: String]])[0]
+        precondition(row["api_key"] == "[REDACTED_CREDENTIAL]")
+        precondition(row["context"] == "text=\"ok\"")
+    }
+}
+try Redaction().check()
+`)
+  execFileSync("xcrun",["--sdk","macosx","swift",testPath], {stdio:"pipe"})
 })

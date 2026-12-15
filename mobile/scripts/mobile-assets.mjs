@@ -1,3 +1,4 @@
+import { compactPluginMirrors } from "../../scripts/build/plugin-mirrors.mjs"
 import { lstat, readdir, readFile, unlink } from "node:fs/promises"
 import path from "node:path"
 import { readFileSync } from "node:fs"
@@ -105,5 +106,6 @@ export async function pruneMobileAssets(directory) {
     removedBytes += stat.size
     await unlink(file)
   }
-  return { removedFiles: removed.length, removedBytes }
+  const mirrors = compactPluginMirrors(directory, { mobile: true })
+  return { removedFiles: removed.length + mirrors.files, removedBytes: removedBytes + mirrors.bytes }
 }

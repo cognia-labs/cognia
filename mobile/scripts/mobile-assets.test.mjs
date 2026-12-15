@@ -261,3 +261,56 @@ test("Monaco generation marker is excluded while its runtime stays packaged", ()
   assert.equal(isExcludedMobileAsset("monaco/vs/.monaco-version"), true)
   assert.equal(isExcludedMobileAsset("monaco/vs/loader.js"), false)
 })
+
+test("mobile removes only identical built-in mirrors and preserves plugin routes and unique assets", async (t) => {
+  const output = await mkdtemp(path.join(os.tmpdir(), "mobile-plugin-copy-"))
+  t.after(() => rm(output, { recursive: true, force: true }))
+  await put(output, "index.html")
+  await put(output, "plugins/index.html")
+  const mirror = "plugins/cognia-material-icon-theme/icons"
+  const canonical = "_cognia/builtin-plugins/cognia-material-icon-theme/resources/icons"
+  await put(output, mirror + "/a.svg")
+  await put(output, canonical + "/a.svg")
+  await put(output, mirror + "/b.svg")
+  await put(output, canonical + "/b.svg", "different")
+  await put(output, mirror + "/c.svg")
+  await pruneMobileAssets(output)
+  await assert.rejects(stat(path.join(output, mirror + "/a.svg")), { code: "ENOENT" })
+  for (const file of [canonical + "/a.svg", mirror + "/b.svg", mirror + "/c.svg", "plugins/index.html"])
+    assert.equal(await readFile(path.join(output, file), "utf8"), "fixture")
+})
+
+test("Web export shares identical files without breaking old plugin URLs", async (t) => {
+  const { compactPluginMirrors } = await import("../../scripts/build/plugin-mirrors.mjs")
+  const output = await mkdtemp(path.join(os.tmpdir(), "web-plugin-links-"))
+  t.after(() => rm(output, { recursive: true, force: true }))
+  const mirror = "plugins/cognia-material-icon-theme/icons/a.svg"
+  const canonical = "_cognia/builtin-plugins/cognia-material-icon-theme/resources/icons/a.svg"
+  for (const file of [mirror, canonical]) await put(output, file)
+  assert.deepEqual(compactPluginMirrors(output), { files: 1, bytes: 7 })
+  assert.equal((await stat(path.join(output, mirror))).ino, (await stat(path.join(output, canonical))).ino)
+  assert.equal(await readFile(path.join(output, mirror), "utf8"), "fixture")
+  assert.equal(compactPluginMirrors(output).files, 0)
+})
+
+test("native data files, provider adapters and selected plugin inputs invalidate mobile output", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "mobile-external-inputs-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const paths = ["crates/cognia-bootstrap-agent/standalone/presets.json",
+    "crates/cognia-files/fixtures/sensitive-paths.json", "src-tauri/wit/cognia-plugin.wit",
+    "integrations/cognia-plugins.json", "sidecar/src/providers/siwc-fetch.ts",
+    "sidecar/src/providers/siwc-language-model.ts"]
+  const digest = () => sourceFingerprint(root, async () => paths.join("\0"), {})
+  for (const name of paths) {
+    const before = await digest()
+    await put(root, name)
+    assert.notEqual(await digest(), before, name)
+  }
+  const receipt = ".cache/plugin-artifact-access/receipt.json"
+  await put(root, receipt, JSON.stringify({ mobile: true, artifactSha256: "a" }))
+  const before = await digest()
+  await put(root, receipt, JSON.stringify({ mobile: true, artifactSha256: "a", immutableDir: "elsewhere" }))
+  assert.equal(await digest(), before)
+  await put(root, receipt, JSON.stringify({ mobile: true, artifactSha256: "b" }))
+  assert.notEqual(await digest(), before)
+})

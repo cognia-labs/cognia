@@ -27,14 +27,28 @@ final class CogniaCrashStore {
 
     private final File reportDirectory;
 
-    CogniaCrashStore(Context context) {
+    // All in-process collectors and the Capacitor bridge share the same
+    // monitor for the report directory and its temporary/backup siblings.
+    private static CogniaCrashStore shared;
+
+    static synchronized CogniaCrashStore get(Context context) {
+        if (shared == null) shared = new CogniaCrashStore(context);
+        return shared;
+    }
+
+    private CogniaCrashStore(Context context) {
         reportDirectory = new File(context.getNoBackupFilesDir(), "diagnostics/crash-reports");
     }
 
     synchronized String persist(String source, String rawPayload) throws IOException {
         ensureDirectory();
-        String redacted = CogniaCrashPolicy.redact(rawPayload);
-        String incidentId = CogniaCrashPolicy.stableId(source, redacted);
+        final Object redacted;
+        try {
+            redacted = CogniaCrashPolicy.redactPayload(rawPayload);
+        } catch (JSONException exception) {
+            throw new IOException("Unable to redact crash payload", exception);
+        }
+        String incidentId = CogniaCrashPolicy.stableId(source, redacted.toString());
         File target = reportFile(incidentId);
         if (target.isFile()) {
             return incidentId;
@@ -48,7 +62,7 @@ final class CogniaCrashStore {
             envelope.put("detectedAt", System.currentTimeMillis());
             envelope.put("state", "detected");
             envelope.put("redactionVersion", "mobile-v1");
-            envelope.put("payload", parsePayload(redacted));
+            envelope.put("payload", redacted);
         } catch (JSONException exception) {
             throw new IOException("Unable to construct crash envelope", exception);
         }
@@ -109,7 +123,7 @@ final class CogniaCrashStore {
         writeAtomically(report, envelope.toString());
     }
 
-    void collectApplicationExitInfo(Context context) {
+    synchronized void collectApplicationExitInfo(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return;
         }
@@ -184,18 +198,6 @@ final class CogniaCrashStore {
             remaining -= count;
         }
         return output.toString(StandardCharsets.UTF_8.name());
-    }
-
-    private Object parsePayload(String payload) {
-        try {
-            return new JSONObject(payload);
-        } catch (JSONException objectError) {
-            try {
-                return new JSONArray(payload);
-            } catch (JSONException arrayError) {
-                return payload;
-            }
-        }
     }
 
     private File reportFile(String incidentId) throws IOException {

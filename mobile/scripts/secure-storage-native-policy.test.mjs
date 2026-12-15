@@ -50,3 +50,11 @@ test("device-bound encrypted preferences are excluded from all Android backup mo
     assert.match(contents, exclusion)
   }
 })
+
+test("retries unavailable storage and allows explicit preferences wipe without a working key",()=>{
+ const plugin=source("SecureStoragePluginPlugin.java")
+ const helper=source("PasswordStorageHelper.java")
+ assert.match(plugin,/if \(passwordStorageHelper == null\)\s*\{\s*initializeStorage\(/)
+ assert.match(plugin,/_clear\(\)\s*\{\s*PasswordStorageHelper\.clearPreferences\(/)
+ assert.match(helper,/static void clearPreferences\(Context context\)[\s\S]*?PREFERENCES_FILE[\s\S]*?if \(!editor\.commit\(\)\)/)
+})

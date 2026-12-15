@@ -9,30 +9,36 @@
         android:name="crown"
         android:pathData="M185,97 C174,86 160,80 144,80 C108.65,80 80,108.65 80,144"
         android:fillColor="@android:color/transparent"
-        android:strokeColor="#67DCFF"
-        android:strokeWidth="15"
+        android:strokeColor="#58D7FF"
+        android:strokeWidth="14"
         android:strokeLineCap="round" />
     <path
         android:name="base"
         android:pathData="M80,144 C80,179.35 108.65,208 144,208 C160,208 174,202 185,191"
         android:fillColor="@android:color/transparent"
-        android:strokeColor="#B8AEFF"
-        android:strokeWidth="15"
+        android:strokeColor="#A99BFF"
+        android:strokeWidth="14"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M92,84 C106,72 124,65 144,65 M159,66 C166,67 173,70 180,73"
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#98ECFF"
+        android:strokeWidth="3"
         android:strokeLineCap="round" />
     <group android:name="signal">
         <path
-            android:pathData="M155,144 L198,144"
-            android:fillColor="@android:color/transparent"
-            android:strokeColor="#67DCFF"
-            android:strokeWidth="4"
-            android:strokeLineCap="round" />
-        <path
             android:name="core"
-            android:pathData="M144,125 L163,144 L144,163 L125,144 Z"
-            android:fillColor="#ECEAFF" />
+            android:pathData="M147,103 C152,132 157,138 185,144 C157,150 152,156 147,185 C142,156 137,150 109,144 C137,138 142,132 147,103 Z"
+            android:fillColor="#EEF7FF" />
+        <path
+            android:pathData="M147,118 L147,144 L124,144 Z M147,170 L147,144 L170,144 Z"
+            android:fillColor="#77DFFF" />
         <path
             android:name="endpoint"
-            android:pathData="M202,138 A6,6 0,1 1,202,150 A6,6 0,1 1,202,138 Z"
-            android:fillColor="#67DCFF" />
+            android:pathData="M202,112 Q204,128 219,130 Q204,132 202,148 Q200,132 185,130 Q200,128 202,112 Z"
+            android:fillColor="#79DDFF" />
+        <path
+            android:pathData="M186,156 L192,164 L186,172 L180,164 Z"
+            android:fillColor="#FFD49E" />
     </group>
 </vector>

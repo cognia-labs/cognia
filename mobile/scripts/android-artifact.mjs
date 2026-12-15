@@ -1,8 +1,27 @@
+import { SHARED_WEB_INPUTS } from "../../scripts/build/shared-web-inputs.mjs"
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { MOBILE_ASSET_EXCLUSIONS } from "./mobile-assets.mjs"
+import { MOBILE_ASSET_EXCLUSIONS, pruneMobileAssets } from "./mobile-assets.mjs"
+
+/** Shared Capacitor export pipeline for Android and iOS offline builds. */
+export async function buildOfflineWeb({
+  run, fingerprint, output, copied, sync, stamp = stampArtifact, verify = verifyArtifact,
+  prune = pruneMobileAssets, log = console.log,
+}) {
+  await run("pnpm", ["run", "mobile:prepare"])
+  const before = await fingerprint()
+  await run(process.execPath, ["scripts/build/with-plugin-artifacts.mjs", "--", "next", "build", "--webpack"])
+  await run("pnpm", ["run", "postbuild"])
+  if ((await fingerprint()) !== before)
+    throw new Error("Web inputs changed during the build; refusing to stamp mixed-source artifacts")
+  const pruned = await prune(output)
+  log(`[mobile] Removed ${pruned.removedFiles} non-runtime assets (${pruned.removedBytes} bytes)`)
+  await stamp(output, before)
+  await sync()
+  await verify(copied, before)
+}
 
 export const ARTIFACT_FILE = "cognia-mobile-artifact.json"
 
@@ -42,7 +61,7 @@ export async function verifyArtifact(directory, inputDigest) {
     artifact = JSON.parse(await readFile(path.join(directory, ARTIFACT_FILE), "utf8"))
   } catch {
     throw new Error(
-      `Missing mobile artifact provenance in ${directory}; run mobile:build:android first`
+      `Missing mobile artifact provenance in ${directory}; run the mobile sync for this platform first`
     )
   }
   if (
@@ -54,7 +73,7 @@ export async function verifyArtifact(directory, inputDigest) {
     throw new Error(`Invalid mobile artifact provenance in ${directory}`)
   }
   if (artifact.inputDigest !== inputDigest)
-    throw new Error("Mobile web artifact is stale; rebuild with mobile:build:android")
+    throw new Error("Mobile web artifact is stale; rebuild mobile web assets")
   const actual = await filesUnder(directory)
   const generatedByCapacitor = new Set(["cordova.js", "cordova_plugins.js"])
   for (const relative of actual) {
@@ -85,7 +104,7 @@ export async function sourceFingerprint(root, run, env) {
     { cwd: root, capture: true }
   )
   const roots =
-    /^(app|components|hooks|lib|stores|types|packages|i18n|public|assets\/icons|generated|skills\/built-in|plugins|docs\/content\/docs|scripts\/build|scripts\/mobile|scripts\/i18n)\//
+    /^(app|components|hooks|lib|stores|types|packages|i18n|public|assets\/icons|generated|skills\/built-in|plugins|docs\/content\/docs|scripts\/build|scripts\/mobile|mobile\/scripts|scripts\/i18n)\//
   const config =
     /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|next\.config\.[^/]+|tsconfig[^/]*\.json|postcss\.config\.[^/]+|\.browserslistrc|\.npmrc|browserslist)$/
   const files = new Set(
@@ -93,7 +112,7 @@ export async function sourceFingerprint(root, run, env) {
       .split("\0")
       .filter(
         (file) =>
-          (roots.test(file) || config.test(file)) && !/\.(test|spec|stories)\.[^/]+$/.test(file)
+          (roots.test(file) || config.test(file) || SHARED_WEB_INPUTS.has(file)) && !/\.(test|spec|stories)\.[^/]+$/.test(file)
       )
   )
   for (const entry of await readdir(root)) if (/^\.env(?:\.|$)/.test(entry)) files.add(entry)
@@ -110,6 +129,16 @@ export async function sourceFingerprint(root, run, env) {
       else throw error
     }
     hash.update("\0")
+  }
+  // Generated catalogs are ignored by git. Include the selected input, not
+  // the local immutable set path or the lifetime of a compiler lease.
+  const receipt = await readFile(path.join(root, ".cache/plugin-artifact-access/receipt.json"), "utf8")
+    .catch((error) => {
+      if (error.code !== "ENOENT") throw error
+    })
+  if (receipt) {
+    const { artifactSha256, mobile } = JSON.parse(receipt)
+    hash.update(JSON.stringify({ artifactSha256, mobile })).update("\0")
   }
   const buildEnv = Object.fromEntries(
     Object.entries(env)
@@ -165,9 +194,9 @@ export async function verifyOfflineConfig(file) {
     config.android?.webContentsDebuggingEnabled
   ) {
     throw new Error(
-      "Native assets contain live-reload configuration; run mobile:sync:android before packaging offline"
+      "Native assets contain live-reload configuration; sync this platform before packaging offline"
     )
   }
   if (config.appId !== "com.cognia.mobile")
-    throw new Error("Unexpected Android application identity")
+    throw new Error("Unexpected mobile application identity")
 }

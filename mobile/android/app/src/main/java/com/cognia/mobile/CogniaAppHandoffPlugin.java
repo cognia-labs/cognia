@@ -1,5 +1,6 @@
 package com.cognia.mobile;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -107,8 +108,14 @@ public class CogniaAppHandoffPlugin extends Plugin {
             return;
         }
         JSObject result = new JSObject();
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            result.put("opened", false);
+            call.resolve(result);
+            return;
+        }
         try {
-            getActivity().startActivity(viewIntent(target, uri));
+            activity.startActivity(viewIntent(target, uri));
             result.put("opened", true);
         } catch (ActivityNotFoundException missing) {
             result.put("opened", false);

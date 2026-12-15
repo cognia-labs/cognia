@@ -39,7 +39,9 @@ persistent webpack cache. This changes build caching only, not the app bundle.
 
 ## Regenerating the project
 
-Only regenerate when `mobile/ios/` is missing:
+Use the checked-in `mobile/ios/` project for builds. Capacitor cannot regenerate
+the custom Swift plugins or the CogniaShare target. To generate a base scaffold
+in a separate checkout before reapplying those changes:
 
 ```bash
 pnpm -F mobile add:ios
@@ -57,12 +59,35 @@ Required to ship to TestFlight / App Store:
 1. Enroll an Apple Developer account ($99/year)
 2. Create an App ID `com.cognia.mobile` with capabilities:
    - Push Notifications
-   - Associated Domains (for Universal Links if added later)
+   - Associated Domains for `applinks:share.cognia.cn`
+   - App Groups for `group.com.cognia.mobile.share`
    - Keychain Sharing (for SecureStorage)
 3. Generate an APNs Auth Key (`.p8`) and store securely (referenced by the
    companion server when sending pushes via `lib/push/push-notifications.ts`)
-4. Provisioning Profile: Development + Distribution
-5. Code-signing: configure in Xcode under "Signing & Capabilities"
+4. Register the extension App ID `com.cognia.mobile.share`. Add the same
+   `group.com.cognia.mobile.share` App Group to both App IDs.
+5. Generate development and distribution profiles for both targets after
+   enabling the capabilities. Select the same team for App and CogniaShare
+   under Signing & Capabilities.
+
+### Universal Links and system shares
+
+Set the share site's Cloudflare Pages runtime variable `SHARE_IOS_APPLICATION_ID`
+to the signed main app's `application-identifier` (the App ID prefix followed by
+`.com.cognia.mobile`). Use the value in the main provisioning profile. The
+team ID can differ from the prefix. Redeploy the share Pages export with
+`public/_worker.js`. The endpoint returns 404 until the variable is configured.
+
+Check `https://share.cognia.cn/.well-known/apple-app-site-association` for a
+direct 200 JSON response. Its [Apple association details](https://developer.apple.com/documentation/bundleresources/applinks/details-swift.dictionary)
+must contain the signed app ID and only `/pair`, `/pair/`, `/share/view`
+and `/share/view/`. The app forwards web browsing activities to Capacitor.
+Verify both links by tapping them in Notes after installing the signed app.
+
+Share text, a link, and a file from another app to Cognia. Open Cognia both
+from a cold start and from the background. The share should appear for the
+user to choose a conversation. Confirm that cancel removes it, and that a
+failed draft write leaves it available on the next launch.
 
 ## Native verification
 

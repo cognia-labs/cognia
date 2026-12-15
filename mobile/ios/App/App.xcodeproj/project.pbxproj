@@ -7,23 +7,56 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		2C3AA91444F63A1E2809A1D7 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4F9C85C3F7B159E4166FB718 /* Foundation.framework */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
+		43C56A4110C10685234BFEF1 /* CogniaPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */; };
+		4695436ABD21C57DB837FF74 /* CogniaShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
+		5077D1B7450132582D1B2970 /* CogniaShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = A08BFC67C0A45E86D446D932 /* CogniaShareIntake.swift */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
-		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
-		C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */; };
 		6754708A93F07C9DB3D72B47 /* CogniaAppHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */; };
-		43C56A4110C10685234BFEF1 /* CogniaPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */; };
+		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
+		A9D8BD208DE885A11B8FB870 /* CogniaShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */; };
+		C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */; };
 		C0C91A03019F000000000003 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A04019F000000000004 /* PrivacyInfo.xcprivacy */; };
 		C0C91A05019F000000000005 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C0C91A06019F000000000006 /* InfoPlist.strings */; };
+		D43FC78AEFAFA316886DE0A0 /* CogniaShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */; };
+		E26B93DEBCE69F77C9B370BA /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4BD3BCFE99D6BA0281F27E3 /* ShareViewController.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		DF00893A4139685681535CB9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 83E0FFE11BB1492C52570E91;
+			remoteInfo = CogniaShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CD14CB447D0213D46C3C1045 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				4695436ABD21C57DB837FF74 /* CogniaShare.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CogniaShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
+		470644966B93FBF416539E57 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		4F9C85C3F7B159E4166FB718 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
 		504EC3041FED79650016851F /* App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = App.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
@@ -32,15 +65,19 @@
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CogniaShareInbox.swift; sourceTree = "<group>"; };
+		A08BFC67C0A45E86D446D932 /* CogniaShareIntake.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CogniaShareIntake.swift; sourceTree = "<group>"; };
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
+		B4BD3BCFE99D6BA0281F27E3 /* ShareViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaPrivacy.swift; sourceTree = "<group>"; };
 		C09617A1E97717A1E9770001 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		C0C91A02019F000000000002 /* CogniaCrashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaCrashDiagnostics.swift; sourceTree = "<group>"; };
-		DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaAppHandoff.swift; sourceTree = "<group>"; };
-		B98AEDE584E1BBC4BFC7F6EA /* CogniaPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaPrivacy.swift; sourceTree = "<group>"; };
 		C0C91A04019F000000000004 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C0C91A07019F000000000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		C0C91A08019F000000000008 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		DD2C64C953BD183989510809 /* CogniaAppHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CogniaAppHandoff.swift; sourceTree = "<group>"; };
+		EDF98D13B68A08B176CC7BA0 /* CogniaShare.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = CogniaShare.entitlements; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -53,6 +90,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		EDD7FB96BAE14157BE305961 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2C3AA91444F63A1E2809A1D7 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -60,6 +105,7 @@
 			isa = PBXGroup;
 			children = (
 				AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */,
+				66AAB255F280BCCC59EE7F3F /* iOS */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -71,6 +117,7 @@
 				504EC3051FED79650016851F /* Products */,
 				7F8756D8B27F46E3366F6CEA /* Pods */,
 				27E2DDA53C4D2A4D1A88CE4A /* Frameworks */,
+				8B783456BC8118F564ABF2DF /* CogniaShare */,
 			);
 			sourceTree = "<group>";
 		};
@@ -78,6 +125,7 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -99,8 +147,17 @@
 				C09617A1E97717A1E9770001 /* App.entitlements */,
 				2FAD9762203C412B000D30F8 /* config.xml */,
 				50B271D01FEDC1A000F3C39B /* public */,
+				A08BFC67C0A45E86D446D932 /* CogniaShareIntake.swift */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		66AAB255F280BCCC59EE7F3F /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				4F9C85C3F7B159E4166FB718 /* Foundation.framework */,
+			);
+			name = iOS;
 			sourceTree = "<group>";
 		};
 		7F8756D8B27F46E3366F6CEA /* Pods */ = {
@@ -110,6 +167,18 @@
 				AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */,
 			);
 			name = Pods;
+			sourceTree = "<group>";
+		};
+		8B783456BC8118F564ABF2DF /* CogniaShare */ = {
+			isa = PBXGroup;
+			children = (
+				893DE78631FBCC438E2A1981 /* CogniaShareInbox.swift */,
+				B4BD3BCFE99D6BA0281F27E3 /* ShareViewController.swift */,
+				470644966B93FBF416539E57 /* Info.plist */,
+				EDF98D13B68A08B176CC7BA0 /* CogniaShare.entitlements */,
+			);
+			name = CogniaShare;
+			path = CogniaShare;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -125,15 +194,34 @@
 				504EC3021FED79650016851F /* Resources */,
 				9592DBEFFC6D2A0C8D5DEB22 /* [CP] Embed Pods Frameworks */,
 				BCA2E1399B8900BE73EDA404 /* [CP] Copy Pods Resources */,
+				CD14CB447D0213D46C3C1045 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				5A710234D4894FDB013322D7 /* PBXTargetDependency */,
 			);
 			name = App;
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
+		};
+		83E0FFE11BB1492C52570E91 /* CogniaShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B3B791ACDAC00DE5DF7F61F0 /* Build configuration list for PBXNativeTarget "CogniaShare" */;
+			buildPhases = (
+				8E6AB20FD2F17147EACEC594 /* Sources */,
+				EDD7FB96BAE14157BE305961 /* Frameworks */,
+				63C764117B43ED5D739F560A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CogniaShare;
+			productName = CogniaShare;
+			productReference = 272DF7D5401FE233DF49BFC3 /* CogniaShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -166,6 +254,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				83E0FFE11BB1492C52570E91 /* CogniaShare */,
 			);
 		};
 /* End PBXProject section */
@@ -183,6 +272,13 @@
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		63C764117B43ED5D739F560A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -326,10 +422,30 @@
 				C0C91A01019F000000000001 /* CogniaCrashDiagnostics.swift in Sources */,
 				6754708A93F07C9DB3D72B47 /* CogniaAppHandoff.swift in Sources */,
 				43C56A4110C10685234BFEF1 /* CogniaPrivacy.swift in Sources */,
+				D43FC78AEFAFA316886DE0A0 /* CogniaShareInbox.swift in Sources */,
+				5077D1B7450132582D1B2970 /* CogniaShareIntake.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8E6AB20FD2F17147EACEC594 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A9D8BD208DE885A11B8FB870 /* CogniaShareInbox.swift in Sources */,
+				E26B93DEBCE69F77C9B370BA /* ShareViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5A710234D4894FDB013322D7 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = CogniaShare;
+			target = 83E0FFE11BB1492C52570E91 /* CogniaShare */;
+			targetProxy = DF00893A4139685681535CB9 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		504EC30B1FED79650016851F /* Main.storyboard */ = {
@@ -508,6 +624,44 @@
 			};
 			name = Release;
 		};
+		B6695910F173C063B73F5D58 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = CogniaShare/CogniaShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1999;
+				INFOPLIST_FILE = CogniaShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cognia.mobile.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E4F3BCC4EC9679FFFED2678A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = CogniaShare/CogniaShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1999;
+				INFOPLIST_FILE = CogniaShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cognia.mobile.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -525,6 +679,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B3B791ACDAC00DE5DF7F61F0 /* Build configuration list for PBXNativeTarget "CogniaShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B6695910F173C063B73F5D58 /* Release */,
+				E4F3BCC4EC9679FFFED2678A /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

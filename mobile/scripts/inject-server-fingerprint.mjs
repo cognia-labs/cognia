@@ -28,8 +28,8 @@
  */
 
 import { readFile, writeFile, access } from "node:fs/promises"
-import { constants } from "node:fs"
-import { fileURLToPath } from "node:url"
+import { constants,realpathSync,existsSync } from "node:fs"
+import { fileURLToPath,pathToFileURL } from "node:url"
 import { dirname, resolve } from "node:path"
 import { homedir } from "node:os"
 import { argv, env, exit } from "node:process"
@@ -166,10 +166,7 @@ export async function main(deps = {}) {
 }
 
 // CLI entry point — skipped when imported by the test harness.
-if (
-  import.meta.url === `file://${process.argv[1]}` ||
-  import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, "/")}`
-) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     console.error("[inject-server-fingerprint] fatal:", err)
     exit(1)

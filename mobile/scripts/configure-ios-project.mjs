@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync,realpathSync, readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
+import {pathToFileURL} from "node:url"
 import { spawnSync } from "node:child_process"
 
 import { resolveRepoRoot } from "./patch-ios-info-plist.mjs"
@@ -40,6 +41,10 @@ export function buildEntitlementsPlist() {
     "<dict>",
     "\t<key>aps-environment</key>",
     "\t<string>development</string>",
+    "\t<key>com.apple.developer.associated-domains</key>",
+    "\t<array><string>applinks:share.cognia.cn</string></array>",
+    "\t<key>com.apple.security.application-groups</key>",
+    "\t<array><string>group.com.cognia.mobile.share</string></array>",
     "</dict>",
     "</plist>",
     "",
@@ -319,10 +324,7 @@ function main() {
   configureEntitlements(repoRoot)
 }
 
-if (
-  import.meta.url === `file://${process.argv[1]}` ||
-  import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, "/")}`
-) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     main()
   } catch (error) {

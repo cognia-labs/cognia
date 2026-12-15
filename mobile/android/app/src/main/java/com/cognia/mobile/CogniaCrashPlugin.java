@@ -41,7 +41,7 @@ public final class CogniaCrashPlugin extends Plugin {
     @PluginMethod
     public void readPending(PluginCall call) {
         String incidentId = call.getString("incidentId");
-        if (incidentId == null || incidentId.isBlank()) {
+        if (incidentId == null || incidentId.trim().isEmpty()) {
             call.reject("incidentId is required", "CRASH_INVALID_ID");
             return;
         }
@@ -57,7 +57,7 @@ public final class CogniaCrashPlugin extends Plugin {
     @PluginMethod
     public void deletePending(PluginCall call) {
         String incidentId = call.getString("incidentId");
-        if (incidentId == null || incidentId.isBlank()) {
+        if (incidentId == null || incidentId.trim().isEmpty()) {
             call.reject("incidentId is required", "CRASH_INVALID_ID");
             return;
         }
@@ -74,7 +74,7 @@ public final class CogniaCrashPlugin extends Plugin {
         String incidentId = call.getString("incidentId");
         String receiptCode = call.getString("receiptCode");
         String state = call.getString("state", "accepted");
-        if (incidentId == null || incidentId.isBlank() || receiptCode == null || receiptCode.isBlank()) {
+        if (incidentId == null || incidentId.trim().isEmpty() || receiptCode == null || receiptCode.trim().isEmpty()) {
             call.reject("incidentId and receiptCode are required", "CRASH_INVALID_RECEIPT");
             return;
         }
@@ -87,6 +87,6 @@ public final class CogniaCrashPlugin extends Plugin {
     }
 
     private CogniaCrashStore store() {
-        return new CogniaCrashStore(getContext());
+        return CogniaCrashStore.get(getContext());
     }
 }

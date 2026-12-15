@@ -44,7 +44,7 @@ public final class CogniaApplication extends Application {
             thread.setDaemon(true);
             return thread;
         });
-        collector.execute(() -> new CogniaCrashStore(this).collectApplicationExitInfo(this));
+        collector.execute(() -> CogniaCrashStore.get(this).collectApplicationExitInfo(this));
         collector.shutdown();
     }
 }

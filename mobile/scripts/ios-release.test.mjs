@@ -59,8 +59,15 @@ const PROFILE = {
     "com.apple.developer.team-identifier": TEAM,
     "get-task-allow": false,
     "aps-environment": "production",
+    "com.apple.security.application-groups": ["group.com.cognia.mobile.share"],
+    "com.apple.developer.associated-domains": ["applinks:share.cognia.cn"],
   },
 }
+const SHARE_PROFILE = structuredClone(PROFILE)
+SHARE_PROFILE.UUID = "aa345678-1234-1234-1234-123456789abc"
+SHARE_PROFILE.Entitlements["application-identifier"] += ".share"
+delete SHARE_PROFILE.Entitlements["aps-environment"]
+delete SHARE_PROFILE.Entitlements["com.apple.developer.associated-domains"]
 const PROJECT = "mobile/ios/App/App.xcodeproj/project.pbxproj"
 
 function fixture(t) {
@@ -88,6 +95,9 @@ function fixture(t) {
     IOS_CERTIFICATE_BASE64: Buffer.from("synthetic p12").toString("base64"),
     IOS_CERTIFICATE_PASSWORD: "synthetic-password",
     IOS_PROVISION_PROFILE_BASE64: Buffer.from(JSON.stringify(profile)).toString("base64"),
+    IOS_SHARE_PROVISION_PROFILE_BASE64: Buffer.from(JSON.stringify(SHARE_PROFILE)).toString(
+      "base64"
+    ),
     IOS_TEAM_ID: TEAM,
     IOS_SIGNING_CERT_SHA256: SHA256,
   }
@@ -98,6 +108,8 @@ function fixture(t) {
     identity: SHA1,
     profile,
     signed: { ...profile.Entitlements },
+    shareProfile: structuredClone(SHARE_PROFILE),
+    shareSigned: structuredClone(SHARE_PROFILE.Entitlements),
     info: {
       CFBundleIdentifier: "com.cognia.mobile",
       CFBundleShortVersionString: "1.2.3",
@@ -116,7 +128,12 @@ function fixture(t) {
     if (tool === "python3") return String(options.input)
     if (tool === "plutil") return ""
     if (tool === "security") {
-      if (args[0] === "cms") return JSON.stringify(state.profile)
+      if (args[0] === "cms")
+        return JSON.stringify(
+          /share\.mobileprovision|CogniaShare\.appex/.test(args.at(-1))
+            ? state.shareProfile
+            : state.profile
+        )
       if (args[0] === "list-keychains") {
         if (args.includes("-s")) {
           state.keychains = args.slice(args.indexOf("-s") + 1)
@@ -148,12 +165,24 @@ function fixture(t) {
         writeFileSync(path.join(app, "Info.plist"), JSON.stringify(state.info))
         writeFileSync(path.join(app, "embedded.mobileprovision"), "synthetic embedded profile")
         writeFileSync(path.join(app, "capacitor.config.json"), JSON.stringify(state.config))
+        const extension = path.join(app, "PlugIns/CogniaShare.appex")
+        mkdirSync(extension, { recursive: true })
+        writeFileSync(
+          path.join(extension, "Info.plist"),
+          JSON.stringify({
+            ...state.info,
+            CFBundleIdentifier: "com.cognia.mobile.share",
+            NSExtension: { NSExtensionPointIdentifier: "com.apple.share-services" },
+          })
+        )
+        writeFileSync(path.join(extension, "embedded.mobileprovision"), "synthetic share profile")
         if (state.includeIndex) writeFileSync(path.join(app, "public/index.html"), "<html></html>")
       } else writeFileSync(args.at(-1), "synthetic dSYM archive")
       return ""
     }
     if (tool === "codesign") {
-      if (args.includes("--entitlements")) return JSON.stringify(state.signed)
+      if (args.includes("--entitlements"))
+        return JSON.stringify(args.at(-1).endsWith(".appex") ? state.shareSigned : state.signed)
       if (args.includes("--extract-certificates"))
         writeFileSync(`${args[args.indexOf("--extract-certificates") + 1]}0`, state.cert)
       return ""
@@ -206,6 +235,7 @@ test("preflight rejects tag, version drift, absent secrets and malformed Base64 
     "IOS_CERTIFICATE_BASE64",
     "IOS_CERTIFICATE_PASSWORD",
     "IOS_PROVISION_PROFILE_BASE64",
+    "IOS_SHARE_PROVISION_PROFILE_BASE64",
     "IOS_TEAM_ID",
     "IOS_SIGNING_CERT_SHA256",
   ]) {
@@ -241,6 +271,20 @@ for (const [name, modify, message] of [
       p.Entitlements["application-identifier"] = `${TEAM}.other.app`
     },
     /bundle/,
+  ],
+  [
+    "missing Associated Domains",
+    (p) => {
+      delete p.Entitlements["com.apple.developer.associated-domains"]
+    },
+    /Associated Domains/,
+  ],
+  [
+    "wrong share group",
+    (p) => {
+      p.Entitlements["com.apple.security.application-groups"] = ["group.com.example.other"]
+    },
+    /App Group/,
   ],
   [
     "debugger access",
@@ -364,15 +408,37 @@ test("rejects imported identity mismatch and cleans its private material", (t) =
   )
 })
 
-test("App-only manual signing leaves original project-level configuration untouched", (t) => {
+test("rejects a share profile that belongs to the main app", (t) => {
+  const f = fixture(t)
+  f.state.shareProfile = f.state.profile
+  assert.throws(() => preflight(f), /bundle mismatch/)
+  assert.equal(
+    f.calls.some((c) => c.args[0] === "create-keychain"),
+    false
+  )
+})
+
+test("rejects a share extension profile missing the common App Group", (t) => {
+  const f = fixture(t)
+  delete f.state.shareProfile.Entitlements["com.apple.security.application-groups"]
+  assert.throws(() => preflight(f), /App Group/)
+  assert.equal(
+    f.calls.some((c) => c.args[0] === "create-keychain"),
+    false
+  )
+})
+
+test("App and extension manual signing leaves original project-level configuration untouched", (t) => {
   const f = fixture(t)
   const result = signingProject(f.project, {
     teamId: TEAM,
     uuid: PROFILE.UUID,
+    shareUuid: SHARE_PROFILE.UUID,
     certificateSha1: SHA1,
     entitlements: "/tmp/Release.entitlements",
   })
-  assert.equal((result.match(/PROVISIONING_PROFILE_SPECIFIER/g) ?? []).length, 2)
+  assert.equal((result.match(/PROVISIONING_PROFILE_SPECIFIER/g) ?? []).length, 4)
+  assert.equal(result.split(SHARE_PROFILE.UUID).length - 1, 2)
   assert.equal((result.match(/CODE_SIGN_IDENTITY = "iPhone Developer"/g) ?? []).length, 2)
   assert.equal(readFileSync(path.join(f.root, PROJECT), "utf8"), f.project)
 })
@@ -397,7 +463,10 @@ test("package exports a verified offline App Store IPA and symbols without modif
   assert.equal(options.method, "app-store-connect")
   assert.equal(options.signingCertificate, SHA1)
   assert.equal(options.manageAppVersionAndBuildNumber, false)
-  assert.deepEqual(options.provisioningProfiles, { "com.cognia.mobile": PROFILE.UUID })
+  assert.deepEqual(options.provisioningProfiles, {
+    "com.cognia.mobile": PROFILE.UUID,
+    "com.cognia.mobile.share": SHARE_PROFILE.UUID,
+  })
   const entitlements = JSON.parse(
     readFileSync(path.join(f.env.IOS_SIGNING_DIRECTORY, "Release.entitlements"), "utf8")
   )
@@ -414,6 +483,20 @@ test("package exports a verified offline App Store IPA and symbols without modif
 })
 
 for (const [name, modify, message] of [
+  [
+    "missing share group",
+    (f) => {
+      delete f.state.shareSigned["com.apple.security.application-groups"]
+    },
+    /entitlements/,
+  ],
+  [
+    "missing Universal Links",
+    (f) => {
+      delete f.state.signed["com.apple.developer.associated-domains"]
+    },
+    /entitlements/,
+  ],
   [
     "version drift",
     (f) => {

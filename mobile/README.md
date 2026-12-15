@@ -327,17 +327,21 @@ Create the `com.cognia.mobile` app record in App Store Connect and configure:
 | --- | --- | --- |
 | `IOS_CERTIFICATE_BASE64` | Secret | Base64 Apple Distribution signing certificate and private key (`.p12`) |
 | `IOS_CERTIFICATE_PASSWORD` | Secret | Password of the `.p12` |
-| `IOS_PROVISION_PROFILE_BASE64` | Secret | Base64 App Store distribution profile for `com.cognia.mobile`, with Push Notifications enabled |
+| `IOS_PROVISION_PROFILE_BASE64` | Secret | Base64 App Store profile for `com.cognia.mobile` with Push Notifications, Associated Domains and the shared App Group |
+| `IOS_SHARE_PROVISION_PROFILE_BASE64` | Secret | Base64 App Store profile for `com.cognia.mobile.share` with the same certificate and `group.com.cognia.mobile.share` App Group |
 | `IOS_TEAM_ID` | Secret | Signing team's Apple Developer Team ID |
 | `IOS_SIGNING_CERT_SHA256` | Secret | Expected distribution certificate SHA-256 fingerprint |
 | `APPSTORE_ISSUER_ID` | Variable | App Store Connect API issuer ID |
 | `APPSTORE_API_KEY_ID` | Variable | App Store Connect API key ID |
 | `APPSTORE_API_PRIVATE_KEY` | Secret | Contents of the associated `.p8` API key with App Manager access |
 
+See [iOS setup](IOS_BOOTSTRAP.md#universal-links-and-system-shares) for the
+domain association file and signed device checks.
+
 Use dedicated iOS credentials, not the desktop Developer ID certificate. Signing
 material is held in a temporary keychain/profile and cleaned up on success or
 failure. Local development signing and the checked-in project are preserved;
-release signing settings apply only to a temporary App target. No certificate,
+release signing settings apply to both targets in a temporary project. No certificate,
 profile or Apple account is generated or registered by this workflow.
 
 Sources: [Apple version fields](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion),

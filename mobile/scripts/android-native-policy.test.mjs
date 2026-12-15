@@ -39,7 +39,7 @@ test("shared files are copied by share id and never ride the deep link (F6)", ()
   assert.match(activity, /registerPlugin\(CogniaShareIntakePlugin\.class\)/)
   assert.match(
     activity,
-    /CogniaShareIntake\.start\(this, shareId, streams, intent\.getType\(\)\);\s+deeplink\.appendQueryParameter\("files", "1"\)/
+    /CogniaShareIntake\.start\(\s*this,\s*shareId,\s*streams,\s*intent\.getType\(\),\s*shareTitle,\s*shareText,\s*shareUrl\s*\);\s+deeplink\.appendQueryParameter\("files", "1"\)/
   )
   // Only the id and a flag: no stream URI or path is ever put on the link.
   assert.doesNotMatch(activity, /appendQueryParameter\("(path|file|uri|stream)"/)
@@ -62,4 +62,18 @@ test("shared files are copied by share id and never ride the deep link (F6)", ()
 test("photo picking needs no broad media read permission", () => {
   const manifest = read("app/src/main/AndroidManifest.xml")
   assert.doesNotMatch(manifest, /<uses-permission[^>]*READ_MEDIA_(IMAGES|VIDEO)/)
+})
+
+test("Android crash collectors use one store and API 24-compatible blank checks",()=>{
+ const java=(file)=>read("app/src/main/java/com/cognia/mobile/"+file+".java")
+ assert.doesNotMatch(java("CogniaCrashPlugin"),/\.isBlank\(/)
+ assert.match(java("CogniaCrashStore"),/static synchronized CogniaCrashStore get\(/)
+ assert.match(java("CogniaCrashStore"),/private CogniaCrashStore\(/)
+ for (const caller of ["CogniaLocalReportSender","CogniaApplication","CogniaCrashPlugin"]) assert.match(java(caller),/CogniaCrashStore\.get\(/)
+ assert.match(java("CogniaCrashStore"),/CogniaCrashPolicy\.redactPayload\(rawPayload\)/)
+})
+test("app handoff handles activity loss before dispatch",()=>{
+ const source=read("app/src/main/java/com/cognia/mobile/CogniaAppHandoffPlugin.java")
+ assert.match(source,/activity == null \|\| activity\.isFinishing\(\) \|\| activity\.isDestroyed\(\)/)
+ assert.doesNotMatch(source,/getActivity\(\)\.startActivity/)
 })

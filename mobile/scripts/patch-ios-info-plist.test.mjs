@@ -2,7 +2,9 @@ import test from "node:test"
 import { strict as assert } from "node:assert"
 import { dirname, isAbsolute, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { readFileSync } from "node:fs"
+import { readFileSync,mkdirSync,copyFileSync,symlinkSync,mkdtempSync,rmSync } from "node:fs"
+import {spawnSync} from "node:child_process"
+import {tmpdir} from "node:os"
 
 import {
   patchPlist,
@@ -166,4 +168,31 @@ test("escapes XML-sensitive characters in usage strings", () => {
   const { out } = patchPlist(EMPTY_PLIST)
   const inserted = out.slice(EMPTY_PLIST.indexOf("<key>CFBundleDisplayName"))
   assert.doesNotMatch(inserted, /<string>[^<]*&(?!amp;|lt;|gt;)/)
+})
+
+test("adds query schemes to missing, empty and existing arrays without duplicating them",()=>{
+  for (const value of ["","<array/>","<array><string>lark</string><string>other</string></array>"]) {
+    const original=value?EMPTY_PLIST.replace("</dict>","<key>LSApplicationQueriesSchemes</key>"+value+"</dict>"):EMPTY_PLIST
+    const {out}=patchPlist(original)
+    const schemes=out.match(/<key>LSApplicationQueriesSchemes<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1]
+    assert.ok(schemes)
+    for (const name of ["lark","rustdesk"]) assert.equal(schemes.split("<string>"+name+"</string>").length,2)
+    if(value.includes("other")) assert.match(schemes,/other/)
+    assert.deepEqual(patchPlist(out), {out,changed:false})
+  }
+})
+test("executes mobile entry points through symlinks and escaped paths",t=>{
+  const root=mkdtempSync(resolve(tmpdir(),"mobile # test-"))
+  const work=resolve(root,"mobile/scripts")
+  mkdirSync(work,{recursive:true})
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  for (const name of ["patch-ios-info-plist","configure-ios-project","inject-server-fingerprint"]){
+    const file=name+".mjs"
+    const target=resolve(work,file)
+    copyFileSync(new URL(file, import.meta.url),target)
+    const link=target+".link.mjs"
+    symlinkSync(target,link)
+    const result=spawnSync(process.execPath,[link],{encoding:"utf8",env:{...process.env,HOME:work,COGNIA_PIN_FINGERPRINT:""}})
+    assert.match(result.stdout+result.stderr,new RegExp("\\["+name+"\\]"))
+  }
 })

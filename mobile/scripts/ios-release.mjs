@@ -22,6 +22,9 @@ import { verifyOfflineConfig } from "./android-artifact.mjs"
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url))
 const BUNDLE = "com.cognia.mobile"
+const SHARE_BUNDLE = `${BUNDLE}.share`
+const SHARE_GROUP = `group.${SHARE_BUNDLE}`
+const ASSOCIATED_DOMAIN = "applinks:share.cognia.cn"
 const PROJECT = "mobile/ios/App/App.xcodeproj/project.pbxproj"
 const STATE = "ios-release-state.json"
 const PLIST_JSON =
@@ -72,7 +75,10 @@ function readProfile(file, run) {
   return parsePlist(run("/usr/bin/security", ["cms", "-D", "-i", file]), run)
 }
 
-export function validateProfile(profile, { teamId, certificateSha256, now = Date.now() }) {
+export function validateProfile(
+  profile,
+  { teamId, certificateSha256, now = Date.now(), bundle = BUNDLE }
+) {
   const entitlement = profile.Entitlements ?? {}
   if (
     !/^[A-Z0-9]{10}$/.test(teamId) ||
@@ -89,17 +95,27 @@ export function validateProfile(profile, { teamId, certificateSha256, now = Date
     throw new Error("Provisioning profile expired")
   if (
     !profile.ApplicationIdentifierPrefix?.some(
-      (prefix) => entitlement["application-identifier"] === `${prefix}.${BUNDLE}`
+      (prefix) => entitlement["application-identifier"] === `${prefix}.${bundle}`
     )
   )
     throw new Error("Provisioning profile bundle mismatch")
   if (
     entitlement["get-task-allow"] !== false ||
-    entitlement["aps-environment"] !== "production" ||
+    (bundle === BUNDLE && entitlement["aps-environment"] !== "production") ||
     profile.ProvisionedDevices !== undefined ||
     profile.ProvisionsAllDevices !== undefined
   )
     throw new Error("App Store production provisioning profile required")
+  if (!entitlement["com.apple.security.application-groups"]?.includes(SHARE_GROUP))
+    throw new Error("Provisioning profile missing share App Group")
+  const domains = entitlement["com.apple.developer.associated-domains"]
+  if (
+    bundle === BUNDLE &&
+    domains !== "*" &&
+    !domains?.includes("*") &&
+    !domains?.includes(ASSOCIATED_DOMAIN)
+  )
+    throw new Error("Provisioning profile missing Associated Domains")
   const certificates = (profile.DeveloperCertificates ?? []).map((value) =>
     decode(value, "profile certificate")
   )
@@ -166,6 +182,11 @@ function ownedPaths(state) {
       "Library/MobileDevice/Provisioning Profiles",
       `${token}.mobileprovision`
     ),
+    shareProfile: path.join(
+      state.home,
+      "Library/MobileDevice/Provisioning Profiles",
+      `${token}-share.mobileprovision`
+    ),
     project: path.join(native, `${token}.xcodeproj`),
     workspace: path.join(native, `${token}.xcworkspace`),
   }
@@ -198,6 +219,7 @@ export function cleanup({ root = ROOT, env = process.env, run = runTool } = {}) 
   }
   for (const item of [
     state.profileCreated && owned.profile,
+    state.shareProfileCreated && owned.shareProfile,
     state.projectCreated && owned.project,
     state.workspaceCreated && owned.workspace,
   ].filter(Boolean)) {
@@ -223,6 +245,7 @@ export function preflight({
     "IOS_CERTIFICATE_BASE64",
     "IOS_CERTIFICATE_PASSWORD",
     "IOS_PROVISION_PROFILE_BASE64",
+    "IOS_SHARE_PROVISION_PROFILE_BASE64",
     "IOS_TEAM_ID",
     "IOS_SIGNING_CERT_SHA256",
     "RUNNER_TEMP",
@@ -232,6 +255,10 @@ export function preflight({
   const certificateSha256 = expectedFingerprint(env.IOS_SIGNING_CERT_SHA256)
   const certificate = decode(env.IOS_CERTIFICATE_BASE64, "IOS_CERTIFICATE_BASE64")
   const profile = decode(env.IOS_PROVISION_PROFILE_BASE64, "IOS_PROVISION_PROFILE_BASE64")
+  const shareProfile = decode(
+    env.IOS_SHARE_PROVISION_PROFILE_BASE64,
+    "IOS_SHARE_PROVISION_PROFILE_BASE64"
+  )
   const directory = mkdtempSync(path.join(env.RUNNER_TEMP, "cognia-ios-signing-"))
   chmodSync(directory, 0o700)
   const state = {
@@ -248,8 +275,10 @@ export function preflight({
   try {
     appendFileSync(env.GITHUB_OUTPUT, `signing_directory=${directory}\n`)
     const profileFile = path.join(directory, "profile.mobileprovision")
+    const shareProfileFile = path.join(directory, "share.mobileprovision")
     const certificateFile = path.join(directory, "certificate.p12")
     writeFileSync(profileFile, profile, { mode: 0o600, flag: "wx" })
+    writeFileSync(shareProfileFile, shareProfile, { mode: 0o600, flag: "wx" })
     writeFileSync(certificateFile, certificate, { mode: 0o600, flag: "wx" })
     Object.assign(
       state,
@@ -259,6 +288,15 @@ export function preflight({
         now,
       })
     )
+    const share = validateProfile(readProfile(shareProfileFile, run), {
+      teamId: state.teamId,
+      certificateSha256,
+      now,
+      bundle: SHARE_BUNDLE,
+    })
+    if (share.uuid === state.uuid) throw new Error("Share extension requires a separate profile")
+    state.shareUuid = share.uuid
+    state.shareApplicationIdentifier = share.applicationIdentifier
     state.originalKeychains = keychains(run)
     const password = randomBytes(32).toString("hex")
     // Persist ownership before creation so an interrupted command can still be cleaned.
@@ -306,11 +344,13 @@ export function preflight({
       owned.keychain,
     ])
     mkdirSync(path.dirname(owned.profile), { recursive: true })
-    if (existsSync(owned.profile))
+    if (existsSync(owned.profile) || existsSync(owned.shareProfile))
       throw new Error("Refusing to overwrite an existing provisioning profile")
     state.profileCreated = true
+    state.shareProfileCreated = true
     saveState(directory, state)
     writeFileSync(owned.profile, profile, { mode: 0o600, flag: "wx" })
+    writeFileSync(owned.shareProfile, shareProfile, { mode: 0o600, flag: "wx" })
     rmSync(certificateFile)
     saveState(directory, state)
     return { directory }
@@ -324,23 +364,30 @@ export function preflight({
   } finally {
     certificate.fill(0)
     profile.fill(0)
+    shareProfile.fill(0)
   }
 }
 
-/** Edit only App target settings; project-level and Pods settings remain untouched. */
-export function signingProject(content, { teamId, uuid, certificateSha1, entitlements }) {
-  let count = 0
+/** Sign each bundle with its own profile. Leave project and Pods settings untouched. */
+export function signingProject(
+  content,
+  { teamId, uuid, shareUuid, certificateSha1, entitlements }
+) {
+  let apps = 0
+  let extensions = 0
   const out = content.replace(
     /(buildSettings = \{\n)([\s\S]*?)(\n\s*\};)/g,
     (match, start, body, end) => {
-      if (!/^\s*INFOPLIST_FILE = App\/Info\.plist;$/m.test(body)) return match
-      count++
+      const extension = /^\s*INFOPLIST_FILE = CogniaShare\/Info\.plist;$/m.test(body)
+      if (extension) extensions++
+      else if (/^\s*INFOPLIST_FILE = App\/Info\.plist;$/m.test(body)) apps++
+      else return match
       const settings = {
         CODE_SIGN_STYLE: "Manual",
         DEVELOPMENT_TEAM: teamId,
         CODE_SIGN_IDENTITY: certificateSha1,
-        PROVISIONING_PROFILE_SPECIFIER: uuid,
-        CODE_SIGN_ENTITLEMENTS: entitlements,
+        PROVISIONING_PROFILE_SPECIFIER: extension ? shareUuid : uuid,
+        CODE_SIGN_ENTITLEMENTS: extension ? "CogniaShare/CogniaShare.entitlements" : entitlements,
       }
       for (const [key, value] of Object.entries(settings)) {
         const line = `\t\t\t\t${key} = ${JSON.stringify(value)};`
@@ -350,7 +397,8 @@ export function signingProject(content, { teamId, uuid, certificateSha1, entitle
       return `${start}${body}${end}`
     }
   )
-  if (count !== 2) throw new Error("Expected exactly two App signing configurations")
+  if (apps !== 2 || extensions !== 2)
+    throw new Error("Expected Debug and Release signing configurations for both targets")
   return out
 }
 
@@ -395,6 +443,47 @@ function createSigningWorkspace(state, run) {
   return owned.workspace
 }
 
+function verifySignedBundle(app, bundle, state, run, now) {
+  const extension = bundle === SHARE_BUNDLE
+  const { identity, directory } = state
+  const info = parsePlist(readFileSync(path.join(app, "Info.plist")), run)
+  if (
+    info.CFBundleIdentifier !== bundle ||
+    (extension && info.NSExtension?.NSExtensionPointIdentifier !== "com.apple.share-services") ||
+    info.CFBundleShortVersionString !== identity.marketingVersion ||
+    info.CFBundleVersion !== identity.buildVersion ||
+    info.DTPlatformName !== "iphoneos" ||
+    !info.CFBundleSupportedPlatforms?.includes("iPhoneOS")
+  )
+    throw new Error("IPA identity/version/platform mismatch")
+  const signed = parsePlist(
+    run("/usr/bin/codesign", ["--display", "--entitlements", ":-", app]),
+    run
+  )
+  if (
+    signed["get-task-allow"] !== false ||
+    (!extension && signed["aps-environment"] !== "production") ||
+    (!extension &&
+      !signed["com.apple.developer.associated-domains"]?.includes(ASSOCIATED_DOMAIN)) ||
+    !signed["com.apple.security.application-groups"]?.includes(SHARE_GROUP) ||
+    signed["com.apple.developer.team-identifier"] !== state.teamId ||
+    signed["application-identifier"] !==
+      (extension ? state.shareApplicationIdentifier : state.applicationIdentifier)
+  )
+    throw new Error("IPA production entitlements mismatch")
+  const prefix = path.join(directory, extension ? "share-signed-cert-" : "signed-cert-")
+  run("/usr/bin/codesign", ["--display", "--extract-certificates", prefix, app])
+  if (digest(readFileSync(`${prefix}0`)) !== state.certificateSha256)
+    throw new Error("IPA signing certificate mismatch")
+  const embedded = validateProfile(readProfile(path.join(app, "embedded.mobileprovision"), run), {
+    ...state,
+    now,
+    bundle,
+  })
+  if (embedded.uuid !== (extension ? state.shareUuid : state.uuid))
+    throw new Error("IPA embedded provisioning profile mismatch")
+}
+
 export async function packageRelease({
   root = ROOT,
   env = process.env,
@@ -409,6 +498,7 @@ export async function packageRelease({
   const directory = state.directory
   const owned = ownedPaths(state)
   validateProfile(readProfile(owned.profile, run), { ...state, now })
+  validateProfile(readProfile(owned.shareProfile, run), { ...state, now, bundle: SHARE_BUNDLE })
   const archive = path.join(directory, "App.xcarchive")
   const exported = path.join(directory, "export")
   const unpacked = path.join(directory, "unpacked")
@@ -436,7 +526,7 @@ export async function packageRelease({
         signingStyle: "manual",
         teamID: state.teamId,
         signingCertificate: state.certificateSha1,
-        provisioningProfiles: { [BUNDLE]: state.uuid },
+        provisioningProfiles: { [BUNDLE]: state.uuid, [SHARE_BUNDLE]: state.shareUuid },
         manageAppVersionAndBuildNumber: false,
         uploadSymbols: true,
       },
@@ -459,35 +549,8 @@ export async function packageRelease({
     if (apps.length !== 1) throw new Error("Expected exactly one IPA app")
     const app = path.join(unpacked, "Payload", apps[0])
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
-    const info = parsePlist(readFileSync(path.join(app, "Info.plist")), run)
-    if (
-      info.CFBundleIdentifier !== BUNDLE ||
-      info.CFBundleShortVersionString !== identity.marketingVersion ||
-      info.CFBundleVersion !== identity.buildVersion ||
-      info.DTPlatformName !== "iphoneos" ||
-      !info.CFBundleSupportedPlatforms?.includes("iPhoneOS")
-    )
-      throw new Error("IPA identity/version/platform mismatch")
-    const signed = parsePlist(
-      run("/usr/bin/codesign", ["--display", "--entitlements", ":-", app]),
-      run
-    )
-    if (
-      signed["get-task-allow"] !== false ||
-      signed["aps-environment"] !== "production" ||
-      signed["com.apple.developer.team-identifier"] !== state.teamId ||
-      signed["application-identifier"] !== state.applicationIdentifier
-    )
-      throw new Error("IPA production entitlements mismatch")
-    const prefix = path.join(directory, "signed-cert-")
-    run("/usr/bin/codesign", ["--display", "--extract-certificates", prefix, app])
-    if (digest(readFileSync(`${prefix}0`)) !== state.certificateSha256)
-      throw new Error("IPA signing certificate mismatch")
-    const embedded = validateProfile(readProfile(path.join(app, "embedded.mobileprovision"), run), {
-      ...state,
-      now,
-    })
-    if (embedded.uuid !== state.uuid) throw new Error("IPA embedded provisioning profile mismatch")
+    verifySignedBundle(app, BUNDLE, state, run, now)
+    verifySignedBundle(path.join(app, "PlugIns/CogniaShare.appex"), SHARE_BUNDLE, state, run, now)
     await verifyOfflineConfig(path.join(app, "capacitor.config.json"))
     if (!existsSync(path.join(app, "public/index.html")))
       throw new Error("IPA offline web entry is missing")

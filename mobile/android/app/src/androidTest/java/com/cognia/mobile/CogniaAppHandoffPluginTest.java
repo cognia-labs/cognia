@@ -62,6 +62,23 @@ public class CogniaAppHandoffPluginTest {
     }
 
     @Test
+    public void reportsUnavailableWhenTheActivityHasGoneAway() {
+        CogniaAppHandoffPlugin detached = new CogniaAppHandoffPlugin() {
+            @Override
+            public androidx.appcompat.app.AppCompatActivity getActivity() {
+                return null;
+            }
+        };
+        Outcome outcome = new Outcome();
+        JSObject data = new JSObject();
+        data.put("target", "feishu");
+        data.put("url", "https://applink.feishu.cn/");
+        detached.open(call("open", data, outcome));
+        assertNotNull(outcome.resolved);
+        assertEquals(false, outcome.resolved.getBool("opened"));
+    }
+
+    @Test
     public void refusesUnknownTargetsAndLinksOffTheTargetHost() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
 

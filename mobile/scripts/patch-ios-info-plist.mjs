@@ -38,9 +38,9 @@
  * Run via `pnpm -F mobile patch:ios` (also chained by `add:ios`).
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync,realpathSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath,pathToFileURL } from "node:url"
 
 export function resolveRepoRoot(moduleUrl = import.meta.url) {
   return resolve(fileURLToPath(new URL("../..", moduleUrl)))
@@ -122,6 +122,26 @@ export function patchPlist(xml) {
     out = insertBeforeClosingDict(out, `\t<key>${key}</key>\n\t<true/>\n`)
     changed = true
   }
+
+  // Keep user-added schemes when restoring the two native handoff targets.
+  const queryKey = "<key>LSApplicationQueriesSchemes</key>"
+  if (!out.includes(queryKey)) {
+    out = insertBeforeClosingDict(out, "\t"+queryKey+"\n\t<array>\n\t</array>\n")
+    changed = true
+  }
+  out = out.replace(/(<key>LSApplicationQueriesSchemes<\/key>\s*)<array\s*\/>/u,"$1<array>\n\t</array>")
+  out = out.replace(
+    /(<key>LSApplicationQueriesSchemes<\/key>\s*<array>)([\s\S]*?)(<\/array>)/u,
+    (_match, head, body, tail) => {
+      for (const scheme of ["lark", "rustdesk"]) {
+        if (!body.includes("<string>"+scheme+"</string>")) {
+          body="\n\t\t<string>"+scheme+"</string>"+body
+          changed = true
+        }
+      }
+      return head+body+tail
+    }
+  )
 
   if (!/NSBonjourServices/.test(out)) {
     const insert = `\t<key>NSBonjourServices</key>\n\t<array>\n\t\t<string>${SERVICE_TYPE}</string>\n\t</array>\n`
@@ -253,9 +273,6 @@ function main() {
 
 // Allow `node --test` files to import { patchPlist, USAGE_DESCRIPTIONS }
 // without executing the patcher (same guard as inject-server-fingerprint.mjs).
-if (
-  import.meta.url === `file://${process.argv[1]}` ||
-  import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, "/")}`
-) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main()
 }

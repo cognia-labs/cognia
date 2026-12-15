@@ -229,19 +229,26 @@ private final class CogniaCrashStore {
     }
 
     private func redactJSONObject(_ payload: Any) throws -> Any {
-        let data: Data
-        if JSONSerialization.isValidJSONObject(payload) {
-            data = try JSONSerialization.data(withJSONObject: payload)
-        } else if let text = payload as? String {
-            data = try JSONSerialization.data(withJSONObject: ["value": text])
-        } else {
-            data = try JSONSerialization.data(withJSONObject: ["value": String(describing: payload)])
+        // Traverse decoded values so JSON escaping cannot hide a home path or
+        // cause a replacement to consume part of an escaped quote.
+        func scrub(_ value: Any) -> Any {
+            if let fields = value as? [String: Any] {
+                var result: [String: Any] = [:]
+                for (key, item) in fields {
+                    let sensitive = key.range(
+                        of: "(?i)^(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization)$",
+                        options: .regularExpression
+                    ) != nil
+                    result[redact(key)] = sensitive ? "[REDACTED_CREDENTIAL]" : scrub(item)
+                }
+                return result
+            }
+            if let items = value as? [Any] { return items.map(scrub) }
+            if let text = value as? String { return redact(text) }
+            return value
         }
-        guard let json = String(data: data, encoding: .utf8),
-              let redactedData = redact(json).data(using: .utf8) else {
-            throw CogniaCrashError.invalidReport
-        }
-        return try JSONSerialization.jsonObject(with: redactedData)
+        if JSONSerialization.isValidJSONObject(payload) { return scrub(payload) }
+        return ["value": redact(String(describing: payload))]
     }
 
     private func redact(_ value: String) -> String {
@@ -422,5 +429,6 @@ public final class CogniaBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(CogniaCrashPlugin())
         bridge?.registerPluginInstance(CogniaAppHandoffPlugin())
         bridge?.registerPluginInstance(CogniaPrivacyPlugin())
+        bridge?.registerPluginInstance(CogniaShareIntakePlugin())
     }
 }
