@@ -8,8 +8,9 @@ const Q = {
 }
 
 describe("mimoBalanceAdapter", () => {
-  it("matches mimo, xiaomi-mimo-anthropic, and api.xiaomimimo.com while excluding regional token-plan hosts", () => {
+  it("matches mimo, xiaomi-mimo, xiaomi-mimo-anthropic, and api.xiaomimimo.com while excluding regional token-plan hosts", () => {
     expect(mimoBalanceAdapter.matches({ providerKey: "mimo" })).toBe(true)
+    expect(mimoBalanceAdapter.matches({ providerKey: "xiaomi-mimo" })).toBe(true)
     expect(mimoBalanceAdapter.matches({ providerKey: "xiaomi-mimo-anthropic" })).toBe(true)
     expect(mimoBalanceAdapter.matches({ baseUrl: "https://api.xiaomimimo.com/anthropic" })).toBe(
       true

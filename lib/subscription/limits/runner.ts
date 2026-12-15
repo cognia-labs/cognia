@@ -12,6 +12,7 @@ import {
 } from "@/lib/subscription/anthropic/refresh"
 import { isAnthropicCredentialFresh } from "@/lib/subscription/anthropic/oauth"
 import { useAccountStore } from "@/stores/account/account-store"
+import { getSettingsLanguage } from "@/stores/settings/view"
 import {
   assertCodexAccountLifecycleReady,
   CodexReauthenticationRequiredError,
@@ -25,12 +26,19 @@ import {
   getAccount as defaultGetAccount,
   getProviderPreset as defaultGetProviderPreset,
   listPresets as defaultListPresets,
+  volcengineUsage as defaultVolcengineUsage,
 } from "@/lib/subscription/core/transport"
 
 import { resolveLimitsSources } from "./registry"
 import { getSubscriptionProvider } from "../core/provider-registry"
 import { resolveSubscriptionEndpoint, subscriptionRequestHeaders } from "../core/provider-policy"
 import { descriptorToSource } from "./descriptor/engine"
+import { getSubscriptionUsageParser } from "./usage-parser-registry"
+import { createVolcengineLimitsSource, type VolcengineQueryFn } from "./sources/volcengine"
+import {
+  isDescriptorUsageDefinition,
+  isVolcengineUsageDefinition,
+} from "@/types/subscription/provider-definition"
 
 import type {
   Account,
@@ -51,6 +59,7 @@ export interface LimitsRunnerDeps {
   getProviderPreset: (provider: ProviderId) => Promise<ProviderPreset | null>
   now: () => number
   getLocalAccountId: () => string | null
+  getLocale?: () => string
   /**
    * Refresh + persist an Anthropic account's OAuth token, returning the new
    * bearer. Injected so the free `/api/oauth/usage` GET never 401s on a stale
@@ -70,6 +79,8 @@ export interface LimitsRunnerDeps {
   refreshCodexToken: (providerAccountId: string) => Promise<string | null>
   /** Freshness predicate for a Codex credential. Injected for tests. */
   isCodexFresh: (credential: CodexCredentialData, now: number) => boolean
+  /** Volcengine SigV4 usage query override for tests; defaults to the Rust command. */
+  volcengineUsage?: VolcengineQueryFn
 }
 
 const DEFAULT_DEPS: LimitsRunnerDeps = {
@@ -86,6 +97,7 @@ const DEFAULT_DEPS: LimitsRunnerDeps = {
   getProviderPreset: defaultGetProviderPreset,
   now: () => Date.now(),
   getLocalAccountId: () => useAccountStore.getState().unlockedAccountId,
+  getLocale: () => getSettingsLanguage(),
   refreshAnthropicToken: async (providerAccountId) => {
     const merged = await refreshAndPersistAnthropicAccount(providerAccountId, { reactivate: false })
     return merged?.accessToken ?? null
@@ -125,6 +137,8 @@ export async function queryAccountLimits(
     refreshCodexToken,
     isCodexFresh,
     getLocalAccountId,
+    getLocale,
+    volcengineUsage,
   } = {
     ...DEFAULT_DEPS,
     ...deps,
@@ -236,13 +250,20 @@ export async function queryAccountLimits(
     }
   }
 
+  const descriptorUsage = isDescriptorUsageDefinition(definition?.usage)
+    ? definition.usage
+    : undefined
+  const volcengineUsageDef = isVolcengineUsageDefinition(definition?.usage)
+    ? definition.usage
+    : undefined
+
   const ctx: LimitsSourceContext = {
     provider,
     accountId: providerAccountId,
     accountLabel: account.label,
     token,
     credential: account.credential,
-    baseUrl: definition?.usage?.baseUrl ?? baseUrl,
+    baseUrl: descriptorUsage?.baseUrl ?? baseUrl,
     providerKey: preset?.templateId,
     presetHeaders: preset?.extraHeaders,
     // Sources can catch refresh errors themselves. Once identity validation
@@ -268,22 +289,39 @@ export async function queryAccountLimits(
     now: now(),
   }
 
-  const sources = definition?.usage
+  const sources = volcengineUsageDef
     ? [
-        descriptorToSource({
-          id: provider,
-          match: { providerKey: provider },
-          request: definition.usage.request,
-          extract: definition.usage.extract,
+        createVolcengineLimitsSource({
+          product: volcengineUsageDef.product,
+          query: (...args) => {
+            assertScope()
+            return (volcengineUsage ?? defaultVolcengineUsage)(...args)
+          },
         }),
       ]
-    : definition?.billingMode === "subscription"
-      ? []
-      : resolveLimitsSources({
-          provider,
-          providerKey: ctx.providerKey,
-          baseUrl: ctx.baseUrl,
-        })
+    : descriptorUsage
+      ? [
+          descriptorToSource(
+            {
+              id: provider,
+              match: { providerKey: provider },
+              request: descriptorUsage.request,
+              extract: descriptorUsage.extract,
+            },
+            {
+              pluginId: definition?.pluginId,
+              parser: getSubscriptionUsageParser(provider),
+              locale: getLocale?.() ?? "en",
+            }
+          ),
+        ]
+      : definition?.billingMode === "subscription"
+        ? []
+        : resolveLimitsSources({
+            provider,
+            providerKey: ctx.providerKey,
+            baseUrl: ctx.baseUrl,
+          })
   if (sources.length === 0) return null
 
   for (const source of sources) {
@@ -294,7 +332,7 @@ export async function queryAccountLimits(
       snapshot = null
     }
     assertScope()
-    if (snapshot && (snapshot.meters.length > 0 || snapshot.error)) {
+    if (snapshot && (snapshot.meters.length > 0 || snapshot.error || snapshot.notice)) {
       // Persistence and account-level consumers key by the vault identity.
       // Preserve the source separately so relay branding/provenance survives.
       return {

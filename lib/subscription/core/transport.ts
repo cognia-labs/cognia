@@ -196,7 +196,10 @@ export async function replaceAccountCredential(
   provider: ProviderId,
   providerAccountId: string,
   credential: ProviderCredential,
-  options?: SubscriptionWriteOptions
+  options?: SubscriptionWriteOptions & {
+    preserveUsageCredentials?: boolean
+    preserveUsageSecretKeys?: string[]
+  }
 ): Promise<AccountDetail> {
   const scope = assertSubscriptionOwner(options)
   const detail = await transport.call<AccountDetail>("subscription_replace_account_credential", {
@@ -204,6 +207,10 @@ export async function replaceAccountCredential(
     ...scope,
     accountId: providerAccountId,
     credential,
+    ...(options?.preserveUsageCredentials ? { preserveUsageCredentials: true } : {}),
+    ...(options?.preserveUsageSecretKeys?.length
+      ? { preserveUsageSecretKeys: options.preserveUsageSecretKeys }
+      : {}),
   })
   // Re-authenticating is the user action that lifts a permanent block. A
   // revoked refresh token latches so the app stops re-exchanging it, and
@@ -454,6 +461,8 @@ export async function authedRequest(request: AuthedHttpRequest): Promise<AuthedH
   })
 }
 
+import type { VolcengineUsageProduct } from "@/types/subscription/provider-definition"
+
 /** One usage window returned by `subscription_volcengine_usage`. */
 export interface VolcengineUsageTier {
   /** cognia meter id: "session" | "weekly" | "monthly". */
@@ -462,6 +471,18 @@ export interface VolcengineUsageTier {
   utilization: number
   /** ISO-8601 reset time, when known. */
   resets_at?: string | null
+  /** Absolute used amount (e.g. AFP points for Agent Plan), when reported. */
+  used?: number | null
+  /** Absolute window quota (e.g. AFP points for Agent Plan), when reported. */
+  quota?: number | null
+  /** Unit for `used`/`quota` (e.g. `"AFP"`), when reported. */
+  unit?: string | null
+}
+
+/** Optional SKU & enterprise seat scope for `subscription_volcengine_usage`. */
+export interface VolcengineUsageQueryOptions {
+  product?: VolcengineUsageProduct
+  seatId?: string
 }
 
 /** Result of the Volcengine (火山方舟) Agent/Coding Plan usage query. */
@@ -482,13 +503,17 @@ export interface VolcengineUsageResult {
 export async function volcengineUsage(
   accessKeyId: string,
   secretAccessKey: string,
-  baseUrl: string
+  baseUrl: string,
+  options?: VolcengineUsageQueryOptions
 ): Promise<VolcengineUsageResult> {
-  return await transport.call<VolcengineUsageResult>("subscription_volcengine_usage", {
+  const payload: Record<string, unknown> = {
     accessKeyId,
     secretAccessKey,
     baseUrl,
-  })
+  }
+  if (options?.product) payload.product = options.product
+  if (options?.seatId?.trim()) payload.seatId = options.seatId.trim()
+  return await transport.call<VolcengineUsageResult>("subscription_volcengine_usage", payload)
 }
 
 // ---------------------------------------------------------------------------

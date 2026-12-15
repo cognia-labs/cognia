@@ -28,14 +28,16 @@ export function deriveWindowStatus(pct: number, warnPct = WARN_PCT): LimitsMeter
 /** Build a `window` meter from a resolved utilization + reset time. */
 export function windowMeter(
   id: string,
-  labelKey: string,
+  labelKey: string | undefined,
   win: { utilization: number; resetAt: number | null },
-  warnPct = WARN_PCT
+  warnPct = WARN_PCT,
+  label?: string
 ): LimitsMeter {
   const pct = Math.round(win.utilization)
   return {
     id,
-    labelKey,
+    ...(labelKey ? { labelKey } : {}),
+    ...(label ? { label } : {}),
     kind: "window",
     usedPct: pct,
     resetAt: win.resetAt,

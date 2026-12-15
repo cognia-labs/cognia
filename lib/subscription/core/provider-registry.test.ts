@@ -249,3 +249,123 @@ test("custom settings cannot shadow builtins, plan aliases, plugin namespaces, o
     "opencode"
   )
 })
+
+test("registers plugin icon and brandColor into the host runtime brand registry and cleans up on unregister", async () => {
+  const { getRuntimeBrand, hasRuntimeBrand } = await import("@/lib/icons/runtime-brand-registry")
+
+  const explicitId = registerPluginSubscriptionProvider(
+    {
+      id: "byteplus",
+      name: "BytePlus Plan",
+      icon: "assets/byteplus.svg",
+      iconDark: "assets/byteplus-dark.svg",
+      brandColor: "#2563eb",
+      baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+      protocol: "openai",
+      models: ["ark-code-latest"],
+    },
+    "visual-plugin",
+    { installRoot: "/plugins/visual-plugin", manifestIcon: "assets/default.png" }
+  )
+
+  const inheritedId = registerPluginSubscriptionProvider(
+    {
+      id: "default-icon",
+      name: "Inherited Icon Plan",
+      baseUrl: "https://api.example.com/v1",
+      protocol: "openai",
+      models: ["model-a"],
+    },
+    "visual-plugin",
+    { installRoot: "/plugins/visual-plugin", manifestIcon: "assets/default.png" }
+  )
+
+  expect(hasRuntimeBrand(explicitId)).toBe(true)
+  expect(getRuntimeBrand(explicitId)).toMatchObject({
+    pluginId: "visual-plugin",
+    brandColor: "#2563eb",
+    icon: expect.objectContaining({
+      kind: "image",
+      transport: "file",
+      pluginId: "visual-plugin",
+      pluginRoot: "/plugins/visual-plugin",
+      entry: "assets/byteplus.svg",
+    }),
+    iconDark: expect.objectContaining({
+      kind: "image",
+      transport: "file",
+      entry: "assets/byteplus-dark.svg",
+    }),
+  })
+  expect(getRuntimeBrand(inheritedId)?.icon).toMatchObject({
+    kind: "image",
+    transport: "file",
+    entry: "assets/default.png",
+  })
+
+  unregisterSubscriptionProvidersByPlugin("visual-plugin")
+  expect(hasRuntimeBrand(explicitId)).toBe(false)
+  expect(hasRuntimeBrand(inheritedId)).toBe(false)
+})
+
+test("expands multi-variant family definitions while preserving exact per-variant provider ids and group brand", async () => {
+  const { getRuntimeBrand } = await import("@/lib/icons/runtime-brand-registry")
+  const firstId = registerPluginSubscriptionProvider(
+    {
+      id: "kimi-family",
+      name: "Kimi Code",
+      description: "Kimi shared description",
+      icon: "assets/kimi.png",
+      billingMode: "subscription",
+      relatedProviderIds: ["moonshot"],
+      models: ["kimi-for-coding"],
+      variants: [
+        {
+          id: "kimi-code",
+          name: "China · OpenAI",
+          region: "cn",
+          protocol: "openai",
+          apiFlavor: "chat",
+          baseUrl: "https://api.kimi.com/coding/v1",
+        },
+        {
+          id: "kimi-code-anthropic-intl",
+          name: "International · Anthropic",
+          region: "intl",
+          protocol: "anthropic",
+          baseUrl: "https://api.kimi.ai/coding/",
+          icon: "assets/kimi-intl.svg",
+        },
+      ],
+    },
+    "cognia-kimi-subscription",
+    { installRoot: "/plugins/kimi" }
+  )
+
+  expect(firstId).toBe("cognia-kimi-subscription:kimi-code")
+  const cn = getSubscriptionProvider("cognia-kimi-subscription:kimi-code")
+  const intl = getSubscriptionProvider("cognia-kimi-subscription:kimi-code-anthropic-intl")
+  expect(cn).toMatchObject({
+    id: "cognia-kimi-subscription:kimi-code",
+    groupId: "cognia-kimi-subscription:kimi-family",
+    groupName: "Kimi Code",
+    region: "cn",
+    models: ["kimi-for-coding"],
+  })
+  expect(intl).toMatchObject({
+    id: "cognia-kimi-subscription:kimi-code-anthropic-intl",
+    groupId: "cognia-kimi-subscription:kimi-family",
+    region: "intl",
+    protocol: "anthropic",
+  })
+  expect(getRuntimeBrand("cognia-kimi-subscription:kimi-family")?.icon).toMatchObject({
+    entry: "assets/kimi.png",
+  })
+  expect(getRuntimeBrand("cognia-kimi-subscription:kimi-code-anthropic-intl")?.icon).toMatchObject({
+    entry: "assets/kimi-intl.svg",
+  })
+
+  unregisterSubscriptionProvidersByPlugin("cognia-kimi-subscription")
+  expect(getSubscriptionProvider("cognia-kimi-subscription:kimi-code")).toBeUndefined()
+  expect(getRuntimeBrand("cognia-kimi-subscription:kimi-family")).toBeUndefined()
+})

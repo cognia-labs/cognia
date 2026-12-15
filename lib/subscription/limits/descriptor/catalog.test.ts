@@ -263,6 +263,8 @@ describe("mimo-token-plan descriptor", () => {
     const mimo = CATALOG_SOURCES.find((s) => s.key === "mimo-token-plan")!
     expect(mimo).toBeDefined()
     expect(mimo.matches({ baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic" })).toBe(true)
+    expect(mimo.matches({ baseUrl: "https://token-plan-sgp.xiaomimimo.com/v1" })).toBe(true)
+    expect(mimo.matches({ baseUrl: "https://token-plan-ams.xiaomimimo.com/anthropic" })).toBe(true)
     expect(mimo.matches({ baseUrl: "https://api.xiaomimimo.com/v1" })).toBe(false)
 
     let seenUrl = ""
@@ -288,7 +290,8 @@ describe("mimo-token-plan descriptor", () => {
     )
     expect(seenUrl).toBe("https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan")
     expect(snap?.meters).toHaveLength(1)
-    expect(snap?.meters[0].id).toBe("credit")
+    expect(snap?.meters[0].id).toBe("plan")
+    expect(snap?.meters[0].labelKey).toBe("subscription.limits.meter.plan")
     expect(snap?.meters[0].usedPct).toBe(15)
     expect(snap?.meters[0].resetAt).toBe(Date.parse("2027-09-21T23:59:59Z"))
   })

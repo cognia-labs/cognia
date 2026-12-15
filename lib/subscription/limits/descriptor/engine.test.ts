@@ -549,4 +549,45 @@ describe("reset timestamp parsing", () => {
     expect(res).not.toBeNull()
     expect(res?.meters[0]?.resetAt).toBe(Date.UTC(2026, 11, 9, 18, 30, 0))
   })
+
+  it("namespaces plugin-local window labelKey and preserves literal fallback label", async () => {
+    const desc: SourceDescriptor = {
+      id: "acme:plan",
+      match: { providerKey: "acme:plan" },
+      request: { path: "/usage" },
+      extract: {
+        kind: "window",
+        windows: [
+          { id: "burst", labelKey: "meters.burst", label: "Burst Window", usedPctPath: "burst" },
+          { id: "pool", label: "Monthly Pool", usedPctPath: "pool" },
+          { id: "session", labelKey: "subscription.limits.meter.session", usedPctPath: "session" },
+        ],
+      },
+    }
+    const res = await runDescriptor(
+      desc,
+      ctx({
+        authedGet: async () => JSON.stringify({ burst: 20, pool: 50, session: 75 }),
+      }),
+      { pluginId: "acme" }
+    )
+    expect(res?.meters).toEqual([
+      expect.objectContaining({
+        id: "burst",
+        labelKey: "plugin.acme.meters.burst",
+        label: "Burst Window",
+        usedPct: 20,
+      }),
+      expect.objectContaining({
+        id: "pool",
+        label: "Monthly Pool",
+        usedPct: 50,
+      }),
+      expect.objectContaining({
+        id: "session",
+        labelKey: "subscription.limits.meter.session",
+        usedPct: 75,
+      }),
+    ])
+  })
 })

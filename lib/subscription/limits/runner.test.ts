@@ -1032,3 +1032,193 @@ it("blocks cached Claude requests even when a source catches its refresh failure
   expect(authedGet).not.toHaveBeenCalled()
   expect(authedRequest).not.toHaveBeenCalled()
 })
+
+it("runs the host volcengine-ark usage adapter for subscription plugins without consulting presets", async () => {
+  const { registerPluginSubscriptionProvider, unregisterSubscriptionProvidersByPlugin } =
+    await import("@/lib/subscription/core/provider-registry")
+  const providerId = registerPluginSubscriptionProvider(
+    {
+      id: "ark-agent-plan",
+      name: "Volcengine Ark Agent Plan",
+      billingMode: "subscription",
+      brandId: "volcengine",
+      protocol: "openai",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/plan/v3",
+      models: ["ark-code-latest"],
+      usage: { adapter: "volcengine-ark", product: "agent-plan" },
+    },
+    "test-volc-plugin"
+  )
+  const listPresets = jest.fn(async () => [])
+  const volcengineUsage = jest.fn(async () => ({
+    ok: true,
+    plan: "Agent Plan Large",
+    auth_error: false,
+    tiers: [
+      {
+        name: "session",
+        utilization: 25,
+        resets_at: "2026-01-01T05:00:00.000Z",
+        used: 250,
+        quota: 1000,
+        unit: "AFP",
+      },
+    ],
+  }))
+  try {
+    const snap = await queryAccountLimits(providerId, "volc-acc", {
+      getAccount: async () => ({
+        id: "volc-acc",
+        label: "Personal Agent Plan",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        credential: {
+          provider: "api-key",
+          providerId,
+          accessToken: "ark-plan-key",
+          storedAtMs: 1,
+          usageCredentials: {
+            accessKeyId: "AK-TEST",
+            secretAccessKey: "SK-TEST",
+          },
+        },
+      }),
+      listPresets,
+      volcengineUsage,
+    })
+    expect(listPresets).not.toHaveBeenCalled()
+    expect(volcengineUsage).toHaveBeenCalledWith(
+      "AK-TEST",
+      "SK-TEST",
+      "https://ark.cn-beijing.volces.com/api/plan/v3",
+      { product: "agent-plan" }
+    )
+    expect(snap).toMatchObject({
+      provider: providerId,
+      sourceId: "volcengine",
+      accountId: "volc-acc",
+      accountLabel: "Personal Agent Plan",
+      notice: "Agent Plan Large",
+    })
+    expect(snap?.meters).toHaveLength(1)
+    expect(snap?.meters[0]).toMatchObject({ id: "session", usedPct: 25, used: 250, total: 1000 })
+  } finally {
+    unregisterSubscriptionProvidersByPlugin("test-volc-plugin")
+  }
+})
+
+test("runs registered pure usage.parser with header-stripped credential-free input and falls back to extract", async () => {
+  const { registerSubscriptionUsageParser, unregisterSubscriptionUsageParsersByPlugin } =
+    await import("./usage-parser-registry")
+  const providerId = registerPluginSubscriptionProvider(
+    {
+      id: "complex-plan",
+      name: "Complex Plan",
+      billingMode: "subscription",
+      baseUrl: "https://api.complex.example/v1",
+      protocol: "openai",
+      models: ["c1"],
+      usage: {
+        request: { useBaseUrlOrigin: true, path: "/v1/usages", method: "GET" },
+        parser: { entry: "dist/usage-parser.js" },
+        extract: {
+          kind: "window",
+          windows: [{ id: "fallback", label: "Fallback", usedPctPath: "fallbackPct" }],
+        },
+      },
+    },
+    "test-parser-plugin"
+  )
+  let seenInput: Record<string, unknown> | undefined
+  registerSubscriptionUsageParser(
+    providerId,
+    (input) => {
+      seenInput = input as unknown as Record<string, unknown>
+      const parsed = JSON.parse(input.body)
+      if (!parsed.windows) return null
+      return {
+        meters: parsed.windows,
+        notice: "Pro Tier",
+      }
+    },
+    "test-parser-plugin"
+  )
+
+  try {
+    const account: Account = {
+      id: "acc-p",
+      label: "Complex",
+      createdAtMs: 0,
+      lastUsedAtMs: 0,
+      credential: {
+        provider: "api-key",
+        providerId,
+        accessToken: "super-secret-bearer",
+        storedAtMs: 0,
+      },
+    }
+    const snap = await queryAccountLimits(providerId, "acc-p", {
+      getAccount: async () => account,
+      authedRequest: async () => ({
+        status: 200,
+        body: JSON.stringify({
+          windows: [{ id: "session", labelKey: "meters.short", usedPct: 45 }],
+        }),
+      }),
+      getLocalAccountId: () => "local-1",
+      getLocale: () => "zh-CN",
+      now: () => 5000,
+    })
+    expect(seenInput).toEqual({
+      status: 200,
+      body: expect.any(String),
+      now: 5000,
+      locale: "zh-CN",
+      providerId,
+    })
+    expect(JSON.stringify(seenInput)).not.toContain("super-secret-bearer")
+    expect(seenInput).not.toHaveProperty("headers")
+    expect(snap).toMatchObject({
+      provider: providerId,
+      notice: "Pro Tier",
+      meters: [
+        expect.objectContaining({
+          id: "session",
+          labelKey: "plugin.test-parser-plugin.meters.short",
+          usedPct: 45,
+          status: "ok",
+        }),
+      ],
+    })
+
+    // When parser returns null, declarative extract fallback still works.
+    const fallbackSnap = await queryAccountLimits(providerId, "acc-p", {
+      getAccount: async () => account,
+      authedRequest: async () => ({
+        status: 200,
+        body: JSON.stringify({ fallbackPct: 80 }),
+      }),
+      getLocalAccountId: () => "local-1",
+      now: () => 6000,
+    })
+    expect(fallbackSnap?.meters).toEqual([
+      expect.objectContaining({ id: "fallback", label: "Fallback", usedPct: 80 }),
+    ])
+
+    // Notice-only parser snapshot is preserved rather than discarded.
+    const noticeSnap = await queryAccountLimits(providerId, "acc-p", {
+      getAccount: async () => account,
+      authedRequest: async () => ({
+        status: 200,
+        body: JSON.stringify({ windows: [] }),
+      }),
+      getLocalAccountId: () => "local-1",
+      getLocale: () => "en",
+      now: () => 7000,
+    })
+    expect(noticeSnap).toMatchObject({ provider: providerId, notice: "Pro Tier", meters: [] })
+  } finally {
+    unregisterSubscriptionUsageParsersByPlugin("test-parser-plugin")
+    unregisterSubscriptionProvidersByPlugin("test-parser-plugin")
+  }
+})

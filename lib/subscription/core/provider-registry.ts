@@ -9,16 +9,30 @@ import {
   unregisterProvider,
 } from "@cognia/provider-core/providers/provider-loader"
 import { createOverlayRegistry } from "@/lib/plugin/registries/createOverlayRegistry"
-import type {
-  PluginSubscriptionProviderDefinition,
-  SubscriptionProviderDefinition,
-  SubscriptionModelDefinition,
+import { resolvePluginIcon } from "@/lib/plugin/utils/icon"
+import {
+  registerRuntimeBrand,
+  unregisterRuntimeBrandsByPlugin,
+} from "@/lib/plugin/registries/runtime-brand-registry"
+import { unregisterSubscriptionUsageParsersByPlugin } from "@/lib/subscription/limits/usage-parser-registry"
+import {
+  expandPluginSubscriptionProviders,
+  isSubscriptionProviderFamily,
+  validateSubscriptionProvider,
+  type PluginSubscriptionProviderDefinition,
+  type PluginSubscriptionProviderSingleDefinition,
+  type SubscriptionProviderDefinition,
+  type SubscriptionModelDefinition,
 } from "@/types/subscription/provider-definition"
+export {
+  expandPluginSubscriptionProviders,
+  isSubscriptionProviderFamily,
+  validateSubscriptionProvider,
+} from "@/types/subscription/provider-definition"
+
 import { notifySubscriptionChanged } from "./subscription-events"
 import type { getDb } from "@/lib/db/schema"
 import { isValidSubscriptionProviderId } from "@/types/subscription/credential"
-import { validateSubscriptionProvider } from "@/types/subscription/provider-definition"
-export { validateSubscriptionProvider } from "@/types/subscription/provider-definition"
 
 /**
  * An account-bound settings write: the database a person-started save was
@@ -81,13 +95,18 @@ const plugins = createOverlayRegistry<SubscriptionProviderDefinition>({
   conflictPolicy: "first-wins-cross-plugin",
 })
 const listeners = new Set<() => void>()
+let providersVersion = 0
 export function subscribeSubscriptionProviders(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
   }
 }
+export function getSubscriptionProvidersVersion(): number {
+  return providersVersion
+}
 function changed() {
+  providersVersion += 1
   for (const listener of [...listeners]) {
     try {
       listener()
@@ -102,7 +121,7 @@ export { isValidSubscriptionProviderId } from "@/types/subscription/credential"
 
 /** Preserve the existing ID-only host surface while retaining declared model information. */
 export function subscriptionModelMetadata(
-  definition: Pick<PluginSubscriptionProviderDefinition, "models">
+  definition: Pick<PluginSubscriptionProviderSingleDefinition, "models">
 ): SubscriptionModelDefinition[] {
   return definition.models.map((model) =>
     typeof model === "string" ? { id: model } : structuredClone(model)
@@ -130,7 +149,7 @@ export function listSubscriptionProviders(
       Object.keys(metadata).some((field) => !metadataFields.has(field))
     )
       return []
-    const definition: PluginSubscriptionProviderDefinition = {
+    const definition: PluginSubscriptionProviderSingleDefinition = {
       id: provider.id,
       name: provider.customName,
       baseUrl: provider.baseURL!,
@@ -188,76 +207,179 @@ export function getSubscriptionProvider(
   )
 }
 
+export interface RegisterPluginSubscriptionProviderOptions {
+  installRoot?: string
+  /** Plugin top-level `manifest.icon` inherited when the provider omits `icon`. */
+  manifestIcon?: string
+}
+
+function resolveUsablePluginIcon(
+  icon: string | undefined,
+  pluginRoot: string | undefined,
+  pluginId: string
+) {
+  if (!icon) return undefined
+  const candidate = resolvePluginIcon({ icon, pluginRoot, pluginId })
+  return candidate?.kind === "fallback" ? undefined : candidate
+}
+
 export function registerPluginSubscriptionProvider(
   definition: PluginSubscriptionProviderDefinition,
-  pluginId: string
+  pluginId: string,
+  options?: RegisterPluginSubscriptionProviderOptions
 ): string {
   validateSubscriptionProvider(definition)
-  const id = `${pluginId}:${definition.id}`
-  if (!isValidSubscriptionProviderId(id))
+  const expanded = expandPluginSubscriptionProviders(definition)
+  const isFamily = isSubscriptionProviderFamily(definition)
+  const groupId = isFamily ? `${pluginId}:${definition.id}` : undefined
+  if (groupId && !isValidSubscriptionProviderId(groupId)) {
     throw new Error("Invalid namespaced subscription provider id")
-  const registered: SubscriptionProviderDefinition = {
-    ...structuredClone(definition),
-    models: definition.models.map((model) => (typeof model === "string" ? model : model.id)),
-    modelMetadata: subscriptionModelMetadata(definition),
-    ...(definition.protocol === "openai" ? { apiFlavor: definition.apiFlavor ?? "chat" } : {}),
-    id,
-    authMode: "api-key",
-    source: "plugin",
-    pluginId,
   }
-  plugins.register(id, registered, { pluginId })
-  registerProviderDefinition(
-    {
+
+  for (const entry of expanded) {
+    const namespacedId = `${pluginId}:${entry.id}`
+    if (!isValidSubscriptionProviderId(namespacedId)) {
+      throw new Error("Invalid namespaced subscription provider id")
+    }
+  }
+
+  if (groupId) {
+    const groupIcon = resolveUsablePluginIcon(
+      definition.icon ?? options?.manifestIcon,
+      options?.installRoot,
+      pluginId
+    )
+    const groupIconDark = resolveUsablePluginIcon(
+      definition.iconDark,
+      options?.installRoot,
+      pluginId
+    )
+    if (groupIcon || groupIconDark || definition.brandColor) {
+      registerRuntimeBrand({
+        id: groupId,
+        pluginId,
+        ...(groupIcon ? { icon: groupIcon } : {}),
+        ...(groupIconDark ? { iconDark: groupIconDark } : {}),
+        ...(definition.brandColor ? { brandColor: definition.brandColor } : {}),
+      })
+    }
+  }
+
+  let firstRegisteredId = ""
+  for (const entry of expanded) {
+    const id = `${pluginId}:${entry.id}`
+    if (!firstRegisteredId) firstRegisteredId = id
+
+    const resolvedIcon = resolveUsablePluginIcon(
+      entry.icon ?? options?.manifestIcon,
+      options?.installRoot,
+      pluginId
+    )
+    const resolvedIconDark = resolveUsablePluginIcon(entry.iconDark, options?.installRoot, pluginId)
+    const {
+      groupLocalId: _groupLocalId,
+      groupName,
+      groupNameKey,
+      groupDescription,
+      groupDescriptionKey,
+      region,
+      ...single
+    } = entry
+
+    const registered: SubscriptionProviderDefinition = {
+      ...structuredClone(single),
+      models: single.models.map((model) => (typeof model === "string" ? model : model.id)),
+      modelMetadata: subscriptionModelMetadata(single),
+      ...(single.protocol === "openai" ? { apiFlavor: single.apiFlavor ?? "chat" } : {}),
+      ...(resolvedIcon ? { resolvedIcon } : {}),
+      ...(resolvedIconDark ? { resolvedIconDark } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(groupName !== undefined ? { groupName } : {}),
+      ...(groupNameKey !== undefined ? { groupNameKey } : {}),
+      ...(groupDescription !== undefined ? { groupDescription } : {}),
+      ...(groupDescriptionKey !== undefined ? { groupDescriptionKey } : {}),
+      ...(region !== undefined ? { region } : {}),
       id,
-      name: definition.name,
-      type: "cloud",
-      protocol: definition.protocol,
-      ...(definition.protocol === "openai" ? { apiFlavor: definition.apiFlavor ?? "chat" } : {}),
-      defaultBaseURL: definition.baseUrl,
-      apiKeyRequired: true,
-      baseURLRequired: false,
-      defaultModel: registered.models![0],
-      defaultEnabled: false,
-      category: "specialized",
-      description: definition.description,
-      models: registered.modelMetadata!.map((model) => ({
-        name: model.name ?? model.id,
-        contextLength: 0,
-        supportsTools: true,
-        supportsVision: false,
-        supportsAudio: false,
-        supportsVideo: false,
-        supportsStreaming: true,
-        ...model,
-        knownFields: Object.keys(model).filter(
-          (field) => model[field as keyof typeof model] !== undefined
-        ),
-      })),
-    },
-    "plugin"
-  )
+      authMode: "api-key",
+      source: "plugin",
+      pluginId,
+    }
+    plugins.register(id, registered, { pluginId })
+    if (resolvedIcon || resolvedIconDark || single.brandColor) {
+      registerRuntimeBrand({
+        id,
+        pluginId,
+        ...(resolvedIcon ? { icon: resolvedIcon } : {}),
+        ...(resolvedIconDark ? { iconDark: resolvedIconDark } : {}),
+        ...(single.brandColor ? { brandColor: single.brandColor } : {}),
+      })
+    }
+    registerProviderDefinition(
+      {
+        id,
+        name: single.name,
+        type: "cloud",
+        protocol: single.protocol,
+        ...(single.protocol === "openai" ? { apiFlavor: single.apiFlavor ?? "chat" } : {}),
+        defaultBaseURL: single.baseUrl,
+        apiKeyRequired: true,
+        baseURLRequired: false,
+        defaultModel: registered.models![0],
+        defaultEnabled: false,
+        category: "specialized",
+        description: single.description,
+        models: registered.modelMetadata!.map((model) => ({
+          name: model.name ?? model.id,
+          contextLength: 0,
+          supportsTools: true,
+          supportsVision: false,
+          supportsAudio: false,
+          supportsVideo: false,
+          supportsStreaming: true,
+          ...model,
+          knownFields: Object.keys(model).filter(
+            (field) => model[field as keyof typeof model] !== undefined
+          ),
+        })),
+      },
+      "plugin"
+    )
+  }
+
   changed()
-  return id
+  return firstRegisteredId
 }
 
 export function unregisterSubscriptionProvidersByPlugin(pluginId: string): number {
   const owned = plugins.entries().filter((entry) => entry.pluginId === pluginId)
   for (const { id } of owned) unregisterProvider(id)
+  unregisterRuntimeBrandsByPlugin(pluginId)
+  unregisterSubscriptionUsageParsersByPlugin(pluginId)
   const removed = plugins.unregisterByPlugin(pluginId)
   if (removed) changed()
   return removed
 }
 
 export async function saveCustomSubscriptionProvider(
-  input: Omit<PluginSubscriptionProviderDefinition, "id">,
+  input: Omit<PluginSubscriptionProviderSingleDefinition, "id">,
   /**
    * The account database a person-started save was captured in; a save whose
    * account switched away rejects instead of landing in the active one.
    */
   scope?: SettingsWriteScope
 ): Promise<SubscriptionProviderDefinition> {
-  if (input.billingMode || input.brandId || input.relatedProviderIds || input.usage) {
+  if (
+    input.billingMode ||
+    input.brandId ||
+    input.icon ||
+    input.iconDark ||
+    input.brandColor ||
+    input.nameKey ||
+    input.descriptionKey ||
+    input.relatedProviderIds ||
+    input.usage ||
+    input.credentials
+  ) {
     throw new Error(
       "Billing, brand and usage declarations must be installed through a provider plugin"
     )

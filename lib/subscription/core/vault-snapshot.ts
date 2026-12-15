@@ -1,10 +1,14 @@
 import { isBuiltInProviderId } from "@cognia/provider-types"
 import {
   getSubscriptionProvider,
+  isSubscriptionProviderFamily,
   listSubscriptionProviders,
   validateSubscriptionProvider,
 } from "./provider-registry"
-import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import type {
+  PluginSubscriptionProviderDefinition,
+  PluginSubscriptionProviderSingleDefinition,
+} from "@/types/subscription/provider-definition"
 // Full-fidelity snapshot / restore of the per-provider subscription vaults.
 //
 // Lifted out of `components/settings/subscription/import-export-buttons.tsx`
@@ -136,9 +140,13 @@ async function restoreCustomSubscriptionProviders(
   const { useSettingsStore } = await import("@/stores/settings/settings-store")
   const existing = useSettingsStore.getState().settings?.customProviders ?? []
   const seen = new Set<string>()
+  const singles: PluginSubscriptionProviderSingleDefinition[] = []
   // Validate every definition and collision before mutating settings or vaults.
   for (const definition of definitions) {
     validateSubscriptionProvider(definition)
+    if (isSubscriptionProviderFamily(definition)) {
+      throw new Error("Custom subscription providers do not support multi-variant families")
+    }
     if (
       definition.id.includes(":") ||
       isBuiltInProviderId(definition.id) ||
@@ -160,8 +168,9 @@ async function restoreCustomSubscriptionProviders(
         `Custom subscription provider ${definition.id} conflicts with the current connection`
       )
     }
+    singles.push(definition)
   }
-  for (const definition of definitions) {
+  for (const definition of singles) {
     const current = existing.find((provider) => provider.id === definition.id)
     await useSettingsStore.getState().upsertCustomProvider({
       ...current,

@@ -184,8 +184,8 @@ const mimoTokenPlan: SourceDescriptor = {
     kind: "window",
     windows: [
       {
-        id: "credit",
-        labelKey: "subscription.limits.meter.credit",
+        id: "plan",
+        labelKey: "subscription.limits.meter.plan",
         usedPath: "quota.used_credits",
         remainingPath: "quota.remaining_credits",
         totalPath: "quota.total_credits",
@@ -206,4 +206,6 @@ export const BUILTIN_DESCRIPTORS: readonly SourceDescriptor[] = [
 ]
 
 /** Built-in descriptors projected into runnable sources (catalog tier). */
-export const CATALOG_SOURCES: readonly LimitsSource[] = BUILTIN_DESCRIPTORS.map(descriptorToSource)
+export const CATALOG_SOURCES: readonly LimitsSource[] = BUILTIN_DESCRIPTORS.map((descriptor) =>
+  descriptorToSource(descriptor)
+)

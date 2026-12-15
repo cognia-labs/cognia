@@ -12,6 +12,7 @@
 import { trimBase } from "@/lib/subscription/balance/adapters/_shared"
 
 import { balanceMeter, errorLimits, windowMeter } from "../meters"
+import { runUsageParser } from "../usage-parser-registry"
 import { coerceNum, getAtPath, numAtPath } from "./path"
 
 import type {
@@ -27,6 +28,17 @@ import type {
   WindowSelect,
   WindowSpec,
 } from "@/types/subscription"
+import type { SubscriptionUsageResponseParser } from "@/types/subscription/provider-definition"
+
+export type RunnableDescriptor = Omit<SourceDescriptor, "extract"> & {
+  extract?: DescriptorExtract
+}
+
+export interface DescriptorRunOptions {
+  pluginId?: string
+  parser?: SubscriptionUsageResponseParser
+  locale?: string
+}
 
 /** Substitution variables a descriptor request can reference. */
 export interface DescriptorVars {
@@ -124,7 +136,23 @@ function resolveUtilization(node: unknown, spec: WindowSpec): number | null {
   return null
 }
 
-function buildWindows(root: unknown, specs: WindowSpec[], now: number): LimitsMeter[] {
+function resolveWindowLabelKey(
+  labelKey: string | undefined,
+  pluginId: string | undefined
+): string | undefined {
+  if (!labelKey) return undefined
+  if (pluginId && !labelKey.startsWith("subscription.") && !labelKey.startsWith("plugin.")) {
+    return `plugin.${pluginId}.${labelKey}`
+  }
+  return labelKey
+}
+
+function buildWindows(
+  root: unknown,
+  specs: WindowSpec[],
+  now: number,
+  pluginId?: string
+): LimitsMeter[] {
   const meters: LimitsMeter[] = []
   for (const spec of specs) {
     // Select a discriminated array element first, so each window can pull from
@@ -134,10 +162,16 @@ function buildWindows(root: unknown, specs: WindowSpec[], now: number): LimitsMe
     const utilization = resolveUtilization(node, spec)
     if (utilization == null) continue
     meters.push(
-      windowMeter(spec.id, spec.labelKey, {
-        utilization,
-        resetAt: resolveReset(node, spec.resetAtPath, spec.resetUnit, now),
-      })
+      windowMeter(
+        spec.id,
+        resolveWindowLabelKey(spec.labelKey, pluginId),
+        {
+          utilization,
+          resetAt: resolveReset(node, spec.resetAtPath, spec.resetUnit, now),
+        },
+        undefined,
+        spec.label
+      )
     )
   }
   return meters
@@ -176,9 +210,9 @@ function buildBalance(
 function extractMeters(
   root: unknown,
   extract: DescriptorExtract,
-  ctx: { providerKey: string; accountId: string; now: number }
+  ctx: { providerKey: string; accountId: string; now: number; pluginId?: string }
 ): LimitsMeter[] {
-  if (extract.kind === "window") return buildWindows(root, extract.windows, ctx.now)
+  if (extract.kind === "window") return buildWindows(root, extract.windows, ctx.now, ctx.pluginId)
   const meter = buildBalance(root, extract, ctx)
   return meter ? [meter] : []
 }
@@ -204,8 +238,9 @@ function requestBase(base: string, useOrigin: boolean | undefined): string {
 }
 
 export async function runDescriptor(
-  descriptor: SourceDescriptor,
-  ctx: LimitsSourceContext
+  descriptor: RunnableDescriptor,
+  ctx: LimitsSourceContext,
+  options?: DescriptorRunOptions
 ): Promise<ProviderLimits | null> {
   if (!ctx.token) return null
   const base = ctx.baseUrl
@@ -228,11 +263,60 @@ export async function runDescriptor(
   }
 
   let body: string
+  let status = 200
   try {
-    body = await ctx.authedGet(url, headers)
+    if (options?.parser && ctx.authedRequest) {
+      const response = await ctx.authedRequest({ url, method: "GET", headers })
+      status = response.status
+      body = response.body
+      if (status < 200 || status >= 300) {
+        const parsedError = runUsageParser(
+          options.parser,
+          {
+            status,
+            body,
+            now: ctx.now,
+            locale: options.locale ?? "en",
+            providerId: descriptor.id,
+          },
+          {
+            provider: descriptor.id,
+            accountId: ctx.accountId,
+            accountLabel: ctx.accountLabel,
+            pluginId: options.pluginId,
+          }
+        )
+        if (parsedError) return parsedError
+        return errorLimits(ctx, descriptor.id, `${status}: ${body}`)
+      }
+    } else {
+      body = await ctx.authedGet(url, headers)
+    }
   } catch (err) {
     return errorLimits(ctx, descriptor.id, err instanceof Error ? err.message : String(err))
   }
+
+  if (options?.parser) {
+    const parserResult = runUsageParser(
+      options.parser,
+      {
+        status,
+        body,
+        now: ctx.now,
+        locale: options.locale ?? "en",
+        providerId: descriptor.id,
+      },
+      {
+        provider: descriptor.id,
+        accountId: ctx.accountId,
+        accountLabel: ctx.accountLabel,
+        pluginId: options.pluginId,
+      }
+    )
+    if (parserResult) return parserResult
+  }
+
+  if (!descriptor.extract) return null
 
   let parsed: unknown
   try {
@@ -245,6 +329,7 @@ export async function runDescriptor(
     providerKey: descriptor.id,
     accountId: ctx.accountId,
     now: ctx.now,
+    pluginId: options?.pluginId,
   })
   if (meters.length === 0) return null
 
@@ -258,7 +343,10 @@ export async function runDescriptor(
 }
 
 /** Project a declarative descriptor into a runnable `LimitsSource`. */
-export function descriptorToSource(descriptor: SourceDescriptor): LimitsSource {
+export function descriptorToSource(
+  descriptor: RunnableDescriptor,
+  options?: DescriptorRunOptions
+): LimitsSource {
   return {
     key: descriptor.id,
     matches(q) {
@@ -274,7 +362,7 @@ export function descriptorToSource(descriptor: SourceDescriptor): LimitsSource {
       return false
     },
     fetch(ctx) {
-      return runDescriptor(descriptor, ctx)
+      return runDescriptor(descriptor, ctx, options)
     },
   }
 }
