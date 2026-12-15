@@ -152,3 +152,31 @@ test("the character's binding is inherited and the app tier is a dependency", as
   expect(character).toHaveBeenCalledWith("ch1")
   expect(deps).toEqual(["s1", "cua-desktop"])
 })
+
+test("projects a managed desktop using its Host id and generation from the bound projection", async () => {
+  const connectionId = "managed:cloud:2"
+  session.mockResolvedValue({ id: "session", computerUseTarget: { connectionId } } as Awaited<
+    ReturnType<typeof getSession>
+  >)
+  connection.mockResolvedValue({
+    id: connectionId,
+    driver: "computer-server",
+    state: "running",
+    config: {
+      provider: "e2b",
+      target: { kind: "local" },
+      desktopId: "cloud",
+      generation: 2,
+      delegationId: "grant",
+      operationsQualified: true,
+    },
+  } as Awaited<ReturnType<typeof getSandboxConnection>>)
+  const result = await resolve("session")
+  const ref = { desktopId: "cloud", generation: 2 }
+  expect(result).toMatchObject({
+    connectionId,
+    enabled: true,
+    allowStreaming: false,
+    managed: { target: { kind: "local" }, ref, operationsQualified: true },
+  })
+})

@@ -337,6 +337,27 @@ const ADMIN_OPERATIONS = [
   "managed_desktop_acceptance_cancel",
 ]
 
+const localInventoryListeners = new Set<() => void>()
+
+/** Monitor events arrive on the Host reconciliation tick. Local mutations
+ * should update an already open picker as soon as the Host accepts them. */
+export function subscribeLocalManagedDesktopInventory(refresh: () => void): () => void {
+  const stopMonitor = localTransport.subscribe(MANAGED_DESKTOP_MONITOR_CHANGED, refresh)
+  let stopQualification: () => void
+  try {
+    stopQualification = localTransport.subscribe(MANAGED_DESKTOP_QUALIFICATION_CHANGED, refresh)
+  } catch (error) {
+    stopMonitor()
+    throw error
+  }
+  localInventoryListeners.add(refresh)
+  return () => {
+    localInventoryListeners.delete(refresh)
+    stopMonitor()
+    stopQualification()
+  }
+}
+
 /** Public pairing projection shared by lifecycle and the settings identity boundary. */
 export function managedDesktopTargetConfig(target: ManagedDesktopTarget): string | undefined {
   if (target.kind === "local") return "local"
@@ -452,6 +473,15 @@ async function call<T>(
     if (target.kind === "local") {
       const result = await localTransport.call<T>("managed_desktop_local_call", { name, args })
       identity.assertActive()
+      if (ADMIN_OPERATIONS.includes(name)) {
+        for (const refresh of localInventoryListeners) {
+          try {
+            refresh()
+          } catch {
+            // Observer failure cannot change the outcome of a committed mutation.
+          }
+        }
+      }
       return result
     }
     return await withManagementChannel(target.hostId, async (channel) => {

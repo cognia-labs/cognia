@@ -37,6 +37,7 @@ import {
 } from "@/lib/remote-host/management-channel"
 import {
   managedDesktopClient,
+  subscribeLocalManagedDesktopInventory,
   managedDesktopErrorKey,
   openManagedDesktop,
   watchManagedDesktopMonitor,
@@ -389,6 +390,29 @@ test("rejects an empty remote target without falling back locally", async () => 
   )
   expect(localTransport.call).not.toHaveBeenCalled()
   expect(withManagementChannel).not.toHaveBeenCalled()
+})
+
+test("refreshes local inventory immediately after mutation and on Host lifecycle notifications", async () => {
+  const updates = new Map<string, () => void>()
+  jest.mocked(localTransport.subscribe).mockImplementation((topic, listener) => {
+    updates.set(topic, listener as () => void)
+    return () => {
+      updates.delete(topic)
+    }
+  })
+  const update = jest.fn()
+  const stop = subscribeLocalManagedDesktopInventory(update)
+  await managedDesktopClient.delete({ kind: "local" }, { desktopId: "desktop", generation: 1 })
+  expect(update).toHaveBeenCalledTimes(1)
+  await managedDesktopClient.list({ kind: "local" })
+  expect(update).toHaveBeenCalledTimes(1)
+  updates.get(MANAGED_DESKTOP_MONITOR_CHANGED)!()
+  updates.get(MANAGED_DESKTOP_QUALIFICATION_CHANGED)!()
+  expect(update).toHaveBeenCalledTimes(3)
+  stop()
+  expect(updates.size).toBe(0)
+  await managedDesktopClient.deleteConfig({ kind: "local" }, "cfg", 2)
+  expect(update).toHaveBeenCalledTimes(3)
 })
 
 test("creation carries opaque Host authorization, never a confirmed flag", async () => {

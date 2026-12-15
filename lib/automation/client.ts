@@ -149,6 +149,36 @@ export interface VirtualDisplayArmResult {
   error: string
 }
 
+// Backend operations are fixed for this Host process. Keep live monitor data
+// out of the cache and let a failed startup probe be tried again next turn.
+const appSessionTools = new Set([
+  "list_apps",
+  "get_app_state",
+  "query_elements",
+  "expand_element",
+  "perform_action",
+  "zoom",
+])
+let localToolSupport: Promise<(name: string) => boolean> | undefined
+
+export function localComputerUseToolSupport(): Promise<(name: string) => boolean> {
+  return (localToolSupport ??= desktop.capabilities().then(
+    ({ operations, hasUia, hasA11yTree, hasScreenshot, hasInputSim }) => {
+      const sessions = operations?.appSessions ?? (hasUia || hasA11yTree)
+      return (name: string) => {
+        if (appSessionTools.has(name)) return sessions
+        if (name === "find_text") return hasScreenshot
+        if (name === "click_text") return hasScreenshot && hasInputSim
+        return true
+      }
+    },
+    (error) => {
+      localToolSupport = undefined
+      throw error
+    }
+  ))
+}
+
 export const desktop = {
   capabilities(): Promise<Capabilities> {
     return transport.call<Capabilities>("desktop_capabilities", {})

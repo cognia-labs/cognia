@@ -208,11 +208,20 @@ describe("native Host frames", () => {
         expect(
           await result.current.input({ kind: "typeText", text: "a" }, null, pixels!.capturedAt)
         ).toBe(true)
-        expect(
-          await result.current.input({ kind: "typeText", text: "b" }, null, pixels!.capturedAt)
-        ).toBe(false)
       })
+      const queued = result.current.input(
+        { kind: "typeText", text: "中文" },
+        null,
+        pixels!.capturedAt
+      )
+      await tick()
+      expect(client.controlInput).toHaveBeenCalledTimes(1)
       await source.send({ frameId: "changed" })
+      expect(await queued).toBe(true)
+      expect(client.controlInput).toHaveBeenLastCalledWith("c1", "lease", 2, "changed", null, {
+        kind: "typeText",
+        text: "中文",
+      })
       expect(encode).toHaveBeenCalledTimes(2)
     } finally {
       encode.mockRestore()
@@ -943,14 +952,15 @@ test("a queued keystroke cannot reuse a consumed proof; the next frame enables i
   await act(async () => {
     completeFirst()
     expect(await first).toBe(true)
-    expect(await second).toBe(false)
+    expect(await second).toBe(true)
   })
-  expect(client.controlInput).toHaveBeenCalledTimes(1)
+  expect(client.controlInput).toHaveBeenCalledTimes(2)
+  expect(client.controlInput).toHaveBeenNthCalledWith(1, "c1", "lease", 2, "f2", null, {
+    kind: "typeText",
+    text: "a",
+  })
   expect(result.current.frame?.capturedAt).toBe(43)
   expect(result.current.controlling).toBe(true)
-  await act(async () => {
-    expect(await result.current.input({ kind: "typeText", text: "b" }, null, 43)).toBe(true)
-  })
   expect(client.controlInput).toHaveBeenLastCalledWith("c1", "lease", 2, "f3", null, {
     kind: "typeText",
     text: "b",
@@ -1358,3 +1368,131 @@ test("capture started before a managed mutation cannot restore a consumed proof"
   expect(desktop.input).toHaveBeenCalledTimes(1)
   expect(desktop.release).not.toHaveBeenCalled()
 })
+
+test("routes native frame stream to the configured remote Host without restarting on equal rerenders", async () => {
+  const source = nativeFrames()
+  openNative.mockResolvedValue(source.stream)
+  const desktop = managedSession()
+  const open = jest.fn().mockResolvedValue(desktop)
+  const { rerender } = renderHook(
+    ({ hostRef }: { hostRef: string }) =>
+      useSandboxDesktop("md-remote", true, open, true, {
+        nativeStreamHost: { kind: "remote", hostRef },
+      }),
+    { initialProps: { hostRef: "host-paris" } }
+  )
+  await tick()
+  expect(openNative).toHaveBeenCalledTimes(1)
+  expect(openNative).toHaveBeenCalledWith(
+    { kind: "remote", hostRef: "host-paris" },
+    "managed-desktop:md-remote",
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      onReconnect: expect.any(Function),
+    })
+  )
+  // Rerendering with a fresh object literal for the same host must not restart the stream.
+  rerender({ hostRef: "host-paris" })
+  await tick()
+  expect(openNative).toHaveBeenCalledTimes(1)
+  // Switching to a different paired Host opens the stream on the new Host.
+  rerender({ hostRef: "host-tokyo" })
+  await tick()
+  expect(openNative).toHaveBeenCalledTimes(2)
+  expect(openNative).toHaveBeenLastCalledWith(
+    { kind: "remote", hostRef: "host-tokyo" },
+    "managed-desktop:md-remote",
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      onReconnect: expect.any(Function),
+    })
+  )
+})
+
+test("Selkies readiness during takeover waits for the controller proof and then stops native frames", async () => {
+  const source = nativeFrames()
+  openNative.mockResolvedValueOnce(source.stream)
+  const { result, rerender } = renderHook(
+    ({ video }) =>
+      useSandboxDesktop("c1", true, undefined, true, { streaming: video, streamHealthy: video }),
+    { initialProps: { video: false } }
+  )
+  await tick()
+  await source.send()
+  act(() => {
+    void result.current.acquire()
+  })
+  await tick()
+  rerender({ video: true })
+  expect(source.close).not.toHaveBeenCalled()
+  await source.send({ fence: 2 })
+  await tick()
+  expect(result.current.controlling).toBe(true)
+  expect(source.close).toHaveBeenCalledTimes(1)
+})
+
+test("healthy Selkies closes an active native subscription and takes a fresh frame on fallback", async () => {
+  const source = nativeFrames()
+  const fallback = nativeFrames()
+  openNative.mockResolvedValueOnce(source.stream).mockResolvedValueOnce(fallback.stream)
+  const { result, rerender } = renderHook(
+    ({ video }) =>
+      useSandboxDesktop("c1", true, undefined, true, { streaming: video, streamHealthy: video }),
+    { initialProps: { video: false } }
+  )
+  await tick()
+  await source.send()
+  expect(result.current.frame).not.toBeNull()
+  rerender({ video: true })
+  await tick()
+  expect(source.close).toHaveBeenCalledTimes(1)
+  expect(openNative).toHaveBeenCalledTimes(1)
+  rerender({ video: false })
+  await tick()
+  expect(openNative).toHaveBeenCalledTimes(2)
+  expect(result.current.frame).toBeNull()
+  await fallback.send({ width: 640 })
+  expect(result.current.frame?.width).toBe(640)
+})
+
+test.each([false, true])(
+  "fallback during Selkies priming starts native frames even before the old RPC resolves (starts in video: %s)",
+  async (video) => {
+    const source = nativeFrames()
+    const fallback = nativeFrames()
+    if (!video) openNative.mockResolvedValueOnce(source.stream)
+    openNative.mockResolvedValueOnce(fallback.stream)
+    let finish!: () => void
+    client.desktopFrame.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(proofFor())
+        })
+    )
+    const { result, rerender } = renderHook(
+      ({ healthy }) =>
+        useSandboxDesktop("c1", true, undefined, true, {
+          streaming: healthy,
+          streamHealthy: healthy,
+        }),
+      { initialProps: { healthy: video } }
+    )
+    await tick()
+    if (!video) {
+      rerender({ healthy: true })
+      await tick()
+      expect(source.close).toHaveBeenCalledTimes(1)
+    }
+    expect(client.desktopFrame).toHaveBeenCalledTimes(1)
+    rerender({ healthy: false })
+    await tick()
+    expect(openNative).toHaveBeenCalledTimes(video ? 1 : 2)
+    await fallback.send({ width: 640 })
+    expect(result.current.frame?.width).toBe(640)
+    await act(async () => finish())
+    await tick(60_000)
+    expect(result.current.frame?.width).toBe(640)
+    expect(openNative).toHaveBeenCalledTimes(video ? 1 : 2)
+    expect(client.desktopFrame).toHaveBeenCalledTimes(1)
+  }
+)

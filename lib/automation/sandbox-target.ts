@@ -1,5 +1,10 @@
+import { z } from "zod"
 import type { ComputerUseTargetSetting } from "@cognia/plugin-contract/lib/automation/sandbox-target"
 export type { ComputerUseTargetSetting } from "@cognia/plugin-contract/lib/automation/sandbox-target"
+
+export const computerUseTargetSchema = z
+  .union([z.literal("local"), z.object({ connectionId: z.string().trim().min(1) })])
+  .optional()
 
 /** Resolved, runtime form. */
 export type ComputerUseTarget = { kind: "local" } | { kind: "remote"; connectionId: string }

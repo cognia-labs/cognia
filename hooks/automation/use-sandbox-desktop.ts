@@ -11,7 +11,7 @@ import {
 } from "@/lib/automation/sandbox-client"
 import type { Point, Screenshot, UiAction } from "@/lib/automation/types"
 import { openNativeFrameStream, type NativeFrameStream } from "@/lib/remote-desktop/native-stream"
-import { LOCAL_REMOTE_DESKTOP_HOST } from "@/lib/remote-desktop/types"
+import { LOCAL_REMOTE_DESKTOP_HOST, type RemoteDesktopHostRef } from "@/lib/remote-desktop/types"
 
 export type SandboxDesktopError = "capture" | "control" | "input" | "release" | "session" | null
 const POLL_MS = 1_000
@@ -30,6 +30,12 @@ export interface SandboxDesktopOptions {
    * controller first.
    */
   onLeaseChange?: (lease: SandboxControlLease | null) => void
+  /**
+   * Host that owns the native frame stream. Defaults to the local Host; remote
+   * managed desktops pass their paired Host ref so the stream routes there
+   * instead of failing on loopback and falling back to 1 fps RPC polling.
+   */
+  nativeStreamHost?: RemoteDesktopHostRef
 }
 
 /** The stream frame of this connection holds focus inside this window. */
@@ -85,7 +91,17 @@ export function useSandboxDesktop(
     input: (action: UiAction, point: Point | null, capturedAt: number) => Promise<boolean>
   } | null>(null)
 
+  const streamHostKind = options.nativeStreamHost?.kind ?? "local"
+  const streamHostRef =
+    options.nativeStreamHost?.kind === "remote"
+      ? options.nativeStreamHost.hostRef.trim() || undefined
+      : undefined
+
   useEffect(() => {
+    const streamHost: RemoteDesktopHostRef =
+      streamHostKind === "remote" && streamHostRef
+        ? { kind: "remote", hostRef: streamHostRef }
+        : LOCAL_REMOTE_DESKTOP_HOST
     let alive = true
     let lease: SandboxControlLease | null = null
     let publishedLease: SandboxControlLease | null = null
@@ -133,6 +149,11 @@ export function useSandboxDesktop(
     let renewal: ReturnType<typeof setTimeout> | undefined
     let expiry: ReturnType<typeof setTimeout> | undefined
     let inputs: Promise<unknown> = Promise.resolve()
+    let pendingInputs = 0
+    let wakeKeyboard: (() => void) | undefined
+    const healthyVideo = () =>
+      streaming.current && streamHealthy.current && desktop?.managed === false
+    let videoOnly = false
     // This transport talks to the client-local Tauri host. Losing an external
     // network connection does not make a local Docker desktop unavailable.
     const visible = () =>
@@ -177,6 +198,7 @@ export function useSandboxDesktop(
       const previous = lease
       lease = null
       controllerFrame?.reject()
+      wakeKeyboard?.()
       clearTimeout(renewal)
       clearTimeout(expiry)
       if (alive) {
@@ -232,6 +254,15 @@ export function useSandboxDesktop(
       nativePixels = null
       if (nativeMode === "stream") nativeMode = "opening"
     }
+    // Selkies owns the pixels. Keep only a priming RPC and control proof/status
+    // requests. A takeover already in progress first needs its new fence.
+    const stopHiddenFrames = () => {
+      if (videoOnly || !healthyVideo() || controllerFrame) return
+      stopNativeStream()
+      videoOnly = true
+      nativeMode = "frames"
+      setTransport("frames")
+    }
     const startNativeStream = async () => {
       if (nativeController || !alive || !visible() || !desktop) return
       const controller = new AbortController()
@@ -240,7 +271,7 @@ export function useSandboxDesktop(
       let opened: NativeFrameStream
       try {
         opened = await openNativeFrameStream(
-          LOCAL_REMOTE_DESKTOP_HOST,
+          streamHost,
           desktop.managed ? `managed-desktop:${connectionId}` : `sandbox:${connectionId}`,
           {
             signal: controller.signal,
@@ -317,6 +348,7 @@ export function useSandboxDesktop(
           setFrame(currentFrame)
           setError((previous) => (previous === "capture" ? null : previous))
           controllerFrame?.resolve()
+          wakeKeyboard?.()
         }
       } catch {
         // Transport recovery belongs to openNativeFrameStream. A live stream
@@ -369,6 +401,7 @@ export function useSandboxDesktop(
             return
           }
         }
+        stopHiddenFrames()
         if (nativeMode !== "frames") {
           if (nativeMode === "opening") void startNativeStream()
           return
@@ -397,6 +430,7 @@ export function useSandboxDesktop(
         currentFrame = next
         receivedAt = Date.now()
         setFrame(next)
+        wakeKeyboard?.()
         setError((previous) => (previous === "capture" ? null : previous))
       } catch {
         if (!alive || generation !== requestedGeneration || captureEpoch !== requestedCaptureEpoch)
@@ -488,6 +522,7 @@ export function useSandboxDesktop(
           lease?.token !== next.token
         )
           return
+        stopHiddenFrames()
         setControlling(true)
         publishedLease = next
         releaseNotificationPending = false
@@ -509,63 +544,88 @@ export function useSandboxDesktop(
       const observedFrame = currentFrame
       const observedProof = currentProof
       const inputLease = lease
+      const keyboard = !point && (action.kind === "typeText" || action.kind === "pressKey")
+      const deadline = Date.now() + MAX_FRAME_AGE_MS
       // Validate the pixels the user acted on when accepting the event. A
       // newer capture must not discard already accepted keyboard input.
       if (
         !inputAllowed ||
-        !observedProof ||
+        !inputLease ||
+        pendingInputs >= 32 ||
+        (!keyboard && !observedProof) ||
         !observedFrame ||
         observedFrame.capturedAt !== capturedAt ||
         Date.now() - receivedAt > MAX_FRAME_AGE_MS
       )
         return Promise.resolve(false)
-      const result = inputs.then(async () => {
-        if (
-          !alive ||
-          !visible() ||
-          !token ||
-          lease?.token !== token ||
-          generation !== requestedGeneration ||
-          Date.now() >= lease.expiresAt ||
-          !currentFrame ||
-          (point !== null &&
-            (currentFrame.width !== observedFrame.width ||
-              currentFrame.height !== observedFrame.height ||
-              currentFrame.sourceWidth !== observedFrame.sourceWidth ||
-              currentFrame.sourceHeight !== observedFrame.sourceHeight)) ||
-          Date.now() - receivedAt > MAX_FRAME_AGE_MS
-        )
-          return false
-        try {
+      pendingInputs++
+      const result = inputs
+        .then(async () => {
+          // A text/key action belongs to this control lease. Wait in order for
+          // a fresh proof. Coordinates must retain the exact observed proof.
           if (
-            !inputLease ||
-            !observedProof ||
-            !desktop ||
-            observedProof.expiresAt <= Date.now() ||
-            observedProof.fence !== inputLease.fence
+            keyboard &&
+            !currentProof &&
+            lease?.token === token &&
+            generation === requestedGeneration
+          ) {
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => wakeKeyboard?.(), Math.max(0, deadline - Date.now()))
+              wakeKeyboard = () => {
+                clearTimeout(timer)
+                wakeKeyboard = undefined
+                resolve()
+              }
+            })
+          }
+          const proof = keyboard ? currentProof : observedProof
+          if (
+            Date.now() >= deadline ||
+            !alive ||
+            !visible() ||
+            !token ||
+            lease?.token !== token ||
+            generation !== requestedGeneration ||
+            Date.now() >= lease.expiresAt ||
+            !currentFrame ||
+            (point !== null &&
+              (currentFrame.width !== observedFrame.width ||
+                currentFrame.height !== observedFrame.height ||
+                currentFrame.sourceWidth !== observedFrame.sourceWidth ||
+                currentFrame.sourceHeight !== observedFrame.sourceHeight)) ||
+            Date.now() - receivedAt > MAX_FRAME_AGE_MS
           )
             return false
-          // The Host consumes every frame proof after one mutation. A queued
-          // event must not reuse that proof or adopt newer coordinates.
-          if (currentProof !== observedProof || observedProof.frameId === consumedFrameId)
-            return false
-          consumedFrameId = observedProof.frameId
-          currentProof = null
-          captureEpoch += 1
-          mutationPending = true
           try {
-            await desktop.input(inputLease, observedProof, point, action)
-          } finally {
-            mutationPending = false
+            if (
+              !proof ||
+              !desktop ||
+              proof.expiresAt <= Date.now() ||
+              proof.fence !== inputLease.fence ||
+              currentProof !== proof ||
+              proof.frameId === consumedFrameId
+            )
+              return false
+            consumedFrameId = proof.frameId
+            currentProof = null
+            captureEpoch += 1
+            mutationPending = true
+            try {
+              await desktop.input(inputLease, proof, point, action)
+            } finally {
+              mutationPending = false
+            }
+            await refresh()
+            return true
+          } catch {
+            await release()
+            if (alive) setError("input")
+            return false
           }
-          await refresh()
-          return true
-        } catch {
-          await release()
-          if (alive) setError("input")
-          return false
-        }
-      })
+        })
+        .finally(() => {
+          pendingInputs--
+        })
       inputs = result
       return result
     }
@@ -604,6 +664,18 @@ export function useSandboxDesktop(
       clearTimeout(poll)
       // Resuming native/legacy observation needs a fresh proof immediately,
       // independently of the previous slow-stream polling deadline.
+      stopHiddenFrames()
+      if (videoOnly && !healthyVideo()) {
+        videoOnly = false
+        captureEpoch++
+        clearFrame()
+        nativeMode = "opening"
+        setTransport("stream")
+        // The retired video proof RPC may still be in flight. Opening the
+        // native stream is independent of that serialized capture queue.
+        void startNativeStream()
+        return
+      }
       if (!healthyObserver()) void refresh()
     }
     session.current = { acquire, release, refresh, input, presentationChanged }
@@ -662,7 +734,7 @@ export function useSandboxDesktop(
       window.removeEventListener("offline", networkChanged)
       window.removeEventListener("online", networkChanged)
     }
-  }, [connectionId, enabled, openDesktop, inputAllowed])
+  }, [connectionId, enabled, openDesktop, inputAllowed, streamHostKind, streamHostRef])
 
   useEffect(() => {
     const next = [Boolean(options.streaming), Boolean(options.streamHealthy)]

@@ -36,7 +36,10 @@ jest.mock("@/lib/automation/sandbox-client", () => ({
   },
 }))
 
-import { useSandboxConnections } from "@/hooks/automation/use-sandbox-connections"
+import {
+  DockerDesktopInventoryInitializer,
+  useSandboxConnections,
+} from "@/hooks/automation/use-sandbox-connections"
 import * as db from "@/lib/db/sandbox-connections"
 import { sandboxClient } from "@/lib/automation/sandbox-client"
 import { defaultSandboxCapabilities } from "@/lib/sandbox/connection-capabilities"
@@ -667,4 +670,21 @@ test("Lume native terminal healthy receipt must report the VM as healthy", async
     undefined
   )
   expect(stored?.lastHealthStatus).toBe("ok")
+})
+
+test("restores only Docker inventory after restart, skips stopped rows and isolates inspection failures", async () => {
+  jest
+    .mocked(db.listSandboxConnections)
+    .mockResolvedValueOnce([
+      dockerRow({ id: "bad", state: "running" }),
+      dockerRow({ id: "good", state: "running" }),
+      dockerRow({ id: "paused", state: "stopped" }),
+      dockerRow({ id: "other", provider: "lume", state: "running" }),
+    ])
+  client.inspect!.mockRejectedValueOnce(new Error("offline"))
+  renderHook(DockerDesktopInventoryInitializer)
+  await waitFor(() => expect(client.inspect).toHaveBeenCalledTimes(2))
+  expect(client.inspect!.mock.calls).toEqual([["bad"], ["good"]])
+  expect(client.start).not.toHaveBeenCalled()
+  expect(client.health).not.toHaveBeenCalled()
 })

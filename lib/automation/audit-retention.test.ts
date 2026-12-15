@@ -4,11 +4,11 @@
  * so the Dexie store has a real in-memory IDB to talk to.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { pruneAuditOlderThan } from "./audit-retention"
 import { recordAuditRow } from "./audit"
-import { __resetDbForTesting, getDb, type AutomationAuditLogRow } from "@/lib/db/schema"
+import { getDb, type AutomationAuditLogRow } from "@/lib/db/schema"
 
 const DAY_MS = 86_400_000
 
@@ -29,15 +29,8 @@ function row(overrides: Partial<AutomationAuditLogRow> = {}): AutomationAuditLog
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("pruneAuditOlderThan", () => {
   it("deletes rows older than the cutoff and reports the count", async () => {

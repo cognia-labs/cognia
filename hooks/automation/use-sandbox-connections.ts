@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback } from "react"
+import { useCallback, useEffect } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   createSandboxConnectionRow,
@@ -18,8 +18,47 @@ import {
   type SandboxConnectionOperationResult,
 } from "@/lib/sandbox/connection-lifecycle"
 import { DEFAULT_DOCKER_SANDBOX_IMAGE } from "@/lib/sandbox/docker-adapter"
+import { sandboxClient } from "@/lib/automation/sandbox-client"
 import { projectLumeResource } from "@/lib/sandbox/lume-projection"
 import type { SandboxProviderConfig, SandboxWorkspaceMount } from "@/types/sandbox"
+
+/** Rebuild the local Host's candidate list from Dexie without starting,
+ * capturing or taking over a desktop. Never infer ids from Docker names. */
+async function restoreDockerDesktopInventory(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return
+  const rows = (await listSandboxConnections()).filter(
+    (row) =>
+      row.provider === "docker" &&
+      row.driver === "computer-server" &&
+      row.capabilities.gui &&
+      !["stopped", "suspended", "uninitialized"].includes(row.state)
+  )
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(4, rows.length) }, async () => {
+      while (!signal.aborted && next < rows.length) {
+        const row = rows[next++]!
+        try {
+          await sandboxClient.inspect(row.id)
+        } catch {
+          // A temporarily unavailable Docker daemon leaves the candidate for
+          // the next owner-authorized refresh. Other rows remain independent.
+        }
+      }
+    })
+  )
+}
+
+export function DockerDesktopInventoryInitializer() {
+  useEffect(() => {
+    const controller = new AbortController()
+    void restoreDockerDesktopInventory(controller.signal).catch(() => {
+      // Local lifecycle operations can still register each connected desktop.
+    })
+    return () => controller.abort()
+  }, [])
+  return null
+}
 
 // Urgent Lume Stop invalidates queued intents and late settlements in every
 // mounted registry instance without waiting for its lifecycle FIFO.

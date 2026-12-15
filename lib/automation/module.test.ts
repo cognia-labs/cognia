@@ -19,6 +19,7 @@ describe("the automation manifest", () => {
   })
 
   it("loads its tool family lazily", async () => {
+    expect(automationModule.tools?.when).toEqual({ hosts: ["desktop"] })
     const { toolFamily } = await automationModule.tools!.load()
     expect(typeof toolFamily.surface).toBe("function")
     expect(typeof toolFamily.run).toBe("function")

@@ -46,6 +46,7 @@ export default defineHostModule({
   // deliveries and a price and cannot spend, so it never asks. None of the
   // runners takes a cancel signal.
   tools: {
+    when: { hosts: ["desktop"] },
     declare: {
       acceptance_checkpoint: { consent: "allow", effect: "write", cancellable: false },
       acceptance_complete: { consent: "allow", effect: "write", cancellable: false },

@@ -70,6 +70,8 @@ export interface ManagedDesktopAcceptanceRun {
   delegationId: string | null
   /** Whether the one-time child session attach happened. The key itself never leaves the Host. */
   childAttached: boolean
+  /** Host-persisted acceptance criteria so reopened panels keep criteria in the child prompt. */
+  criteria?: ManagedDesktopAcceptanceCriterion[]
   source: { sessionId: string; taskId: string | null; parentRunId: string | null }
   errorCode: string | null
   createdAt: number

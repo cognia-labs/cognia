@@ -1,5 +1,6 @@
 "use client"
 
+import { isDelegatedManagedDesktop } from "@/lib/sandbox/connection-capabilities"
 import { useLiveQuery } from "dexie-react-hooks"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession } from "@/lib/db/sessions"
@@ -34,8 +35,20 @@ export function useSessionSandboxDesktop(
     const connection = await getSandboxConnection(connectionId)
     const docker = connection?.config.provider === "docker" ? connection.config : undefined
     const lume = connection?.config.provider === "lume" && connection.config.contractVersion === 1
+    const managed =
+      connection && isDelegatedManagedDesktop(connection)
+        ? {
+            target: connection.config.target,
+            ref: {
+              desktopId: connection.config.desktopId!,
+              generation: connection.config.generation!,
+            },
+            operationsQualified: connection.config.operationsQualified === true,
+          }
+        : undefined
     return {
       connectionId,
+      ...(managed ? { managed, allowStreaming: false } : {}),
       name: connection?.name,
       containerId: docker?.containerId,
       ...(lume && connection?.config.provider === "lume"
@@ -47,7 +60,7 @@ export function useSessionSandboxDesktop(
         : {}),
       enabled: Boolean(
         connection &&
-        (docker || lume) &&
+        (docker || lume || managed) &&
         connection.state === "running" &&
         projectSandboxConnectionCapabilities(connection, isTauri()).gui
       ),

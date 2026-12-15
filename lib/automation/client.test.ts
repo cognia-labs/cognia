@@ -27,6 +27,7 @@ import {
   desktop,
   defaultAutomationSettings,
   listenUiaEvents,
+  localComputerUseToolSupport,
   UIA_EVENT_NAME,
   type UiaEventPayload,
 } from "./client"
@@ -91,6 +92,24 @@ describe("UIA event client", () => {
 })
 
 describe("desktop client", () => {
+  it("retries failed probes, then shares local operation support between turns", async () => {
+    mockCall.mockRejectedValueOnce(new Error("backend starting")).mockResolvedValueOnce({
+      hasA11yTree: false,
+      hasUia: false,
+      hasScreenshot: true,
+      hasInputSim: false,
+      operations: { appSessions: false },
+    })
+    await expect(localComputerUseToolSupport()).rejects.toThrow("backend starting")
+    const supports = await localComputerUseToolSupport()
+    expect(supports("list_apps")).toBe(false)
+    expect(supports("find_text")).toBe(true)
+    expect(supports("click_text")).toBe(false)
+    expect(supports("wait")).toBe(true)
+    expect(await localComputerUseToolSupport()).toBe(supports)
+    expect(mockCall).toHaveBeenCalledTimes(2)
+  })
+
   it("desktop.capabilities invokes desktop_capabilities with empty args", async () => {
     mockCall.mockResolvedValueOnce({
       platform: "windows",

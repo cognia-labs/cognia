@@ -1,4 +1,8 @@
-import { resolveComputerUseTarget, type ComputerUseTarget } from "@/lib/automation/sandbox-target"
+import {
+  computerUseTargetSchema,
+  resolveComputerUseTarget,
+  type ComputerUseTarget,
+} from "@/lib/automation/sandbox-target"
 
 const local: ComputerUseTarget = { kind: "local" }
 
@@ -22,4 +26,12 @@ test("session remote overrides character", () => {
     kind: "remote",
     connectionId: "s1",
   })
+})
+
+test("target parsing distinguishes inheritance from an incomplete connection", () => {
+  expect(computerUseTargetSchema.parse(undefined)).toBeUndefined()
+  expect(computerUseTargetSchema.parse({ connectionId: " dock " })).toEqual({
+    connectionId: "dock",
+  })
+  expect(computerUseTargetSchema.safeParse({ connectionId: " " }).success).toBe(false)
 })

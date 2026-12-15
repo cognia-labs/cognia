@@ -5,7 +5,7 @@
  * ship a real `indexedDB`.
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { isTauri } from "@/lib/tauri"
 import { listen } from "@tauri-apps/api/event"
@@ -16,7 +16,7 @@ import {
   listAuditRows,
   recordAuditRow,
 } from "./audit"
-import { __resetDbForTesting, getDb, type AutomationAuditLogRow } from "@/lib/db/schema"
+import { type AutomationAuditLogRow } from "@/lib/db/schema"
 
 function row(overrides: Partial<AutomationAuditLogRow> = {}): AutomationAuditLogRow {
   return {
@@ -35,19 +35,8 @@ function row(overrides: Partial<AutomationAuditLogRow> = {}): AutomationAuditLog
   }
 }
 
-beforeEach(async () => {
-  // Drop the in-memory IDB so this test starts fresh — necessary because
-  // `fake-indexeddb/auto` keeps a process-wide IDBFactory that survives
-  // across test files in the same Jest worker, so prior runs can leak
-  // rows into our table.
-  await getDb().delete()
-  __resetDbForTesting()
-})
-
-afterEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-})
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
 describe("recordAuditRow", () => {
   it("appends a single row", async () => {
