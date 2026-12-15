@@ -70,13 +70,13 @@ interface AttachResponse {
   downgradeReason?: AttachDowngradeReason | null
   eventPlane?: string
   leaseTtlMs?: number
+  sourceHostAgent?: boolean
   renewIntervalMs?: number
 }
 
 /**
- * Whether the user is looking at this device right now. Reported on attach and
- * on every renewal so the Host can suppress a push for a prompt already on
- * screen. `unknown` outside a browser document — it suppresses nothing.
+ * Best-effort device presence for the attach lease. Visibility says nothing
+ * about whether this specific prompt is being displayed.
  */
 function documentAttention(): "foreground" | "background" | "unknown" {
   if (typeof document === "undefined") return "unknown"
@@ -121,6 +121,8 @@ export interface RemoteSessionStream {
   /** False when this device was attached as an observer rather than a
    *  controller — it lacks the capability, or its event stream is not caught
    *  up. `attachDowngrade` says which. */
+  /** The desktop controls an agent which cannot take a builtin follow-up. */
+  sourceHostAgent?: boolean
   canControl: boolean
   /**
    * Why control was refused, as the Host reported it, or null when the device
@@ -228,6 +230,8 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
   // tool calls can ask more than once at a time; a single slot dropped the
   // earlier ask, and the answer to it then cleared the later one.
   const [approvals, setApprovals] = useState<PendingApproval[]>([])
+  const [owner, setOwner] = useState<{ id: string; sourceHostAgent: boolean }>()
+  const sourceHostAgent = owner?.id === sessionId ? owner.sourceHostAgent : undefined
   const [canControl, setCanControl] = useState(true)
   const [attachDowngrade, setAttachDowngrade] = useState<AttachDowngradeReason | null>(null)
   const [sessionEnded, setSessionEnded] = useState(false)
@@ -292,14 +296,19 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
           // guess made here. Once a 403 has proved this device has no Remote
           // Control grant, `requestedMode` sticks at `observe`.
           mode: requestedMode,
-          // Lets the Host skip a native push for a decision this device is
-          // already showing. Re-read on every renewal so backgrounding the app
-          // starts producing pushes within one renewal interval.
           attention: documentAttention(),
         })) as AttachResponse | null
         if (cancelled) return
         // An older Host answers `null`; a current one reports the mode it
         // actually granted, plus why it narrowed the request.
+        const agent = result?.sourceHostAgent
+        setOwner((current) =>
+          agent === undefined
+            ? undefined
+            : current?.id === sessionId && current.sourceHostAgent === agent
+              ? current
+              : { id: sessionId, sourceHostAgent: agent }
+        )
         setCanControl(requestedMode === "control" && result?.mode !== "observe")
         setAttachDowngrade(
           requestedMode === "observe" ? "missing-capability" : (result?.downgradeReason ?? null)
@@ -495,6 +504,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
       // An attachment with no caption is a message. Requiring text would make
       // "here, look at this screenshot" impossible to send from a phone.
       if (!sessionId || (!text.trim() && attachments.length === 0)) return
+      if (sourceHostAgent) throw new Error(t("detail.continueOnSource"))
       try {
         // Bytes first, refs second. The Host refuses a `message.enqueue` whose
         // ref does not resolve, so uploading after enqueueing would guarantee
@@ -561,7 +571,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         throw err
       }
     },
-    [sessionId, setStatusBoth, t]
+    [sessionId, setStatusBoth, sourceHostAgent, t]
   )
 
   /**
@@ -575,6 +585,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
    */
   const sendBranch = useCallback(
     async (messageId: string, text: string, branch: HostStateMessageBranch) => {
+      if (sourceHostAgent) throw new Error(t("detail.continueOnSource"))
       if (!sessionId) return
       try {
         const queued = await enqueueHostStateIntentIfAvailable({
@@ -592,7 +603,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         throw err
       }
     },
-    [sessionId, t]
+    [sessionId, sourceHostAgent, t]
   )
 
   /** Regenerate the reply to `question`, the conversation's last one. */
@@ -617,7 +628,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
    */
   const steer = useCallback(
     async (text: string): Promise<boolean> => {
-      if (!sessionId || !text.trim()) return false
+      if (sourceHostAgent || !sessionId || !text.trim()) return false
       try {
         const queued = await enqueueHostStateIntentIfAvailable({
           sessionId,
@@ -634,7 +645,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
         throw err
       }
     },
-    [sessionId, t]
+    [sessionId, sourceHostAgent, t]
   )
 
   const interrupt = useCallback(async () => {
@@ -759,6 +770,7 @@ export function useRemoteSessionStream(sessionId: string | null): RemoteSessionS
     pendingApproval,
     approvalsWaiting,
     dismissApproval,
+    sourceHostAgent,
     canControl,
     attachDowngrade,
     sessionEnded,

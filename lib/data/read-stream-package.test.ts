@@ -1,4 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { decryptEvalArtifact } from "@/lib/ai/eval/artifact-crypto"
+import { ingestEvalAsset } from "@/lib/ai/eval/assets"
+import { deleteCase } from "@/lib/db/eval-datasets"
 import { getDb } from "@/lib/db/schema"
 import { putSessionAsset, getSessionAsset } from "@/lib/db/session-assets"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
@@ -649,6 +652,199 @@ describe("streamed restore of conversations with their parents", () => {
       { storage: null, projectMcp: async () => [] }
     )
 
+  async function exportCore(format: "v3" | "v4") {
+    if (format === "v4") {
+      const records = await exportedBackup()
+      return (strategy: "duplicate" | "overwrite" | "skip") => restore(records, strategy)
+    }
+    const pkg = await buildBackupPackage({
+      includeSessions: true,
+      includeApiKey: false,
+      includeCoreData: true,
+      includeSettings: false,
+      includePlugins: false,
+      includeLocalStorage: false,
+    })
+    return (mergeStrategy: "duplicate" | "overwrite" | "skip") =>
+      applyBackupPackage(
+        pkg,
+        { mergeStrategy, includeSessions: true, includeApiKey: false },
+        { storage: null, projectMcp: async () => [] }
+      )
+  }
+
+  const dataset = {
+    id: "ds",
+    name: "Eval",
+    capability: "chat",
+    version: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const testCase = {
+    id: "case",
+    datasetId: "ds",
+    input: "hello",
+    createdAt: 1,
+    updatedAt: 1,
+    capability: "chat",
+    source: "handwritten" as const,
+  }
+  const version = {
+    id: "v",
+    datasetId: "ds",
+    caseIds: ["case"],
+    casesHash: "hash",
+    version: 1,
+    createdAt: 1,
+  }
+
+  it.each(["v3", "v4"] as const)(
+    "keeps both local site records intact on %s duplicate natural-key conflicts",
+    async (format) => {
+      const db = getDb()
+      const site = {
+        id: "incoming",
+        projectId: "project",
+        sourceRoot: "/root",
+        sourceSubpath: "docs",
+        executionTargetKey: "local",
+        name: "incoming",
+      }
+      await db.siteProjects.put(site as never)
+      await db.siteVersions.put({ id: "incoming-version", siteId: site.id, sequence: 1 } as never)
+      await db.siteResources.put({ id: "incoming-resource", siteId: site.id } as never)
+      const apply = await exportCore(format)
+      await fixture.restore()
+      await db.siteProjects.put({ ...site, id: "local", name: "local" } as never)
+      await db.siteVersions.put({ id: "local-version", siteId: "local", sequence: 1 } as never)
+      const summary = await apply("duplicate")
+      expect(await db.siteProjects.toArray()).toMatchObject([{ id: "local", name: "local" }])
+      expect(await db.siteVersions.toArray()).toMatchObject([
+        { id: "local-version", siteId: "local" },
+      ])
+      expect(await db.siteResources.count()).toBe(0)
+      expect(summary.skipped).toMatchObject({ siteProjects: 1, siteVersions: 1, siteResources: 1 })
+    }
+  )
+
+  it.each(["v3", "v4"] as const)(
+    "remaps copied Eval cases and versions under their %s dataset",
+    async (format) => {
+      const db = getDb()
+      await db.evalDatasets.put(dataset)
+      await db.evalCases.put(testCase)
+      await db.evalDatasetVersions.put({ ...version, cases: [testCase] })
+      const apply = await exportCore(format)
+      await apply("duplicate")
+      const copy = (await db.evalDatasets.toArray()).find((row) => row.id !== "ds")!
+      const cases = await db.evalCases.where("datasetId").equals(copy.id).toArray()
+      expect(cases).toHaveLength(1)
+      expect(cases[0]!.id).not.toBe("case")
+      expect(
+        await db.evalDatasetVersions.where("datasetId").equals(copy.id).toArray()
+      ).toMatchObject([
+        { caseIds: [cases[0]!.id], cases: [{ id: cases[0]!.id, datasetId: copy.id }] },
+      ])
+      expect(await db.evalCases.get("case")).toMatchObject(testCase)
+    }
+  )
+
+  it.each(["v3", "v4"] as const)(
+    "accounts for device-local attachments during %s restore",
+    async (format) => {
+      const db = getDb()
+      await db.evalDatasets.put(dataset)
+      const key = crypto.getRandomValues(new Uint8Array(32))
+      const ingest = () =>
+        ingestEvalAsset(
+          {
+            accountId: "test",
+            file: {
+              name: "fixture.png",
+              type: "image/png",
+              size: 3,
+              arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+            },
+          },
+          { loadKey: async () => key }
+        )
+      const attachment = await ingest()
+      const attached = { ...testCase, contentParts: [attachment, attachment] }
+      await db.evalCases.bulkPut([attached, { ...testCase, id: "text" }])
+      await db.evalDatasetVersions.bulkPut([
+        version,
+        { ...version, id: "legacy", caseIds: [], cases: [attached] },
+      ])
+      await db.evalAssets.update(attachment.assetId, { referenceCount: 1 })
+      const apply = await exportCore(format)
+      await fixture.restore()
+      const summary = await apply("overwrite")
+      expect(summary.skipped).toMatchObject({ evalCases: 1, evalDatasetVersions: 2 })
+      expect(await db.evalAssets.count()).toBe(0)
+      expect(await db.evalCases.toArray()).toMatchObject([{ id: "text" }])
+      expect(await db.evalDatasetVersions.count()).toBe(0)
+      await ingest()
+      await apply("overwrite")
+      await apply("overwrite")
+      await apply("skip")
+      const local = await db.evalAssets.get(attachment.assetId)
+      expect(local).toMatchObject({ referenceCount: 1 })
+      expect(local!.clearance).toBeUndefined()
+      expect(await decryptEvalArtifact(key, local!.encryptedBytes)).toEqual({
+        data: "AQID",
+        mediaType: "image/png",
+      })
+      expect(await db.evalCases.get("case")).toMatchObject({
+        contentParts: [attachment, attachment],
+      })
+      await apply("duplicate")
+      expect(await db.evalAssets.get(attachment.assetId)).toMatchObject({ referenceCount: 2 })
+      const copy = (await db.evalCases.toArray()).find(
+        (row) => row.datasetId !== dataset.id && row.contentParts?.length
+      )!
+      await deleteCase(copy.id)
+      await deleteCase("case")
+      expect(await db.evalAssets.get(attachment.assetId)).toMatchObject({ referenceCount: 0 })
+    }
+  )
+
+  it("resolves parent IDs before a large v4 case batch and its trailing version", async () => {
+    const db = getDb()
+    await db.evalDatasets.put(dataset)
+    const cases = Array.from({ length: 501 }, (_, i) => ({ ...testCase, id: "case-" + i }))
+    await db.evalCases.bulkPut(cases)
+    await db.evalDatasetVersions.put({ ...version, caseIds: cases.map((row) => row.id) })
+    const apply = await exportCore("v4")
+    await apply("duplicate")
+    const copy = (await db.evalDatasets.toArray()).find((row) => row.id !== dataset.id)!
+    const restored = await db.evalCases.where("datasetId").equals(copy.id).primaryKeys()
+    expect(restored).toHaveLength(cases.length)
+    const snapshot = await db.evalDatasetVersions.where("datasetId").equals(copy.id).first()
+    expect(new Set(snapshot!.caseIds)).toEqual(new Set(restored))
+  })
+
+  it("reports the first failed session batch without an alleged partial commit", async () => {
+    const db = getDb()
+    await db.sessions.put({
+      id: "first",
+      title: "Session",
+      kind: "direct",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const records = await exportedBackup()
+    await fixture.restore()
+    const failure = new Error("first session write failure")
+    const spy = jest.spyOn(db.sessions, "bulkPut").mockRejectedValueOnce(failure)
+    try {
+      await expect(restore(records, "overwrite")).rejects.toBe(failure)
+      expect(await db.sessions.count()).toBe(0)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   // The project slice used to commit before the restore failed with
   // PrematureCommitError, leaving a project copy and no conversation.
   it("copies the project and the conversation, the copy filed under the copied project", async () => {
@@ -1041,6 +1237,7 @@ describe("streamed restore of conversations with their parents", () => {
       const partial = caught as PartialBackupRestoreError
       expect(partial.message).toContain("injected messages write failure")
       expect(partial.partialSummary.added.sessions).toBe(1)
+      expect(partial.partialSummary.added.messages ?? 0).toBe(0)
     } finally {
       spy.mockRestore()
     }

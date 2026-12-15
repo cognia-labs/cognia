@@ -164,13 +164,25 @@ describe("useRemoteSessionStream", () => {
         // Host binds the attachment to the authenticated caller, so sending
         // one only invited a device to attach under a borrowed id.
         mode: "control",
-        // Reported so the Host can skip a native push for a prompt this device
-        // is already showing; jsdom reports the document as visible.
+        // jsdom reports the document as visible.
         attention: "foreground",
       })
     })
     expect(result.current.messages).toEqual([])
     expect(result.current.canControl).toBe(true)
+  })
+
+  it("keeps control for decisions without enqueueing builtin turns into a Host agent", async () => {
+    callMock.mockImplementation(async (name: string) =>
+      name === "session_attach" ? { mode: "control", sourceHostAgent: true } : undefined
+    )
+    const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+    await waitFor(() => expect(result.current.sourceHostAgent).toBe(true))
+    expect(result.current.canControl).toBe(true)
+    await expect(result.current.send("next")).rejects.toThrow()
+    await expect(result.current.steer("next")).resolves.toBe(false)
+    await expect(result.current.editResend("message", "next")).rejects.toThrow()
+    expect(enqueueHostStateIntentMock).not.toHaveBeenCalled()
   })
 
   /**

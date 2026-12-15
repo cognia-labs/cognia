@@ -3,7 +3,7 @@
 // table, build an export, then apply it back into a fresh DB and confirm the
 // rows are restored.
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   applyDomainImport,
   buildDomainExport,
@@ -13,12 +13,11 @@ import {
   serializeDomainFile,
   DOMAIN_TRANSFERS,
 } from "./index"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
+  await restoreDb()
   // Wipe seeded built-ins so we test on our own fixtures.
   const db = getDb()
   await Promise.all([

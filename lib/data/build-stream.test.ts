@@ -1,8 +1,8 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { PORTABLE_BACKUP_BINDINGS } from "@/lib/data-governance/table-catalog"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import { buildBackupSections, buildBackupStream } from "./build-stream"
 import { readBackupStream, type BackupStreamReadEvent } from "./stream-format"
@@ -64,23 +64,78 @@ it("excludes late skill and plugin children when their parents were never emitte
   expect(childIds).not.toContain("late-review")
 })
 
+it("excludes Eval children of parents added after the exported dataset page", async () => {
+  const db = getDb()
+  const dataset = {
+    id: "ds",
+    name: "Eval",
+    capability: "chat",
+    version: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  const testCase = {
+    id: "case",
+    datasetId: "ds",
+    input: "hello",
+    createdAt: 1,
+    updatedAt: 1,
+    capability: "chat",
+    source: "handwritten" as const,
+  }
+  const version = {
+    id: "v",
+    datasetId: "ds",
+    caseIds: ["case"],
+    casesHash: "hash",
+    version: 1,
+    createdAt: 1,
+  }
+  await db.evalDatasets.bulkPut([dataset, { ...dataset, id: "gone" }])
+  await db.evalCases.bulkPut([testCase, { ...testCase, id: "gone-case", datasetId: "gone" }])
+  await db.evalDatasetVersions.put(version)
+  const children: unknown[] = []
+  for await (const part of buildBackupSections(
+    { includeSessions: false, includeApiKey: false, includeCoreData: true },
+    { storage: null, pageSize: 1 }
+  )) {
+    if (part.section === "evalDatasets" && (part.rows[0] as { id: string }).id === "gone") {
+      await db.transaction(
+        "rw",
+        [db.evalDatasets, db.evalCases, db.evalDatasetVersions],
+        async () => {
+          await db.evalDatasets.delete("gone")
+          await db.evalCases.delete("gone-case")
+          await db.evalDatasets.put({ ...dataset, id: "added" })
+          await db.evalCases.put({ ...testCase, datasetId: "added", id: "late-case" })
+          await db.evalDatasetVersions.put({
+            ...version,
+            datasetId: "added",
+            id: "late-version",
+            caseIds: ["late-case"],
+          })
+        }
+      )
+    }
+    if (part.section === "evalCases" || part.section === "evalDatasetVersions")
+      children.push(...part.rows)
+  }
+  expect(children).toMatchObject([{ id: "case" }, { id: "v" }])
+})
+
 async function collect(source: AsyncIterable<BackupStreamReadEvent>) {
   const events: BackupStreamReadEvent[] = []
   for await (const event of source) events.push(event)
   return events
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await dbFixture.restore()
   const db = getDb()
-  await whenSeeded()
   await Promise.all([db.characters.clear(), db.skills.clear(), db.teams.clear()])
-})
-
-afterAll(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
 })
 
 describe("buildBackupStream", () => {

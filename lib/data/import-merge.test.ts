@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 // Clobber-guard tests for external-agent session re-import (ADR-0062).
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import {
   applyImportedMerged,
   importSourceDigest,
@@ -12,7 +12,6 @@ import type { ImportedConversation } from "./importers/types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
 import {
   getDb,
-  whenSeeded,
   __resetDbForTesting,
   activateAccountDatabase,
   activeDatabaseName,
@@ -52,11 +51,10 @@ function makeConv(
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
-})
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
+beforeEach(dbFixture.restore)
 
 describe("mergeImportedSession (pure)", () => {
   const incoming = makeConv("import:codex:s1", { title: "Fresh", updatedAt: 9000 }).session

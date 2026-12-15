@@ -41,6 +41,24 @@ function renderBreakdown(props: React.ComponentProps<typeof StorageBreakdown>) {
 
 const fmt = (n: number) => `${n} B`
 
+it("shows unreadable sources even when no size could be measured", () => {
+  renderBreakdown({
+    categories: [
+      {
+        category: "chat",
+        displayName: "Messages",
+        itemCount: 0,
+        totalSize: 0,
+        sources: ["messages"],
+        incomplete: true,
+      },
+    ],
+    totalSize: 0,
+    formatBytes: fmt,
+  })
+  expect(screen.getByText(/Size unavailable/)).toBeInTheDocument()
+})
+
 it("labels a Host-only category as managed and exposes no clear action", () => {
   Object.assign(
     jest.requireActual("@/i18n/messages/en.json").settings.data,

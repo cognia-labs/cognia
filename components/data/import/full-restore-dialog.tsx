@@ -6,6 +6,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
@@ -114,7 +115,7 @@ export function FullRestoreDialog() {
       </div>
 
       {flow.state.status === "needsPassphrase" && (
-        <div className="space-y-2 rounded-md border border-transparent bg-muted/60 p-3 text-xs">
+        <Surface className="space-y-2 rounded-md border border-transparent bg-muted/60 p-3 text-xs">
           <div className="flex items-center gap-2">
             <LockIcon className="size-4" />
             <span className="font-medium">{t("backup.encryptedFileDetected")}</span>
@@ -133,7 +134,7 @@ export function FullRestoreDialog() {
               {t("backup.unlockButton")}
             </Button>
           </div>
-        </div>
+        </Surface>
       )}
 
       {flow.state.status === "preview" && (
@@ -172,10 +173,10 @@ export function FullRestoreDialog() {
             {flow.state.message}
           </p>
           {flow.state.partialSummary && (
-            <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs">
+            <Surface className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-2 text-xs">
               <p className="text-amber-700 dark:text-amber-300">{t("partialRestoreWarning")}</p>
               <ImportSummary summary={flow.state.partialSummary} />
-            </div>
+            </Surface>
           )}
         </div>
       )}

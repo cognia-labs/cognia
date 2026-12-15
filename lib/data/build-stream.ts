@@ -235,12 +235,26 @@ export async function* buildBackupSections(
         ? row
         : { ...row, config: deepStripSecrets(row.config) as Record<string, unknown> }
     )
-    yield* tableSections("siteProjects", db.siteProjects, iterate)
-    yield* tableSections("siteVersions", db.siteVersions, iterate)
-    yield* tableSections("siteResources", db.siteResources, iterate)
-    yield* tableSections("evalDatasets", db.evalDatasets, iterate)
-    yield* tableSections("evalCases", db.evalCases, iterate)
-    yield* tableSections("evalDatasetVersions", db.evalDatasetVersions, iterate)
+    // A child may arrive after its parent table was paged. Only export
+    // children of parents that were actually emitted in this stream.
+    const siteIds = new Set<string>()
+    yield* tableSections("siteProjects", db.siteProjects, iterate, (row) => {
+      siteIds.add(row.id)
+      return true
+    })
+    yield* tableSections("siteVersions", db.siteVersions, iterate, (row) => siteIds.has(row.siteId))
+    yield* tableSections("siteResources", db.siteResources, iterate, (row) =>
+      siteIds.has(row.siteId)
+    )
+    const datasetIds = new Set<string>()
+    yield* tableSections("evalDatasets", db.evalDatasets, iterate, (row) => {
+      datasetIds.add(row.id)
+      return true
+    })
+    yield* tableSections("evalCases", db.evalCases, iterate, (row) => datasetIds.has(row.datasetId))
+    yield* tableSections("evalDatasetVersions", db.evalDatasetVersions, iterate, (row) =>
+      datasetIds.has(row.datasetId)
+    )
     yield* tableSections("workflowApps", db.workflowApps, iterate)
   }
 

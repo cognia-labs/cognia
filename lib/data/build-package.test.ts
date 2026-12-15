@@ -3,23 +3,21 @@
 // each table, build a v3 package, and verify the manifest, payload, checksum,
 // and behavior of the include* options.
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { createRetrievalProfile } from "@cognia/rag"
 import { buildBackupPackage, defaultExportFileName, serializePackage } from "./build-package"
 import { canonicalStringify } from "./migrate"
 import { sha256Hex } from "./crypto"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import { PORTABLE_BACKUP_BINDINGS } from "@/lib/data-governance/table-catalog"
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  // Touch getDb() so the seed kicks off, then wait it out and wipe everything
-  // so each test starts from a known-empty state. Without this we'd race the
-  // seed on every test and end up with a mix of seeded built-ins + our rows.
+  await dbFixture.restore()
   const db = getDb()
-  await whenSeeded()
   await Promise.all([
     db.characters.clear(),
     db.skills.clear(),

@@ -3,15 +3,10 @@
 // database under each merge strategy, respects built-ins, and handles the
 // non-`id`-keyed tables (workspaceApprovals / sessionState / ttsProviderKeys).
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { restoreVersion } from "@/lib/db/eval-dataset-versions"
 import { applyBackupPackage, applyCollection } from "./apply-package"
-import {
-  captureDatabaseScope,
-  getDb,
-  whenSeeded,
-  __resetDbForTesting,
-  type DatabaseScopeSnapshot,
-} from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { emptySummary, type BackupPackageV3, type BackupPayloadV3 } from "./types"
 import { buildBackupPackage } from "./build-package"
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -40,11 +35,12 @@ function pkg(payload: BackupPayloadV3): BackupPackageV3 {
   }
 }
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
+  await dbFixture.restore()
   const db = getDb()
-  await whenSeeded()
   // Wipe seeded built-ins so each test controls its own initial state.
   await Promise.all([
     db.characters.clear(),
@@ -55,6 +51,179 @@ beforeEach(async () => {
 })
 
 describe("applyBackupPackage — merge strategies", () => {
+  it("skips orphaned Site versions and resources in old packages", async () => {
+    const db = getDb()
+    const summary = await applyBackupPackage(
+      pkg({
+        siteVersions: [{ id: "v", siteId: "missing", sequence: 1 } as never],
+        siteResources: [{ id: "r", siteId: "missing" } as never],
+      }),
+      { includeSessions: false, includeApiKey: false, mergeStrategy: "overwrite" }
+    )
+    expect(summary.skipped).toMatchObject({ siteVersions: 1, siteResources: 1 })
+    expect(await db.siteVersions.count()).toBe(0)
+    expect(await db.siteResources.count()).toBe(0)
+  })
+
+  it("does not graft children onto a different Site with the same id under skip", async () => {
+    const db = getDb()
+    const local = {
+      id: "s",
+      projectId: "p",
+      sourceRoot: "/repo",
+      sourceSubpath: "local",
+      executionTargetKey: "local",
+    }
+    await db.siteProjects.put(local as never)
+    await applyBackupPackage(
+      pkg({
+        siteProjects: [{ ...local, sourceSubpath: "other" } as never],
+        siteVersions: [{ id: "v", siteId: "s", sequence: 1 } as never],
+        siteResources: [{ id: "r", siteId: "s" } as never],
+      }),
+      { includeSessions: false, includeApiKey: false, mergeStrategy: "skip" }
+    )
+    expect(await db.siteVersions.count()).toBe(0)
+    expect(await db.siteResources.count()).toBe(0)
+  })
+
+  it("copies a site and its children when only the primary key collides", async () => {
+    const db = getDb()
+    const site = {
+      id: "site",
+      projectId: "p",
+      sourceRoot: "/repo",
+      sourceSubpath: "local",
+      executionTargetKey: "local",
+    }
+    await db.siteProjects.put(site as never)
+    await db.siteVersions.put({ id: "version", siteId: "site", sequence: 1 } as never)
+    await applyBackupPackage(
+      pkg({
+        siteProjects: [{ ...site, sourceSubpath: "incoming" } as never],
+        siteVersions: [{ id: "version", siteId: "site", sequence: 1 } as never],
+        siteResources: [{ id: "resource", siteId: "site" } as never],
+      }),
+      { includeSessions: false, includeApiKey: false, mergeStrategy: "duplicate" }
+    )
+    const copy = (await db.siteProjects.toArray()).find((row) => row.id !== "site")!
+    expect(copy.sourceSubpath).toBe("incoming")
+    expect(await db.siteVersions.where("siteId").equals(copy.id).count()).toBe(1)
+    expect(await db.siteResources.get("resource")).toMatchObject({ siteId: copy.id })
+    expect(await db.siteProjects.get("site")).toMatchObject(site)
+    expect(await db.siteVersions.get("version")).toMatchObject({ siteId: "site" })
+  })
+
+  it("overwrites a natural-key site in place to retain local version references", async () => {
+    const db = getDb()
+    const site = {
+      id: "local",
+      projectId: "p",
+      sourceRoot: "/repo",
+      sourceSubpath: "docs",
+      executionTargetKey: "local",
+    }
+    await db.siteProjects.put(site as never)
+    await db.siteVersions.put({ id: "old", siteId: "local", sequence: 1 } as never)
+    const summary = await applyBackupPackage(
+      pkg({
+        siteProjects: [{ ...site, id: "incoming", name: "updated" } as never],
+        siteVersions: [{ id: "incoming-version", siteId: "incoming", sequence: 2 } as never],
+        siteResources: [{ id: "incoming-resource", siteId: "incoming" } as never],
+      }),
+      { includeSessions: false, includeApiKey: false, mergeStrategy: "overwrite" }
+    )
+    expect(summary.overwritten.siteProjects).toBe(1)
+    expect(await db.siteProjects.toArray()).toMatchObject([{ id: "local", name: "updated" }])
+    expect(await db.siteVersions.where("siteId").equals("local").count()).toBe(2)
+    expect(await db.siteResources.get("incoming-resource")).toMatchObject({ siteId: "local" })
+  })
+
+  it("reactivates legacy snapshot-only cases independently on a duplicate dataset", async () => {
+    const db = getDb()
+    const dataset = {
+      id: "ds",
+      name: "Eval",
+      version: 1,
+      capability: "chat",
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const row = {
+      id: "case",
+      datasetId: "ds",
+      input: "hello",
+      capability: "chat",
+      source: "handwritten" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const snapshot = {
+      id: "v",
+      datasetId: "ds",
+      caseIds: [row.id],
+      cases: [row],
+      casesHash: "hash",
+      createdAt: 1,
+      version: 1,
+    }
+    await db.evalDatasets.put(dataset)
+    await db.evalDatasetVersions.put(snapshot)
+    await applyBackupPackage(pkg({ evalDatasets: [dataset], evalDatasetVersions: [snapshot] }), {
+      includeSessions: false,
+      includeApiKey: false,
+      mergeStrategy: "duplicate",
+    })
+    const copy = (await db.evalDatasetVersions.toArray()).find((v) => v.id !== snapshot.id)!
+    await restoreVersion(snapshot.id)
+    await restoreVersion(copy.id)
+    expect(await db.evalCases.get(row.id)).toMatchObject(row)
+    expect(await db.evalCases.where("datasetId").equals(copy.datasetId).count()).toBe(1)
+    expect(copy.caseIds).toEqual(copy.cases!.map((row) => row.id))
+  })
+
+  it("rejects orphaned Eval children from older backups without losing unrelated rows", async () => {
+    const db = getDb()
+    const row = {
+      id: "case",
+      datasetId: "missing",
+      input: "hello",
+      capability: "chat",
+      source: "handwritten" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const summary = await applyBackupPackage(
+      pkg({
+        evalDatasets: [
+          {
+            id: "present",
+            name: "Eval",
+            version: 1,
+            capability: "chat",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        evalCases: [row, { ...row, id: "valid", datasetId: "present" }],
+        evalDatasetVersions: [
+          {
+            id: "v",
+            datasetId: "missing",
+            caseIds: [row.id],
+            casesHash: "hash",
+            createdAt: 1,
+            version: 1,
+          },
+        ],
+      }),
+      { includeSessions: false, includeApiKey: false, mergeStrategy: "overwrite" }
+    )
+    expect(summary.skipped).toMatchObject({ evalCases: 1, evalDatasetVersions: 1 })
+    expect(await db.evalCases.toArray()).toMatchObject([{ id: "valid" }])
+    expect(await db.evalDatasetVersions.count()).toBe(0)
+  })
+
   it.each(["overwrite", "duplicate"] as const)(
     "keeps a restored plugin root out of the personal lane (%s)",
     async (mergeStrategy) => {

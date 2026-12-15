@@ -63,11 +63,6 @@ export function browserSnapshotStorage(): {
   removeItem(k: string): void
 } | null {
   if (typeof globalThis === "undefined") return null
-  const ls = (globalThis as { localStorage?: Storage }).localStorage
-  if (!ls) return null
-  return {
-    getItem: (k) => ls.getItem(k),
-    setItem: (k, v) => ls.setItem(k, v),
-    removeItem: (k) => ls.removeItem(k),
-  }
+  // The persist queue recognizes browser storage by identity on read and restore.
+  return globalThis.localStorage ?? null
 }

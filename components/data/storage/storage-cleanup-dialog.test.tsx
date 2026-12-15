@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { StorageCleanupDialog } from "./storage-cleanup-dialog"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { getCleanupCategoryAvailability, getCleanupTargetKey } from "@/lib/storage"
 import {
   setActiveRuntimeTargetContext,
@@ -24,7 +24,7 @@ jest.mock("@/lib/storage", () => {
     getCleanupTargetKey: jest.fn(actual.getCleanupTargetKey),
   }
 })
-const fixture = createDbTestFixture()
+const fixture = createRecreatedDbTestFixture()
 beforeAll(async () => {
   Object.assign(
     jest.requireActual("@/i18n/messages/en.json").settings.data,

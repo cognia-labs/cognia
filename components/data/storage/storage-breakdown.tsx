@@ -38,10 +38,15 @@ export function StorageBreakdown({
   const t = useTranslations("settings.data.breakdown")
 
   const sortedCategories = useMemo(() => {
-    return [...categories].filter((c) => c.totalSize > 0).sort((a, b) => b.totalSize - a.totalSize)
+    return [...categories]
+      .filter((c) => c.totalSize > 0 || c.incomplete)
+      .sort((a, b) => b.totalSize - a.totalSize)
   }, [categories])
 
-  const indexedCategories = sortedCategories.filter((category) => category.category !== "vector")
+  const incomplete = sortedCategories.some((cat) => cat.incomplete)
+  const indexedCategories = sortedCategories.filter(
+    (category) => category.category !== "vector" && category.totalSize > 0
+  )
   const topCategories = indexedCategories.slice(0, 5)
   const otherCategories = indexedCategories.slice(5)
   const otherTotal = otherCategories.reduce<number>((sum, c) => sum + c.totalSize, 0)
@@ -60,65 +65,77 @@ export function StorageBreakdown({
 
   return (
     <div className={cn("space-y-3", className)}>
-      <div className="flex h-3 w-full overflow-hidden rounded-full bg-muted">
-        {topCategories.map((cat) => {
-          const percentage =
-            denominator > 0 ? Math.min(100, (cat.totalSize / denominator) * 100) : 0
-          return (
-            <Tooltip key={cat.category}>
-              <TooltipTrigger asChild>
-                <div
-                  className={cn(CATEGORY_COLORS[cat.category], "h-full transition-all")}
-                  style={{ width: `${percentage}%` }}
-                  data-testid={`breakdown-bar-${cat.category}`}
-                />
-              </TooltipTrigger>
-              <TooltipContent>
-                <p className="font-medium">{t(`categories.${cat.category}`)}</p>
-                <p className="text-xs text-muted-foreground">
-                  {formatBytes(cat.totalSize)} ({percentage.toFixed(1)}%)
-                </p>
-              </TooltipContent>
-            </Tooltip>
-          )
-        })}
-        {otherTotal > 0 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <div
-                className={cn(OTHER_SEGMENT_COLOR, "h-full transition-all")}
-                style={{ width: `${(otherTotal / denominator) * 100}%` }}
-              />
-            </TooltipTrigger>
-            <TooltipContent>
-              <p className="font-medium">{t("other")}</p>
-              <p className="text-xs text-muted-foreground">
-                {formatBytes(otherTotal)} ({((otherTotal / denominator) * 100).toFixed(1)}%)
-              </p>
-            </TooltipContent>
-          </Tooltip>
-        )}
-      </div>
-
-      <div className="flex flex-wrap gap-x-2 gap-y-1 text-[10px]">
-        {topCategories.map((cat) => {
-          const Icon = CATEGORY_ICONS[cat.category]
-          return (
-            <div key={cat.category} className="flex min-w-0 items-center gap-1">
-              <div className={cn("size-2 shrink-0 rounded-full", CATEGORY_COLORS[cat.category])} />
-              <Icon className="size-3 shrink-0 text-muted-foreground" />
-              <span className="truncate">{t(`categories.${cat.category}`)}</span>
-            </div>
-          )
-        })}
-        {otherTotal > 0 && (
-          <div className="flex min-w-0 items-center gap-1">
-            <div className={cn("size-2 shrink-0 rounded-full", OTHER_SEGMENT_COLOR)} />
-            <span className="truncate">{t("other")}</span>
+      {sortedCategories
+        .filter((cat) => cat.incomplete)
+        .map((cat) => (
+          <p key={cat.category} className="text-xs text-muted-foreground">
+            {t(`categories.${cat.category}`)} · {t("incomplete")}
+          </p>
+        ))}
+      {!incomplete && (
+        <>
+          <div className="flex h-3 w-full overflow-hidden rounded-full bg-muted">
+            {topCategories.map((cat) => {
+              const percentage =
+                denominator > 0 ? Math.min(100, (cat.totalSize / denominator) * 100) : 0
+              return (
+                <Tooltip key={cat.category}>
+                  <TooltipTrigger asChild>
+                    <div
+                      className={cn(CATEGORY_COLORS[cat.category], "h-full transition-all")}
+                      style={{ width: `${percentage}%` }}
+                      data-testid={`breakdown-bar-${cat.category}`}
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p className="font-medium">{t(`categories.${cat.category}`)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatBytes(cat.totalSize)} ({percentage.toFixed(1)}%)
+                    </p>
+                  </TooltipContent>
+                </Tooltip>
+              )
+            })}
+            {otherTotal > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <div
+                    className={cn(OTHER_SEGMENT_COLOR, "h-full transition-all")}
+                    style={{ width: `${(otherTotal / denominator) * 100}%` }}
+                  />
+                </TooltipTrigger>
+                <TooltipContent>
+                  <p className="font-medium">{t("other")}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatBytes(otherTotal)} ({((otherTotal / denominator) * 100).toFixed(1)}%)
+                  </p>
+                </TooltipContent>
+              </Tooltip>
+            )}
           </div>
-        )}
-      </div>
 
+          <div className="flex flex-wrap gap-x-2 gap-y-1 text-[10px]">
+            {topCategories.map((cat) => {
+              const Icon = CATEGORY_ICONS[cat.category]
+              return (
+                <div key={cat.category} className="flex min-w-0 items-center gap-1">
+                  <div
+                    className={cn("size-2 shrink-0 rounded-full", CATEGORY_COLORS[cat.category])}
+                  />
+                  <Icon className="size-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{t(`categories.${cat.category}`)}</span>
+                </div>
+              )
+            })}
+            {otherTotal > 0 && (
+              <div className="flex min-w-0 items-center gap-1">
+                <div className={cn("size-2 shrink-0 rounded-full", OTHER_SEGMENT_COLOR)} />
+                <span className="truncate">{t("other")}</span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
       <Collapsible>
         <CollapsibleTrigger className="flex w-full items-center justify-between py-1 text-xs text-muted-foreground hover:text-foreground">
           <span>{t("viewDetails")}</span>
@@ -147,13 +164,19 @@ export function StorageBreakdown({
                   <div className="flex items-center justify-between">
                     <span className="truncate font-medium">{t(`categories.${cat.category}`)}</span>
                     <span className="ml-2 text-muted-foreground">
-                      {formatBytes(cat.totalSize)} · {cat.itemCount}
+                      {cat.incomplete ? (
+                        t("incomplete")
+                      ) : (
+                        <>
+                          {formatBytes(cat.totalSize)} · {cat.itemCount}
+                        </>
+                      )}
                     </span>
                   </div>
                   {cat.category === "vector" ? (
                     <p className="mt-0.5 text-muted-foreground">{t("nativeStore")}</p>
                   ) : (
-                    <Progress value={percentage} className="mt-0.5 h-1" />
+                    !incomplete && <Progress value={percentage} className="mt-0.5 h-1" />
                   )}
                   {(availability === "host-managed" || availability === "local-only") && (
                     <p className="mt-0.5 text-muted-foreground">
@@ -162,6 +185,7 @@ export function StorageBreakdown({
                   )}
                 </div>
                 {onClearCategory &&
+                  !cat.incomplete &&
                   cat.totalSize > 0 &&
                   (availability === "cleanable" || availability === "local-only") && (
                     <Tooltip>

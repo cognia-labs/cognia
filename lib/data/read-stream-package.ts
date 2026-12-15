@@ -18,6 +18,7 @@ import {
 import {
   applyBackupSectionSlice,
   applyCollection,
+  createRestoreRelations,
   applyKeyedCollection,
   applyMessagesBatch,
   finalizeRestoredMessageAndSessionRefs,
@@ -544,6 +545,12 @@ const SESSION_DEPENDENT_SECTIONS = new Set<string>([
   "traceAnnotations",
   "mediaGenerationJobs",
 ])
+const SECTION_DEPENDENCIES: ReadonlyMap<string, string[]> = new Map([
+  ["siteVersions", ["siteProjects"]],
+  ["siteResources", ["siteProjects"]],
+  ["evalCases", ["evalDatasets"]],
+  ["evalDatasetVersions", ["evalDatasets", "evalCases"]],
+])
 const BUNDLED_RELATIONAL_SECTIONS = new Set<string>([
   "promptOverrides",
   "promptOverrideRevisions",
@@ -949,6 +956,7 @@ export async function applyBackupStreamPackage(
       extras.onSectionProgress?.({ section: "petAssets", processedRows: rows.length })
     }
 
+    const relations = createRestoreRelations()
     const rowBufferBySection = new Map<string, unknown[]>()
     const flushStandaloneChunk = async (section: string, rows: unknown[]) => {
       if (rows.length === 0) return
@@ -960,7 +968,7 @@ export async function applyBackupStreamPackage(
         opts,
         { ...extras, expectedScope: dbScope, storage: null, projectMcp: async () => [] },
         // Forward both session and authored ID maps + skipped tombstoned sessions (F21/F22/F24).
-        { sessionMapping, authoredMaps, skippedSessionIds }
+        { sessionMapping, authoredMaps, skippedSessionIds, relations }
       )
       mergeImportSummary(summary, part.summary)
       extras.onSectionProgress?.({ section, processedRows: rows.length })
@@ -1037,6 +1045,7 @@ export async function applyBackupStreamPackage(
           const sessions = remapAuthoredReferences(rows, authoredMaps) as ChatSession[]
           // `syncFieldClocks`: a "skip" restore leaves a session this device
           // deleted deleted (its tombstone), as the package importer does (F22).
+          const batchSummary = emptySummary()
           await db.transaction("rw", [db.sessions, db.syncFieldClocks], async () => {
             for (let i = 0; i < sessions.length; i += IMPORT_BATCH_SIZE) {
               const batch = sessions.slice(i, i + IMPORT_BATCH_SIZE)
@@ -1078,13 +1087,14 @@ export async function applyBackupStreamPackage(
                 table: db.sessions,
                 kind: "sessions",
                 opts,
-                summary,
+                summary: batchSummary,
                 idPrefix: "s",
                 respectBuiltIn: false,
                 syncFieldClocks: db.syncFieldClocks,
               })
             }
           })
+          mergeImportSummary(summary, batchSummary)
           extras.onSectionProgress?.({ section, processedRows: sessions.length })
           continue
         }
@@ -1103,19 +1113,21 @@ export async function applyBackupStreamPackage(
           }
           // `applyMessagesBatch` reads `syncFieldClocks` for tombstones under "skip"
           // and remaps projectId (F24) and branch/quote IDs (F2).
+          const batchSummary = emptySummary()
           await db.transaction("rw", [db.messages, db.messageMediaRefs, db.syncFieldClocks], () =>
             applyMessagesBatch({
               rows: msgs,
               db,
               sessionMapping,
               opts,
-              summary,
+              summary: batchSummary,
               skippedSessionIds,
               projectIdMap: authoredMaps.projects,
               messageIdMap,
               deferredMessagePatches,
             })
           )
+          mergeImportSummary(summary, batchSummary)
           extras.onSectionProgress?.({ section, processedRows: msgs.length })
           continue
         }
@@ -1124,10 +1136,11 @@ export async function applyBackupStreamPackage(
           if (!opts.includeSessions) continue
           assertScope()
           activeSection = "sessionState"
+          const batchSummary = emptySummary()
           const states: SessionStateRow[] = []
           for (const state of rows as SessionStateRow[]) {
             if (skippedSessionIds.has(state.sessionId)) {
-              summary.skipped.sessionState = (summary.skipped.sessionState ?? 0) + 1
+              batchSummary.skipped.sessionState = (batchSummary.skipped.sessionState ?? 0) + 1
               continue
             }
             states.push({
@@ -1142,11 +1155,12 @@ export async function applyBackupStreamPackage(
                 table: db.sessionState,
                 kind: "sessionState",
                 opts,
-                summary,
+                summary: batchSummary,
                 keyOf: (r) => r.sessionId,
               })
             )
           }
+          mergeImportSummary(summary, batchSummary)
           extras.onSectionProgress?.({ section, processedRows: rows.length })
           continue
         }
@@ -1204,17 +1218,19 @@ export async function applyBackupStreamPackage(
           assertScope()
           activeSection = "twinChunks"
           const chunks = rows as TwinChunk[]
+          const batchSummary = emptySummary()
           await db.transaction("rw", [db.twinChunks], () =>
             applyCollection<TwinChunk>({
               rows: chunks,
               table: db.twinChunks,
               kind: "twinChunks",
               opts,
-              summary,
+              summary: batchSummary,
               idPrefix: "tchk",
               respectBuiltIn: false,
             })
           )
+          mergeImportSummary(summary, batchSummary)
           extras.onSectionProgress?.({ section, processedRows: chunks.length })
           continue
         }
@@ -1301,6 +1317,15 @@ export async function applyBackupStreamPackage(
 
         // High-volume & standalone sections: batch up to IMPORT_BATCH_SIZE and flush immediately,
         // EXCEPT session-dependent tables arriving before `sessions` in legacy v4 files (F21).
+        // Parent tails can be smaller than one batch while their children stream
+        // immediately. Apply those tails before resolving any child IDs.
+        for (const dependency of SECTION_DEPENDENCIES.get(section) ?? []) {
+          const tail = rowBufferBySection.get(dependency)
+          if (tail) {
+            rowBufferBySection.delete(dependency)
+            await flushStandaloneChunk(dependency, tail)
+          }
+        }
         const pending = rowBufferBySection.get(section) ?? []
         pending.push(...rows)
         const mustWaitForSessions =

@@ -3,10 +3,9 @@
 // detection, passphrase retry, and apply paths by skipping the picker and
 // driving `submitPassphrase` / `applyPreview` directly.
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, act } from "@testing-library/react"
 import { useImportFlow } from "./use-import-flow"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import { buildBackupPackage, serializePackage } from "@/lib/data/build-package"
 import { encryptBackupPackage } from "@/lib/data/crypto"
 import { rotateBackupKey, getDefaultBackupPassphrase } from "@/lib/data/backup-key"
@@ -29,12 +28,11 @@ jest.mock("@/lib/data/apply-package", () => ({
 
 const mockedPickStreamFiles = pickStreamFiles as jest.MockedFunction<typeof pickStreamFiles>
 
+const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
   mockApplyBackupPackage.mockClear()
   localStorage.clear()
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
+  await restoreDb()
 })
 
 async function makePlaintextFile(): Promise<string> {

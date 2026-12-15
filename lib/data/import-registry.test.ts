@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 // Dispatcher / persistence tests for the chat-import surface.
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   ChatImportUnsupportedError,
   detectFormat,
@@ -14,7 +14,7 @@ import {
   unregisterImportersByPlugin,
   __resetDynamicImportersForTesting,
 } from "./import-registry"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import type { ChatImporter } from "./importers/types"
 
 const CHATGPT_FIXTURE = [
@@ -60,11 +60,8 @@ const CLAUDE_FIXTURE = [
   },
 ]
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("detectFormat", () => {
   it("recognizes ChatGPT, Claude, Gemini, and Cognia v3", () => {

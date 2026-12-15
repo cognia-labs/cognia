@@ -1,4 +1,7 @@
 /** @jest-environment jsdom */
+import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import { readAllSnapshots, writeAllSnapshots } from "./helpers"
+import { makeSnapshot } from "./types"
 import {
   DOMAIN_SNAPSHOT_MODULES,
   SNAPSHOT_MODULES,
@@ -46,13 +49,37 @@ describe("snapshot registry", () => {
   })
 
   describe("browserSnapshotStorage", () => {
-    const original = (globalThis as { localStorage?: Storage }).localStorage
+    const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
 
     afterEach(() => {
       if (original) {
-        ;(globalThis as { localStorage?: Storage }).localStorage = original
+        Object.defineProperty(globalThis, "localStorage", original)
       } else {
         delete (globalThis as { localStorage?: Storage }).localStorage
+      }
+    })
+
+    it("flushes pending browser writes before export and cancels them on restore", () => {
+      const storage = browserSnapshotStorage()!
+      const key = "cognia-custom-modes"
+      const modules = [getSnapshotModule(key)!]
+      const queue = persistCoalescedLocalStorage<{ x: number }>({ waitMs: 500 })
+      try {
+        queue.setItem(key, { state: { x: 1 }, version: 1 })
+        const { snapshots } = readAllSnapshots(modules, { storage })
+        expect(snapshots[key]?.raw.state).toEqual({ x: 1 })
+        queue.setItem(key, { state: { x: 2 }, version: 1 })
+        writeAllSnapshots(
+          modules,
+          { [key]: makeSnapshot(key, { state: { x: 3 }, version: 1 }) },
+          "overwrite",
+          { storage }
+        )
+        expect(queue.hasPending(key)).toBe(false)
+        queue.flush()
+        expect(JSON.parse(storage.getItem(key)!)).toMatchObject({ state: { x: 3 } })
+      } finally {
+        queue.removeItem(key)
       }
     })
 
@@ -61,7 +88,7 @@ describe("snapshot registry", () => {
       expect(browserSnapshotStorage()).toBeNull()
     })
 
-    it("wraps the global localStorage when present", () => {
+    it("preserves the identity of global localStorage when present", () => {
       const fake: Storage = {
         getItem: (k) => `value-of-${k}`,
         setItem: jest.fn(),
@@ -70,8 +97,9 @@ describe("snapshot registry", () => {
         key: () => null,
         length: 0,
       }
-      ;(globalThis as { localStorage?: Storage }).localStorage = fake
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: fake })
       const wrapped = browserSnapshotStorage()
+      expect(wrapped).toBe(fake)
       expect(wrapped?.getItem("a")).toBe("value-of-a")
       wrapped?.setItem("k", "v")
       expect(fake.setItem).toHaveBeenCalledWith("k", "v")

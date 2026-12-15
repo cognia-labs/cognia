@@ -2,10 +2,10 @@
 // hook's `run` function is plain async and easy to drive directly via
 // `result.current.run(...)`, with `act()` wrapping the state transitions.
 
-import "fake-indexeddb/auto"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, act } from "@testing-library/react"
 import { useFullBackup } from "./use-full-backup"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { listBackupHistory } from "@/lib/db/backup-history"
 import { readStreamPackage } from "@/lib/data/read-stream-package"
 import { blobFileStream } from "@/lib/files/file-bridge"
@@ -61,6 +61,9 @@ beforeAll(() => {
   }
 })
 
+const dbFixture = createRecreatedDbTestFixture()
+beforeAll(dbFixture.initialize)
+afterAll(dbFixture.dispose)
 beforeEach(async () => {
   mockIsCapacitorFn.mockReset().mockReturnValue(false)
   mockSaveExport
@@ -71,9 +74,7 @@ beforeEach(async () => {
     .mockImplementation(jest.requireActual("@/lib/files/save-export").saveExportStream)
   mockBiometricBlock = null
   mockExportPortableRetrievalKeys.mockClear()
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
+  await dbFixture.restore()
   // We DON'T trigger the web download path during tests — replace anchor.click
   // so it doesn't error, and capture the produced Blob via createObjectURL.
   Object.defineProperty(HTMLAnchorElement.prototype, "click", {

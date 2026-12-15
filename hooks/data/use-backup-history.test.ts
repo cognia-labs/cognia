@@ -2,17 +2,13 @@
 // reactivity timing — that's Dexie's contract — but we do verify the hook
 // returns the expected snapshot once the underlying query resolves.
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
 import { useBackupHistory, useLatestSuccessfulBackup } from "./use-backup-history"
-import { getDb, whenSeeded, __resetDbForTesting } from "@/lib/db/schema"
 import { appendBackupHistory } from "@/lib/db/backup-history"
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("useBackupHistory", () => {
   it("returns an empty array when nothing is stored", async () => {

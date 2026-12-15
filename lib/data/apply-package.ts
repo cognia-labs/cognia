@@ -42,6 +42,7 @@ import type {
 } from "@/lib/db/files-library-types"
 import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { SiteProjectRow, SiteResourceRow, SiteVersionRow } from "@/types/sites"
+import { casesMissingAssets, reconcileAssetReferences } from "@/lib/db/eval-datasets"
 import type { EvalCase, EvalDataset } from "@/types/eval/eval"
 import type { EvalDatasetVersion } from "@/types/eval/version"
 import type { TraceAnnotationRow } from "@/lib/db/trace-annotations"
@@ -239,6 +240,7 @@ export async function applyBackupSectionSlice(
 
 /** What a streamed restore decided before its slices apply. */
 export interface SectionSlicePlan {
+  relations?: ReturnType<typeof createRestoreRelations>
   /**
    * The id every session in the package gets in this restore. A stream
    * applies authored content (projects reference their sessions) before it
@@ -249,6 +251,16 @@ export interface SectionSlicePlan {
   authoredMaps?: AuthoredIdMaps
   /** Source session IDs skipped due to local sync tombstones so children are also skipped (F22). */
   skippedSessionIds?: ReadonlySet<string>
+}
+
+/** Shared by all slices of one import. Keep IDs only, never entire case payloads. */
+export function createRestoreRelations() {
+  return {
+    siteIds: new Map<string, string>(),
+    datasetIds: new Map<string, string>(),
+    caseIds: new Map<string, string>(),
+    skippedCases: new Set<string>(),
+  }
 }
 
 export interface DeferredMessageRefPatch {
@@ -699,6 +711,7 @@ async function applyBackupPackageLocked(
       db.siteResources,
       db.evalDatasets,
       db.evalCases,
+      db.evalAssets,
       db.evalDatasetVersions,
       db.traceAnnotations,
       db.chatGoals,
@@ -1726,7 +1739,9 @@ async function applyBackupPackageLocked(
         idPrefix: "botinst",
         respectBuiltIn: false,
       })
+      const relations = plan.relations ?? createRestoreRelations()
       await applyUniqueIndexedCollection<SiteProjectRow>({
+        idMap: relations.siteIds,
         rows: env.siteProjects,
         table: db.siteProjects,
         kind: "siteProjects",
@@ -1738,8 +1753,18 @@ async function applyBackupPackageLocked(
             .equals([row.projectId, row.sourceRoot, row.sourceSubpath, row.executionTargetKey])
             .first(),
       })
+      function siteChildren<T extends { siteId: string }>(rows: T[] | undefined, kind: string) {
+        return rows?.flatMap((row) => {
+          const siteId = relations.siteIds.get(row.siteId)
+          if (!siteId) {
+            incrementCounter(summary.skipped, kind)
+            return []
+          }
+          return [{ ...row, siteId }]
+        })
+      }
       await applyUniqueIndexedCollection<SiteVersionRow>({
-        rows: env.siteVersions,
+        rows: siteChildren(env.siteVersions, "siteVersions"),
         table: db.siteVersions,
         kind: "siteVersions",
         opts,
@@ -1748,7 +1773,7 @@ async function applyBackupPackageLocked(
           db.siteVersions.where("[siteId+sequence]").equals([row.siteId, row.sequence]).first(),
       })
       await applyCollection<SiteResourceRow>({
-        rows: env.siteResources,
+        rows: siteChildren(env.siteResources, "siteResources"),
         table: db.siteResources,
         kind: "siteResources",
         opts,
@@ -1756,8 +1781,11 @@ async function applyBackupPackageLocked(
         idPrefix: "sres",
         respectBuiltIn: false,
       })
+      // Older streams could contain children whose dataset was never exported.
+      for (const dataset of env.evalDatasets ?? []) relations.datasetIds.set(dataset.id, dataset.id)
       await applyCollection<EvalDataset>({
         rows: env.evalDatasets,
+        duplicateIds: relations.datasetIds,
         table: db.evalDatasets,
         kind: "evalDatasets",
         opts,
@@ -1765,8 +1793,32 @@ async function applyBackupPackageLocked(
         idPrefix: "eds",
         respectBuiltIn: false,
       })
+      const missingAssets = await casesMissingAssets(db, [
+        ...(env.evalCases ?? []),
+        ...(env.evalDatasetVersions?.flatMap((version) => version.cases ?? []) ?? []),
+      ])
+      // Legacy versions can resurrect deleted cases. Give copied datasets a
+      // separate identity for every case, even those only present in snapshots.
+      function resolveCaseId(id: string, copiedDataset: boolean) {
+        const mapped = relations.caseIds.get(id)
+        if (mapped || !copiedDataset) return mapped ?? id
+        const copy = newId("ecase")
+        relations.caseIds.set(id, copy)
+        return copy
+      }
+      const cases = env.evalCases?.flatMap((row) => {
+        const datasetId = relations.datasetIds.get(row.datasetId)
+        if (!datasetId || missingAssets.has(row)) {
+          relations.skippedCases.add(row.id)
+          incrementCounter(summary.skipped, "evalCases")
+          return []
+        }
+        return [{ ...row, id: resolveCaseId(row.id, datasetId !== row.datasetId), datasetId }]
+      })
       await applyCollection<EvalCase>({
-        rows: env.evalCases,
+        rows: cases,
+        duplicateIds: relations.caseIds,
+        beforeWrite: (previous, next) => reconcileAssetReferences(previous, next, db),
         table: db.evalCases,
         kind: "evalCases",
         opts,
@@ -1774,8 +1826,30 @@ async function applyBackupPackageLocked(
         idPrefix: "ecase",
         respectBuiltIn: false,
       })
+      const versions = env.evalDatasetVersions?.flatMap((version) => {
+        const datasetId = relations.datasetIds.get(version.datasetId)
+        if (
+          !datasetId ||
+          version.caseIds?.some((id) => relations.skippedCases.has(id)) ||
+          version.cases?.some((row) => missingAssets.has(row) || relations.skippedCases.has(row.id))
+        ) {
+          incrementCounter(summary.skipped, "evalDatasetVersions")
+          return []
+        }
+        const caseId = (id: string) => resolveCaseId(id, datasetId !== version.datasetId)
+        return [
+          {
+            ...version,
+            datasetId,
+            ...(version.caseIds && { caseIds: version.caseIds.map(caseId) }),
+            ...(version.cases && {
+              cases: version.cases.map((row) => ({ ...row, id: caseId(row.id), datasetId })),
+            }),
+          },
+        ]
+      })
       await applyCollection<EvalDatasetVersion>({
-        rows: env.evalDatasetVersions,
+        rows: versions,
         table: db.evalDatasetVersions,
         kind: "evalDatasetVersions",
         opts,
@@ -2165,6 +2239,8 @@ interface BatchableTable<T> {
 }
 
 interface ApplyArgs<T extends { id: string }> {
+  duplicateIds?: Map<string, string>
+  beforeWrite?: (replaced: T[], writes: T[]) => Promise<void>
   rows: T[] | undefined
   table: BatchableTable<NoInfer<T>>
   kind: string
@@ -2198,6 +2274,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
       : undefined
     const seen = new Map<string, T>()
     const toPut: T[] = []
+    const replaced: T[] = []
 
     for (let index = 0; index < batch.length; index += 1) {
       const row = batch[index]!
@@ -2221,12 +2298,14 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
           incrementCounter(summary.skipped, kind)
           break
         case "overwrite":
+          if (args.beforeWrite) replaced.push(existing)
           toPut.push(row)
           seen.set(row.id, row)
           incrementCounter(summary.overwritten, kind)
           break
         case "duplicate": {
           const copy = { ...row, id: newId(idPrefix) }
+          args.duplicateIds?.set(row.id, copy.id)
           if ("isBuiltIn" in copy) {
             ;(copy as Record<string, unknown>).isBuiltIn = false
           }
@@ -2239,6 +2318,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
     }
 
     if (toPut.length > 0) {
+      if (args.beforeWrite) await args.beforeWrite(replaced, toPut)
       if (table.bulkPut) await table.bulkPut(toPut)
       else for (const item of toPut) await table.put(item)
     }
@@ -2257,40 +2337,43 @@ interface KeyedApplyArgs<T> {
 /**
  * Restore a table carrying a secondary unique index (e.g. `traceAnnotations.&traceId`,
  * `siteVersions.&[siteId+sequence]`, `workflowApps.&[accountId+slug]`).
- * `duplicate` collapses to overwrite/skip against the conflicting natural key
- * so restoring never throws IndexedDB `ConstraintError`.
+ * A duplicate can take a fresh primary key, but cannot reuse a natural key.
+ * Explicitly skip those collisions without deleting the local graph.
  */
 async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
   rows: T[] | undefined
   table: {
     get(id: string): Promise<T | undefined>
     put(row: T): Promise<unknown>
-    delete(id: string): Promise<unknown>
   }
   kind: string
   opts: ImportOptions
   summary: ImportSummary
+  idMap?: Map<string, string>
   findUniqueConflict: (row: T) => Promise<T | undefined>
 }): Promise<void> {
   const { rows, table, kind, opts, summary, findUniqueConflict } = args
   if (!rows || rows.length === 0) return
   for (const row of rows) {
-    const existingById = await table.get(row.id)
-    const conflict = existingById ?? (await findUniqueConflict(row))
-    if (!conflict) {
-      await table.put(row)
-      incrementCounter(summary.added, kind)
-      continue
-    }
-    if (opts.mergeStrategy === "skip") {
+    const natural = await findUniqueConflict(row)
+    const conflict = natural ?? (await table.get(row.id))
+    if (
+      conflict &&
+      (opts.mergeStrategy === "skip" || (opts.mergeStrategy === "duplicate" && natural))
+    ) {
+      // Missing children can be restored under skip only if the existing
+      // parent matches both the exported identity and its natural key.
+      if (opts.mergeStrategy === "skip" && natural?.id === row.id) args.idMap?.set(row.id, row.id)
       incrementCounter(summary.skipped, kind)
       continue
     }
-    if (conflict.id !== row.id) {
-      await table.delete(conflict.id)
-    }
-    await table.put(row)
-    incrementCounter(summary.overwritten, kind)
+    // Overwrite a natural-key match in place. Removing it would leave the
+    // device's versions, resources and other local references dangling.
+    const duplicate = conflict && opts.mergeStrategy === "duplicate"
+    const id = duplicate ? newId(kind) : (conflict?.id ?? row.id)
+    await table.put(id === row.id ? row : { ...row, id })
+    args.idMap?.set(row.id, id)
+    incrementCounter(conflict && !duplicate ? summary.overwritten : summary.added, kind)
   }
 }
 
