@@ -11,7 +11,7 @@ import type {
   ModulePluginApiContribution,
   ModulePluginApiHost,
 } from "@/types/plugin/module-plugin-api"
-import { createA2UIAPI } from "./a2ui-api"
+import { clearA2UISurfacesForPlugin, createA2UIAPI } from "./a2ui-api"
 import { createPluginA2UIBridge, type PluginA2UIBridge } from "./plugin-bridge"
 
 const bridges = new WeakMap<ModulePluginApiHost, PluginA2UIBridge>()
@@ -32,6 +32,7 @@ function bridgeFor(host: ModulePluginApiHost): PluginA2UIBridge {
 export const pluginApi: ModulePluginApiContribution = {
   namespaces: { a2ui: (pluginId, host) => createA2UIAPI(pluginId, () => bridgeFor(host)) },
   unload: (pluginId, host) => {
+    clearA2UISurfacesForPlugin(pluginId)
     const bridge = bridges.get(host)
     bridge?.unregisterPluginComponents(pluginId)
     bridge?.unregisterPluginTemplates(pluginId)

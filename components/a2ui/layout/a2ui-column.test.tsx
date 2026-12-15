@@ -69,6 +69,17 @@ describe("A2UIColumn", () => {
     expect(container.firstChild).toHaveClass("custom-class")
   })
 
+  it("supports runtime spacing values without generating Tailwind classes", () => {
+    const component: A2UIColumnComponent = {
+      id: "gap",
+      component: "Column",
+      children: [],
+      gap: "17",
+    }
+    const { container } = render(<A2UIColumn {...createProps(component)} />)
+    expect(container.firstChild).toHaveStyle({ gap: "calc(var(--spacing) * 17)" })
+  })
+
   it("should apply numeric gap as inline style", () => {
     const component: A2UIColumnComponent = {
       id: "col-4",

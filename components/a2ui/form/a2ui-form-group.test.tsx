@@ -163,6 +163,7 @@ describe("A2UIFormGroup", () => {
 
       const layoutDiv = container.querySelector("fieldset > div")
       expect(layoutDiv).toHaveClass("grid")
+      expect(layoutDiv).toHaveStyle({ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" })
     })
   })
 
@@ -191,7 +192,7 @@ describe("A2UIFormGroup", () => {
       expect(container.querySelector("fieldset")).toHaveStyle({ marginTop: "20px" })
     })
 
-    it("should apply numeric gap class", () => {
+    it("should apply numeric gap in spacing units", () => {
       const { container } = render(
         <A2UIFormGroup
           {...defaultProps}
@@ -201,7 +202,7 @@ describe("A2UIFormGroup", () => {
       )
 
       const layoutDiv = container.querySelector("fieldset > div")
-      expect(layoutDiv).toHaveClass("gap-6")
+      expect(layoutDiv).toHaveStyle({ gap: "calc(var(--spacing) * 6)" })
     })
 
     it("should apply string gap as style", () => {

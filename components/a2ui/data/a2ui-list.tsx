@@ -7,6 +7,7 @@
 
 import React, { useMemo, memo, useState, useRef } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
+import { spacing } from "../layout/spacing"
 import { cn } from "@/lib/utils"
 import type { A2UIComponentProps, A2UIListComponent } from "@/types/a2ui/schema"
 import { useA2UIData, useA2UIActions } from "@/hooks/a2ui"
@@ -139,16 +140,16 @@ export const A2UIList = memo(function A2UIList({
     )
   }
 
+  const listStyle = {
+    ...(component.gap === undefined ? {} : { gap: spacing(component.gap) }),
+    ...(component.style as React.CSSProperties),
+  }
   // Template mode: render the template component for each item
   if (component.template?.itemId) {
     return (
       <div
-        className={cn(
-          "flex flex-col",
-          component.gap ? `gap-${component.gap}` : "gap-2",
-          component.className
-        )}
-        style={component.style as React.CSSProperties}
+        className={cn("flex flex-col", component.gap === undefined && "gap-2", component.className)}
+        style={listStyle}
       >
         {items.map((item, index) => (
           <div
@@ -171,12 +172,8 @@ export const A2UIList = memo(function A2UIList({
   if (component.children && component.children.length > 0) {
     return (
       <div
-        className={cn(
-          "flex flex-col",
-          component.gap ? `gap-${component.gap}` : "gap-2",
-          component.className
-        )}
-        style={component.style as React.CSSProperties}
+        className={cn("flex flex-col", component.gap === undefined && "gap-2", component.className)}
+        style={listStyle}
       >
         {items.map((item, index) => (
           <div
@@ -200,12 +197,12 @@ export const A2UIList = memo(function A2UIList({
     <ul
       className={cn(
         "flex flex-col",
-        component.gap ? `gap-${component.gap}` : "gap-1",
+        component.gap === undefined && "gap-1",
         component.ordered && "list-decimal list-inside",
         !component.ordered && "list-disc list-inside",
         component.className
       )}
-      style={component.style as React.CSSProperties}
+      style={listStyle}
     >
       {items.map((item, index) => (
         <li

@@ -6,6 +6,7 @@
  */
 
 import React, { memo } from "react"
+import { spacing } from "./spacing"
 import { cn } from "@/lib/utils"
 import type { A2UIComponentProps, A2UIRowComponent } from "@/types/a2ui/schema"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
@@ -29,9 +30,8 @@ const justifyStyles: Record<string, string> = {
 export const A2UIRow = memo(function A2UIRow({ component }: A2UIComponentProps<A2UIRowComponent>) {
   const { children = [], gap, align = "center", justify = "start", wrap = false } = component
 
-  // Convert gap to Tailwind class or inline style
-  const gapStyle = typeof gap === "number" ? { gap: `${gap}px` } : {}
-  const gapClass = typeof gap === "string" ? `gap-${gap}` : gap ? "" : "gap-2"
+  const gapStyle = gap === undefined ? {} : { gap: typeof gap === "number" ? gap : spacing(gap) }
+  const gapClass = gap === undefined && "gap-2"
 
   return (
     <div

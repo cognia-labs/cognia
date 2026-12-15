@@ -6,6 +6,7 @@
  */
 
 import React, { memo } from "react"
+import { spacing } from "./spacing"
 import { cn } from "@/lib/utils"
 import type { A2UIComponentProps, A2UIColumnComponent } from "@/types/a2ui/schema"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
@@ -22,9 +23,8 @@ export const A2UIColumn = memo(function A2UIColumn({
 }: A2UIComponentProps<A2UIColumnComponent>) {
   const { children = [], gap, align = "stretch" } = component
 
-  // Convert gap to Tailwind class or inline style
-  const gapStyle = typeof gap === "number" ? { gap: `${gap}px` } : {}
-  const gapClass = typeof gap === "string" ? `gap-${gap}` : gap ? "" : "gap-2"
+  const gapStyle = gap === undefined ? {} : { gap: typeof gap === "number" ? gap : spacing(gap) }
+  const gapClass = gap === undefined && "gap-2"
 
   return (
     <div

@@ -105,6 +105,12 @@ describe("A2UIList", () => {
     jest.clearAllMocks()
   })
 
+  it("supports runtime spacing values without generating Tailwind classes", () => {
+    const component: A2UIListComponent = { id: "gap", component: "List", items: ["one"], gap: "17" }
+    const { container } = render(<A2UIList {...createProps(component)} />)
+    expect(container.firstChild).toHaveStyle({ gap: "calc(var(--spacing) * 17)" })
+  })
+
   it("should render a simple list of items", () => {
     const component: A2UIListComponent = {
       id: "list-1",

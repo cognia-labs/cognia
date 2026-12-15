@@ -11,6 +11,7 @@ import {
   formatDataChangeForAI,
   batchEventsForAI,
   ActionTypes,
+  validateFormData,
 } from "./events"
 
 describe("A2UI Events", () => {
@@ -151,5 +152,12 @@ describe("A2UI Events", () => {
       expect(ActionTypes.SUBMIT).toBe("submit")
       expect(ActionTypes.CANCEL).toBe("cancel")
     })
+  })
+})
+
+it("reports a malformed pattern as a field error", () => {
+  expect(validateFormData({ name: "x" }, { name: { pattern: "[" } })).toEqual({
+    valid: false,
+    errors: { name: "Invalid format" },
   })
 })

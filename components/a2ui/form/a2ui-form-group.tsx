@@ -6,6 +6,7 @@
  */
 
 import React, { memo, useMemo, useState, useContext } from "react"
+import { spacing } from "../layout/spacing"
 import { cn } from "@/lib/utils"
 import type { A2UIComponentProps, A2UIBaseComponent } from "@/types/a2ui/schema"
 import { A2UIChildRenderer } from "../a2ui-child-renderer"
@@ -82,15 +83,16 @@ export const A2UIFormGroup = memo(function A2UIFormGroup({
 
   const layout = component.layout || "vertical"
   const columns = component.columns || 2
-  const gap = component.gap || 4
-
-  const gapClass = typeof gap === "number" ? `gap-${gap}` : ""
-  const gapStyle = typeof gap === "string" ? { gap } : {}
+  const gap = component.gap ?? 4
+  const gapStyle = {
+    gap: spacing(gap),
+    gridTemplateColumns: layout === "grid" ? "repeat(" + columns + ", minmax(0, 1fr))" : undefined,
+  }
 
   const layoutClasses = {
     vertical: "flex flex-col",
     horizontal: "flex flex-row flex-wrap items-start",
-    grid: `grid grid-cols-${columns}`,
+    grid: "grid",
   }
 
   return (
@@ -109,7 +111,7 @@ export const A2UIFormGroup = memo(function A2UIFormGroup({
       {component.description && (
         <p className="text-sm text-muted-foreground">{component.description}</p>
       )}
-      <div className={cn(layoutClasses[layout], gapClass)} style={gapStyle}>
+      <div className={layoutClasses[layout]} style={gapStyle}>
         <A2UIChildRenderer childIds={component.children} />
       </div>
       {submitted && Object.keys(errors).length > 0 && (

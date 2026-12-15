@@ -1,3 +1,4 @@
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 /**
  * A2UI Event Handling
  * Manages user actions and data model changes from A2UI components
@@ -366,8 +367,7 @@ export function validateFormData(
 
     if (value !== undefined && value !== null && value !== "") {
       if (rule.pattern && typeof value === "string") {
-        const regex = new RegExp(rule.pattern)
-        if (!regex.test(value)) {
+        if (!safePatternTest(rule.pattern, false, value)) {
           errors[field] = "Invalid format"
         }
       }

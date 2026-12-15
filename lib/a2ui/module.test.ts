@@ -26,6 +26,7 @@ describe("a2ui module manifest", () => {
       a2ui_component_descriptors: { consent: "allow", effect: "read", cancellable: false },
     })
     jest.doMock("./agent-tools", () => ({ toolFamily: { marker: "tools" } }))
+    expect(a2uiModule.tools?.when).toEqual({ requires: ["a2ui"] })
     expect((await a2uiModule.tools!.load()).toolFamily).toEqual({ marker: "tools" })
   })
 

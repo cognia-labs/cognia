@@ -43,6 +43,7 @@ export default defineHostModule({
   // The standard component descriptors the protocol section lists by name,
   // offered to a run the kernel resolved with A2UI on (T03).
   tools: {
+    when: { requires: ["a2ui"] },
     declare: {
       a2ui_component_descriptors: { consent: "allow", effect: "read", cancellable: false },
     },
