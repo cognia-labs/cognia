@@ -39,7 +39,10 @@ describe("resolveTurnCompositionSafely", () => {
   // or a Code / Both selection reaches the sidecar as `native`.
   it("hands the resolver the execution Host query", async () => {
     mockResolve.mockResolvedValue({ presetId: "standard" })
-    mockHostPresentations.mockResolvedValue(["native", "code", "both"])
+    mockHostPresentations.mockResolvedValue({
+      presentations: ["native", "code", "both"],
+      unavailableReason: null,
+    })
     await resolveTurnCompositionSafely({ sessionId: "s1" })
     const query = mockResolve.mock.calls[0][0].supportedToolPresentations as () => Promise<string[]>
     await expect(query()).resolves.toEqual(["native", "code", "both"])
@@ -88,4 +91,46 @@ describe("resolveTurnCompositionSafely", () => {
     await resolveTurnCompositionSafely({})
     expect(mockResolve).toHaveBeenCalledWith(expect.objectContaining({ tools: [] }))
   })
+})
+
+it("includes offered plugin schemas and MCP tools without passing server configuration", async () => {
+  const manifest = {
+    name: "graph",
+    pluginId: "p",
+    description: "plot",
+    jsonSchema: { type: "object" },
+  }
+  const surface = {
+    pluginTools: [manifest],
+    mcpServers: { search: { command: "private-command" } },
+    mcpToolAllowlist: { search: ["query"] },
+    mcpCachedTools: {
+      search: [{ name: "query", inputSchema: { type: "string" } }, { name: "other" }],
+    },
+  }
+  await resolveTurnCompositionSafely({ surface })
+  const { tools } = mockResolve.mock.calls[0][0]
+  expect(tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "graph", schema: manifest.jsonSchema }),
+      expect.objectContaining({ name: "mcp__search__query", schema: { type: "string" } }),
+    ])
+  )
+  expect(JSON.stringify(tools)).not.toMatch(/private-command|__other/)
+})
+
+it("stamps the same Host reason that downgraded Code to native", async () => {
+  mockHostPresentations.mockResolvedValueOnce({
+    presentations: ["native"],
+    unavailableReason: "unreachable",
+  })
+  mockResolve.mockImplementationOnce(async (input) => {
+    await input.supportedToolPresentations()
+    return {
+      toolPresentation: "native",
+      warnings: [{ reason: "presentation-unavailable", applied: "native", requested: "code" }],
+    }
+  })
+  const resolved = await resolveTurnCompositionSafely({})
+  expect(resolved?.warnings[0]).toMatchObject({ codeUnavailableReason: "unreachable" })
 })

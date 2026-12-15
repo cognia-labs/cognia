@@ -27,7 +27,9 @@ jest.mock("@/lib/agent/plan/runtime", () => ({
   }),
 }))
 jest.mock("@/lib/agent/plan/turn-driver", () => ({
-  chatPlanStepHooks: () => ({}),
+  chatPlanStepHooks: async (planId: string, sessionId: string) => ({
+    hookContext: { agentKind: "plan-step", agentRef: planId, sessionId, cwd: "/repo" },
+  }),
 }))
 const send = jest.fn().mockResolvedValue(undefined)
 const stop = jest.fn().mockResolvedValue(undefined)
@@ -123,6 +125,11 @@ describe("usePlanRunControls", () => {
     act(() => result.current.continueWith("retry"))
     await waitFor(() => expect(send).toHaveBeenCalled())
     expect(stop).toHaveBeenCalledWith("ses")
+    expect(continueInSessionPlan).toHaveBeenCalledWith("p1", "retry", {
+      hooks: {
+        hookContext: { agentKind: "plan-step", agentRef: "p1", sessionId: "ses", cwd: "/repo" },
+      },
+    })
     // The retried step's turn carries its identity, so only it settles that step.
     expect(send).toHaveBeenCalledWith("go", undefined, {
       sessionId: "ses",

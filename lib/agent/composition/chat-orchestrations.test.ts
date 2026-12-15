@@ -36,7 +36,10 @@ describe("chat orchestration availability", () => {
     expect(
       chatOrchestrationUnavailableReason("verified-fresh-agent", { hostProfile: "cloud-companion" })
     ).toBe("companionShell")
-    for (const profile of ["desktop", "headless", "web-standalone"] as const) {
+    expect(
+      chatOrchestrationUnavailableReason("verified-fresh-agent", { hostProfile: "web-standalone" })
+    ).toBe("webStandalone")
+    for (const profile of ["desktop", "headless"] as const) {
       expect(
         chatOrchestrationUnavailableReason("verified-fresh-agent", { hostProfile: profile })
       ).toBe(null)

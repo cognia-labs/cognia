@@ -25,6 +25,33 @@ describe("EngineModeSelect", () => {
     await user.click(trigger)
     expect(screen.getByRole("option", { name: "Enhanced" })).toBeInTheDocument()
     expect(screen.getByRole("option", { name: "Pure" })).toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "Minimal" })).not.toBeInTheDocument()
+  })
+
+  it("never shows a stale AI SDK mode in an official engine picker", () => {
+    renderSelect({ value: "minimal" })
+    expect(screen.getByRole("combobox", { name: "Mode" })).toHaveTextContent("Enhanced")
+  })
+
+  it("shows only Standard and Minimal on the AI SDK lane", async () => {
+    const user = userEvent.setup()
+    const { onValueChange } = renderSelect({ lane: "ai-sdk" })
+    const trigger = screen.getByRole("combobox", { name: "Mode" })
+    expect(trigger).toHaveTextContent("Standard")
+    await user.click(trigger)
+    expect(screen.queryByRole("option", { name: "Pure" })).not.toBeInTheDocument()
+    await user.click(screen.getByRole("option", { name: "Minimal" }))
+    expect(onValueChange).toHaveBeenCalledWith("minimal")
+  })
+
+  it("explains why a disabled mode cannot be selected", async () => {
+    const user = userEvent.setup()
+    const { onValueChange } = renderSelect({ lane: "ai-sdk", minimalUnavailable: "requiresHost" })
+    await user.click(screen.getByRole("combobox", { name: "Mode" }))
+    const option = screen.getByRole("option", { name: /Minimal.*desktop/i })
+    expect(option).toHaveAttribute("aria-disabled", "true")
+    await user.click(option)
+    expect(onValueChange).not.toHaveBeenCalled()
   })
 
   it("reports a different pick and ignores the current one", async () => {

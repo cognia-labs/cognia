@@ -66,7 +66,9 @@ import {
   getPlan,
   listPlansBySession,
   updatePlan,
+  withPlanToolUpdate,
 } from "@/lib/db/plans"
+import { resolveSessionProjectId } from "@/lib/db/project-scope"
 import { loggers } from "@cognia/logging"
 import {
   applyStepStatus,
@@ -286,7 +288,8 @@ class PlanRuntime {
    * plan starts `awaiting_approval` when `config.requireApproval` (default),
    * else `approved`.
    */
-  async createPlan(input: CreatePlanInput): Promise<AgentPlan> {
+  async createPlan(input: CreatePlanInput, signal?: AbortSignal): Promise<AgentPlan> {
+    signal?.throwIfAborted()
     const config = resolvePlanConfig(input.config)
     const status: PlanStatus = config.requireApproval ? "awaiting_approval" : "approved"
     // A plan that needs no approval is approved the moment it exists, so its
@@ -296,52 +299,85 @@ class PlanRuntime {
     const steps =
       status === "approved" ? await this.bindSubWorkflows(materialized, "approve") : materialized
 
-    const existing = await getOpenPlanForSession(input.sessionId)
-    if (existing) {
-      this.fireAbort(existing.id)
-      disarmPlanStepWatch(existing.id)
-      await updatePlan(existing.id, {
-        status: "cancelled",
+    // Do workflow binding and workspace resolution before starting the
+    // transaction. A tool can race another tool in the same session, so the
+    // duplicate check, replacement and both journal entries commit together.
+    const toolCallId =
+      input.source === "agent_tool" && typeof input.metadata?.toolUseId === "string"
+        ? input.metadata.toolUseId
+        : undefined
+    const projectId = toolCallId ? await resolveSessionProjectId(input.sessionId) : undefined
+    let previousId: string | undefined
+    let replayed = false
+    const persist = async () => {
+      if (toolCallId) {
+        const existingCall = (await listPlansBySession(input.sessionId)).find(
+          (plan) => plan.metadata?.toolUseId === toolCallId
+        )
+        if (existingCall) {
+          replayed = true
+          return existingCall
+        }
+      }
+      const existing = await getOpenPlanForSession(input.sessionId)
+      if (existing) {
+        if (toolCallId) previousId = existing.id
+        else {
+          this.fireAbort(existing.id)
+          disarmPlanStepWatch(existing.id)
+        }
+        await updatePlan(existing.id, {
+          status: "cancelled",
+          generationId: crypto.randomUUID(),
+          turnDispatch: undefined,
+        })
+        await appendPlanEvent({
+          planId: existing.id,
+          kind: "cancelled",
+          payload: { kind: "cancelled" },
+        })
+      }
+
+      const counts = computePlanCounts(steps)
+      const executionMode = input.executionMode ?? "auto"
+
+      const row = await createPlan({
+        id: crypto.randomUUID(),
+        sessionId: input.sessionId,
+        ...(projectId ? { projectId } : {}),
+        characterId: input.characterId,
+        title: input.title,
+        description: input.description,
+        source: input.source,
+        executionMode,
+        steps,
+        status,
+        totalSteps: counts.totalSteps,
+        completedSteps: counts.completedSteps,
+        config,
+        refinementCount: 0,
         generationId: crypto.randomUUID(),
-        turnDispatch: undefined,
+        metadata: input.metadata,
       })
       await appendPlanEvent({
-        planId: existing.id,
-        kind: "cancelled",
-        payload: { kind: "cancelled" },
+        planId: row.id,
+        kind: "plan_created",
+        payload: {
+          kind: "plan_created",
+          source: row.source,
+          totalSteps: row.totalSteps,
+          executionMode: row.executionMode,
+        },
       })
+      return row
+    }
+    const row = toolCallId ? await withPlanToolUpdate(signal, persist) : await persist()
+    if (replayed) return row
+    if (previousId) {
+      this.fireAbort(previousId)
+      disarmPlanStepWatch(previousId)
     }
 
-    const counts = computePlanCounts(steps)
-    const executionMode = input.executionMode ?? "auto"
-
-    const row = await createPlan({
-      id: crypto.randomUUID(),
-      sessionId: input.sessionId,
-      characterId: input.characterId,
-      title: input.title,
-      description: input.description,
-      source: input.source,
-      executionMode,
-      steps,
-      status,
-      totalSteps: counts.totalSteps,
-      completedSteps: counts.completedSteps,
-      config,
-      refinementCount: 0,
-      generationId: crypto.randomUUID(),
-      metadata: input.metadata,
-    })
-    await appendPlanEvent({
-      planId: row.id,
-      kind: "plan_created",
-      payload: {
-        kind: "plan_created",
-        source: row.source,
-        totalSteps: row.totalSteps,
-        executionMode: row.executionMode,
-      },
-    })
     // A plan that needs a human is the one lifecycle moment worth interrupting
     // for; the notification carries Approve / Discard so the answer does not
     // require finding the session first. No-op for a plan that landed approved.
@@ -849,7 +885,7 @@ class PlanRuntime {
         import("./turn-driver"),
         import("@/lib/ai/agent/execution/hooks/lifecycle-firer"),
       ])
-      const hooks = chatPlanStepHooks(plan.id, plan.sessionId)
+      const hooks = await chatPlanStepHooks(plan.id, plan.sessionId)
       if (!hooks.firer || !hooks.hookContext) return
       await firePostCallHooks(hooks.firer, hooks.hookContext, { success: false, error })
     } catch {
@@ -1277,7 +1313,14 @@ class PlanRuntime {
       subject = { ...current, steps: ordered.slice(window.start, window.end) }
     }
 
-    const { refinePlanSteps } = await import("./planner")
+    // A headless caller has no live plan subscriber. Establish the same source
+    // run as step dispatch before the planner checks derived-history visibility.
+    const [{ refinePlanSteps }, { syncPlanExecutionRun }, { getSession }] = await Promise.all([
+      import("./planner"),
+      import("@/lib/execution/agent-state-bridge"),
+      import("@/lib/db/sessions"),
+    ])
+    await syncPlanExecutionRun(current, await getSession(current.sessionId))
     const result = await refinePlanSteps(subject, request, client, opts.signal)
     if (!result) return current // fail-OPEN — keep the existing plan
     disarmPlanStepWatch(request.planId)

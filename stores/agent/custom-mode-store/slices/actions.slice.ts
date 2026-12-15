@@ -1,6 +1,8 @@
 import type { StoreApi } from "zustand"
 import { nanoid } from "nanoid"
+import { z } from "zod"
 import { loggers } from "@cognia/logging"
+import { importedParameters, modeOverrides } from "@/lib/agent/modes/custom-mode-parameters"
 import { type CustomModeConfig } from "../definitions"
 import { analyzeModeDescription } from "../helpers"
 import { initialState } from "../initial-state"
@@ -8,20 +10,44 @@ import type { CustomModeState } from "../types"
 
 const customModeLogger = loggers.agent.child("custom-mode-store")
 const SUPPORTED_MODE_SCHEMA_VERSIONS = new Set(["1.0", "1"])
-const VALID_PERMISSION_MODES: ReadonlySet<string> = new Set([
-  "default",
-  "acceptEdits",
-  "bypassPermissions",
-  "plan",
-])
-type AgentModePermission = NonNullable<CustomModeConfig["permissionMode"]>
-const VALID_OUTPUT_FORMATS: ReadonlySet<string> = new Set([
-  "text",
-  "code",
-  "html",
-  "react",
-  "markdown",
-])
+const nonEmpty = z.string().trim().min(1)
+const importedMode = z.object({
+  name: nonEmpty,
+  description: z.string().optional(),
+  icon: nonEmpty.optional(),
+  systemPrompt: z.string().optional(),
+  tools: z.array(nonEmpty).optional(),
+  tags: z.array(nonEmpty).optional(),
+  mcpTools: z
+    .array(z.object({ serverId: nonEmpty, toolName: nonEmpty, displayName: z.string().optional() }))
+    .optional(),
+  category: z
+    .enum([
+      "productivity",
+      "creative",
+      "technical",
+      "research",
+      "education",
+      "business",
+      "personal",
+      "other",
+    ])
+    .optional(),
+  permissionMode: z.enum(["default", "acceptEdits", "bypassPermissions", "plan"]).optional(),
+  outputFormat: z.enum(["text", "code", "html", "react", "markdown"]).optional(),
+  previewEnabled: z.boolean().optional(),
+  a2uiEnabled: z.boolean().optional(),
+  a2uiTemplate: z
+    .object({
+      id: nonEmpty,
+      name: nonEmpty,
+      components: z.array(z.object({ id: nonEmpty }).passthrough()),
+      dataModel: z.record(z.string(), z.unknown()),
+    })
+    .passthrough()
+    .optional(),
+  customConfig: z.record(z.string(), z.unknown()).optional(),
+})
 
 /**
  * Normalize either a GUI `{ version, type: "custom-mode", mode }` envelope or a
@@ -29,7 +55,9 @@ const VALID_OUTPUT_FORMATS: ReadonlySet<string> = new Set([
  * into `Partial<CustomModeConfig>`. Rejects unknown envelope versions or missing
  * `name` so incompatible records fail closed instead of silently misimporting.
  */
-function normalizeImportedModeRecord(raw: unknown): Partial<CustomModeConfig> {
+export function normalizeImportedModeRecord(
+  raw: unknown
+): Partial<CustomModeConfig> & Pick<CustomModeConfig, "name"> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Invalid custom mode payload: expected an object")
   }
@@ -52,51 +80,14 @@ function normalizeImportedModeRecord(raw: unknown): Partial<CustomModeConfig> {
     source = obj
   }
 
-  if (typeof source.name !== "string" || source.name.trim().length === 0) {
-    throw new Error("Invalid mode export format: name is required")
-  }
-  if (
-    source.permissionMode !== undefined &&
-    (typeof source.permissionMode !== "string" ||
-      !VALID_PERMISSION_MODES.has(source.permissionMode))
-  ) {
-    throw new Error(`Invalid permissionMode: ${String(source.permissionMode)}`)
-  }
-  if (
-    source.outputFormat !== undefined &&
-    (typeof source.outputFormat !== "string" || !VALID_OUTPUT_FORMATS.has(source.outputFormat))
-  ) {
-    throw new Error(`Invalid outputFormat: ${String(source.outputFormat)}`)
-  }
-
-  const modelOverride =
-    typeof source.modelOverride === "string" && source.modelOverride.trim()
-      ? source.modelOverride.trim()
-      : typeof source.model === "string" && source.model.trim()
-        ? source.model.trim()
-        : undefined
-  const temperatureOverride =
-    typeof source.temperatureOverride === "number"
-      ? source.temperatureOverride
-      : typeof source.temperature === "number"
-        ? source.temperature
-        : undefined
-  const maxTokensOverride =
-    typeof source.maxTokensOverride === "number"
-      ? source.maxTokensOverride
-      : typeof source.maxTokens === "number"
-        ? source.maxTokens
-        : undefined
-
+  const fields = importedMode.parse(source)
+  const { model, temperature, maxTokens } = importedParameters.parse(source)
   return {
-    ...(source as Partial<CustomModeConfig>),
-    name: source.name.trim(),
-    ...(source.permissionMode
-      ? { permissionMode: source.permissionMode as AgentModePermission }
-      : {}),
-    ...(modelOverride !== undefined ? { modelOverride } : {}),
-    ...(temperatureOverride !== undefined ? { temperatureOverride } : {}),
-    ...(maxTokensOverride !== undefined ? { maxTokensOverride } : {}),
+    ...fields,
+    a2uiTemplate: fields.a2uiTemplate as CustomModeConfig["a2uiTemplate"],
+    modelOverride: model,
+    temperatureOverride: temperature,
+    maxTokensOverride: maxTokens,
   }
 }
 
@@ -105,52 +96,49 @@ type CustomModeStoreGet = StoreApi<CustomModeState>["getState"]
 
 type CustomModeActions = Omit<CustomModeState, keyof typeof initialState>
 
+function createModeRecord(mode: Partial<CustomModeConfig>): CustomModeConfig {
+  const id = mode.id || `custom-${nanoid()}`
+  const now = new Date()
+
+  const newMode: CustomModeConfig = {
+    id,
+    type: "custom",
+    isBuiltIn: false,
+    name: mode.name || "New Custom Mode",
+    description: mode.description || "",
+    icon: mode.icon || "Bot",
+    systemPrompt: mode.systemPrompt || "",
+    tools: mode.tools || [],
+    ...(mode.permissionMode !== undefined ? { permissionMode: mode.permissionMode } : {}),
+    outputFormat: mode.outputFormat || "text",
+    previewEnabled: mode.previewEnabled ?? false,
+    customConfig: mode.customConfig || {},
+    a2uiEnabled: mode.a2uiEnabled ?? false,
+    a2uiTemplate: mode.a2uiTemplate,
+    ...modeOverrides.parse(mode),
+    mcpTools: mode.mcpTools || [],
+    category: mode.category || "other",
+    tags: mode.tags || [],
+    usageCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    // Origin tagging — populated only when callers (the plugin manager)
+    // pass them explicitly, so existing user-created modes keep the
+    // serialized shape they had pre-port.
+    ...(mode.source !== undefined ? { source: mode.source } : {}),
+    ...(mode.pluginId !== undefined ? { pluginId: mode.pluginId } : {}),
+  }
+
+  return newMode
+}
+
 export const createCustomModeActionsSlice = (
   set: CustomModeStoreSet,
   get: CustomModeStoreGet
 ): CustomModeActions => ({
-  // =====================================================================
-  // CRUD Actions
-  // =====================================================================
-
   createMode: (mode) => {
-    const id = mode.id || `custom-${nanoid()}`
-    const now = new Date()
-
-    const newMode: CustomModeConfig = {
-      id,
-      type: "custom",
-      isBuiltIn: false,
-      name: mode.name || "New Custom Mode",
-      description: mode.description || "",
-      icon: mode.icon || "Bot",
-      systemPrompt: mode.systemPrompt || "",
-      tools: mode.tools || [],
-      ...(mode.permissionMode !== undefined ? { permissionMode: mode.permissionMode } : {}),
-      outputFormat: mode.outputFormat || "text",
-      previewEnabled: mode.previewEnabled ?? false,
-      customConfig: mode.customConfig || {},
-      a2uiEnabled: mode.a2uiEnabled ?? false,
-      a2uiTemplate: mode.a2uiTemplate,
-      modelOverride: mode.modelOverride,
-      temperatureOverride: mode.temperatureOverride,
-      maxTokensOverride: mode.maxTokensOverride,
-      mcpTools: mode.mcpTools || [],
-      category: mode.category || "other",
-      tags: mode.tags || [],
-      usageCount: 0,
-      createdAt: now,
-      updatedAt: now,
-      // Origin tagging — populated only when callers (the plugin manager)
-      // pass them explicitly, so existing user-created modes keep the
-      // serialized shape they had pre-port.
-      ...(mode.source !== undefined ? { source: mode.source } : {}),
-      ...(mode.pluginId !== undefined ? { pluginId: mode.pluginId } : {}),
-    }
-
-    set((state) => ({
-      customModes: { ...state.customModes, [id]: newMode },
-    }))
+    const newMode = createModeRecord(mode)
+    set((state) => ({ customModes: { ...state.customModes, [newMode.id]: newMode } }))
 
     return newMode
   },
@@ -166,6 +154,7 @@ export const createCustomModeActionsSlice = (
           [id]: {
             ...mode,
             ...updates,
+            ...modeOverrides.parse(updates),
             updatedAt: new Date(),
           },
         },
@@ -325,7 +314,7 @@ export const createCustomModeActionsSlice = (
     return JSON.stringify(exportData, null, 2)
   },
 
-  importMode: (json) => {
+  importMode: (json, onInvalidFields) => {
     try {
       const data = JSON.parse(json)
       const normalized = normalizeImportedModeRecord(data)
@@ -339,6 +328,9 @@ export const createCustomModeActionsSlice = (
 
       return imported
     } catch (error) {
+      if (error instanceof z.ZodError) {
+        onInvalidFields?.(error.issues.map(({ path }) => path.join(".")))
+      }
       customModeLogger.warn("Failed to import custom mode JSON", { error })
       return null
     }
@@ -364,7 +356,7 @@ export const createCustomModeActionsSlice = (
     return JSON.stringify(exportData, null, 2)
   },
 
-  importModes: (json) => {
+  importModes: (json, onInvalidItem) => {
     try {
       const data = JSON.parse(json)
       if (!data || typeof data !== "object") {
@@ -387,18 +379,19 @@ export const createCustomModeActionsSlice = (
         throw new Error("Invalid modes collection format")
       }
 
-      let imported = 0
-      for (const rawMode of rawModes) {
-        const normalized = normalizeImportedModeRecord(rawMode)
-        get().createMode({
-          ...normalized,
-          id: undefined,
-          isShared: true,
-        })
-        imported++
+      if (!rawModes.length) return 0
+      const imported: Record<string, CustomModeConfig> = {}
+      for (const [index, rawMode] of rawModes.entries()) {
+        try {
+          const mode = createModeRecord({ ...normalizeImportedModeRecord(rawMode), isShared: true })
+          imported[mode.id] = mode
+        } catch (error) {
+          onInvalidItem?.(index + 1)
+          throw error
+        }
       }
-
-      return imported
+      set((state) => ({ customModes: { ...state.customModes, ...imported } }))
+      return rawModes.length
     } catch (error) {
       customModeLogger.warn("Failed to import custom modes collection JSON", { error })
       return 0

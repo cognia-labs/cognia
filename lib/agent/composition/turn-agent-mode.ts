@@ -22,6 +22,7 @@
 
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { resolveActiveAgentMode } from "@/lib/agent/resolve-agent-mode"
+import { permissionPreference } from "./resolve-composition"
 import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { compositionForSession } from "@/stores/agent/agent-runtime-store"
 import { STANDARD_PRESET, presetFromAgentMode } from "@/lib/agent/composition/preset-catalog"
@@ -60,6 +61,8 @@ export interface TurnAgentMode {
 export interface ResolveTurnAgentModeInput {
   /** `null` suppresses modes; a record overrides the session's selection. */
   explicitMode?: AgentModeConfig | null
+  /** Direct chat cannot open the authoring root owned by /creator. */
+  chat?: boolean
   sessionId?: string
   /**
    * Selection owned by the caller rather than the desktop store: the connector
@@ -80,18 +83,32 @@ export function resolveTurnAuthority(
 ): { permissionMode?: AgentPermissionMode; sandboxEnabled: boolean } {
   const mode = resolveTurnAgentMode({ ...input, sessionId: input.session?.id ?? input.sessionId })
   return {
-    permissionMode:
-      input.session?.permissionMode ??
-      mode.requestedAuthority ??
-      mode.mode?.permissionMode ??
-      input.character?.permissionMode ??
-      input.appSettings?.permissionMode,
+    permissionMode: turnPermission(
+      mode,
+      input.session?.permissionMode,
+      input.character?.permissionMode,
+      input.appSettings?.permissionMode
+    ),
     sandboxEnabled: resolveSandboxEnabled({
       session: { sandboxEnabled: input.session?.sandboxEnabled },
       character: { sandboxEnabled: input.character?.sandboxEnabled },
       appSettings: { sandboxDefaultEnabled: input.appSettings?.sandboxDefaultEnabled },
     }),
   }
+}
+
+/** Apply the preset ceiling after choosing a preference, including existing sessions. */
+export function turnPermission(
+  mode: TurnAgentMode,
+  session?: AgentPermissionMode,
+  character?: AgentPermissionMode,
+  fallback?: AgentPermissionMode
+): AgentPermissionMode | undefined {
+  const requested =
+    permissionPreference(session, mode.requestedAuthority, mode.mode?.permissionMode) ??
+    character ??
+    fallback
+  return capAuthority(requested, mode.preset?.maxAuthority)
 }
 
 /** A preset's `maxAuthority` caps the request on the one permission lattice. */
@@ -111,7 +128,12 @@ export function resolveTurnAgentMode(input: ResolveTurnAgentModeInput = {}): Tur
   // Explicit override — the scheduler passes a resolved record for a payload's
   // `agentModeId`, which must win over whatever the synthetic session selected.
   if (input.explicitMode) {
-    const preset = presetFromAgentMode(input.explicitMode, "builtin")
+    const preset = presetFromAgentMode(
+      input.explicitMode,
+      input.explicitMode.type === "custom" || input.explicitMode.type === "plugin"
+        ? input.explicitMode.type
+        : "builtin"
+    )
     return {
       preset,
       mode: input.explicitMode,
@@ -121,7 +143,11 @@ export function resolveTurnAgentMode(input: ResolveTurnAgentModeInput = {}): Tur
 
   const selection = input.selection ?? compositionForSession(input.sessionId)
   const preset =
-    appPresetCatalog().find((candidate) => candidate.id === selection.presetId) ?? STANDARD_PRESET
+    appPresetCatalog().find(
+      (candidate) =>
+        candidate.id === selection.presetId &&
+        (!input.chat || candidate.visibility !== "developer-only")
+    ) ?? STANDARD_PRESET
 
   // A preset that projects a mode keeps that mode's permission at its existing
   // precedence (via `mode.permissionMode` in the send path), so only a preset
@@ -145,7 +171,16 @@ export function resolveTurnAgentMode(input: ResolveTurnAgentModeInput = {}): Tur
  * after the session selection later moves on. `undefined` when the caller
  * suppressed modes (`explicitMode: null`) — no stamp beats a wrong stamp.
  */
-export function turnAgentStamp(sessionId?: string): MessageRunMetadata["agent"] {
-  const preset = resolveTurnAgentMode({ sessionId }).preset
-  return preset ? { presetId: preset.id, name: preset.name, icon: preset.icon } : undefined
+export function turnAgentStamp(
+  execution?: import("@cognia/agent-config-types/agent-execution").AgentExecutionSendSpec
+): MessageRunMetadata["agent"] {
+  const mode = execution?.composition
+  if (!mode) return execution?.compositionUnavailable ? { unavailable: true } : undefined
+  return {
+    presetId: mode.presetId,
+    name: mode.presetName,
+    icon: mode.presetIcon,
+    toolPresentation: mode.toolPresentation,
+    warnings: mode.warnings,
+  }
 }

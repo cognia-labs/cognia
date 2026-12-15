@@ -207,3 +207,46 @@ describe("resolveTurnComposition", () => {
     expect(resolved.warnings.length).toBeGreaterThan(0)
   })
 })
+
+it("applies the surface's executable orchestrations to the resolved identity", async () => {
+  const result = await resolveTurnComposition({
+    presets,
+    selection: { presetId: "standard", orchestration: "workflow" },
+    supportedOrchestrations: ["direct"],
+  })
+  expect(result.orchestration).toBe("direct")
+  expect(result.warnings).toContainEqual({
+    reason: "orchestration-unavailable",
+    requested: "workflow",
+    applied: "direct",
+  })
+})
+
+it("uses the effective presentation in tool identity, including code fallback", async () => {
+  const base = { presets, selection: { presetId: "code" } }
+  const native = await resolveTurnComposition(base)
+  const code = await resolveTurnComposition({ ...base, supportedToolPresentations: ["code"] })
+  expect(native.toolDigest).not.toEqual(code.toolDigest)
+})
+
+it("hashes each tool schema once even when the Host offers Code", async () => {
+  const read = jest.fn(() => "object")
+  const resolved = await resolveTurnComposition({
+    presets,
+    selection: { presetId: "code" },
+    supportedToolPresentations: ["native", "code"],
+    tools: [
+      {
+        name: "lookup",
+        schema: {
+          get type() {
+            return read()
+          },
+        },
+        visibility: "native",
+      },
+    ],
+  })
+  expect(resolved.toolPresentation).toBe("code")
+  expect(read).toHaveBeenCalledTimes(1)
+})

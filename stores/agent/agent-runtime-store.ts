@@ -157,12 +157,18 @@ export const useAgentRuntimeStore = create<AgentRuntimeState>()(
           let refs = state.sessionRuntimeRefs
           let compositions = state.sessionCompositions
           for (const row of rows) {
-            if (JSON.stringify(refs[row.id]) !== JSON.stringify(row.runtimeRef)) {
+            if (
+              refs[row.id] !== row.runtimeRef &&
+              JSON.stringify(refs[row.id]) !== JSON.stringify(row.runtimeRef)
+            ) {
               refs = refs === state.sessionRuntimeRefs ? { ...refs } : refs
               if (row.runtimeRef) refs[row.id] = row.runtimeRef
               else delete refs[row.id]
             }
-            if (JSON.stringify(compositions[row.id]) !== JSON.stringify(row.composition)) {
+            if (
+              compositions[row.id] !== row.composition &&
+              JSON.stringify(compositions[row.id]) !== JSON.stringify(row.composition)
+            ) {
               compositions =
                 compositions === state.sessionCompositions ? { ...compositions } : compositions
               if (row.composition) compositions[row.id] = row.composition

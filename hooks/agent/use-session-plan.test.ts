@@ -2,9 +2,8 @@
  * @jest-environment jsdom
  */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { renderHook, waitFor } from "@testing-library/react"
-import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { createPlan } from "@/lib/db/plans"
 import { DEFAULT_PLAN_CONFIG, type AgentPlan } from "@/types/agent/plan"
 import { usePlanById, useSessionPlan } from "./use-session-plan"
@@ -26,12 +25,8 @@ function buildPlan(over: Partial<AgentPlan>): Parameters<typeof createPlan>[0] {
   }
 }
 
-beforeEach(async () => {
-  await getDb().delete()
-  __resetDbForTesting()
-  getDb()
-  await whenSeeded()
-})
+const restoreDb = setupDbTestFixture()
+beforeEach(restoreDb)
 
 describe("useSessionPlan", () => {
   it("returns the open plan for a session", async () => {

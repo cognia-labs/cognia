@@ -43,7 +43,10 @@ import type {
 } from "@cognia/agent-config-types/agent-composition"
 import { visiblePresets } from "@/lib/agent/composition/preset-catalog"
 import { resolveComposition } from "@/lib/agent/composition/resolve-composition"
-import { chatOrchestrationUnavailableReason } from "@/lib/agent/composition/chat-orchestrations"
+import {
+  chatOrchestrationUnavailableReason,
+  supportedOrchestrationsForChat,
+} from "@/lib/agent/composition/chat-orchestrations"
 import { isSandboxedPresentation } from "@/lib/ai/code-mode/availability"
 import type { CodeModeUnavailableReason } from "@/lib/ai/code-mode/availability"
 import { presetDisplayName, type PresetNameTranslator } from "@/lib/agent/composition/preset-label"
@@ -66,6 +69,7 @@ export interface CompositionPickerProps {
   onAdvancedOpenChange?: (open: boolean) => void
   /** Parent ceiling when composing a subagent. */
   ceiling?: AgentCompositionSelectionV1["authority"]
+  sessionPermission?: import("@cognia/agent-config-types").AgentPermissionMode
   /** Absent means the host supports everything. */
   supportedToolPresentations?: readonly ToolPresentationMode[]
   /**
@@ -75,6 +79,7 @@ export interface CompositionPickerProps {
    */
   toolPresentationUnavailableReason?: CodeModeUnavailableReason | "probing" | null
   supportedOrchestrations?: readonly AgentOrchestrationPolicy[]
+  squads?: readonly { id: string; name: string }[]
   disabled?: boolean
   className?: string
 }
@@ -115,9 +120,11 @@ export function CompositionPicker({
   advancedOpen = false,
   onAdvancedOpenChange,
   ceiling,
+  sessionPermission,
   supportedToolPresentations,
   toolPresentationUnavailableReason,
   supportedOrchestrations,
+  squads,
   disabled = false,
   className,
 }: CompositionPickerProps) {
@@ -141,12 +148,22 @@ export function CompositionPicker({
         selection,
         presets,
         ceiling,
+        sessionPermission,
         supportedToolPresentations,
-        supportedOrchestrations,
+        supportedOrchestrations:
+          supportedOrchestrations ?? supportedOrchestrationsForChat({ hostProfile }),
         promptDigest: `sha256:${"0".repeat(64)}`,
         toolDigest: `sha256:${"0".repeat(64)}`,
       }),
-    [selection, presets, ceiling, supportedToolPresentations, supportedOrchestrations]
+    [
+      selection,
+      presets,
+      ceiling,
+      sessionPermission,
+      supportedToolPresentations,
+      supportedOrchestrations,
+      hostProfile,
+    ]
   )
 
   const activePreset = presets.find((preset) => preset.id === selection.presetId)
@@ -158,7 +175,9 @@ export function CompositionPicker({
   const axesVisible = !presetControl || advancedOpen
 
   function patch(next: Partial<AgentCompositionSelectionV1>): void {
-    onChange({ ...selection, ...next })
+    const updated = { ...selection, ...next }
+    if (next.presetId && next.presetId !== selection.presetId) delete updated.legacyModeId
+    onChange(updated)
   }
 
   function axisValue(value: string | undefined): string {
@@ -307,11 +326,34 @@ export function CompositionPicker({
               id="composition-orchestration"
               axis="orchestration"
               label={t("axis.orchestration.label")}
-              value={axisValue(selection.orchestration)}
-              onValueChange={axisChange("orchestration")}
+              value={
+                selection.orchestration === "team" && selection.orchestrationRef
+                  ? "team:" + selection.orchestrationRef
+                  : axisValue(selection.orchestration)
+              }
+              onValueChange={(value) => {
+                if (value.startsWith("team:"))
+                  patch({ orchestration: "team", orchestrationRef: value.slice(5) })
+                else
+                  patch({
+                    orchestration:
+                      value === INHERIT ? undefined : (value as AgentOrchestrationPolicy),
+                    orchestrationRef: undefined,
+                  })
+              }}
               disabled={disabled}
               inheritLabel={inheritLabel}
-              options={AGENT_ORCHESTRATION_POLICIES.map((value) => {
+              options={AGENT_ORCHESTRATION_POLICIES.flatMap<{
+                value: string
+                label: string
+                unavailableHint?: string
+              }>((value) => {
+                if (value === "team" && squads) {
+                  const label = t("axis.orchestration.options.team")
+                  return squads.length
+                    ? squads.map((s) => ({ value: "team:" + s.id, label: label + " · " + s.name }))
+                    : [{ value, label, unavailableHint: t("executor.noSquads") }]
+                }
                 const reason = chatOrchestrationUnavailableReason(value, { hostProfile })
                 return {
                   value,
@@ -353,6 +395,12 @@ export function CompositionPicker({
             )
           })}
         </dl>
+        {sessionPermission &&
+          selection.authority &&
+          selection.authority !== sessionPermission &&
+          resolved.authority === sessionPermission && (
+            <p className="text-muted-foreground">{t("summary.sessionPermission")}</p>
+          )}
         {resolved.warnings.length > 0 ? (
           <div className="space-y-1 border-t border-dashed pt-2">
             {resolved.warnings.map((warning) => (

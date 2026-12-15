@@ -3,11 +3,8 @@
 /**
  * The conversation's executor: an ordinary single agent, or one of the Squads.
  *
- * Reads and writes `ChatSession.squadId` (Dexie v177) rather than the
- * composition axis, because the column is the storage of record — a binding
- * has to survive a reload, be visible to the conversation list, and travel to
- * a second device, and the axis is device-local zustand. The axis still
- * *carries* the id for a single-turn override; it just does not own it.
+ * The session row stores the Squad binding alongside the selection. Update
+ * both in the same write so the chat list, picker and paired Host agree.
  *
  * Live-queried, not read once: the settings sheet writes the same column, and
  * two surfaces disagreeing about what a conversation is bound to is the exact
@@ -27,7 +24,12 @@
 import { useCallback, useMemo } from "react"
 
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
-import { getSession, updateSession } from "@/lib/db/sessions"
+import { getSession } from "@/lib/db/sessions"
+import {
+  type ChoiceSync,
+  chooseSessionComposition,
+  sessionComposition,
+} from "@/lib/agent/session-runtime-choice"
 import { collectSquadPresence, type SquadPresenceRow } from "@/lib/agent/squad-presence"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { selectTeammates, selectTeams } from "@/stores/squads/agent-team-store/selectors"
@@ -45,7 +47,7 @@ export interface ChatExecutor {
   /** Every Squad that can be picked, name-sorted. */
   squads: readonly ChatExecutorSquad[]
   /** Bind the conversation to a Squad, or `null` to go back to one agent. */
-  select: (squadId: string | null) => Promise<void>
+  select: (squadId: string | null) => Promise<void | ChoiceSync>
   /** No session yet (a conversation before its first turn) — nothing to bind. */
   bindable: boolean
 }
@@ -74,9 +76,14 @@ export function useChatExecutor(sessionId?: string): ChatExecutor {
   const select = useCallback(
     async (next: string | null) => {
       if (!sessionId) return
-      await updateSession(sessionId, { squadId: next ?? undefined })
+      const current = session ?? (await getSession(sessionId))
+      return chooseSessionComposition(sessionId, {
+        ...sessionComposition(current),
+        orchestration: next ? "team" : "direct",
+        orchestrationRef: next ?? undefined,
+      })
     },
-    [sessionId]
+    [sessionId, session]
   )
 
   return { squadId, squadName, squads, select, bindable: Boolean(sessionId) }

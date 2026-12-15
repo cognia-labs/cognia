@@ -67,6 +67,7 @@ import { useCodeHostCapability } from "@/hooks/agent/use-code-host-capability"
 import { useAgentRuntimeStore, useCompositionForSession } from "@/stores/agent/agent-runtime-store"
 import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { sameDraftValue } from "@/lib/chat/new-chat-draft"
+import { useModeFeedback } from "@/hooks/chat/use-mode-feedback"
 import { chooseSessionComposition } from "@/lib/agent/session-runtime-choice"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { resolveComposition } from "@/lib/agent/composition/resolve-composition"
@@ -87,15 +88,19 @@ export type CompositionChipLayout = "combined" | "split"
 export interface CompositionChipProps {
   /** Absent before the first turn, when there is no session to scope to. */
   sessionId?: string
+  sessionPermission?: React.ComponentProps<typeof CompositionPicker>["sessionPermission"]
   disabled?: boolean
   /** `split` puts the preset on the row and the axes behind a second button. */
+  executorOnly?: boolean
   layout?: CompositionChipLayout
   className?: string
 }
 
 export function CompositionChip({
   sessionId,
+  sessionPermission,
   disabled = false,
+  executorOnly = false,
   layout = "combined",
   className,
 }: CompositionChipProps) {
@@ -104,7 +109,8 @@ export function CompositionChip({
   const [open, setOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
-  const presets = usePresetCatalog()
+  const catalog = usePresetCatalog()
+  const presets = useMemo(() => catalog.filter((p) => p.visibility !== "developer-only"), [catalog])
   const hostProfile = useHostProfile()
   const supportedOrchestrations = useMemo(
     () => supportedOrchestrationsForChat({ hostProfile }),
@@ -122,14 +128,23 @@ export function CompositionChip({
   const draftSelection = useNewChatDraftStore((s) => s.draft.composition)
   const setNewChatDraft = useNewChatDraftStore((s) => s.setNewChatDraft)
   const defaultComposition = useAgentRuntimeStore((s) => s.defaultComposition)
-  const selection = sessionId ? stored : (draftSelection ?? stored)
-
   const executor = useChatExecutor(sessionId)
+  const { reportSync, saveFailed } = useModeFeedback()
+  const selection = useMemo(
+    () =>
+      executor.squadId
+        ? { ...stored, orchestration: "team" as const, orchestrationRef: executor.squadId }
+        : sessionId
+          ? stored
+          : (draftSelection ?? stored),
+    [sessionId, stored, draftSelection, executor.squadId]
+  )
 
   const resolved = useMemo(
     () =>
       resolveComposition({
         selection,
+        sessionPermission,
         presets,
         supportedToolPresentations,
         // Told, at last. Without this the resolver assumed every orchestration
@@ -139,7 +154,7 @@ export function CompositionChip({
         promptDigest: PLACEHOLDER_DIGEST,
         toolDigest: PLACEHOLDER_DIGEST,
       }),
-    [selection, presets, supportedToolPresentations, supportedOrchestrations]
+    [selection, sessionPermission, presets, supportedToolPresentations, supportedOrchestrations]
   )
 
   const offered = useMemo(
@@ -158,7 +173,7 @@ export function CompositionChip({
   const squadGone = executor.squadId !== null && executor.squadName === null
   const label = executor.squadName ?? (squadGone ? t("executor.squadMissing") : presetLabel)
 
-  const narrowed = resolved.warnings.length > 0 || squadGone
+  const narrowed = (!executorOnly && resolved.warnings.length > 0) || squadGone
   const overrideCount = AXES.filter((axis) => selection[axis] !== undefined).length
 
   function commit(next: typeof selection): void {
@@ -170,9 +185,7 @@ export function CompositionChip({
       })
       return
     }
-    void chooseSessionComposition(sessionId, next).catch((error: unknown) =>
-      console.warn("saving the conversation's mode failed", error)
-    )
+    void chooseSessionComposition(sessionId, next).then(reportSync, saveFailed)
   }
 
   // The same quiet chip as the rest of the composer row — literally the same
@@ -182,7 +195,7 @@ export function CompositionChip({
   // instead of ellipsizing.
   const chipClass = cn(COMPOSER_TOOLBAR_CHIP, "gap-1", className)
 
-  if (layout === "split") {
+  if (layout === "split" && !executorOnly) {
     return (
       <div className="flex min-w-0 items-center gap-0.5" data-testid="composition-controls">
         <DropdownMenu>
@@ -222,7 +235,9 @@ export function CompositionChip({
             <div className="max-h-72 overflow-y-auto" data-testid="composition-preset-list">
               <DropdownMenuRadioGroup
                 value={selection.presetId}
-                onValueChange={(presetId) => commit({ ...selection, presetId })}
+                onValueChange={(presetId) =>
+                  commit({ ...selection, presetId, legacyModeId: undefined })
+                }
               >
                 {offered.map((preset) => (
                   <DropdownMenuRadioItem
@@ -294,6 +309,7 @@ export function CompositionChip({
               <span className="ml-auto truncate text-[11px] text-muted-foreground">{label}</span>
             </div>
             <CompositionPicker
+              sessionPermission={sessionPermission}
               presets={presets}
               selection={selection}
               onChange={commit}
@@ -301,6 +317,7 @@ export function CompositionChip({
               presetControl={false}
               supportedToolPresentations={supportedToolPresentations}
               toolPresentationUnavailableReason={codeUnavailableReason}
+              squads={executor.bindable ? executor.squads : []}
               supportedOrchestrations={supportedOrchestrations}
             />
           </ResponsivePicker>
@@ -341,17 +358,21 @@ export function CompositionChip({
         }
       >
         <ExecutorChoiceList executor={executor} disabled={disabled} />
-        <CompositionPicker
-          presets={presets}
-          selection={selection}
-          onChange={commit}
-          developerMode={developerMode}
-          advancedOpen={advancedOpen}
-          onAdvancedOpenChange={setAdvancedOpen}
-          supportedToolPresentations={supportedToolPresentations}
-          toolPresentationUnavailableReason={codeUnavailableReason}
-          supportedOrchestrations={supportedOrchestrations}
-        />
+        {!executorOnly && (
+          <CompositionPicker
+            sessionPermission={sessionPermission}
+            presets={presets}
+            selection={selection}
+            onChange={commit}
+            developerMode={developerMode}
+            advancedOpen={advancedOpen}
+            onAdvancedOpenChange={setAdvancedOpen}
+            supportedToolPresentations={supportedToolPresentations}
+            toolPresentationUnavailableReason={codeUnavailableReason}
+            squads={executor.bindable ? executor.squads : []}
+            supportedOrchestrations={supportedOrchestrations}
+          />
+        )}
       </ResponsivePicker>
       <TooltipContent side="top">
         {narrowed ? t("chip.narrowed") : t("chip.ariaLabel", { preset: label })}

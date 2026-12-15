@@ -65,8 +65,8 @@ jest.mock("@/lib/agent/plan/runtime", () => ({
 // The driver module drags in Dexie and the hook bridge; only its hook-identity
 // helper is used here.
 jest.mock("@/lib/agent/plan/turn-driver", () => ({
-  chatPlanStepHooks: (planId: string, sessionId: string) => ({
-    hookContext: { agentKind: "plan-step", agentRef: planId, sessionId },
+  chatPlanStepHooks: async (planId: string, sessionId: string) => ({
+    hookContext: { agentKind: "plan-step", agentRef: planId, sessionId, cwd: "/repo" },
   }),
 }))
 
@@ -283,7 +283,7 @@ describe("PlanApprovalDock", () => {
       await userEvent.click(screen.getByTestId("plan-approval-approve-auto"))
       await waitFor(() =>
         expect(startPlan).toHaveBeenCalledWith("p1", {
-          hookContext: { agentKind: "plan-step", agentRef: "p1", sessionId: "ses" },
+          hookContext: { agentKind: "plan-step", agentRef: "p1", sessionId: "ses", cwd: "/repo" },
         })
       )
       expect(approvePlan).toHaveBeenCalledWith("p1")

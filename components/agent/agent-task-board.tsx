@@ -25,6 +25,7 @@ import {
   PlayIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { Surface } from "@/components/surface/surface"
 import {
   KanbanBoard,
   type KanbanColumnModel,
@@ -102,7 +103,10 @@ function useMoveErrorToast() {
 /** The pointer-following clone: just enough of the card to recognise it. */
 function TaskCardPreview({ task }: { task: AgentTask }) {
   return (
-    <Card className="w-62 cursor-grabbing gap-0 p-2.5 shadow-lg" data-testid="agent-task-overlay">
+    <Card
+      className="w-62 cursor-grabbing gap-0 p-2.5 shadow-(--elevation-2)"
+      data-testid="agent-task-overlay"
+    >
       <span className="flex items-start gap-1.5">
         <span className="mt-px shrink-0">
           <IssuePriorityIcon priority={agentTaskPriorityToIssuePriority(task.priority)} />
@@ -362,7 +366,7 @@ export function AgentTaskCreateForm({
   }
 
   return (
-    <div
+    <Surface
       className={cn(
         "grid gap-2 rounded-lg border border-transparent bg-muted/50 p-3 sm:grid-cols-2",
         className
@@ -450,7 +454,7 @@ export function AgentTaskCreateForm({
       <Button disabled={!title.trim()} onClick={() => void create()} className="sm:col-span-2">
         {t("create")}
       </Button>
-    </div>
+    </Surface>
   )
 }
 

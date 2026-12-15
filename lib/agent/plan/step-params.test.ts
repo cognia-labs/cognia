@@ -51,3 +51,13 @@ describe("validatePlanStepParams", () => {
     })
   })
 })
+
+it("keeps a sub-workflow's trigger payload but never accepts a supplied binding", () => {
+  expect(
+    validatePlanStepParams("sub_workflow", {
+      workflowId: "wf",
+      triggerPayload: { v: 1 },
+      binding: {},
+    })
+  ).toEqual({ params: { kind: "sub_workflow", workflowId: "wf", triggerPayload: { v: 1 } } })
+})

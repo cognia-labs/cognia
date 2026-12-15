@@ -666,6 +666,12 @@ describe("CustomModeEditor — AI generation", () => {
 })
 
 describe("CustomModeEditor — advanced tab", () => {
+  it("only offers the editor sample switch when a template can be shown", () => {
+    renderEditor()
+    expect(screen.queryByText("livePreviewDesc")).not.toBeInTheDocument()
+    expect(screen.getByText("matchTemplate")).toBeInTheDocument()
+  })
+
   it("renders the A2UI preview when a2uiEnabled is toggled on", () => {
     renderEditor()
     // The a2ui Switch has id "include-a2ui" in the generate tab.
@@ -673,8 +679,8 @@ describe("CustomModeEditor — advanced tab", () => {
     // The advanced tab always renders; find the a2ui switch there.
     const advancedTab = screen.getByTestId("tab-content-advanced")
     const switches = advancedTab.querySelectorAll("input[type='checkbox']")
-    // Switch order in advanced: livePreview (first), enableA2UI (second)
-    const a2uiSwitch = switches[1] as HTMLInputElement
+    // Only the A2UI switch appears when a sample is unavailable.
+    const a2uiSwitch = switches[0] as HTMLInputElement
     expect(a2uiSwitch).toBeDefined()
     // Initially a2uiEnabled is false; the preview should not be visible.
     expect(screen.queryByTestId("a2ui-template-empty")).not.toBeInTheDocument()
@@ -694,7 +700,6 @@ describe("CustomModeEditor — advanced tab", () => {
   it("updates the model override input on change", () => {
     renderEditor()
     const advancedTab = screen.getByTestId("tab-content-advanced")
-    // Model override input: no id, placeholder "modelOverridePlaceholder"
     const modelInput = advancedTab.querySelector(
       "input[placeholder='modelOverridePlaceholder']"
     ) as HTMLInputElement
@@ -771,10 +776,62 @@ describe("CustomModeEditor — advanced tab", () => {
     expect(advancedTab.textContent).toContain("1.5")
   })
 
+  it("can return temperature to inheritance after setting it to zero", () => {
+    renderEditor({ mode: { ...SAMPLE_MODE, temperatureOverride: 0 } })
+    fireEvent.click(screen.getByRole("button", { name: "resetTemperature" }))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(mockCustomModeStore.updateMode).toHaveBeenCalledWith(
+      SAMPLE_MODE.id,
+      expect.objectContaining({ temperatureOverride: undefined })
+    )
+  })
+
+  it.each(["0", "-1", "1.5"])(
+    "explains invalid token budget %s and keeps the editor open",
+    (value) => {
+      renderEditor({ mode: SAMPLE_MODE })
+      const input = screen.getByRole("spinbutton")
+      fireEvent.change(input, { target: { value } })
+      expect(input).toHaveValue(Number(value))
+      expect(screen.getByRole("alert")).toHaveTextContent("invalidMaxTokens")
+      expect(screen.getByRole("button", { name: "save" })).toBeDisabled()
+      fireEvent.change(input, { target: { value: "" } })
+      expect(screen.getByRole("button", { name: "save" })).toBeEnabled()
+    }
+  )
+
+  it("normalizes a blank model field to inheritance", () => {
+    renderEditor({ mode: { ...SAMPLE_MODE, modelOverride: "old" } })
+    fireEvent.change(screen.getByPlaceholderText("modelOverridePlaceholder"), {
+      target: { value: "   " },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(mockCustomModeStore.updateMode).toHaveBeenCalledWith(
+      SAMPLE_MODE.id,
+      expect.objectContaining({ modelOverride: undefined })
+    )
+  })
+
+  it.each([true, false])(
+    "uses the current desktop capability for tool warnings (%s)",
+    (desktop) => {
+      const { checkToolAvailability } = jest.requireMock("@/stores/agent/custom-mode-store")
+      if (desktop)
+        Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true })
+      try {
+        renderEditor({ mode: { ...SAMPLE_MODE, tools: ["Read"] } })
+        expect(checkToolAvailability).toHaveBeenCalledWith(["Read"], expect.any(Object), {
+          isDesktop: desktop,
+        })
+      } finally {
+        if (desktop) Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
+      }
+    }
+  )
+
   it("updates maxTokens via the number input (non-empty value)", () => {
     renderEditor()
     const advancedTab = screen.getByTestId("tab-content-advanced")
-    // The maxTokens input has type="number" and no id — find by type within the tab
     const numberInputs = Array.from(advancedTab.querySelectorAll("input[type='number']"))
     expect(numberInputs.length).toBeGreaterThan(0)
     const maxTokensInput = numberInputs[0] as HTMLInputElement

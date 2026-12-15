@@ -25,6 +25,20 @@ function input(overrides: Partial<ResolveCompositionInput> = {}): ResolveComposi
 }
 
 describe("axis precedence", () => {
+  it.each([
+    ["plan", "acceptEdits", "plan"],
+    ["acceptEdits", "plan", "plan"],
+    ["acceptEdits", "default", "acceptEdits"],
+  ] as const)(
+    "uses session %s with preset selection %s",
+    (sessionPermission, authority, expected) => {
+      expect(
+        resolveComposition(
+          input({ sessionPermission, selection: { presetId: "standard", authority } })
+        ).authority
+      ).toBe(expected)
+    }
+  )
   it("prefers the selection over the preset recommendation", () => {
     const resolved = resolveComposition(
       input({ selection: { presetId: "standard", authority: "plan" } })
@@ -418,5 +432,14 @@ describe("orchestration reference", () => {
       requested: "team",
       applied: "direct",
     })
+  })
+})
+
+it("keeps a missing legacy mode visible after saving its fallback", () => {
+  const selection = { presetId: "standard", legacyModeId: "missing", authority: "default" as const }
+  expect(resolveComposition(input({ selection })).warnings).toContainEqual({
+    reason: "unknown-legacy-mode",
+    requested: "missing",
+    applied: "standard",
   })
 })

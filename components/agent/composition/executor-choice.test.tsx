@@ -4,6 +4,7 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
+import { toast } from "sonner"
 import { ExecutorChoiceList } from "./executor-choice"
 import type { ChatExecutor, ChatExecutorSquad } from "./use-chat-executor"
 import compositionMessages from "@/i18n/messages/en/agentComposition.json"
@@ -168,4 +169,23 @@ describe("ExecutorChoiceList filtering", () => {
     expect(screen.getByText(compositionMessages.executor.noMatches)).toBeInTheDocument()
     expect(screen.queryByText(compositionMessages.executor.noSquads)).toBeNull()
   })
+})
+
+it("reports a failed executor write without changing the selected row", async () => {
+  const error = jest.spyOn(toast, "error").mockReturnValue("failure")
+  try {
+    renderList(
+      executor({
+        squadId: "s",
+        select: async () => {
+          throw new Error("disk")
+        },
+      })
+    )
+    await userEvent.click(screen.getByTestId("executor-single-agent"))
+    expect(error).toHaveBeenCalledWith(compositionMessages.saveFailed)
+    expect(screen.getByTestId("executor-single-agent")).toHaveAttribute("aria-pressed", "false")
+  } finally {
+    error.mockRestore()
+  }
 })

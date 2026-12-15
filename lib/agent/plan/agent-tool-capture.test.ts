@@ -1,4 +1,4 @@
-import type { SDKMessage } from "@cognia/agent-config-types"
+import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
 import type { AgentPlan } from "@/types/agent/plan"
 import { DEFAULT_PLAN_CONFIG } from "@/types/agent/plan"
 import {
@@ -33,13 +33,12 @@ jest.mock("./plan-settings", () => ({
 const listPlansBySession = jest.fn(async (_sessionId: string) => [] as AgentPlan[])
 jest.mock("@/lib/db/plans", () => ({
   listPlansBySession: (sessionId: string) => listPlansBySession(sessionId),
+  withPlanToolUpdate: (_signal: unknown, fn: () => Promise<unknown>) => fn(),
+  updatePlan: jest.fn(),
 }))
 
-function toolEvent(name: string, input: unknown): SDKMessage {
-  return {
-    type: "assistant",
-    message: { content: [{ type: "tool_use", id: "tu_1", name, input }] },
-  } as unknown as SDKMessage
+function toolEvent(name: string, args: Record<string, unknown>): PluginToolExecRequest {
+  return { type: "plugin_tool_exec", name, args, sessionId: "ses", toolUseId: "tu_1" }
 }
 
 function plan(over: Partial<AgentPlan> = {}): AgentPlan {
@@ -90,6 +89,12 @@ beforeEach(() => {
 })
 
 describe("findPlanToolCalls", () => {
+  it("keeps the logical call id across transport retries", () => {
+    const request = { ...toolEvent("update_plan", { title: "renamed" }), planCallId: "stable" }
+    expect(findPlanToolCalls(request)[0]?.id).toBe("stable")
+    expect(findPlanToolCalls({ ...request, toolUseId: "retry" })[0]?.id).toBe("stable")
+  })
+
   it("matches the snake_case and namespaced spellings the sidecar registers", () => {
     expect(findPlanToolCalls(toolEvent("CreatePlan", { title: "x" }))).toEqual([])
     for (const name of ["create_plan", "mcp__cognia-tools__create_plan"]) {
@@ -100,9 +105,17 @@ describe("findPlanToolCalls", () => {
     }
   })
 
-  it("ignores unrelated tools and non-assistant events", () => {
+  it("ignores unrelated tools and assistant snapshots", () => {
     expect(findPlanToolCalls(toolEvent("Read", { path: "a" }))).toEqual([])
-    expect(findPlanToolCalls({ type: "system" } as unknown as SDKMessage)).toEqual([])
+    expect(findPlanToolCalls({ type: "system" })).toEqual([])
+    expect(
+      findPlanToolCalls({
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", name: "update_plan", id: "tu_1", input: { title: "bad" } }],
+        },
+      })
+    ).toEqual([])
   })
 })
 
@@ -127,12 +140,11 @@ describe("planStepsFromToolInput", () => {
   it("keeps params only when they satisfy the executor's contract", () => {
     const steps = planStepsFromToolInput([
       { title: "delegate", kind: "teammate_dispatch", params: { teamId: "t1" } },
-      { title: "broken", kind: "sub_workflow", params: { nope: 1 } },
     ])
     expect(steps[0].params).toEqual({ kind: "teammate_dispatch", teamId: "t1" })
-    // Kind survives so the dispatcher raises a precise "requires workflowId".
-    expect(steps[1]).toMatchObject({ kind: "sub_workflow" })
-    expect(steps[1].params).toBeUndefined()
+    expect(() =>
+      planStepsFromToolInput([{ title: "broken", kind: "sub_workflow", params: { nope: 1 } }])
+    ).toThrow(/sub_workflow/)
   })
 
   it("drops forward and self references in dependsOn", () => {
@@ -252,24 +264,38 @@ describe("applyPlanToolCalls", () => {
     expect(res?.stepUpdates).toBe(2)
   })
 
-  it("ignores an unknown status or unresolvable step instead of throwing", async () => {
-    const res = await applyPlanToolCalls(
-      toolEvent("update_plan", {
-        stepUpdates: [
-          { step: 0, status: "banana" },
-          { step: 42, status: "completed" },
-        ],
-      }),
-      "ses"
-    )
+  it("rejects unknown status and unresolvable steps before writing", async () => {
+    await expect(
+      applyPlanToolCalls(
+        toolEvent("update_plan", {
+          stepUpdates: [
+            { step: 0, status: "banana" },
+            { step: 42, status: "completed" },
+          ],
+        }),
+        "ses"
+      )
+    ).rejects.toThrow(/step/i)
     expect(setStepStatus).not.toHaveBeenCalled()
-    expect(res?.stepUpdates).toBe(0)
   })
 
-  it("no-ops when there is no plan to update", async () => {
-    getOpenPlanForSession.mockResolvedValue(undefined)
-    const res = await applyPlanToolCalls(toolEvent("update_plan", { title: "x" }), "ses")
+  it.each([
+    undefined,
+    plan({ sessionId: "another" }),
+    plan({ status: "completed" }),
+    plan({ status: "executing" }),
+  ])("refuses an unavailable or closed draft %#", async (target) => {
+    getOpenPlanForSession.mockResolvedValue(target)
+    await expect(
+      applyPlanToolCalls(toolEvent("update_plan", { title: "x" }), "ses")
+    ).rejects.toThrow(/plan/i)
     expect(updatePlanDraft).not.toHaveBeenCalled()
-    expect(res).toEqual({ stepUpdates: 0 })
+  })
+
+  it("propagates persistence errors", async () => {
+    updatePlanDraft.mockRejectedValueOnce(new Error("disk full"))
+    await expect(
+      applyPlanToolCalls(toolEvent("update_plan", { title: "x" }), "ses")
+    ).rejects.toThrow("disk full")
   })
 })

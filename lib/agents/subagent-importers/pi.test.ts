@@ -28,8 +28,13 @@ const file = (overrides: Partial<ImportFile> = {}): ImportFile => ({
 })
 
 describe("piAdapter.detect", () => {
-  it("matches files under .pi/agents/", () => {
+  it("matches files under .pi/agents/ and user .pi/agent/agents/", () => {
     expect(piAdapter.detect({ files: [file()] })).toBe("match")
+    expect(
+      piAdapter.detect({
+        files: [file({ sourcePath: "/Users/dev/.pi/agent/agents/reviewer.md" })],
+      })
+    ).toBe("match")
   })
 
   it("matches a Windows-separated path", () => {
@@ -116,7 +121,12 @@ describe("piAdapter.parse", () => {
     })
   })
 
-  it("flags a thinking level Pi does not define", () => {
+  it("flags a thinking level Pi does not define while accepting all seven Pi levels", () => {
+    for (const valid of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+      const content = REVIEWER.replace("thinking: high", `thinking: ${valid}`)
+      const { drafts } = piAdapter.parse({ files: [file({ content })] })
+      expect(drafts[0].warnings.join(" ")).not.toContain("Unknown thinking level")
+    }
     const content = REVIEWER.replace("thinking: high", "thinking: ludicrous")
     const { drafts } = piAdapter.parse({ files: [file({ content })] })
     expect(drafts[0].warnings.join(" ")).toContain("ludicrous")

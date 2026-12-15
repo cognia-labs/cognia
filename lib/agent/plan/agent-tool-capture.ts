@@ -1,24 +1,9 @@
 "use client"
 
-/**
- * Capture the agent's own `create_plan` / `update_plan` tool calls into the
- * unified plan pipeline — `PlanSource: "agent_tool"` (ADR-0045 §3.2).
- *
- * The sidecar tools (`sidecar/src/tools/builtin/plan/plan-tools.ts`) deliberately do
- * no work: the sidecar cannot import `lib/`, so it cannot touch Dexie or the
- * plan runtime. This module is the renderer half — it reads the tool_use
- * blocks out of the SDK event stream exactly as `captureExitPlanMode` does, and
- * performs the write through `PlanRuntime`. That
- * keeps the one-open-plan-per-session invariant, the event log, the approval
- * dock, the tracker and the unified runs list identical for an agent-authored
- * plan and a human-authored one.
- *
- * Tool-name matching folds the `mcp__cognia-tools__` namespace and accepts the
- * PascalCase spellings from ADR-0045's original prose, so the capture works on
- * every provider and survives a rename on either side.
- */
-
-import type { SDKAssistantMessage, SDKMessage, BetaToolUseBlock } from "@cognia/agent-config-types"
+/** Host-side owner of the plan tools. Only explicit execution requests
+ * enter the plan runtime. Assistant events can be replayed freely. */
+import type { PluginToolExecRequest } from "@/lib/plugin/bridge/agent-tool-types"
+import { isTerminalPlanStatus } from "@/types/agent/plan"
 import { linearAgentTurnSteps, materializeSteps } from "./steps"
 import { validatePlanStepParams } from "./step-params"
 import { findPlanCapturedFrom } from "./exit-plan-capture"
@@ -55,12 +40,12 @@ const STEP_STATUSES: readonly PlanStepStatus[] = [
 ]
 const EXECUTION_MODES: readonly PlanExecutionMode[] = ["in_session", "orchestrated", "auto"]
 
-/** One recognised plan tool call from the event stream. */
+/** One execution request from the sidecar. */
 export interface PlanToolCall {
   tool: "create" | "update"
   input: Record<string, unknown>
   /** The tool_use id — a repeated event must not create the plan twice. */
-  id?: string
+  id: string
 }
 
 function bare(name: string | undefined): string {
@@ -68,25 +53,13 @@ function bare(name: string | undefined): string {
   return name.startsWith(CORE_TOOL_PREFIX) ? name.slice(CORE_TOOL_PREFIX.length) : name
 }
 
-/** Every `create_plan` / `update_plan` tool_use block in an assistant event, in order. */
-export function findPlanToolCalls(evt: SDKMessage): PlanToolCall[] {
-  if (!evt || evt.type !== "assistant") return []
-  const message = (evt as SDKAssistantMessage).message
-  if (!message?.content || !Array.isArray(message.content)) return []
-  const out: PlanToolCall[] = []
-  for (const block of message.content) {
-    if ((block as { type?: string }).type !== "tool_use") continue
-    const tu = block as BetaToolUseBlock
-    const name = bare(tu.name)
-    const tool = CREATE_NAMES.has(name) ? "create" : UPDATE_NAMES.has(name) ? "update" : null
-    if (!tool) continue
-    const input =
-      tu.input && typeof tu.input === "object" && !Array.isArray(tu.input)
-        ? (tu.input as Record<string, unknown>)
-        : {}
-    out.push({ tool, input, ...(typeof tu.id === "string" && tu.id ? { id: tu.id } : {}) })
-  }
-  return out
+/** Only the executor sends this frame. A tool_use in a transcript has no authority. */
+export function findPlanToolCalls(evt: unknown): PlanToolCall[] {
+  const request = evt as Partial<PluginToolExecRequest> | null
+  if (request?.type !== "plugin_tool_exec" || !request.toolUseId || !request.args) return []
+  const name = bare(request.name)
+  const tool = CREATE_NAMES.has(name) ? "create" : UPDATE_NAMES.has(name) ? "update" : null
+  return tool ? [{ tool, input: request.args, id: request.planCallId || request.toolUseId }] : []
 }
 
 function text(value: unknown): string {
@@ -99,10 +72,7 @@ function text(value: unknown): string {
  * Titles + the implicit linear chain come from the shared
  * {@link linearAgentTurnSteps} (so clamping and default deps match every other
  * producer); an explicit `dependsOn` replaces the implicit predecessor link,
- * and `kind` / `params` are validated against the executor's contract. A step
- * whose params fail validation keeps its kind and drops the params, so the
- * dispatcher reports a precise "requires …" error instead of the capture
- * silently rewriting the model's intent.
+ * and invalid execution parameters are refused before any draft is replaced.
  */
 export function planStepsFromToolInput(raw: unknown): CreatePlanStepInput[] {
   if (!Array.isArray(raw)) return []
@@ -121,13 +91,17 @@ export function planStepsFromToolInput(raw: unknown): CreatePlanStepInput[] {
   return linearAgentTurnSteps(entries.map((e) => e.title)).map((step, i) => {
     const o = entries[i].source
     if (!o) return step
-    const kind = STEP_KINDS.includes(o.kind as PlanStepKind) ? (o.kind as PlanStepKind) : step.kind
+    if (o.kind !== undefined && !STEP_KINDS.includes(o.kind as PlanStepKind))
+      throw new Error("Unknown plan step kind")
+    const kind = (o.kind ?? step.kind) as PlanStepKind
     const dependsOn = Array.isArray(o.dependsOn)
       ? o.dependsOn.filter(
           (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d < i
         )
       : undefined
     const validated = validatePlanStepParams(kind, o.params)
+    if ("error" in validated)
+      throw new Error(`Missing required parameters for plan step ${i} (${kind})`)
     const description = text(o.description)
     return {
       ...step,
@@ -183,98 +157,104 @@ export interface PlanToolCaptureResult {
   stepUpdates: number
 }
 
-/**
- * Hook-facing entry: apply every plan tool call in one SDK event.
- *
- * `create_plan` replaces the session's open plan (the runtime's invariant), so
- * a model that re-plans mid-turn does not accumulate drafts. `update_plan`
- * targets `planId` when given, else the session's open plan; a call that
- * targets nothing is a no-op rather than an error, because a tool call is not
- * allowed to fail a user's turn.
- */
+/** Handle one execution request and report the committed row, including replays. */
 export async function applyPlanToolCalls(
-  evt: SDKMessage,
+  request: PluginToolExecRequest,
   sessionId: string,
   characterId?: string
 ): Promise<PlanToolCaptureResult | null> {
-  const calls = findPlanToolCalls(evt)
-  if (calls.length === 0) return null
-
-  const [{ getPlanRuntime }, { loadPlanConfigDefaults }] = await Promise.all([
-    import("./runtime"),
-    import("./plan-settings"),
-  ])
+  const [call] = findPlanToolCalls(request)
+  if (!call) return null
+  const signal = request.abortSignal
+  signal?.throwIfAborted()
+  const [{ getPlanRuntime }, { loadPlanConfigDefaults }, { withPlanToolUpdate, updatePlan }] =
+    await Promise.all([import("./runtime"), import("./plan-settings"), import("@/lib/db/plans")])
   const runtime = getPlanRuntime()
-  const result: PlanToolCaptureResult = { stepUpdates: 0 }
-
-  for (const call of calls) {
-    if (call.tool === "create") {
-      const config = await loadPlanConfigDefaults()
-      const planInput = planInputFromCreateTool(call.input, {
-        sessionId,
-        ...(characterId ? { characterId } : {}),
-        ...(config ? { config } : {}),
-      })
-      if (!planInput) continue
-      const already = await findPlanCapturedFrom(sessionId, call.id)
-      if (already) {
-        result.created = already
-        continue
-      }
-      result.created = await runtime.createPlan(
-        call.id
-          ? { ...planInput, metadata: { ...planInput.metadata, toolUseId: call.id } }
-          : planInput
-      )
-      continue
-    }
-
-    const planId = text(call.input.planId)
+  if (call.tool === "create") {
+    const config = await loadPlanConfigDefaults()
+    const planInput = planInputFromCreateTool(call.input, { sessionId, characterId, config })
+    if (!planInput) throw new Error("Plan requires a title and at least one step")
+    const already = await findPlanCapturedFrom(sessionId, call.id)
+    signal?.throwIfAborted()
+    const created =
+      already ??
+      (await runtime.createPlan(
+        {
+          ...planInput,
+          metadata: { ...planInput.metadata, toolUseId: call.id },
+        },
+        signal
+      ))
+    return { created, stepUpdates: 0 }
+  }
+  const planId = text(call.input.planId)
+  const title = text(call.input.title)
+  const description = text(call.input.description)
+  const steps = planStepsFromToolInput(call.input.steps)
+  if (call.input.steps !== undefined && !steps.length)
+    throw new Error("A plan needs at least one step")
+  const editing = Boolean(title || description || steps.length)
+  const updates = Array.isArray(call.input.stepUpdates) ? call.input.stepUpdates : []
+  if (!editing && !updates.length) throw new Error("Empty plan update")
+  return withPlanToolUpdate(signal, async () => {
     const target = planId
       ? await runtime.getPlan(planId)
       : await runtime.getOpenPlanForSession(sessionId)
-    if (!target) continue
-
-    const title = text(call.input.title)
-    const description = text(call.input.description)
-    const steps = planStepsFromToolInput(call.input.steps)
-    if (title || description || steps.length > 0) {
-      // `updatePlanDraft` takes persisted steps, so materialise here (fresh
-      // ids + index→id dependency resolution). The runtime itself refuses the
-      // write once the plan is executing / terminal, which is the guard that
-      // stops a model from rewriting a plan out from under its own executor.
-      const updated = await runtime.updatePlanDraft(target.id, {
+    if (!target || target.sessionId !== sessionId) throw new Error("Plan not found in this session")
+    const prior = target.metadata?.agentUpdateIds
+    const seen = Array.isArray(prior)
+      ? prior.filter((id): id is string => typeof id === "string")
+      : []
+    if (seen.includes(call.id)) return { updated: target, stepUpdates: 0 }
+    if (isTerminalPlanStatus(target.status)) throw new Error(`Plan is ${target.status}`)
+    if (editing && target.status !== "draft" && target.status !== "awaiting_approval")
+      throw new Error("Only a draft plan can be edited")
+    const replacement = steps.length ? materializeSteps(steps) : undefined
+    const resolved = updates.map((raw: unknown) => {
+      const u = raw as Record<string, unknown> | null
+      if (!u || !STEP_STATUSES.includes(u.status as PlanStepStatus))
+        throw new Error("Invalid plan step status")
+      const id = resolveStepId(replacement ? { ...target, steps: replacement } : target, u.step)
+      if (!id) throw new Error("Unknown plan step")
+      return { id, status: u.status as PlanStepStatus, summary: text(u.result) }
+    })
+    if (editing) {
+      const saved = await runtime.updatePlanDraft(target.id, {
         ...(title ? { title: title.slice(0, 120) } : {}),
         ...(description ? { description } : {}),
-        ...(steps.length > 0 ? { steps: materializeSteps(steps) } : {}),
+        ...(replacement ? { steps: replacement } : {}),
       })
-      if (updated) result.updated = updated
+      if (!saved) throw new Error("Plan draft could not be saved")
     }
+    for (const { id, status, summary } of resolved) {
+      signal?.throwIfAborted()
+      if (!(await runtime.setStepStatus(target.id, id, status, summary ? { result: summary } : {})))
+        throw new Error("Plan step could not be updated")
+    }
+    await updatePlan(target.id, {
+      metadata: { ...target.metadata, agentUpdateIds: [...seen.slice(-255), call.id] },
+    })
+    const updated = await runtime.getPlan(target.id)
+    if (!updated) throw new Error("Updated plan not found")
+    return { updated, stepUpdates: resolved.length }
+  })
+}
 
-    const updates = Array.isArray(call.input.stepUpdates) ? call.input.stepUpdates : []
-    for (const raw of updates) {
-      if (!raw || typeof raw !== "object") continue
-      const u = raw as Record<string, unknown>
-      const status = u.status
-      if (!STEP_STATUSES.includes(status as PlanStepStatus)) continue
-      // Re-read: an earlier update in this same batch may have replaced the
-      // step list, which would invalidate an index resolved from the snapshot.
-      const current = (await runtime.getPlan(target.id)) ?? target
-      const stepId = resolveStepId(current, u.step)
-      if (!stepId) continue
-      const summary = text(u.result)
-      const after = await runtime.setStepStatus(
-        current.id,
-        stepId,
-        status as PlanStepStatus,
-        summary ? { result: summary } : {}
-      )
-      if (after) {
-        result.updated = after
-        result.stepUpdates += 1
-      }
-    }
+export async function runAgentPlanTool(request: PluginToolExecRequest) {
+  const { getSession } = await import("@/lib/db/sessions")
+  const session = await getSession(request.sessionId)
+  if (!session) return { received: true, persisted: false }
+  const result = await applyPlanToolCalls(request, session.id, session.characterId)
+  const plan = result?.created ?? result?.updated
+  if (!plan) throw new Error("No plan was saved")
+  return {
+    persisted: true,
+    planId: plan.id,
+    version: plan.generationId,
+    updatedAt: plan.updatedAt,
+    status: plan.status,
+    totalSteps: plan.totalSteps,
+    completedSteps: plan.completedSteps,
+    stepUpdates: result?.stepUpdates,
   }
-
-  return result
 }

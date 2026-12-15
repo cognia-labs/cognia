@@ -9,6 +9,8 @@ import {
 export interface CustomModeState {
   // Custom modes
   customModes: Record<string, CustomModeConfig>
+  /** Incompatible persisted records are retained for recovery outside the active catalog. */
+  rejectedImports: Record<string, unknown>
 
   // Active/selected mode
   activeModeId: string | null
@@ -42,9 +44,12 @@ export interface CustomModeState {
 
   // Actions - Import/Export
   exportMode: (id: string) => string | null
-  importMode: (json: string) => CustomModeConfig | null
+  importMode: (
+    json: string,
+    onInvalidFields?: (fields: string[]) => void
+  ) => CustomModeConfig | null
   exportAllModes: () => string
-  importModes: (json: string) => number
+  importModes: (json: string, onInvalidItem?: (position: number) => void) => number
 
   // Actions - Generation
   generateModeFromDescription: (request: ModeGenerationRequest) => Promise<GeneratedModeResult>

@@ -1,6 +1,11 @@
 /** @jest-environment jsdom */
 
-import { resolveTurnAgentMode, resolveTurnAuthority, turnAgentStamp } from "./turn-agent-mode"
+import {
+  resolveTurnAgentMode,
+  resolveTurnAuthority,
+  turnAgentStamp,
+  turnPermission,
+} from "./turn-agent-mode"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
@@ -167,7 +172,17 @@ describe("turnAgentStamp", () => {
     useAgentRuntimeStore.setState({
       sessionCompositions: { s1: { presetId: "minimal" } },
     })
-    expect(turnAgentStamp("s1")).toEqual({
+    const sent = {
+      composition: {
+        presetId: "minimal",
+        presetName: "Minimal",
+        presetIcon: "Eye",
+        toolPresentation: "native",
+      },
+    }
+    useAgentRuntimeStore.setState({ sessionCompositions: { s1: { presetId: "research" } } })
+    expect(turnAgentStamp(sent as never)).toEqual({
+      toolPresentation: "native",
       presetId: "minimal",
       name: "Minimal",
       icon: "Eye",
@@ -175,7 +190,13 @@ describe("turnAgentStamp", () => {
   })
 
   it("stamps the default composition when the session has no override", () => {
-    expect(turnAgentStamp("other")).toEqual({
+    expect(turnAgentStamp()).toBeUndefined()
+    expect(turnAgentStamp({ compositionUnavailable: true } as never)).toEqual({ unavailable: true })
+    expect(
+      turnAgentStamp({
+        composition: { presetId: "standard", presetName: "Standard", presetIcon: "Bot" },
+      } as never)
+    ).toEqual({
       presetId: "standard",
       name: "Standard",
       icon: "Bot",
@@ -198,4 +219,18 @@ it("resolves the same permission and sandbox ladder for every local extension su
       appSettings: { permissionMode: "plan", sandboxDefaultEnabled: true },
     })
   ).toEqual({ permissionMode: "default", sandboxEnabled: false })
+})
+
+it("uses the preset ceiling on extension and aside lookups too", () => {
+  expect(
+    resolveTurnAuthority({
+      selection: { presetId: "minimal" },
+      session: { id: "s", permissionMode: "acceptEdits" },
+    }).permissionMode
+  ).toBe("plan")
+})
+
+it("keeps the session and explicit Plan precedence aligned with the preview", () => {
+  expect(turnPermission({ requestedAuthority: "acceptEdits" }, "plan")).toBe("plan")
+  expect(turnPermission({ requestedAuthority: "plan" }, "acceptEdits")).toBe("plan")
 })

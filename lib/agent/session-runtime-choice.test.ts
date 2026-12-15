@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+import * as targetContext from "@/lib/runtime/runtime-target-context"
 import { builtinRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
@@ -11,6 +12,7 @@ import {
   compositionFromModeId,
   fallbackBuiltinRuntimeRef,
   newThreadRuntimeChoice,
+  pendingSessionChoice,
   preferredFirstEngine,
   releaseExternalAgentChoices,
   rememberSessionRuntimeChoices,
@@ -99,10 +101,19 @@ describe("writing a thread's choice", () => {
     expect(useAgentRuntimeStore.getState().sessionCompositions.s1).toEqual({ presetId: "minimal" })
   })
 
+  it("does not optimistically persist minimal when the executor lacks that capability", async () => {
+    await expect(chooseSessionEngineMode("s1", "minimal")).rejects.toMatchObject({
+      code: "host_state_action_not_offered",
+      kind: "session.runtime",
+    })
+    expect(mockUpdateSession).not.toHaveBeenCalled()
+    expect(mockEnqueueHostIntent).not.toHaveBeenCalled()
+  })
+
   it("writes the engine mode onto the row and hands it to the Host with the thread", async () => {
     mockEnqueueHostIntent.mockClear()
     await chooseSessionRuntimeRef("s1", CLAUDE_CODE)
-    await chooseSessionEngineMode("s1", "pure")
+    await expect(chooseSessionEngineMode("s1", "pure")).resolves.toBe("local")
     expect(mockUpdateSession).toHaveBeenLastCalledWith("s1", { engineMode: "pure" })
     // The cached lane is untouched by a mode pick.
     expect(useAgentRuntimeStore.getState().sessionRuntimeRefs.s1).toEqual(CLAUDE_CODE)
@@ -286,4 +297,86 @@ describe("compositionFromModeId", () => {
     expect(compositionFromModeId("my-reviewer").presetId).toBe("my-reviewer")
     useCustomModeStore.setState({ customModes: {} })
   })
+})
+
+it("restores the committed selection when the row update fails", async () => {
+  mockEnqueueHostIntent.mockClear()
+  const row = { id: "s", composition: { presetId: "research" } }
+  rememberSessionRuntimeChoices([row])
+  mockUpdateSession.mockRejectedValueOnce(new Error("write failed"))
+  await expect(chooseSessionComposition(row.id, { presetId: "minimal" })).rejects.toThrow(
+    "write failed"
+  )
+  expect(useAgentRuntimeStore.getState().sessionCompositions.s).toEqual(row.composition)
+  expect(mockEnqueueHostIntent).not.toHaveBeenCalled()
+})
+
+it("keeps a successful selection if a queued change fails", async () => {
+  mockUpdateSession.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("disk"))
+  const one = chooseSessionComposition("test", { presetId: "research" })
+  const two = chooseSessionComposition("test", { presetId: "standard", orchestration: "direct" })
+  await expect(one).resolves.toBe("local")
+  await expect(two).rejects.toThrow("disk")
+  expect(useAgentRuntimeStore.getState().sessionCompositions.test).toEqual({ presetId: "research" })
+})
+it("commits the executor and composition together and reports the Host queue separately", async () => {
+  mockEnqueueHostIntent.mockResolvedValueOnce({ id: "job" } as never)
+  const selection = { presetId: "standard", orchestration: "team", orchestrationRef: "sq" } as const
+  await expect(chooseSessionComposition("test", selection)).resolves.toEqual({
+    jobId: "job",
+    sessionId: "test",
+  })
+  expect(mockUpdateSession).toHaveBeenLastCalledWith("test", {
+    composition: selection,
+    squadId: "sq",
+  })
+  await chooseSessionComposition("test", { presetId: "standard" })
+  expect(mockUpdateSession.mock.calls.at(-1)?.[1]).toHaveProperty("squadId", undefined)
+  await chooseSessionComposition("test", {
+    presetId: "standard",
+    orchestration: "verified-fresh-agent",
+  })
+  expect(mockUpdateSession.mock.calls.at(-1)?.[1]).toHaveProperty("squadId", undefined)
+})
+
+it("lets a send wait for the last local choice before loading the executor", async () => {
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  mockUpdateSession.mockImplementationOnce(async () => {
+    await pending
+    return undefined
+  })
+  const write = chooseSessionComposition("team-thread", {
+    presetId: "standard",
+    orchestration: "team",
+    orchestrationRef: "one",
+  })
+  const second = chooseSessionComposition("team-thread", { presetId: "minimal" })
+  expect(pendingSessionChoice("other")).toBeUndefined()
+  const ready = jest.fn()
+  const reading = pendingSessionChoice("team-thread")?.then(ready)
+  await Promise.resolve()
+  expect(ready).not.toHaveBeenCalled()
+  finish()
+  await Promise.all([write, second, reading])
+  expect(ready).toHaveBeenCalledTimes(1)
+  expect(pendingSessionChoice("team-thread")).toBeUndefined()
+  expect(mockUpdateSession.mock.calls.at(-1)?.[1]).toHaveProperty("squadId", undefined)
+})
+
+it("reports local-only when a paired Host has no confirmed channel yet", async () => {
+  targetContext.setActiveRuntimeTargetContext("acct_alpha", "desktop-studio")
+  try {
+    mockEnqueueHostIntent.mockResolvedValueOnce(undefined)
+    await expect(chooseSessionComposition("offline", { presetId: "minimal" })).resolves.toBe(
+      "sync-failed"
+    )
+    expect(useAgentRuntimeStore.getState().sessionCompositions.offline).toEqual({
+      presetId: "minimal",
+    })
+  } finally {
+    targetContext.clearActiveRuntimeTargetContext()
+  }
 })

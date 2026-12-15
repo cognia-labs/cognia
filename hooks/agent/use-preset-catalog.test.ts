@@ -2,7 +2,7 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { usePresetCatalog } from "./use-preset-catalog"
+import { usePresetCatalog, useStoredModeChoices } from "./use-preset-catalog"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 
@@ -36,6 +36,27 @@ function pluginRow(id: string, status: "enabled" | "disabled", modeId: string) {
 }
 
 describe("usePresetCatalog", () => {
+  it("offers host presets and supported legacy ids to payload and preset editors", () => {
+    usePluginStore.setState({
+      plugins: { work: pluginRow("work", "enabled", "work:work") },
+    } as never)
+    const { result } = renderHook(() => useStoredModeChoices())
+    const ids = result.current.map((row) => row.id)
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "work:work",
+        "minimal",
+        "plan",
+        "build",
+        "general",
+        "code",
+        "research",
+      ])
+    )
+    expect(ids).not.toContain("creator")
+    expect(ids).not.toContain("workflow")
+    expect(new Set(ids).size).toBe(ids.length)
+  })
   beforeEach(() => {
     useCustomModeStore.setState({ customModes: {} })
     usePluginStore.setState({ plugins: {} } as never)

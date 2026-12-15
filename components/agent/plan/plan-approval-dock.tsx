@@ -268,7 +268,7 @@ export function PlanApprovalDock({
         // there, one visible turn per step.
         const started = await getPlanRuntime().startPlan(
           current.id,
-          chatPlanStepHooks(current.id, sessionId)
+          await chatPlanStepHooks(current.id, current.sessionId)
         )
         // The runtime may still hand the plan to the orchestrator (its steps
         // changed since the resolver ran); only that falls through to the

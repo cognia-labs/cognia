@@ -15,6 +15,7 @@ import { getSubscriptionProvider } from "@/lib/subscription/core/provider-regist
 import { useAccounts, useSubscriptionProviders } from "@/lib/subscription/core/hooks"
 import { canUseCogniaModels } from "@/lib/ai/agent/external/config/gateway-task"
 import { filterCogniaGatewayModels } from "@/lib/ai/agent/external/config/cognia-model-options"
+import { Surface } from "@/components/surface/surface"
 import { ProviderModelList } from "@/components/settings/provider/provider-model-list"
 import { ResponsivePicker } from "@/components/shared/responsive-picker"
 import { Button } from "@/components/ui/button"
@@ -151,7 +152,7 @@ export function CogniaModelPicker({
     ? resolveModelMeta(value.providerId, value.modelId, scopedSettings, scopedCustomProviders)
     : undefined
   return (
-    <div className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
+    <Surface className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3">
       <div className="flex items-center justify-between gap-3">
         <Label htmlFor={id}>{t("enable")}</Label>
         <Switch
@@ -287,7 +288,7 @@ export function CogniaModelPicker({
           )}
         </>
       )}
-    </div>
+    </Surface>
   )
 }
 

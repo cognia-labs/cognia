@@ -37,7 +37,7 @@
  */
 
 import type { PlanStatus } from "@/types/agent/plan"
-import { appendPlanEvent, getPlan, updatePlan } from "@/lib/db/plans"
+import { appendPlanEvent, commitPlanStepDispatch, getPlan, updatePlan } from "@/lib/db/plans"
 import {
   defaultLifecycleFirer,
   firePostCallHooks,
@@ -150,10 +150,10 @@ export async function advancePlanToNextStep(
   // Stamped with this renderer's boot id below; the lock is what tells another
   // window's recovery sweep that this renderer (and its turn) is still alive.
   holdPlanRendererLock()
-  const dispatchedAt = Date.now()
+  const pending = { stepId: next.id, bootId: PLAN_RENDERER_BOOT_ID, dispatchedAt: Date.now() }
   const attempt = (next.attempts ?? 0) + 1
   const applied = applyStepStatus(plan.steps, next.id, "in_progress", {
-    startedAt: dispatchedAt,
+    startedAt: pending.dispatchedAt,
     attempts: attempt,
   })
   await updatePlan(planId, {
@@ -161,7 +161,7 @@ export async function advancePlanToNextStep(
     totalSteps: applied.totalSteps,
     completedSteps: applied.completedSteps,
     currentStepId: next.id,
-    turnDispatch: { stepId: next.id, bootId: PLAN_RENDERER_BOOT_ID, dispatchedAt },
+    turnDispatch: pending,
   })
   await appendPlanEvent({
     planId,
@@ -188,11 +188,20 @@ export async function advancePlanToNextStep(
     stepId: next.id,
     stepTitle: next.title,
   })
+  // The hook can outlive a cancellation or retry. Only the winning dispatch
+  // may pause the plan, arm the watchdog or hand a prompt to the caller.
+  const dispatchedAt = Date.now()
+  const committed = await commitPlanStepDispatch(
+    planId,
+    capturedGenerationId,
+    pending,
+    pre.block ? null : dispatchedAt
+  )
+  if (!committed) return { kind: "stale", reason: "step dispatch changed during hooks" }
   if (pre.block) {
     // Pause, do not fail: the plan is fine, a policy said not now. The user can
     // fix the hook and resume from the tracker dock. No turn goes out, so the
     // dispatch stamp is withdrawn and nothing is armed.
-    await updatePlan(planId, { status: "paused", turnDispatch: undefined })
     await appendPlanEvent({
       planId,
       kind: "exit",
@@ -227,10 +236,25 @@ export async function advancePlanToNextStep(
  * first step (approval), a user retry / skip / resume, and the runtime closing
  * a FAILED step's bracket all speak as one agent to a settings.json hook.
  */
-export function chatPlanStepHooks(planId: string, sessionId: string): PlanTurnHookDeps {
+export async function chatPlanStepHooks(
+  planId: string,
+  sessionId: string
+): Promise<PlanTurnHookDeps> {
+  const [{ getSession }, { resolveEffectiveCwdForSession }] = await Promise.all([
+    import("@/lib/db/sessions"),
+    import("@/lib/chat/session-effective-cwd"),
+  ])
+  const session = await getSession(sessionId)
+  const cwd = session ? await resolveEffectiveCwdForSession(session) : null
   return {
     firer: defaultLifecycleFirer,
-    hookContext: { agentId: "plan-step", agentKind: "plan-step", agentRef: planId, sessionId },
+    hookContext: {
+      agentId: "plan-step",
+      agentKind: "plan-step",
+      agentRef: planId,
+      sessionId,
+      ...(cwd ? { cwd } : {}),
+    },
   }
 }
 

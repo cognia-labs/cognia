@@ -21,6 +21,8 @@ jest.mock("@/hooks/agent/use-code-host-capability", () => ({
   }),
 }))
 
+const mockSaveChoice = jest.fn(async () => undefined)
+jest.mock("@/lib/db/sessions", () => ({ updateSession: () => mockSaveChoice() }))
 // The executor reads Dexie; the chip only needs its answer. Mutable so a test
 // can put the conversation on a Squad without a database.
 const executorState = {
@@ -79,6 +81,14 @@ describe("CompositionChip", () => {
     })
   })
 
+  it("shows the effective Standard fallback for an old workbench-only choice", () => {
+    act(() => {
+      useAgentRuntimeStore.setState({ sessionCompositions: { s1: { presetId: "creator" } } })
+    })
+    renderChip({ sessionId: "s1" })
+    expect(screen.getByTestId("composition-chip")).toHaveTextContent("Standard")
+    expect(screen.getByTestId("composition-chip-warning-dot")).toBeInTheDocument()
+  })
   it("names the preset the next turn will run as", () => {
     renderChip({ sessionId: "s1" })
 
@@ -111,6 +121,11 @@ describe("CompositionChip", () => {
     expect(screen.getByTestId("composition-chip")).toHaveTextContent("Minimal")
   })
 
+  it("shows the session permission in the advanced panel", async () => {
+    renderChip({ sessionId: "s1", sessionPermission: "plan", layout: "split" })
+    await userEvent.click(screen.getByTestId("composition-advanced-trigger"))
+    expect(await screen.findByTestId("composition-summary")).toHaveTextContent("Read-only")
+  })
   it("writes a change to the session, leaving other sessions and the default alone", async () => {
     renderChip({ sessionId: "s1" })
 
@@ -333,6 +348,15 @@ describe("CompositionChip — executor", () => {
     executorState.squadName = "Research Squad"
     renderChip({ sessionId: "s1" })
     expect(screen.getByTestId("composition-chip")).toHaveTextContent("Research Squad")
+  })
+
+  it("only offers executor choices when an official engine owns the prompt", async () => {
+    executorState.squadId = "sq-1"
+    executorState.squadName = "Research Squad"
+    renderChip({ sessionId: "s1", executorOnly: true })
+    await userEvent.click(screen.getByTestId("composition-chip"))
+    expect(screen.getByTestId("executor-single-agent")).toBeVisible()
+    expect(screen.queryByRole("combobox")).toBeNull()
   })
 
   it("flags a binding whose Squad is gone rather than falling back silently", () => {

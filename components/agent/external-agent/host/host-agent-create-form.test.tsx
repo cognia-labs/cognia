@@ -105,6 +105,8 @@ type CreateResult = Awaited<ReturnType<HostExternalAgentConfigsState["create"]>>
 function setHost(over: Partial<HostExternalAgentConfigsState> = {}) {
   hostState.current = {
     configs: [],
+    pendingCleanups: [],
+    retryCleanup: jest.fn(async () => true),
     loading: false,
     loaded: true,
     unavailable: null,

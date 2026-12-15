@@ -6,10 +6,34 @@
 
 jest.mock("@/lib/db/plans", () => ({
   getPlan: jest.fn(),
+  commitPlanStepDispatch: jest.fn(async (id, _generation, dispatch, dispatchedAt) => {
+    await updatePlan(
+      id,
+      dispatchedAt === null
+        ? { status: "paused", turnDispatch: undefined }
+        : { turnDispatch: { ...dispatch, dispatchedAt } }
+    )
+    return true
+  }),
   updatePlan: jest.fn(),
   appendPlanEvent: jest.fn(),
 }))
 jest.mock("./notify", () => ({ emitPlanStatus: jest.fn() }))
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: jest.fn(async (id: string) => (id === "ses_a" ? { projectId: "owner" } : undefined)),
+}))
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: {
+    getState: () => ({
+      activeProjectId: "other",
+      projects: [
+        { id: "other", roots: [{ path: "/other" }] },
+        { id: "owner", roots: [{ path: "/repo" }] },
+      ],
+    }),
+  },
+}))
+jest.mock("@/stores/settings", () => ({ useSettingsStore: { getState: () => ({}) } }))
 jest.mock("./runtime", () => ({ getPlanRuntime: jest.fn() }))
 // The watchdog is exercised in its own suite; here only the arm / disarm
 // contract with the driver is pinned.
@@ -573,14 +597,15 @@ describe("step supervision", () => {
 })
 
 describe("chatPlanStepHooks", () => {
-  it("speaks as the plan-step agent with the chat session, like the chat hook does", () => {
-    expect(chatPlanStepHooks("p1", "ses_a")).toEqual({
+  it("speaks as the plan-step agent in the owning session's effective directory", async () => {
+    expect(await chatPlanStepHooks("p1", "ses_a")).toEqual({
       firer: defaultLifecycleFirer,
       hookContext: {
         agentId: "plan-step",
         agentKind: "plan-step",
         agentRef: "p1",
         sessionId: "ses_a",
+        cwd: "/repo",
       },
     })
   })

@@ -131,6 +131,28 @@ function step(id: string, over: Partial<PlanStep> = {}): PlanStep {
 }
 
 describe("refinePlanSteps", () => {
+  it("skips the model when the source is withheld", async () => {
+    const c = client('{"steps":["x"]}')
+    jest.mocked(preparePersonalDerivedHistory).mockResolvedValueOnce({
+      messages: [{ id: "plan-refine:p1" }],
+      visibilityDigest: "withheld",
+      withheldMessageIds: ["plan-refine:p1"],
+      readers: [],
+    })
+    expect(
+      await refinePlanSteps(
+        plan([step("a")]),
+        {
+          planId: "p1",
+          refinementType: "repair",
+          trigger: "manual",
+        },
+        c
+      )
+    ).toBeNull()
+    expect(c.complete).not.toHaveBeenCalled()
+  })
+
   it("returns revised titles + reasoning", async () => {
     const c = client('{"steps":["x","y"],"reasoning":"split step"}')
     const res = await refinePlanSteps(

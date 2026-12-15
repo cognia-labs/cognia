@@ -39,6 +39,12 @@ interface AskUserState {
   ) => Promise<AskUserAnswer>
   /** Resolve the active prompt and promote the next queued one. */
   resolveActive: (answer: AskUserAnswer) => void
+  /**
+   * Resolve one prompt, active or still queued, by id. A surface that shows
+   * each session its own questions (the CLI's panes) answers its own without
+   * waiting for another session's to be answered first.
+   */
+  resolveRequest: (id: string, answer: AskUserAnswer) => void
 }
 
 export const useAskUserStore = create<AskUserState>((set, get) => ({
@@ -80,6 +86,17 @@ export const useAskUserStore = create<AskUserState>((set, get) => ({
     active.resolve(answer)
     const [next, ...rest] = queue
     set({ active: next ?? null, queue: rest })
+  },
+  resolveRequest: (id, answer) => {
+    const { active, queue } = get()
+    if (active?.id === id) {
+      get().resolveActive(answer)
+      return
+    }
+    const pending = queue.find((item) => item.id === id)
+    if (!pending) return
+    pending.resolve(answer)
+    set({ queue: queue.filter((item) => item !== pending) })
   },
 }))
 

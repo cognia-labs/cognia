@@ -32,6 +32,32 @@ describe("useCustomModeStore persistence", () => {
     expect(typeof mode.lastUsedAt).toBe("string")
   })
 
+  it("isolates incompatible old imports from valid presets on restart", async () => {
+    const mode = useCustomModeStore.getState().createMode({ id: "valid", name: "Valid" })
+    const invalid = { ...mode, id: "broken", tools: { name: "Read" } }
+    const invalidDate = { ...mode, id: "undated", updatedAt: "not-a-date" }
+    window.localStorage.setItem(
+      "cognia-custom-modes",
+      JSON.stringify({
+        version: 0,
+        state: { customModes: { valid: mode, broken: invalid, undated: invalidDate } },
+      })
+    )
+    const published: string[][] = []
+    const unsubscribe = useCustomModeStore.subscribe((state) =>
+      published.push(Object.keys(state.customModes))
+    )
+    await useCustomModeStore.persist.rehydrate()
+    unsubscribe()
+    expect(published).toEqual([["valid"]])
+    expect(Object.keys(useCustomModeStore.getState().customModes)).toEqual(["valid"])
+    expect(useCustomModeStore.getState().rejectedImports).toEqual({
+      broken: JSON.parse(JSON.stringify(invalid)),
+      undated: JSON.parse(JSON.stringify(invalidDate)),
+    })
+    expect(() => useCustomModeStore.getState().recordModeUsage("valid")).not.toThrow()
+  })
+
   it("rehydrates Date strings back into Date objects", async () => {
     const past = new Date("2024-01-01T00:00:00.000Z")
     window.localStorage.setItem(

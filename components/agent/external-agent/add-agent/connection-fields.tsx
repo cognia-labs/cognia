@@ -12,6 +12,7 @@
 import { useTranslations } from "next-intl"
 import { ChevronDown } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -44,9 +45,9 @@ export interface ConnectionFieldsProps {
 
 function Warning({ children }: { children: React.ReactNode }) {
   return (
-    <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+    <Surface className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
       {children}
-    </div>
+    </Surface>
   )
 }
 
@@ -150,7 +151,7 @@ export function ConnectionFields({ form, planeWarning }: ConnectionFieldsProps) 
 
       {isOpenCode ? (
         <>
-          <div className="rounded-md border border-transparent bg-muted/50 p-3">
+          <Surface className="rounded-md border border-transparent bg-muted/50 p-3">
             <ToggleRow
               id="auto-spawn"
               label={tManager("autoSpawnServer")}
@@ -158,7 +159,7 @@ export function ConnectionFields({ form, planeWarning }: ConnectionFieldsProps) 
               checked={data.autoSpawnServer}
               onCheckedChange={(value) => setField("autoSpawnServer", value)}
             />
-          </div>
+          </Surface>
           {data.autoSpawnServer ? (
             <>
               {planeWarning && (
@@ -337,7 +338,7 @@ export function ConnectionFields({ form, planeWarning }: ConnectionFieldsProps) 
               />
             </>
           ) : (
-            <div className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
+            <Surface className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
               <ToggleRow
                 id="bare-flag"
                 label={tSettings("passBareFlag")}
@@ -352,7 +353,7 @@ export function ConnectionFields({ form, planeWarning }: ConnectionFieldsProps) 
                 checked={data.debug}
                 onCheckedChange={(value) => setField("debug", value)}
               />
-            </div>
+            </Surface>
           )}
         </>
       ) : isOpenCodeV2 ? null : (

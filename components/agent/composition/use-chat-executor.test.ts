@@ -78,6 +78,10 @@ describe("useChatExecutor", () => {
       await result.current.select("sq-1")
     })
     expect((await getSession("s1"))?.squadId).toBe("sq-1")
+    expect((await getSession("s1"))?.composition).toMatchObject({
+      orchestration: "team",
+      orchestrationRef: "sq-1",
+    })
   })
 
   it("actually CLEARS the column when going back to a single agent", async () => {
@@ -92,6 +96,7 @@ describe("useChatExecutor", () => {
     })
     const row = await getSession("s1")
     expect(row?.squadId).toBeUndefined()
+    expect(row?.composition?.orchestration).toBe("direct")
     expect(Object.hasOwn(row ?? {}, "squadId")).toBe(false)
   })
 

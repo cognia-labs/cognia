@@ -29,6 +29,30 @@ describe("useAskUserStore", () => {
     expect(useAskUserStore.getState().active?.request.question).toBe("q2")
   })
 
+  it("resolves a queued prompt by id without touching the active one", async () => {
+    const store = useAskUserStore.getState()
+    const p1 = store.enqueue({ question: "q1", options: [], multiSelect: false, allowText: true })
+    const p2 = store.enqueue({ question: "q2", options: [], multiSelect: false, allowText: true })
+    const queued = useAskUserStore.getState().queue[0]!
+    useAskUserStore
+      .getState()
+      .resolveRequest(queued.id, { selected: [], text: "second", cancelled: false })
+    await expect(p2).resolves.toMatchObject({ text: "second" })
+    expect(useAskUserStore.getState().active?.request.question).toBe("q1")
+    expect(useAskUserStore.getState().queue).toHaveLength(0)
+    const active = useAskUserStore.getState().active!
+    useAskUserStore
+      .getState()
+      .resolveRequest(active.id, { selected: [], text: "first", cancelled: false })
+    await expect(p1).resolves.toMatchObject({ text: "first" })
+    expect(useAskUserStore.getState().active).toBeNull()
+    // An id no longer pending changes nothing.
+    useAskUserStore
+      .getState()
+      .resolveRequest(active.id, { selected: [], text: "late", cancelled: false })
+    expect(useAskUserStore.getState()).toMatchObject({ active: null, queue: [] })
+  })
+
   // A12: the prompt keeps the tool call that asked, so a surface can find that
   // turn instead of guessing the newest message.
   it("records the asking tool call alongside the session", () => {

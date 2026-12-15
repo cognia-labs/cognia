@@ -9,6 +9,7 @@
 
 import { useTranslations } from "next-intl"
 import type { CharacterRuntimeBinding } from "@cognia/agent-config-types"
+import { Surface } from "@/components/surface/surface"
 import { Label } from "@/components/ui/label"
 import { AgentRuntimeSelector } from "@/components/agent/mode/runtime-selector"
 import { useAgentRuntimeCatalog } from "@/hooks/agent/use-agent-runtime-catalog"
@@ -35,7 +36,7 @@ export function AgentRuntimeField({ value, onChange, disabled }: AgentRuntimeFie
       : undefined
 
   return (
-    <div
+    <Surface
       className="space-y-1.5 rounded-md border border-transparent bg-muted/50 p-3"
       data-testid="agent-runtime-field"
     >
@@ -65,6 +66,6 @@ export function AgentRuntimeField({ value, onChange, disabled }: AgentRuntimeFie
           {row.warning}
         </p>
       ) : null}
-    </div>
+    </Surface>
   )
 }

@@ -43,6 +43,7 @@ describe("custom-mode-store initial-state", () => {
   it("matches the expected default shape", () => {
     expect(initialState).toEqual({
       customModes: {},
+      rejectedImports: {},
       activeModeId: null,
       isGenerating: false,
       generationError: null,

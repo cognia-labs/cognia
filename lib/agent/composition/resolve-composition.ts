@@ -61,7 +61,17 @@ export const DEFAULT_HOST_DEFAULTS: CompositionHostDefaults = {
   autonomy: "autopilot",
 }
 
+/** The selected session takes precedence, except for an explicit read-only request. */
+export function permissionPreference(
+  session?: AgentPermissionMode,
+  selected?: AgentPermissionMode,
+  mode?: AgentPermissionMode
+) {
+  return selected === "plan" || mode === "plan" ? "plan" : (session ?? selected ?? mode)
+}
+
 export interface ResolveCompositionInput {
+  sessionPermission?: AgentPermissionMode
   /** The session's selection. Absent means "migrate `legacyModeId`". */
   selection?: AgentCompositionSelectionV1
   /** Legacy `agentModeId`, used only when there is no modern selection. */
@@ -124,6 +134,10 @@ export function resolveComposition(input: ResolveCompositionInput): UndigestedCo
   let selection: AgentCompositionSelectionV1
   if (input.selection) {
     selection = input.selection
+    if (selection.legacyModeId && selection.presetId === STANDARD_PRESET_ID) {
+      const { warning } = selectionFromLegacyModeId(selection.legacyModeId, new Set())
+      if (warning) warnings.push(warning)
+    }
   } else {
     const knownPresetIds = new Set(input.presets.map((preset) => preset.id))
     const migrated = selectionFromLegacyModeId(input.legacyModeId, knownPresetIds)
@@ -166,7 +180,13 @@ export function resolveComposition(input: ResolveCompositionInput): UndigestedCo
 
   // --- authority -----------------------------------------------------------
   const requestedAuthority: AgentPermissionMode =
-    selection.authority ?? preset.recommends?.authority ?? hostDefaults.authority
+    permissionPreference(
+      input.sessionPermission,
+      selection.authority,
+      preset.legacyModeId ? preset.recommends?.authority : undefined
+    ) ??
+    preset.recommends?.authority ??
+    hostDefaults.authority
 
   let authority = requestedAuthority
   if (preset.maxAuthority) {

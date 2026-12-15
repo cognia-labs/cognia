@@ -10,6 +10,7 @@
 import { useTranslations } from "next-intl"
 import { ExternalLink } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { getExternalAgentEcosystemAdapter } from "@/lib/ai/agent/external/ecosystem-adapters"
@@ -108,7 +109,7 @@ export function PresetGuidance({ presetId, preset, detection, className }: Prese
           <div className="space-y-1">
             <p className="font-medium">{tManager("otherOfficialSurfaces")}</p>
             {relatedSurfaces.map((surface) => (
-              <div key={surface.id} className="rounded-sm border bg-muted/40 px-2 py-1.5">
+              <Surface key={surface.id} className="rounded-sm border bg-muted/40 px-2 py-1.5">
                 <div className="flex items-center gap-2">
                   <span>{surface.name}</span>
                   <Badge variant="secondary" className="text-[10px]">
@@ -118,16 +119,16 @@ export function PresetGuidance({ presetId, preset, detection, className }: Prese
                 <p className="mt-1 text-muted-foreground">
                   {surface.limitationNote ?? surface.setupHint ?? surface.description}
                 </p>
-              </div>
+              </Surface>
             ))}
           </div>
         )}
       </div>
 
       {envVarHint && (
-        <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+        <Surface className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           <span className="font-medium">{tManager("noteLabel")}:</span> {envVarHint}
-        </div>
+        </Surface>
       )}
     </div>
   )

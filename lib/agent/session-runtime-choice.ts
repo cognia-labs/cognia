@@ -5,7 +5,7 @@
  * `ChatSession.runtimeRef` names what runs the next turn: Claude Code or the
  * Cognia loop in the sidecar, a local external agent, or a paired Host's
  * configuration. `ChatSession.composition` is its mode composition, and
- * `ChatSession.engineMode` how an official engine runs (enhanced or pure).
+ * `ChatSession.engineMode` the mode interpreted by that lane.
  * All are written here and read from the row by code that holds it; the lane
  * and composition are also mirrored into the runtime store's cache for
  * components that need them synchronously.
@@ -21,6 +21,13 @@ import {
   type BuiltinRuntimeRef,
 } from "@/lib/ai/agent/runtime-catalog/types"
 import { selectNewThreadRuntimeRef, useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
+import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
+import {
+  HostStateActionNotOfferedError,
+  aiSdkMinimalAvailableIn,
+  hostStateActionOfferedHere,
+} from "@/lib/sync/host-state-offered-actions"
+import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { appPresetIds } from "@/lib/agent/composition/app-preset-catalog"
 import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
 
@@ -31,7 +38,14 @@ type ChoiceRow = Pick<ChatSession, "id" | "runtimeRef" | "composition">
  * before the write must not put the old choice back into the cache, and a
  * send that reads the row in that window must still run on the new choice.
  */
-const pendingWrites = new Map<string, number>()
+export type ChoiceSync =
+  "local" | { jobId: string; sessionId: string } | "unsupported" | "sync-failed"
+const pendingWrites = new Map<string, { tail: Promise<void>; committed: ChoiceRow }>()
+
+/** Before reading the executor row, wait for choices made before this send. */
+export function pendingSessionChoice(sessionId: string): Promise<void> | undefined {
+  return pendingWrites.get(sessionId)?.tail
+}
 
 type ChoicePatch = Partial<Pick<ChatSession, "runtimeRef" | "composition" | "engineMode">>
 
@@ -51,7 +65,16 @@ export async function chooseSessionChoices(
   sessionId: string,
   patch: ChoicePatch,
   options: { local?: boolean } = {}
-): Promise<void> {
+): Promise<ChoiceSync> {
+  if (
+    patch.engineMode === "minimal" &&
+    (!aiSdkMinimalAvailableIn(getRuntimeSnapshot()) ||
+      !hostStateActionOfferedHere("session.runtime"))
+  ) {
+    // No local write happened. A resolved "unsupported" would incorrectly tell
+    // the user their selection was saved on this device.
+    throw new HostStateActionNotOfferedError("session.runtime")
+  }
   const store = useAgentRuntimeStore.getState()
   store.rememberSessionChoices([
     {
@@ -61,29 +84,53 @@ export async function chooseSessionChoices(
         "composition" in patch ? patch.composition : store.sessionCompositions[sessionId],
     },
   ])
-  pendingWrites.set(sessionId, (pendingWrites.get(sessionId) ?? 0) + 1)
-  try {
+  // Serialize edits to one row. Only the last writer reconciles the optimistic
+  // cache, using the last successful local write even if Host sync failed.
+  const queue = pendingWrites.get(sessionId) ?? {
+    tail: Promise.resolve(),
+    committed: {
+      id: sessionId,
+      runtimeRef: store.sessionRuntimeRefs[sessionId],
+      composition: store.sessionCompositions[sessionId],
+    },
+  }
+  pendingWrites.set(sessionId, queue)
+  const write = queue.tail.then(async (): Promise<ChoiceSync> => {
     const { updateSession } = await import("@/lib/db/sessions")
-    await updateSession(sessionId, patch)
-    if (!options.local) await shareWithHost(sessionId, patch)
+    const policy = patch.composition?.orchestration
+    await updateSession(sessionId, {
+      ...patch,
+      ...(patch.composition
+        ? { squadId: policy === "team" ? patch.composition?.orchestrationRef : undefined }
+        : {}),
+    })
+    queue.committed = { ...queue.committed, ...patch }
+    if (options.local) return "local"
+    return shareWithHost(sessionId, patch)
+  })
+  // Let subsequent changes proceed independently of this caller's rejection.
+  const tail = write.then(
+    () => undefined,
+    () => undefined
+  )
+  queue.tail = tail
+  try {
+    return await write
   } finally {
-    const left = (pendingWrites.get(sessionId) ?? 1) - 1
-    if (left > 0) pendingWrites.set(sessionId, left)
-    else pendingWrites.delete(sessionId)
+    if (queue.tail === tail) {
+      pendingWrites.delete(sessionId)
+      store.rememberSessionChoices([queue.committed])
+    }
   }
 }
 
-async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<void> {
+async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<ChoiceSync> {
   const engine = patch.runtimeRef?.kind === "builtin" ? patch.runtimeRef.engine : undefined
   const { composition, engineMode } = patch
-  if (!engine && !composition && !engineMode) return
-  const [{ enqueueHostStateIntentIfAvailable }, { HostStateActionNotOfferedError }] =
-    await Promise.all([
-      import("@/lib/db/mobile-outbound-queue"),
-      import("@/lib/sync/host-state-offered-actions"),
-    ])
+  if (!engine && !composition && !engineMode) return "local"
+  const { enqueueHostStateIntentIfAvailable } = await import("@/lib/db/mobile-outbound-queue")
   try {
-    await enqueueHostStateIntentIfAvailable({
+    const job = await enqueueHostStateIntentIfAvailable({
       sessionId,
       action: {
         kind: "session.runtime",
@@ -92,9 +139,12 @@ async function shareWithHost(sessionId: string, patch: ChoicePatch): Promise<voi
         ...(engineMode ? { engineMode } : {}),
       },
     })
+    if (job) return { jobId: job.id, sessionId }
+    return getActiveRuntimeTargetContext() ? "sync-failed" : "local"
   } catch (error) {
     // A Host from before the intent keeps its own pick for its turns.
-    if (error instanceof HostStateActionNotOfferedError) return
+    if (error instanceof HostStateActionNotOfferedError) return "unsupported"
+    if (composition) return "sync-failed"
     throw error
   }
 }
@@ -145,13 +195,16 @@ export function compositionFromModeId(modeId: string): AgentCompositionSelection
 export async function chooseSessionComposition(
   sessionId: string,
   selection: AgentCompositionSelectionV1
-): Promise<void> {
-  await chooseSessionChoices(sessionId, { composition: selection })
+): Promise<ChoiceSync> {
+  return chooseSessionChoices(sessionId, { composition: selection })
 }
 
-/** Run this thread's official engine in `mode` from its next turn on (ADR-0268 §2). */
-export async function chooseSessionEngineMode(sessionId: string, mode: EngineMode): Promise<void> {
-  await chooseSessionChoices(sessionId, { engineMode: mode })
+/** Apply the lane's mode on the next turn and surface the Host's sync result. */
+export async function chooseSessionEngineMode(
+  sessionId: string,
+  mode: EngineMode
+): Promise<ChoiceSync> {
+  return chooseSessionChoices(sessionId, { engineMode: mode })
 }
 
 /**

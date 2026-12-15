@@ -28,7 +28,7 @@ import {
   type AgentOrchestrationPolicy,
 } from "@cognia/agent-config-types/agent-composition"
 import type { HostProfile } from "@/lib/platform/capabilities"
-import { verificationAvailableOn } from "./verified-fresh-agent"
+import { verificationUnavailableReason } from "./verified-fresh-agent"
 
 /**
  * Executors a chat turn can be handed to today.
@@ -45,7 +45,7 @@ export const CHAT_SUPPORTED_ORCHESTRATIONS: readonly AgentOrchestrationPolicy[] 
 
 /** Why a policy is not selectable here. Each maps to its own i18n hint. */
 export type OrchestrationUnavailableReason =
-  "viaMention" | "viaSlashCommand" | "notImplemented" | "companionShell"
+  "viaMention" | "viaSlashCommand" | "notImplemented" | "companionShell" | "webStandalone"
 
 const REASONS: Partial<Record<AgentOrchestrationPolicy, OrchestrationUnavailableReason>> = {
   subagent: "viaMention",
@@ -68,12 +68,8 @@ export function chatOrchestrationUnavailableReason(
   context: OrchestrationAvailabilityContext = {}
 ): OrchestrationUnavailableReason | null {
   if (CHAT_SUPPORTED_ORCHESTRATIONS.includes(policy)) {
-    if (
-      policy === "verified-fresh-agent" &&
-      context.hostProfile &&
-      !verificationAvailableOn(context.hostProfile)
-    ) {
-      return "companionShell"
+    if (policy === "verified-fresh-agent" && context.hostProfile) {
+      return verificationUnavailableReason(context.hostProfile)
     }
     return null
   }

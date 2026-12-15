@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
+import { Surface } from "@/components/surface/surface"
 import { ComputerUseTargetPicker as TargetPicker } from "@/components/chat/composer/computer-use-target-picker"
 import { getCharacter } from "@/lib/db/characters"
 import { unbindManagedDesktop } from "@/lib/sandbox/managed-desktop-binding"
@@ -173,7 +174,7 @@ function MemoryPolicyEditor({
   }
 
   return (
-    <div className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
+    <Surface className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
       <div className="space-y-1">
         <Label className="text-xs font-medium">{t("title")}</Label>
         <p className="text-[10px] text-muted-foreground">{t("description")}</p>
@@ -224,7 +225,7 @@ function MemoryPolicyEditor({
           </div>
         </fieldset>
       ))}
-    </div>
+    </Surface>
   )
 }
 
@@ -530,7 +531,7 @@ export function CharacterEditor({
       </div>
 
       {/* ADR-0030 v2 — persona (tone / personality / opening / exemplars) */}
-      <div className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
         <Label className="text-xs font-medium">{tEditor("persona.title")}</Label>
         <p className="text-[10px] text-muted-foreground">{tEditor("persona.description")}</p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -574,9 +575,9 @@ export function CharacterEditor({
             {tEditor("persona.exemplarPromptsHint")}
           </p>
         </div>
-      </div>
+      </Surface>
 
-      <div className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
         <div>
           <Label className="text-xs font-medium">{tEditor("routing.title")}</Label>
           <p className="text-[10px] text-muted-foreground">{tEditor("routing.description")}</p>
@@ -626,7 +627,7 @@ export function CharacterEditor({
             />
           </div>
         </div>
-      </div>
+      </Surface>
 
       <AgentRuntimeField
         value={s.runtime}
@@ -697,7 +698,7 @@ export function CharacterEditor({
         </div>
       </div>
 
-      <div className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-3 rounded-md border border-transparent bg-muted/50 p-3">
         <div className="flex items-start justify-between gap-3">
           <div>
             <Label className="text-xs font-medium">{tEditor("execution.envTitle")}</Label>
@@ -838,7 +839,7 @@ export function CharacterEditor({
             </div>
           )
         })}
-      </div>
+      </Surface>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
@@ -879,7 +880,7 @@ export function CharacterEditor({
         />
       </div>
 
-      <div className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
         <div className="flex items-center justify-between gap-3">
           <Label className="cursor-pointer text-xs">{tGeneral("bareMode")}</Label>
           <Switch
@@ -1047,7 +1048,7 @@ export function CharacterEditor({
           </Select>
           <p className="text-[10px] text-muted-foreground">{tAccount("description")}</p>
         </div>
-      </div>
+      </Surface>
 
       <TwinBindingSection
         value={{ twinId: s.twinId, twinSettings: s.twinSettings }}
@@ -1112,7 +1113,7 @@ export function CharacterEditor({
       />
 
       {/* ADR-0030 v2 — voice profile (rides the existing TTS subsystem) */}
-      <div className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
         <Label className="text-xs font-medium">{tEditor("voice.title")}</Label>
         <p className="text-[10px] text-muted-foreground">{tEditor("voice.description")}</p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1203,10 +1204,10 @@ export function CharacterEditor({
             />
           </div>
         )}
-      </div>
+      </Surface>
 
       {/* ADR-0030 v2 — platform availability (empty = all) */}
-      <div className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
+      <Surface className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3">
         <Label className="text-xs font-medium">{tEditor("platforms.title")}</Label>
         <p className="text-[10px] text-muted-foreground">{tEditor("platforms.description")}</p>
         <div className="flex flex-wrap gap-1.5">
@@ -1231,7 +1232,7 @@ export function CharacterEditor({
             )
           })}
         </div>
-      </div>
+      </Surface>
 
       <AdvancedOverridesSection
         value={s.overrides}
@@ -1338,7 +1339,7 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
   }
 
   return (
-    <div className="space-y-3 rounded-md border border-transparent bg-muted/40 p-3 pl-4">
+    <Surface className="space-y-3 rounded-md border border-transparent bg-muted/40 p-3 pl-4">
       <div className="flex items-center justify-between gap-3">
         <div className="space-y-0.5">
           <Label className="cursor-pointer text-xs">{t("requireConsent.label")}</Label>
@@ -1409,7 +1410,7 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
           </div>
         )}
       </div>
-    </div>
+    </Surface>
   )
 }
 

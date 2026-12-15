@@ -44,10 +44,10 @@ import {
 } from "./_parse-helpers"
 
 const ACCEPTED = [".md", ".markdown"]
-const PATH_HINT = ".pi/agents/"
+const PATH_HINTS = [".pi/agents/", ".pi/agent/agents/"]
 
-/** Pi's thinking levels; anything else is passed through with a warning. */
-const THINKING_LEVELS = new Set(["low", "medium", "high"])
+/** Pi's full 7-level thinking ladder; anything else is passed through with a warning. */
+const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
 
 export const piAdapter: SubagentSourceAdapter = {
   id: "pi",
@@ -56,11 +56,11 @@ export const piAdapter: SubagentSourceAdapter = {
   acceptedExtensions: ACCEPTED,
 
   detect(input) {
-    const hits = input.files.filter(
-      (f) =>
-        fileMatchesAnyExt(f.filename, ACCEPTED) &&
-        f.sourcePath.replace(/\\/g, "/").includes(PATH_HINT)
-    )
+    const hits = input.files.filter((f) => {
+      if (!fileMatchesAnyExt(f.filename, ACCEPTED)) return false
+      const normalized = f.sourcePath.replace(/\\/g, "/")
+      return PATH_HINTS.some((hint) => normalized.includes(hint))
+    })
     if (hits.length === 0) return "no"
     if (hits.length === input.files.length) return "match"
     return "maybe"

@@ -95,7 +95,13 @@ export function validatePlanStepParams(kind: PlanStepKind, raw: unknown): PlanSt
     case "sub_workflow": {
       const workflowId = str(p.workflowId)
       if (!workflowId) return { error: "missing" }
-      return { params: { kind: "sub_workflow", workflowId } }
+      return {
+        params: {
+          kind: "sub_workflow",
+          workflowId,
+          ...(p.triggerPayload !== undefined ? { triggerPayload: p.triggerPayload } : {}),
+        },
+      }
     }
     case "tool_call": {
       const toolName = str(p.toolName)

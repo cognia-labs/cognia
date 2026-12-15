@@ -46,6 +46,44 @@ describe("useCustomModeStore actions", () => {
     expect(created.name).toBe("New Custom Mode")
   })
 
+  it.each([
+    { maxTokensOverride: 0 },
+    { maxTokensOverride: -1 },
+    { maxTokensOverride: 1.2 },
+    { modelOverride: "   " },
+    { temperatureOverride: 2.5 },
+  ])("rejects %j on creation and edit before persisting it", (patch) => {
+    const store = useCustomModeStore.getState()
+    expect(() => store.createMode({ name: "Invalid", ...patch })).toThrow()
+    expect(useCustomModeStore.getState().customModes).toEqual({})
+    const valid = store.createMode({
+      name: "Valid",
+      modelOverride: "  model  ",
+      temperatureOverride: 0,
+    })
+    expect(() => store.updateMode(valid.id, patch)).toThrow()
+    expect(useCustomModeStore.getState().customModes[valid.id]).toMatchObject({
+      modelOverride: "model",
+      temperatureOverride: 0,
+    })
+  })
+
+  it("preserves zero temperature and removes cleared overrides after reload", async () => {
+    const store = useCustomModeStore.getState()
+    const mode = store.createMode({
+      name: "Valid",
+      modelOverride: "model",
+      maxTokensOverride: 12,
+      temperatureOverride: 0,
+    })
+    store.updateMode(mode.id, { modelOverride: undefined, maxTokensOverride: undefined })
+    await useCustomModeStore.persist.rehydrate()
+    const saved = useCustomModeStore.getState().customModes[mode.id]
+    expect(saved.temperatureOverride).toBe(0)
+    expect(saved.maxTokensOverride).toBeUndefined()
+    expect(saved.modelOverride).toBeUndefined()
+  })
+
   // §A-2 plugin extension: a mode contributed by a plugin carries through
   // the `source` and `pluginId` fields so the plugin manager can later
   // bulk-remove this mode by filtering on `pluginId`. User-created modes
@@ -112,6 +150,51 @@ describe("useCustomModeStore actions", () => {
   it("importMode returns null on malformed payload", () => {
     expect(useCustomModeStore.getState().importMode("{not json")).toBeNull()
     expect(useCustomModeStore.getState().importMode(JSON.stringify({ type: "wrong" }))).toBeNull()
+  })
+
+  it("names unsupported CLI fields instead of silently changing permission policy", () => {
+    const explain = jest.fn()
+    const result = useCustomModeStore
+      .getState()
+      .importMode(JSON.stringify({ name: "Reviewer", permissionMode: "dontAsk" }), explain)
+    expect(result).toBeNull()
+    expect(explain).toHaveBeenCalledWith(["permissionMode"])
+  })
+
+  it.each([
+    { tools: { name: "Read" } },
+    { tools: [null] },
+    { mcpTools: [{}] },
+    { tags: [4] },
+    { temperature: "warm" },
+    { maxTokens: -1 },
+    { systemPrompt: 1 },
+  ])("rejects malformed fields before the record reaches the catalog: %p", (fields) => {
+    expect(
+      useCustomModeStore.getState().importMode(JSON.stringify({ name: "Invalid", ...fields }))
+    ).toBeNull()
+    expect(useCustomModeStore.getState().customModes).toEqual({})
+  })
+
+  it("imports a collection in one transaction and leaves no partial records on rejection", () => {
+    const batch = (item: object) =>
+      JSON.stringify({ type: "custom-modes-collection", modes: [{ name: "A" }, item] })
+    const changed = jest.fn()
+    const dispose = useCustomModeStore.subscribe(changed)
+    try {
+      expect(
+        useCustomModeStore.getState().importModes(batch({ name: "B", outputFormat: "bad" }))
+      ).toBe(0)
+      expect(changed).not.toHaveBeenCalled()
+      expect(useCustomModeStore.getState().importModes(batch({ name: "B" }))).toBe(2)
+      expect(changed).toHaveBeenCalledTimes(1)
+      expect(Object.values(useCustomModeStore.getState().customModes).map((m) => m.name)).toEqual([
+        "A",
+        "B",
+      ])
+    } finally {
+      dispose()
+    }
   })
 
   it("exportAllModes / importModes roundtrips multiple modes", () => {

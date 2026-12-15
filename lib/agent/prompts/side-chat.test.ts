@@ -3,6 +3,7 @@ import { ASIDE_READ_ONLY_PROMPT, ASIDE_SYSTEM_PROMPT } from "./side-chat"
 
 it("ships an account-scoped side-chat contract and read-only note", () => {
   for (const def of [ASIDE_SYSTEM_PROMPT, ASIDE_READ_ONLY_PROMPT]) {
+    expect(def.consumers).toEqual(["lib/claude/session-aside-prompt.ts"])
     expect(def.scopes).toEqual(["account"])
     expect(validatePromptBody(def, def.defaultBody)).toEqual([])
   }

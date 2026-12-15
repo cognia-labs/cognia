@@ -9,7 +9,7 @@
  *    `memoryDeps`, and this module never hands it any
  *  - no twin, no project-knowledge deps, no tool history: the verifier sees
  *    exactly three things, the user's request, the main turn's final reply
- *    and, when the turn ran inside a repository, the working-tree diff
+ *    and, when captured, the turn's own changes
  *  - read-only authority (`plan`), because a headless session has nobody to
  *    answer a permission prompt and a verifier that edits is not a verifier
  *
@@ -40,19 +40,21 @@
 
 import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import type { UIMessage } from "ai"
-import type {
-  ChatSession,
-  SendContent,
-  SendOptions,
-  StoredMessage,
-} from "@cognia/agent-config-types"
+import type { ChatSession, SendContent, SendOptions } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import type { HostProfile } from "@/lib/platform/capabilities"
-import type { VerificationVerdict, VerificationVerdictPart } from "@/lib/chat/parts-extensions"
-import { flattenMessageText } from "@/lib/ai/agent/execution/sidecar-replay"
+import {
+  isVerificationVerdictPart,
+  type VerificationVerdict,
+  type VerificationVerdictPart,
+} from "@/lib/chat/parts-extensions"
+import { heldChildRunOwnership, holdChildRunOwnership } from "@/lib/execution/child-run-ownership"
+import { extractAssistantText } from "@/lib/chat/message-text"
 import { extractJson } from "@cognia/eval-core/json"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type { WorkspaceDiffSnapshot } from "@/lib/git/workspace-diff"
+import { chatTurnOutcomeOf } from "@/lib/chat/continuation"
+import { unlessAborted } from "@/lib/utils/abort"
 import { resolvePrompt, resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 
@@ -136,16 +138,32 @@ export interface VerificationPromptInput {
 
 export function buildVerificationPrompt(input: VerificationPromptInput): string {
   let diffSection: string
-  if (input.diff && input.diff.text) {
+  if (input.diff?.unavailable) {
+    diffSection = "## Turn changes\nTurn changes unavailable. Do not infer that no files changed."
+  } else if (input.diff) {
     const count = input.diff.fileCount
     diffSection = [
-      `## Working-tree diff (${count} file${count === 1 ? "" : "s"}${input.diff.truncated ? ", truncated" : ""})`,
-      "```diff",
-      input.diff.text,
-      "```",
+      `## Turn changes (${count} file${count === 1 ? "" : "s"}${input.diff.truncated ? ", truncated" : ""})`,
+      ...(input.diff.omittedFiles
+        ? [
+            `Partial evidence. ${input.diff.omittedFiles} paths omitted, including ${input.diff.readErrors ?? 0} failed reads.`,
+          ]
+        : []),
+      ...(input.diff.text
+        ? [
+            "Changes marked unknown cannot be attributed to the agent.",
+            "```diff",
+            input.diff.text,
+            "```",
+          ]
+        : [
+            input.diff.omittedFiles || input.diff.truncated
+              ? "No textual changes available."
+              : "No changes recorded.",
+          ]),
     ].join("\n")
   } else {
-    diffSection = ["## Working-tree diff", "(no repository, or nothing changed)"].join("\n")
+    diffSection = "## Turn changes\nNo working directory was attached."
   }
   return resolvePrompt(VERIFICATION_REQUEST_PROMPT, {
     values: {
@@ -201,8 +219,19 @@ export function parseVerificationVerdict(text: string): ParsedVerdict {
 
 // ---- The verification turn --------------------------------------------------
 
+type ReadSettledChanges = (
+  sessionId: string,
+  runId: number,
+  assistantMessageId: string
+) => Promise<Parameters<typeof import("@/lib/git/workspace-diff").readTurnDiff>[0]>
+
 export interface VerifiedFreshAgentTurnInput {
+  readSettledChanges?: ReadSettledChanges
+  /** The durable identity reserved before this follow-up was launched. */
+  runningCard?: VerificationVerdictPart
   mainSessionId: string
+  chatRunId?: number
+  assistantMessageId?: string
   mainSessionTitle?: string
   request: string
   reply: string
@@ -222,6 +251,9 @@ export interface VerifierSendContext {
   session: ChatSession | null
   character: null
   appSettings: unknown
+  isDispatchedSubagent: true
+  agentKind: "subagent"
+  compositionSelection: { presetId: "standard"; authority: "plan"; orchestration: "direct" }
 }
 
 export interface VerifiedFreshAgentTurnDeps {
@@ -255,7 +287,12 @@ export interface VerifiedFreshAgentTurnDeps {
     /** How the verifier's turn ended; an unfinished one cannot pass. */
     turnOutcome?: TurnOutcome
   }>
-  readDiff: (cwd: string) => Promise<WorkspaceDiffSnapshot>
+  readDiff: (
+    sessionId: string,
+    chatRunId: number | undefined,
+    assistantMessageId: string | undefined,
+    signal: AbortSignal
+  ) => Promise<WorkspaceDiffSnapshot>
   persistTranscript: (sessionId: string, messages: UIMessage[]) => Promise<void>
 }
 
@@ -263,12 +300,25 @@ export interface VerifiedFreshAgentTurnResult {
   verificationSessionId: string
   parsed: ParsedVerdict
   diffIncluded: boolean
+  diffStatus?: VerificationVerdictPart["diffStatus"]
   rawText: string
+}
+
+function verificationDiffStatus(
+  diff: WorkspaceDiffSnapshot
+): VerificationVerdictPart["diffStatus"] {
+  const incomplete = diff.truncated || diff.omittedFiles || diff.readErrors
+  if (diff.unavailable || (!diff.text && incomplete)) return "unavailable"
+  if (!diff.text) return "empty"
+  return incomplete ? "partial" : "complete"
 }
 
 export const VERIFICATION_TIMEOUT_MS = 5 * 60 * 1000
 
-async function productionTurnDeps(): Promise<VerifiedFreshAgentTurnDeps> {
+async function productionTurnDeps(
+  reservedId?: string,
+  readSettledChanges?: ReadSettledChanges
+): Promise<VerifiedFreshAgentTurnDeps> {
   const [sessions, settings, buildOptions, runner, messages, diff] = await Promise.all([
     import("@/lib/db/sessions"),
     import("@/lib/db/settings"),
@@ -278,20 +328,25 @@ async function productionTurnDeps(): Promise<VerifiedFreshAgentTurnDeps> {
     import("@/lib/git/workspace-diff"),
   ])
   return {
-    createSession: (partial) => sessions.createSession(partial),
+    createSession: (partial) =>
+      sessions.createSession(partial, undefined, reservedId ? { id: reservedId } : undefined),
     getSession: (id) => sessions.getSession(id),
     getSettings: () => settings.getSettings().catch(() => undefined),
     resolveSendOptions: (ctx) =>
       buildOptions.resolveSendOptions({
-        session: ctx.session,
-        character: ctx.character,
+        ...ctx,
         appSettings: (ctx.appSettings ?? null) as Parameters<
           typeof buildOptions.resolveSendOptions
         >[0]["appSettings"],
       }),
     runAndCapture: (sessionId, prompt, options, cap) =>
       runner.runAndCaptureAssistantReply(sessionId, prompt, options, cap),
-    readDiff: (cwd) => diff.readWorkspaceDiff(cwd),
+    readDiff: async (sessionId, chatRunId, assistantMessageId, signal) => {
+      if (chatRunId === undefined || !assistantMessageId || !readSettledChanges)
+        return diff.UNAVAILABLE_TURN_DIFF
+      const record = await readSettledChanges(sessionId, chatRunId, assistantMessageId)
+      return diff.readTurnDiff(record, { signal })
+    },
     persistTranscript: (sessionId, list) => messages.persistMessages(sessionId, list),
   }
 }
@@ -311,17 +366,30 @@ export async function runVerifiedFreshAgentTurn(
   input: VerifiedFreshAgentTurnInput,
   deps?: VerifiedFreshAgentTurnDeps
 ): Promise<VerifiedFreshAgentTurnResult> {
-  const d = deps ?? (await productionTurnDeps())
+  const timeout = AbortSignal.timeout(VERIFICATION_TIMEOUT_MS)
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout
+  signal.throwIfAborted()
+  const d =
+    deps ??
+    (await productionTurnDeps(input.runningCard?.verificationSessionId, input.readSettledChanges))
   const cwd = input.cwd?.trim() || null
 
-  const diff = cwd ? await d.readDiff(cwd).catch(() => null) : null
+  const diff = cwd
+    ? await unlessAborted(
+        d.readDiff(input.mainSessionId, input.chatRunId, input.assistantMessageId, signal),
+        signal
+      ).catch(() => {
+        signal.throwIfAborted()
+        return { text: "", fileCount: 0, truncated: false, unavailable: true }
+      })
+    : null
   const prompt = buildVerificationPrompt({ request: input.request, reply: input.reply, diff })
   // Resolved in the MAIN session's scope: the verifier session does not exist
   // yet, and a customization made for this chat should check this chat.
   const system = await resolvePromptAsync(VERIFIER_PROMPT, {
     context: { sessionId: input.mainSessionId, workspaceId: input.projectId },
   })
-  input.signal?.throwIfAborted()
+  signal.throwIfAborted()
 
   const created = await d.createSession({
     title: verificationSessionTitle(input.mainSessionTitle),
@@ -340,10 +408,15 @@ export async function runVerifiedFreshAgentTurn(
     d.getSession(verificationSessionId),
     d.getSettings(),
   ])
+  if (!session) throw new Error("Verification session unavailable")
+  signal.throwIfAborted()
   const sendOptions = await d.resolveSendOptions({
-    session: session ?? null,
+    session,
     character: null,
     appSettings,
+    isDispatchedSubagent: true,
+    agentKind: "subagent",
+    compositionSelection: { presetId: "standard", authority: "plan", orchestration: "direct" },
   })
   // Read-only, decided at THIS call site (see `lib/plugin/api/agent-turn.ts`
   // on why a headless caller must pin the mode itself). Also drop any resume
@@ -352,9 +425,10 @@ export async function runVerifiedFreshAgentTurn(
   sendOptions.permissionMode = "plan"
   delete sendOptions.resumeSessionId
 
+  signal.throwIfAborted()
   const result = await d.runAndCapture(verificationSessionId, prompt, sendOptions, {
     timeoutMs: VERIFICATION_TIMEOUT_MS,
-    ...(input.signal ? { signal: input.signal } : {}),
+    signal,
     execution: {
       kind: "subagent",
       label: `Verify ${input.mainSessionId.slice(0, 8)}`,
@@ -363,6 +437,13 @@ export async function runVerifiedFreshAgentTurn(
     },
   })
 
+  const answer = {
+    verificationSessionId,
+    parsed: verdictOfTurn(result.text, result.turnOutcome),
+    diffIncluded: Boolean(diff && diff.text),
+    ...(diff ? { diffStatus: verificationDiffStatus(diff) } : {}),
+    rawText: result.text,
+  }
   const transcript: UIMessage[] = [
     {
       id: `${verificationSessionId}:request`,
@@ -375,15 +456,33 @@ export async function runVerifiedFreshAgentTurn(
       id: result.messageId || `${verificationSessionId}:verdict`,
       role: "assistant",
       parts: [{ type: "text", text: result.text }],
+      // Keep the adjudicated verdict (including incomplete-turn downgrades)
+      // with the child in case the separate parent card update is interrupted.
+      ...(input.runningCard
+        ? {
+            metadata: { verificationVerdict: completedCard(input.runningCard, answer, Date.now()) },
+          }
+        : {}),
     },
   ]
   await d.persistTranscript(verificationSessionId, transcript).catch(() => undefined)
 
+  return answer
+}
+
+function completedCard(
+  running: VerificationVerdictPart,
+  result: VerifiedFreshAgentTurnResult,
+  completedAt: number
+): VerificationVerdictPart {
   return {
-    verificationSessionId,
-    parsed: verdictOfTurn(result.text, result.turnOutcome),
-    diffIncluded: Boolean(diff && diff.text),
-    rawText: result.text,
+    ...running,
+    status: "completed",
+    verificationSessionId: result.verificationSessionId,
+    ...result.parsed,
+    diffIncluded: result.diffIncluded,
+    ...(result.diffStatus ? { diffStatus: result.diffStatus } : {}),
+    completedAt,
   }
 }
 
@@ -403,10 +502,15 @@ export function verdictOfTurn(text: string, outcome: TurnOutcome | undefined): P
 
 // ---- The follow-up trigger --------------------------------------------------
 
-export type VerificationFollowupRefusal = "companionShell" | "noSession"
+type VerificationUnavailableReason = "companionShell" | "webStandalone"
+export type VerificationFollowupRefusal = VerificationUnavailableReason | "noSession" | "staleTurn"
 
 export interface ArmVerificationInput {
+  /** The chat controller owns the attribution tracker and its settle barrier. */
+  readSettledChanges?: ReadSettledChanges
   sessionId: string
+  turnMessageId?: string | null
+  chatRunId?: number
   /** The user's request as sent to the provider, without attachments. */
   request: string
   cwd: string | null
@@ -422,6 +526,7 @@ export interface ArmVerificationInput {
 }
 
 interface SessionSliceView {
+  runId?: number
   messages: UIMessage[]
   status: ChatStatus
   errorDiagnostic: unknown
@@ -437,12 +542,13 @@ export interface VerificationFollowupStore {
 
 export interface VerificationFollowupDeps {
   store: VerificationFollowupStore
-  persist: (sessionId: string, messages: UIMessage[]) => Promise<void>
+  persist: (sessionId: string, card: UIMessage, updateOnly: boolean) => Promise<void>
   run: (input: VerifiedFreshAgentTurnInput) => Promise<VerifiedFreshAgentTurnResult>
   hostProfile: () => HostProfile
   now: () => number
   /** Message id for the running card, minted before the verifier session exists. */
   messageId: () => string
+  sessionId?: () => string
 }
 
 export type ArmVerificationResult =
@@ -459,27 +565,42 @@ export type ArmVerificationResult =
  * Profiles without local Host capture / sidecar ownership: un-paired browser
  * (`web-standalone`) and companion shells cannot execute `runVerifiedFreshAgentTurn`.
  */
-export const VERIFICATION_DORMANT_PROFILES: readonly HostProfile[] = [
-  "web-standalone",
-  "mobile-companion",
-  "cloud-companion",
-]
+const VERIFICATION_REASONS: Record<HostProfile, VerificationUnavailableReason | null> = {
+  desktop: null,
+  headless: null,
+  "web-standalone": "webStandalone",
+  "mobile-companion": "companionShell",
+  "cloud-companion": "companionShell",
+}
 
 const activeSessionFollowups = new Map<string, () => void>()
 
 export function verificationAvailableOn(profile: HostProfile): boolean {
-  return !VERIFICATION_DORMANT_PROFILES.includes(profile)
+  return verificationUnavailableReason(profile) === null
+}
+
+export function verificationUnavailableReason(profile: HostProfile) {
+  return VERIFICATION_REASONS[profile]
 }
 
 async function productionFollowupDeps(): Promise<VerificationFollowupDeps> {
-  const [{ useChatStore }, messages, { detectHostProfile }] = await Promise.all([
-    import("@/stores/chat"),
-    import("@/lib/db/messages"),
-    import("@/lib/platform/capabilities"),
-  ])
+  const [{ useChatStore }, messages, { detectHostProfile }, { captureDatabaseScope }] =
+    await Promise.all([
+      import("@/stores/chat"),
+      import("@/lib/db/messages"),
+      import("@/lib/platform/capabilities"),
+      import("@/lib/db/schema"),
+    ])
+  const scope = captureDatabaseScope()
   return {
     store: useChatStore as unknown as VerificationFollowupStore,
-    persist: (sessionId, list) => messages.persistMessages(sessionId, list),
+    persist: (sessionId, card, updateOnly) =>
+      messages.commitMessageDelta(sessionId, {
+        scope,
+        upserts: [card],
+        requireSession: true,
+        ...(updateOnly ? { updateOnlyIds: [card.id] } : {}),
+      }),
     run: (input) => runVerifiedFreshAgentTurn(input),
     hostProfile: detectHostProfile,
     now: () => Date.now(),
@@ -496,14 +617,18 @@ export function newAssistantReply(
   messages: readonly UIMessage[],
   knownIds: ReadonlySet<string>
 ): string | null {
+  return newAssistantAnswer(messages, knownIds)?.text ?? null
+}
+
+function newAssistantAnswer(messages: readonly UIMessage[], knownIds: ReadonlySet<string>) {
   let index = messages.length
   while (index > 0) {
     index -= 1
     const message = messages[index]
     if (message.role !== "assistant") continue
     if (knownIds.has(message.id)) return null
-    const text = flattenMessageText(message as unknown as StoredMessage)
-    return text || null
+    const text = extractAssistantText(message).trim()
+    return text ? { id: message.id, text } : null
   }
   return null
 }
@@ -535,11 +660,14 @@ export async function armVerifiedFreshAgentFollowup(
   deps?: VerificationFollowupDeps
 ): Promise<ArmVerificationResult> {
   const d = deps ?? (await productionFollowupDeps())
-  if (!verificationAvailableOn(d.hostProfile())) {
-    return { armed: false, reason: "companionShell" }
-  }
+  const reason = verificationUnavailableReason(d.hostProfile())
+  if (reason) return { armed: false, reason }
   const initial = d.store.getState().sessions[input.sessionId]
   if (!initial) return { armed: false, reason: "noSession" }
+  if (input.chatRunId !== undefined && input.chatRunId !== initial.runId)
+    return { armed: false, reason: "staleTurn" }
+  const anchor =
+    input.turnMessageId ?? initial.messages.findLast((message) => message.role === "user")?.id
   const knownIds = input.knownMessageIds
     ? new Set(input.knownMessageIds)
     : new Set(initial.messages.map((message) => message.id))
@@ -568,69 +696,87 @@ export async function armVerifiedFreshAgentFollowup(
   activeSessionFollowups.set(input.sessionId, supersede)
 
   const onSettled = async (slice: SessionSliceView) => {
-    if (slice.errorDiagnostic) return
-    const reply = newAssistantReply(slice.messages, knownIds)
-    if (!reply) return
+    if (slice.status !== "idle" || slice.errorDiagnostic) return
+    const user = slice.messages.find((message) => message.role === "user" && message.id === anchor)
+    if (chatTurnOutcomeOf(user?.metadata)?.state !== "completed") return
+    const answer = newAssistantAnswer(slice.messages, knownIds)
+    if (!answer) return
+
+    // Let every listener pin the reply at this idle edge. Publishing the
+    // verdict synchronously would make it the tracker's closing message.
+    await Promise.resolve()
 
     const messageId = d.messageId()
     const running: VerificationVerdictPart = {
       type: "verification-verdict",
       status: "running",
-      verificationSessionId: "",
+      verificationSessionId: d.sessionId?.() ?? "s_" + crypto.randomUUID(),
       mainSessionId: input.sessionId,
       points: [],
       diffIncluded: false,
       startedAt: d.now(),
     }
-    const state = d.store.getState()
-    const current = state.sessions[input.sessionId]?.messages ?? slice.messages
-    const withRunning: UIMessage[] = [
-      ...current,
-      { id: messageId, role: "assistant", parts: [running] as unknown as UIMessage["parts"] },
-    ]
-    state.replaceSessionMessages(input.sessionId, withRunning)
-    await d.persist(input.sessionId, withRunning).catch(() => undefined)
-
-    let final: VerificationVerdictPart
+    // Claim before publishing, then release after the final durable write.
+    // Reopening this conversation in another window must not cancel a live reviewer.
+    const release = await holdChildRunOwnership(running.verificationSessionId)
     try {
-      const result = await d.run({
-        mainSessionId: input.sessionId,
-        mainSessionTitle: input.mainSessionTitle,
-        request: input.request,
-        reply,
-        cwd: input.cwd,
-        ...(input.projectId ? { projectId: input.projectId } : {}),
-      })
-      final = {
-        ...running,
-        status: "completed",
-        verificationSessionId: result.verificationSessionId,
-        verdict: result.parsed.verdict,
-        summary: result.parsed.summary,
-        points: result.parsed.points,
-        diffIncluded: result.diffIncluded,
-        completedAt: d.now(),
+      const state = d.store.getState()
+      const current = state.sessions[input.sessionId]
+      const card: UIMessage = {
+        id: messageId,
+        role: "assistant",
+        parts: [running] as unknown as UIMessage["parts"],
       }
-    } catch (error) {
-      final = {
-        ...running,
-        status: "failed",
-        error: error instanceof Error ? error.message : String(error),
-        completedAt: d.now(),
+      if (current && current.runId === slice.runId) {
+        state.replaceSessionMessages(input.sessionId, [...current.messages, card])
       }
+
+      let final: VerificationVerdictPart
+      try {
+        await d.persist(input.sessionId, card, false)
+        const result = await d.run({
+          runningCard: running,
+          readSettledChanges: input.readSettledChanges,
+          mainSessionId: input.sessionId,
+          ...(input.chatRunId !== undefined
+            ? { chatRunId: input.chatRunId, assistantMessageId: answer.id }
+            : {}),
+          mainSessionTitle: input.mainSessionTitle,
+          request: input.request,
+          reply: answer.text,
+          cwd: input.cwd,
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+        })
+        final = completedCard(running, result, d.now())
+      } catch (error) {
+        final = {
+          ...running,
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+          completedAt: d.now(),
+        }
+      }
+      const latest = d.store.getState()
+      const list = latest.sessions[input.sessionId]?.messages
+      if (list?.some((message) => message.id === messageId)) {
+        latest.replaceSessionMessages(input.sessionId, replacePart(list, messageId, final))
+      }
+      // The tab may have closed. Patch only this existing card so closing the
+      // pane cannot lose the verdict or resurrect a deleted conversation.
+      await d.persist(
+        input.sessionId,
+        { ...card, parts: [final] as unknown as UIMessage["parts"] },
+        true
+      )
+    } finally {
+      release()
     }
-    const latest = d.store.getState()
-    const list = latest.sessions[input.sessionId]?.messages
-    if (!list) return
-    const withVerdict = replacePart(list, messageId, final)
-    latest.replaceSessionMessages(input.sessionId, withVerdict)
-    await d.persist(input.sessionId, withVerdict).catch(() => undefined)
   }
 
   const check = () => {
     if (done) return
     const slice = d.store.getState().sessions[input.sessionId]
-    if (!slice) {
+    if (!slice || (input.chatRunId !== undefined && input.chatRunId !== slice.runId)) {
       done = true
       if (activeSessionFollowups.get(input.sessionId) === supersede) {
         activeSessionFollowups.delete(input.sessionId)
@@ -653,4 +799,73 @@ export async function armVerifiedFreshAgentFollowup(
   unsubscribe = d.store.subscribe(check)
   check()
   return { armed: true, settled }
+}
+
+/** Recover only local cards whose launching renderer has gone away. */
+export async function recoverVerificationCards(
+  sessionId: string,
+  messages: UIMessage[]
+): Promise<UIMessage[]> {
+  const [{ captureDatabaseScope, getDb }, { commitMessageDelta }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/db/messages"),
+  ])
+  const scope = captureDatabaseScope()
+  const db = getDb()
+  const claims = await heldChildRunOwnership()
+  const recovered = new Map<string, UIMessage>()
+  const updates: UIMessage[] = []
+  for (const message of messages) {
+    const part: unknown = message.parts?.[0]
+    if (
+      !isVerificationVerdictPart(part) ||
+      part.status !== "running" ||
+      part.mainSessionId !== sessionId
+    )
+      continue
+    const childId = part.verificationSessionId
+    if (claims?.has(childId)) continue
+    scope.assertActive()
+    // A terminal write may have won between the history read and the lock snapshot.
+    const row = await db.messages.get(message.id)
+    if (row?.sessionId !== sessionId) continue
+    const current: unknown = row.parts[0]
+    if (!isVerificationVerdictPart(current) || current.verificationSessionId !== childId) continue
+    if (current.status !== "running") {
+      recovered.set(message.id, { ...message, parts: row.parts })
+      continue
+    }
+    const reply = childId
+      ? await db.messages
+          .where("sessionId")
+          .equals(childId)
+          .filter((row) => row.role === "assistant" && Boolean(row.metadata?.verificationVerdict))
+          .first()
+      : undefined
+    const receipt = reply?.metadata?.verificationVerdict
+    const hasReceipt =
+      isVerificationVerdictPart(receipt) &&
+      receipt.status === "completed" &&
+      receipt.mainSessionId === sessionId &&
+      receipt.verificationSessionId === childId
+    // Without lock visibility, keep a sibling window's reviewer until its
+    // deadline unless the child has already published a terminal receipt.
+    if (!hasReceipt && claims === null && Date.now() - part.startedAt < VERIFICATION_TIMEOUT_MS)
+      continue
+    const final: VerificationVerdictPart = hasReceipt
+      ? receipt
+      : { ...part, status: "failed", completedAt: Date.now() }
+    const restored = { ...message, parts: [final] as unknown as UIMessage["parts"] }
+    updates.push(restored)
+    recovered.set(message.id, restored)
+  }
+  if (updates.length) {
+    await commitMessageDelta(sessionId, {
+      scope,
+      requireSession: true,
+      updateOnlyIds: updates.map((message) => message.id),
+      upserts: updates,
+    })
+  }
+  return recovered.size ? messages.map((m) => recovered.get(m.id) ?? m) : messages
 }

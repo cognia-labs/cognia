@@ -13,6 +13,8 @@
 import { useMemo } from "react"
 import { useShallow } from "zustand/react/shallow"
 
+import { BUILT_IN_AGENT_MODES } from "@/lib/agent/modes/built-ins"
+import { AXIS_ONLY_LEGACY_MODE_IDS, visiblePresets } from "@/lib/agent/composition/preset-catalog"
 import { composeAppPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
@@ -40,5 +42,21 @@ export function usePresetCatalog(): AgentPresetDefinitionV1[] {
   return useMemo(
     () => composeAppPresetCatalog({ customModes, pluginModes }),
     [customModes, pluginModes]
+  )
+}
+
+/** These editors send a chat prompt. A workflow needs its own task and target. */
+export function useStoredModeChoices() {
+  const catalog = usePresetCatalog()
+  return useMemo(
+    () => [
+      ...visiblePresets(catalog, { developerMode: false, includeExperimental: true }).filter(
+        (preset) => !AXIS_ONLY_LEGACY_MODE_IDS.includes(preset.id)
+      ),
+      ...BUILT_IN_AGENT_MODES.filter(
+        (mode) => mode.id !== "workflow" && AXIS_ONLY_LEGACY_MODE_IDS.includes(mode.id)
+      ).map((mode) => ({ id: mode.id, name: mode.name, source: "builtin" as const })),
+    ],
+    [catalog]
   )
 }

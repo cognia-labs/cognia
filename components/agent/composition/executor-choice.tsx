@@ -27,6 +27,7 @@
  */
 
 import { useMemo, useState } from "react"
+import { useModeFeedback } from "@/hooks/chat/use-mode-feedback"
 import { useTranslations } from "next-intl"
 import { SearchIcon, UserIcon } from "lucide-react"
 
@@ -128,6 +129,7 @@ function SquadRowBody({ squad, active }: { squad: ChatExecutorSquad; active: boo
 
 /** Menu form, for the wide row's dropdown. */
 export function ExecutorMenuSection({ executor, disabled }: ExecutorChoiceProps) {
+  const { reportSync, saveFailed } = useModeFeedback()
   const t = useExecutorLabels()
   const value = executor.squadId ?? SINGLE_AGENT
 
@@ -137,7 +139,7 @@ export function ExecutorMenuSection({ executor, disabled }: ExecutorChoiceProps)
       <DropdownMenuRadioGroup
         value={value}
         onValueChange={(next) => {
-          void executor.select(next === SINGLE_AGENT ? null : next)
+          void executor.select(next === SINGLE_AGENT ? null : next).then(reportSync, saveFailed)
         }}
       >
         <DropdownMenuRadioItem
@@ -169,6 +171,7 @@ export function ExecutorMenuSection({ executor, disabled }: ExecutorChoiceProps)
 
 /** Button-list form, for the narrow layout's popover (no menu context there). */
 export function ExecutorChoiceList({ executor, disabled }: ExecutorChoiceProps) {
+  const { reportSync, saveFailed } = useModeFeedback()
   const t = useExecutorLabels()
   const [query, setQuery] = useState("")
   const showFilter = executor.squads.length >= FILTER_THRESHOLD
@@ -203,7 +206,7 @@ export function ExecutorChoiceList({ executor, disabled }: ExecutorChoiceProps) 
         type="button"
         disabled={disabled || !executor.bindable}
         aria-pressed={executor.squadId === null}
-        onClick={() => void executor.select(null)}
+        onClick={() => void executor.select(null).then(reportSync, saveFailed)}
         data-testid="executor-single-agent"
         className={cn(rowClass, executor.squadId === null && "bg-accent font-medium")}
       >
@@ -216,7 +219,7 @@ export function ExecutorChoiceList({ executor, disabled }: ExecutorChoiceProps) 
           type="button"
           disabled={disabled || !executor.bindable}
           aria-pressed={executor.squadId === squad.id}
-          onClick={() => void executor.select(squad.id)}
+          onClick={() => void executor.select(squad.id).then(reportSync, saveFailed)}
           data-testid="executor-squad"
           className={cn(rowClass, executor.squadId === squad.id && "bg-accent")}
         >

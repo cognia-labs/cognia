@@ -18,6 +18,7 @@ import {
   type AgentModelSlotDescriptor,
 } from "@/lib/ai/agent/external/config/model-slots"
 import type { TaskModelPlanRefusal } from "@/lib/ai/agent/external/config/model-plan"
+import { Surface } from "@/components/surface/surface"
 import { ProviderModelList } from "@/components/settings/provider/provider-model-list"
 import { ResponsivePicker } from "@/components/shared/responsive-picker"
 import { Button } from "@/components/ui/button"
@@ -245,7 +246,8 @@ export function RoleModelFields({
     (slot) => !descriptors.some((descriptor) => descriptor.id === slot)
   )
   return (
-    <section
+    <Surface
+      as="section"
       className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
       aria-labelledby={headingId}
       data-testid="role-model-fields"
@@ -413,7 +415,7 @@ export function RoleModelFields({
             {t(REFUSAL_KEYS[refusal.reason], { provider: primary?.providerId ?? "" })}
           </p>
         )}
-    </section>
+    </Surface>
   )
 }
 

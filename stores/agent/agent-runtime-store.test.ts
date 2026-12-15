@@ -302,3 +302,13 @@ it("binds paired-host native links to exact configuration lifecycle without pers
   })
   expect(externalSessionLinkForSession("remote-chat")).toBeUndefined()
 })
+
+it("skips serialization when an unchanged session choice is observed again", () => {
+  const toJSON = jest.fn(() => ({ presetId: "research" }))
+  const rows = [{ id: "cached", composition: { presetId: "research", toJSON } }]
+  const { rememberSessionChoices } = useAgentRuntimeStore.getState()
+  rememberSessionChoices(rows)
+  toJSON.mockClear()
+  rememberSessionChoices(rows)
+  expect(toJSON).not.toHaveBeenCalled()
+})

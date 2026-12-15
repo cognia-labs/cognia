@@ -784,6 +784,29 @@ describe("recordWorkflowExport", () => {
 })
 
 describe("startPlan (in-session)", () => {
+  it.each([null, "blocked"])(
+    "keeps cancellation final when a pending hook returns %s",
+    async (block) => {
+      const rt = getPlanRuntime()
+      const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
+      const arm = jest.requireMock("./step-watchdog").armPlanStepWatch as jest.Mock
+      arm.mockClear()
+      const started = await rt.startPlan(plan.id, {
+        firer: async (event) => {
+          if (event !== "UserPromptSubmit") return null
+          await rt.cancelPlan(plan.id)
+          return { block, warnings: [] }
+        },
+      })
+      expect(started).toEqual({ strategy: "in_session", status: "cancelled" })
+      expect((await rt.getPlan(plan.id))?.status).toBe("cancelled")
+      expect((await listPlanEvents(plan.id)).filter((e) => e.kind === "exit")).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ status: "cancelled" }) }),
+      ])
+      expect(arm).not.toHaveBeenCalled()
+    }
+  )
+
   it("flips the plan executing, starts step 1, and hands back its turn text", async () => {
     const rt = getPlanRuntime()
     // The default fixture is a linear agent_turn chain from `manual`, which the
@@ -865,6 +888,23 @@ function fakeClient(reply: string): { complete: jest.Mock } {
 }
 
 describe("refinePlan", () => {
+  it("does not send a withheld prompt or replace the plan with an unrelated response", async () => {
+    const rt = getPlanRuntime()
+    const plan = await rt.createPlan(createInput())
+    const { syncPlanExecutionRun } = await import("@/lib/execution/agent-state-bridge")
+    await syncPlanExecutionRun(plan, undefined)
+    await getDb().executionRuns.update(`execution:plan:${plan.id}`, {
+      personalMarks: [{ person: { kind: "local-person" }, source: "plan", markedAt: 10 }],
+    })
+    const client = fakeClient('{"steps":["replacement"]}')
+    const result = await rt.refinePlan(
+      { planId: plan.id, refinementType: "repair", trigger: "manual" },
+      client as never
+    )
+    expect(client.complete).not.toHaveBeenCalled()
+    expect(result).toEqual(plan)
+  })
+
   it("replaces blocked steps with pending steps after a failure", async () => {
     const rt = getPlanRuntime()
     const plan = await rt.createPlan(createInput())
@@ -1614,4 +1654,124 @@ describe("continueInSessionPlan (retry / skip / complete / resume)", () => {
     expect(cancelled?.status).toBe("cancelled")
     expect(cancelled?.stepHalt?.cause).toBe("turn_failed")
   })
+})
+
+it("commits a relayed plan update once, keeping step ids and journal stable across replay", async () => {
+  const { applyPlanToolCalls } = await import("./agent-tool-capture")
+  const runtime = getPlanRuntime()
+  const plan = await runtime.createPlan(createInput())
+  const event = {
+    type: "plugin_tool_exec" as const,
+    sessionId: plan.sessionId,
+    name: "update_plan",
+    toolUseId: "stable-id",
+    args: {
+      steps: [
+        { title: "replace", kind: "tool_call", params: { toolName: "read", input: { path: "p" } } },
+      ],
+      stepUpdates: [{ step: 0, status: "completed" }],
+    },
+  }
+  const [first, replay] = await Promise.all([
+    applyPlanToolCalls(event, plan.sessionId),
+    applyPlanToolCalls(event, plan.sessionId),
+  ])
+  expect(first?.updated?.steps[0]).toMatchObject({
+    params: { kind: "tool_call", toolName: "read", input: { path: "p" } },
+    status: "completed",
+  })
+  expect(replay?.updated?.steps).toEqual(first?.updated?.steps)
+  expect(
+    (await listPlanEvents(plan.id)).filter((item) => item.kind === "plan_updated")
+  ).toHaveLength(1)
+  const invalid = {
+    ...event,
+    toolUseId: "invalid",
+    args: { title: "broken", stepUpdates: [{ step: 77, status: "completed" }] },
+  }
+  await expect(applyPlanToolCalls(invalid, plan.sessionId)).rejects.toThrow(/step/i)
+  expect((await runtime.getPlan(plan.id))?.title).toBe(plan.title)
+})
+
+it("keeps one open plan when two agent creates race and deduplicates the same logical create", async () => {
+  const runtime = getPlanRuntime()
+  const create = (identity: string) =>
+    runtime.createPlan(
+      createInput({ title: identity, source: "agent_tool", metadata: { toolUseId: identity } })
+    )
+  await Promise.all([create("a"), create("b")])
+  const rows = () => getDb().agentPlans.toArray()
+  expect((await rows()).filter((row) => row.status === "awaiting_approval")).toHaveLength(1)
+  const [c, d] = await Promise.all([create("c"), create("c")])
+  expect(c.id).toBe(d.id)
+  expect((await rows()).filter((row) => row.status === "awaiting_approval")).toHaveLength(1)
+})
+
+it("honors Host bridge cancellation and returns a persisted update on a fresh transport", async () => {
+  const { subscribePluginToolDispatchBridge, abortPluginToolCall } =
+    await import("@/lib/claude/plugin-tool-dispatch-bridge")
+  const { applyPlanToolCalls } = await import("./agent-tool-capture")
+  const runtime = getPlanRuntime()
+  const plan = await runtime.createPlan(createInput())
+  const sessionId = plan.sessionId
+  type Request = import("@/lib/plugin/bridge/agent-tool-types").PluginToolExecRequest
+  let deliver!: (request: Request) => void
+  let resume!: () => void
+  const delayed = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  let completed!: () => void
+  const finished = new Promise<void>((resolve) => {
+    completed = resolve
+  })
+  const responses: Array<{ toolUseId: string; result?: unknown }> = []
+  const stop = await subscribePluginToolDispatchBridge({
+    subscribe: async (handler) => {
+      deliver = handler
+      return () => {}
+    },
+    handle: async (request) => {
+      if (request.toolUseId === "delay") await delayed
+      try {
+        const saved = await applyPlanToolCalls(request, sessionId)
+        return {
+          type: "plugin_tool_response",
+          sessionId,
+          toolUseId: request.toolUseId,
+          result: saved?.updated?.generationId,
+        }
+      } finally {
+        if (request.toolUseId === "delay") completed()
+      }
+    },
+    send: async (response) => {
+      responses.push(response)
+    },
+  })
+  try {
+    const base = {
+      type: "plugin_tool_exec" as const,
+      sessionId,
+      name: "update_plan",
+      args: { title: "accepted" },
+      planCallId: "edit",
+    }
+    deliver({ ...base, toolUseId: "once" })
+    deliver({ ...base, toolUseId: "replay" })
+    deliver({ ...base, toolUseId: "delay", planCallId: "cancel", args: { title: "late" } })
+    abortPluginToolCall(sessionId, "delay", "cancelled")
+    resume()
+    await finished
+    for (let i = 0; i < 100 && responses.length < 2; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(responses.map((r) => r.toolUseId).sort()).toEqual(["once", "replay"])
+    const stored = await runtime.getPlan(plan.id)
+    expect(stored?.title).toBe("accepted")
+    expect(responses.map((r) => r.result)).toEqual([stored?.generationId, stored?.generationId])
+    expect(
+      (await listPlanEvents(plan.id)).filter((item) => item.kind === "plan_updated")
+    ).toHaveLength(1)
+  } finally {
+    stop()
+  }
 })

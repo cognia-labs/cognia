@@ -102,7 +102,7 @@ export function usePlanRunControls(
       if (!plan) return
       if (halt) await stopStalledTurn()
       const outcome = await getPlanRuntime().continueInSessionPlan(plan.id, action, {
-        hooks: chatPlanStepHooks(plan.id, sessionId),
+        hooks: await chatPlanStepHooks(plan.id, plan.sessionId),
       })
       await dispatch(plan.id, outcome)
     })

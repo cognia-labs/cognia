@@ -2,13 +2,13 @@ import type { UIMessage } from "ai"
 import type { ChatSession, SendOptions } from "@cognia/agent-config-types"
 
 import {
-  VERIFICATION_DORMANT_PROFILES,
   VERIFIER_PROMPT,
   armVerifiedFreshAgentFollowup,
   buildVerificationPrompt,
   newAssistantReply,
   parseVerificationVerdict,
   verdictOfTurn,
+  recoverVerificationCards,
   runVerifiedFreshAgentTurn,
   verificationAvailableOn,
   verificationSessionTitle,
@@ -86,7 +86,7 @@ describe("buildVerificationPrompt", () => {
 
   it("says when there is no diff instead of omitting the section", () => {
     const prompt = buildVerificationPrompt({ request: "r", reply: "a", diff: null })
-    expect(prompt).toContain("(no repository, or nothing changed)")
+    expect(prompt).toContain("No working directory was attached")
   })
 })
 
@@ -180,6 +180,11 @@ describe("runVerifiedFreshAgentTurn", () => {
     // Acceptance: no main-turn memory or context is handed to the option builder.
     const ctx = calls.resolveCtx[0] as Record<string, unknown>
     expect(ctx.character).toBeNull()
+    expect(ctx).toMatchObject({
+      agentKind: "subagent",
+      isDispatchedSubagent: true,
+      compositionSelection: { presetId: "standard", authority: "plan", orchestration: "direct" },
+    })
     expect((ctx.session as ChatSession).id).toBe("fresh-session")
     expect(ctx).not.toHaveProperty("memoryDeps")
     expect(ctx).not.toHaveProperty("memoryUserMessage")
@@ -235,6 +240,65 @@ describe("runVerifiedFreshAgentTurn", () => {
     )
   })
 
+  it.each([
+    [{ text: "", fileCount: 0, truncated: false }, "empty"],
+    [{ text: "+file", fileCount: 1, truncated: false }, "complete"],
+    [{ text: "+file", fileCount: 1, truncated: true }, "partial"],
+    [{ text: "+file", fileCount: 1, truncated: false, omittedFiles: 1, readErrors: 1 }, "partial"],
+    [{ text: "", fileCount: 0, truncated: false, omittedFiles: 1 }, "unavailable"],
+  ] as const)("records the coverage of the turn diff %#", async (diff, status) => {
+    const { deps } = turnDeps({ readDiff: async () => diff })
+    const result = await runVerifiedFreshAgentTurn(
+      { mainSessionId: MAIN_ID, request: "r", reply: "a", cwd: "/repo" },
+      deps
+    )
+    expect(result.diffStatus).toBe(status)
+  })
+
+  it("reports unavailable evidence separately from a clean turn", async () => {
+    const { deps, calls } = turnDeps({
+      readDiff: async () => {
+        throw new Error("unavailable")
+      },
+    })
+    const result = await runVerifiedFreshAgentTurn(
+      { mainSessionId: MAIN_ID, request: "r", reply: "a", cwd: "/repo" },
+      deps
+    )
+    expect(result.diffStatus).toBe("unavailable")
+    expect((calls.runArgs[0] as unknown[])[1]).toContain("Turn changes unavailable")
+    expect(
+      buildVerificationPrompt({
+        request: "r",
+        reply: "a",
+        diff: { text: "", fileCount: 0, truncated: false },
+      })
+    ).toContain("No changes recorded")
+  })
+
+  it("cancels a pending diff before creating the review session", async () => {
+    const controller = new AbortController()
+    const { deps } = turnDeps({
+      readDiff: async () => {
+        controller.abort(new Error("stopped"))
+        return new Promise(() => {})
+      },
+    })
+    await expect(
+      runVerifiedFreshAgentTurn(
+        {
+          mainSessionId: MAIN_ID,
+          request: "r",
+          reply: "a",
+          cwd: "/repo",
+          signal: controller.signal,
+        },
+        deps
+      )
+    ).rejects.toThrow("stopped")
+    expect(deps.createSession).not.toHaveBeenCalled()
+  })
+
   it("gives the verifier session the main chat's published override", async () => {
     const body = `You are a strict verifier.\n{"verdict": "pass" | "fail" | "unsure", "summary": "", "points": []}`
     __setPromptOverrideSnapshotForTests(
@@ -277,6 +341,19 @@ describe("verificationSessionTitle", () => {
 })
 
 describe("newAssistantReply", () => {
+  it("extracts only visible assistant text, even when a reasoning part carries text", () => {
+    const reply: UIMessage = {
+      id: "a",
+      role: "assistant",
+      parts: [{ type: "reasoning", text: "internal marker" }],
+    }
+    expect(newAssistantReply([reply], new Set())).toBeNull()
+    reply.parts.push({ type: "text", text: "  " })
+    expect(newAssistantReply([reply], new Set())).toBeNull()
+    reply.parts.push({ type: "text", text: "Final reply" })
+    expect(newAssistantReply([reply], new Set())).toBe("Final reply")
+  })
+
   it("returns only a reply that arrived after the arm point", () => {
     const known = new Set(["a0"])
     expect(
@@ -297,6 +374,7 @@ interface FakeState {
   sessions: Record<
     string,
     {
+      runId?: number
       messages: UIMessage[]
       status: ChatStatus
       errorDiagnostic: unknown
@@ -325,6 +403,9 @@ function fakeStore(initial: FakeState["sessions"]) {
     },
   }
   const setStatus = (sessionId: string, status: ChatStatus, errorDiagnostic: unknown = null) => {
+    const user = state.sessions[sessionId]?.messages.findLast((message) => message.role === "user")
+    if (user && status === "idle")
+      user.metadata = { chatTurnOutcome: { state: "completed", revision: 2, retryable: false } }
     state.sessions = {
       ...state.sessions,
       [sessionId]: { ...state.sessions[sessionId], status, errorDiagnostic },
@@ -346,11 +427,13 @@ function followupDeps(
       verificationSessionId: "fresh-session",
       parsed: { verdict: "pass" as const, summary: "Looks right.", points: ["Diff matches"] },
       diffIncluded: true,
+      diffStatus: "partial" as const,
       rawText: "{}",
     })),
     hostProfile: () => "desktop",
     now: () => (clock += 1),
     messageId: () => "verdict-message",
+    sessionId: () => "fresh-session",
     ...overrides,
   }
 }
@@ -361,6 +444,195 @@ function verdictPartIn(messages: UIMessage[]): VerificationVerdictPart | undefin
 }
 
 describe("armVerifiedFreshAgentFollowup", () => {
+  it.each(["interrupted", "failed", "running", "completed"] as const)(
+    "only verifies a completed turn when partial text remains (%s)",
+    async (state) => {
+      const user = {
+        ...text("u", "user", "q"),
+        metadata: { chatTurnOutcome: { state, revision: 2, retryable: state !== "completed" } },
+      }
+      const fake = fakeStore({
+        [MAIN_ID]: {
+          status: "idle",
+          errorDiagnostic: null,
+          messages: [user, text("a", "assistant", "partial")],
+        },
+      })
+      const deps = followupDeps(fake.store)
+      const armed = await armVerifiedFreshAgentFollowup(
+        {
+          sessionId: MAIN_ID,
+          request: "q",
+          cwd: null,
+          turnMessageId: "u",
+          knownMessageIds: new Set(["u"]),
+        },
+        deps
+      )
+      if (!armed.armed) throw new Error("not armed")
+      await armed.settled
+      expect(deps.run).toHaveBeenCalledTimes(state === "completed" ? 1 : 0)
+    }
+  )
+
+  it("does not attribute the next retry's answer to a delayed arm", async () => {
+    const fake = fakeStore({
+      [MAIN_ID]: {
+        status: "idle",
+        runId: 8,
+        errorDiagnostic: null,
+        messages: [text("u", "user", "q"), text("a", "assistant", "next answer")],
+      },
+    })
+    const deps = followupDeps(fake.store)
+    const armed = await armVerifiedFreshAgentFollowup(
+      {
+        sessionId: MAIN_ID,
+        request: "q",
+        cwd: null,
+        chatRunId: 7,
+        turnMessageId: "u",
+        knownMessageIds: new Set(["u"]),
+      },
+      deps
+    )
+    if (armed.armed) await armed.settled
+    expect(deps.run).not.toHaveBeenCalled()
+  })
+
+  it("persists the verdict after the last tab released the main slice", async () => {
+    const fake = fakeStore({
+      [MAIN_ID]: { status: "streaming", errorDiagnostic: null, messages: [text("u", "user", "q")] },
+    })
+    const deps = followupDeps(fake.store)
+    const run = deps.run
+    deps.run = async (input) => {
+      fake.state().sessions = {}
+      return run(input)
+    }
+    const armed = await armVerifiedFreshAgentFollowup(
+      { sessionId: MAIN_ID, request: "q", cwd: null },
+      deps
+    )
+    if (!armed.armed) throw new Error("not armed")
+    fake
+      .state()
+      .replaceSessionMessages(MAIN_ID, [text("u", "user", "q"), text("a", "assistant", "answer")])
+    fake.setStatus(MAIN_ID, "idle")
+    await armed.settled
+    expect(deps.persist).toHaveBeenLastCalledWith(
+      MAIN_ID,
+      expect.objectContaining({
+        id: "verdict-message",
+        parts: [
+          expect.objectContaining({ status: "completed", verificationSessionId: "fresh-session" }),
+        ],
+      }),
+      true
+    )
+    expect(fake.state().sessions[MAIN_ID]).toBeUndefined()
+  })
+
+  it("lets terminal listeners pin the actual answer before inserting the running card", async () => {
+    const fake = fakeStore({
+      [MAIN_ID]: {
+        status: "streaming",
+        errorDiagnostic: null,
+        runId: 4,
+        messages: [text("u", "user", "q")],
+      },
+    })
+    const deps = followupDeps(fake.store)
+    const readSettledChanges = jest.fn(async () => undefined)
+    const armed = await armVerifiedFreshAgentFollowup(
+      { sessionId: MAIN_ID, request: "q", cwd: "/repo", chatRunId: 4, readSettledChanges },
+      deps
+    )
+    if (!armed.armed) throw new Error("not armed")
+    let pinned: string | undefined
+    const stop = fake.store.subscribe(() => {
+      const slice = fake.state().sessions[MAIN_ID]
+      if (slice.status === "idle") pinned ??= slice.messages.at(-1)?.id
+    })
+    fake
+      .state()
+      .replaceSessionMessages(MAIN_ID, [text("u", "user", "q"), text("a", "assistant", "complete")])
+    fake.setStatus(MAIN_ID, "idle")
+    stop()
+    await armed.settled
+    expect(pinned).toBe("a")
+    expect(deps.run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatRunId: 4,
+        assistantMessageId: "a",
+        reply: "complete",
+        readSettledChanges,
+      })
+    )
+  })
+
+  it("persists the child identity before starting and a recoverable verdict with the child transcript", async () => {
+    const fake = fakeStore({
+      [MAIN_ID]: { status: "streaming", errorDiagnostic: null, messages: [text("u", "user", "q")] },
+    })
+    const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+    const { getDb } = await import("@/lib/db/schema")
+    const { commitMessageDelta, listMessages, persistMessages } = await import("@/lib/db/messages")
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    for (const id of [MAIN_ID, "fresh-session"]) {
+      await getDb().sessions.put({ id, title: id, createdAt: 1, updatedAt: 1 } as ChatSession)
+    }
+    const { deps: runner } = turnDeps({
+      persistTranscript: persistMessages,
+      runAndCapture: async () => ({
+        text: '{"verdict":"pass"}',
+        turnOutcome: { kind: "incomplete", reason: "error_max_turns" },
+      }),
+    })
+    const deps = followupDeps(fake.store, {
+      persist: async (id, message, update) => {
+        if (update) throw new Error("terminal write refused")
+        await commitMessageDelta(id, { upserts: [message] })
+      },
+      run: async (input) => {
+        expect(verdictPartIn(await listMessages(MAIN_ID))).toMatchObject({
+          status: "running",
+          verificationSessionId: "fresh-session",
+        })
+        return runVerifiedFreshAgentTurn(input, runner)
+      },
+    })
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const armed = await armVerifiedFreshAgentFollowup(
+        { sessionId: MAIN_ID, request: "q", cwd: null },
+        deps
+      )
+      if (!armed.armed) throw new Error("not armed")
+      fake
+        .state()
+        .replaceSessionMessages(MAIN_ID, [text("u", "user", "q"), text("a", "assistant", "answer")])
+      fake.setStatus(MAIN_ID, "idle")
+      await armed.settled
+      expect(warn).toHaveBeenCalledWith("verified-fresh-agent follow-up failed", expect.any(Error))
+      const stale = await listMessages(MAIN_ID)
+      expect(verdictPartIn(stale)?.status).toBe("running")
+      // The persisted receipt must preserve the incomplete-turn downgrade,
+      // even though the child's raw text named a pass.
+      const recovered = await recoverVerificationCards(MAIN_ID, stale)
+      expect(verdictPartIn(recovered)).toMatchObject({
+        status: "completed",
+        verdict: "unsure",
+        verificationSessionId: "fresh-session",
+      })
+      expect(verdictPartIn(await listMessages(MAIN_ID))).toEqual(verdictPartIn(recovered))
+    } finally {
+      warn.mockRestore()
+      await fixture.dispose()
+    }
+  })
+
   it("waits for the turn to settle, then records a running card and the verdict", async () => {
     const fake = fakeStore({
       [MAIN_ID]: {
@@ -387,6 +659,10 @@ describe("armVerifiedFreshAgentFollowup", () => {
     await armed.settled
 
     expect(deps.run).toHaveBeenCalledWith({
+      runningCard: expect.objectContaining({
+        verificationSessionId: "fresh-session",
+        status: "running",
+      }),
       mainSessionId: MAIN_ID,
       mainSessionTitle: "T",
       request: "Fix it",
@@ -402,6 +678,7 @@ describe("armVerifiedFreshAgentFollowup", () => {
       mainSessionId: MAIN_ID,
       points: ["Diff matches"],
       diffIncluded: true,
+      diffStatus: "partial",
     })
     expect(part?.verificationSessionId).not.toBe(MAIN_ID)
     // Persisted twice: once running, once with the verdict.
@@ -529,7 +806,13 @@ describe("armVerifiedFreshAgentFollowup", () => {
       [MAIN_ID]: {
         status: "idle",
         errorDiagnostic: null,
-        messages: [text("u0", "user", "hi"), text("a1", "assistant", "fast answer")],
+        messages: [
+          {
+            ...text("u0", "user", "hi"),
+            metadata: { chatTurnOutcome: { state: "completed", revision: 2, retryable: false } },
+          },
+          text("a1", "assistant", "fast answer"),
+        ],
       },
     })
     const deps = followupDeps(fake.store)
@@ -582,14 +865,17 @@ describe("armVerifiedFreshAgentFollowup", () => {
 
 describe("companion-shell dormancy (three axes)", () => {
   it("is refused at the trigger with a named reason on every companion / un-paired browser profile", async () => {
-    for (const profile of VERIFICATION_DORMANT_PROFILES) {
+    for (const profile of ["web-standalone", "mobile-companion", "cloud-companion"] as const) {
       const fake = fakeStore({
         [MAIN_ID]: { status: "streaming", errorDiagnostic: null, messages: [] },
       })
       const deps = followupDeps(fake.store, { hostProfile: () => profile })
       await expect(
         armVerifiedFreshAgentFollowup({ sessionId: MAIN_ID, request: "q", cwd: null }, deps)
-      ).resolves.toEqual({ armed: false, reason: "companionShell" })
+      ).resolves.toEqual({
+        armed: false,
+        reason: profile === "web-standalone" ? "webStandalone" : "companionShell",
+      })
       expect(fake.listenerCount()).toBe(0)
       expect(verificationAvailableOn(profile)).toBe(false)
     }
@@ -606,7 +892,7 @@ describe("companion-shell dormancy (three axes)", () => {
       chatOrchestrationUnavailableReason("verified-fresh-agent", {
         hostProfile: "web-standalone",
       })
-    ).toBe("companionShell")
+    ).toBe("webStandalone")
     expect(
       chatOrchestrationUnavailableReason("verified-fresh-agent", {
         hostProfile: "mobile-companion",

@@ -110,6 +110,20 @@ function renderPicker(
 }
 
 describe("CompositionPicker", () => {
+  it("sets an executor with its target and removes the target when returning to direct", async () => {
+    const { onChange } = renderPicker(
+      { presetId: "standard" },
+      { advancedOpen: true, squads: [{ id: "s1", name: "Ops" }] }
+    )
+    await userEvent.click(screen.getByRole("combobox", { name: /orchestration/i }))
+    await userEvent.click(await screen.findByRole("option", { name: /Ops/ }))
+    expect(onChange).toHaveBeenCalledWith({
+      presetId: "standard",
+      orchestration: "team",
+      orchestrationRef: "s1",
+    })
+  })
+
   it("labels the preset control and shows the current selection", () => {
     renderPicker({ presetId: "standard" })
 
@@ -434,4 +448,12 @@ describe("CompositionPicker", () => {
       }
     )
   })
+})
+
+it("reflects the session permission even with a pinned authority", () => {
+  renderPicker(
+    { presetId: "standard", authority: "acceptEdits" },
+    { sessionPermission: "plan", advancedOpen: true }
+  )
+  expect(screen.getByTestId("composition-summary")).toHaveTextContent("Read-only")
 })

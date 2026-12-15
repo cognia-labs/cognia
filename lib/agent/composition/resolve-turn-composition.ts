@@ -39,10 +39,12 @@ export interface ResolveTurnCompositionInput {
   tools?: readonly ToolSurfaceEntry[]
   /** Parent agent's resolved authority when this turn is a child. */
   ceiling?: AgentPermissionMode
+  effectiveAuthority?: AgentPermissionMode
   /** `resolveAgentExecutionSpec()`'s fingerprint, so the two identities pair up. */
   executionFingerprint?: string
   /** Overrides for tests; production reads the catalog. */
   presets?: readonly AgentPresetDefinitionV1[]
+  supportedOrchestrations?: import("./resolve-composition").ResolveCompositionInput["supportedOrchestrations"]
   selection?: AgentCompositionSelectionV1
   /**
    * What the execution Host can run. A list is used as given. A function is
@@ -58,7 +60,7 @@ export interface ResolveTurnCompositionInput {
 /**
  * Resolve, then stamp the digest.
  *
- * The tool digest covers the surface *as the model will see it*, which is why
+ * The tool digest covers the projected surface at send time. This is why
  * the caller passes `visibility` per entry rather than this module inferring it
  * from the resolved presentation: in `both` presentation some tools are native
  * and one is the code entry point, and collapsing that would make two genuinely
@@ -73,17 +75,14 @@ export async function resolveTurnComposition(
   const presets = input.presets ?? appPresetCatalog()
   const selection = input.selection ?? compositionForSession(input.sessionId)
 
-  const [promptDigest, toolDigest] = await Promise.all([
-    digestPromptSurface(input.prompt ?? {}),
-    digestToolSurface(input.tools ?? []),
-  ])
-
   const base = {
     selection,
     presets,
     ceiling: input.ceiling,
-    promptDigest,
-    toolDigest,
+    supportedOrchestrations: input.supportedOrchestrations,
+    // The axes determine the final tool surface. Stamp both digests below.
+    promptDigest: "",
+    toolDigest: "",
     ...(input.executionFingerprint ? { executionFingerprint: input.executionFingerprint } : {}),
   }
   // The Host decides whether `code` is even on the table. Passing its answer
@@ -106,7 +105,22 @@ export async function resolveTurnComposition(
     resolved = resolveComposition({ ...base, supportedToolPresentations: supported ?? NATIVE_ONLY })
   }
 
-  return withCompositionDigest(resolved)
+  if (input.effectiveAuthority) resolved.authority = input.effectiveAuthority
+  const tools: readonly ToolSurfaceEntry[] = isSandboxedPresentation(resolved.toolPresentation)
+    ? [
+        ...(input.tools ?? []),
+        {
+          name: "run_code",
+          schema: { presentation: resolved.toolPresentation },
+          visibility: "code",
+        },
+      ]
+    : (input.tools ?? [])
+  const [promptDigest, toolDigest] = await Promise.all([
+    digestPromptSurface(input.prompt ?? {}),
+    digestToolSurface(tools),
+  ])
+  return withCompositionDigest({ ...resolved, promptDigest, toolDigest })
 }
 
 /**

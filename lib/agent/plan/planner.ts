@@ -307,6 +307,8 @@ export async function refinePlanSteps(
       [{ id: `plan-refine:${plan.id}`, content: renderRefineUserPrompt(plan, request) }],
       { runIds: [`execution:plan:${plan.id}`], sessionId: plan.sessionId }
     )
+    // A placeholder contains no steps to revise. Keep the existing plan.
+    if (history.withheldMessageIds.length || signal?.aborted) return null
     raw = await client.complete(history.messages[0].content, {
       system: system.text,
       maxTokens: opts.maxTokens ?? 700,

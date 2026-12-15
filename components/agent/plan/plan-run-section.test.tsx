@@ -30,8 +30,8 @@ jest.mock("@/lib/agent/plan/runtime", () => ({
 }))
 
 jest.mock("@/lib/agent/plan/turn-driver", () => ({
-  chatPlanStepHooks: (planId: string, sessionId: string) => ({
-    hookContext: { agentRef: planId, sessionId },
+  chatPlanStepHooks: async (planId: string, sessionId: string) => ({
+    hookContext: { agentKind: "plan-step", agentRef: planId, sessionId, cwd: "/repo" },
   }),
 }))
 
@@ -157,10 +157,16 @@ describe("PlanRunSection", () => {
     await waitFor(() =>
       expect(send).toHaveBeenCalledWith("Step 1 of 1", undefined, {
         sessionId: "ses",
+        planStep: { planId: "p1", stepId: "s0", generationId: "gen-2" },
         skipUserAppend: true,
         throwOnError: true,
       })
     )
+    expect(continueInSessionPlan).toHaveBeenCalledWith("p1", "resume", {
+      hooks: {
+        hookContext: { agentKind: "plan-step", agentRef: "p1", sessionId: "ses", cwd: "/repo" },
+      },
+    })
     expect(resumePlan).not.toHaveBeenCalled()
   })
 

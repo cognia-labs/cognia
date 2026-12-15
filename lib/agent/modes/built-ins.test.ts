@@ -7,6 +7,10 @@ import {
   shippedModePrompt,
 } from "./built-ins"
 import { resolvePrompt } from "@/lib/prompts/resolve"
+import { PRESENTATION_TOOL_NAMES } from "@/plugins/cognia-presentations/src/tools"
+import { DEEP_RESEARCH_TOOL } from "@/plugins/deep-research/src/tool"
+import builtinTools from "@/lib/settings/builtin-tools-data.json"
+import { passesToolLists } from "@/sidecar/test-support/ai-sdk-parity"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
@@ -80,6 +84,35 @@ describe("built-in mode prompts (ADR-0236)", () => {
 })
 
 describe("built-in mode tool lists", () => {
+  it("matches the live file and artifact tools instead of promising unregistered execution", () => {
+    for (const id of ["code-gen", "web-design", "data-analysis"]) {
+      const allowed = new Set(getAgentMode(id)?.tools)
+      expect(
+        builtinTools.categories
+          .flatMap((c) => c.tools)
+          .some(
+            (tool) =>
+              tool.name === "read" &&
+              passesToolLists(tool.name, builtinTools.serverName, allowed, new Set())
+          )
+      ).toBe(true)
+      expect(allowed.has("artifact_create")).toBe(true)
+      expect(allowed.has("execute_code")).toBe(false)
+    }
+  })
+
+  it("binds the presentation and research presets to their registered capabilities", () => {
+    expect(getAgentMode("ppt-generation")?.tools).toEqual([...PRESENTATION_TOOL_NAMES])
+    expect(getAgentMode("research")?.tools).toContain(DEEP_RESEARCH_TOOL.name)
+    expect(getAgentMode("research")?.systemPrompt).toMatch(/questions.*sourceDomains/)
+    expect(DEEP_RESEARCH_TOOL.parametersSchema?.properties).toMatchObject({
+      questions: { type: "array" },
+      sourceDomains: { type: "array" },
+    })
+    const academic = getAgentMode("academic")!
+    expect(academic.tools).toEqual(expect.arrayContaining(["web_search", "retrieval_search"]))
+    expect(academic.systemPrompt).not.toMatch(/academic_search|academic_analysis|paper_comparison/)
+  })
   it("search documents through retrieval_search, never the retired rag_search", () => {
     for (const mode of BUILT_IN_AGENT_MODES) {
       expect(mode.tools ?? []).not.toContain("rag_search")

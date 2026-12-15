@@ -52,6 +52,8 @@ import {
   checkToolAvailability,
 } from "@/stores/agent/custom-mode-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { modeOverrides } from "@/lib/agent/modes/custom-mode-parameters"
+import { isTauri } from "@/lib/platform/detect"
 
 const MODE_PERMISSION_OPTIONS: ReadonlyArray<NonNullable<CustomModeConfig["permissionMode"]>> = [
   "default",
@@ -225,7 +227,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
   // Handle save
   const handleSave = () => {
     const modeData: Partial<CustomModeConfig> = {
-      name: name.trim() || "Unnamed Mode",
+      name: name.trim() || t("unnamedMode"),
       description: description.trim(),
       icon,
       systemPrompt: systemPrompt.trim(),
@@ -235,7 +237,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
       category,
       tags,
       permissionMode: permissionMode === "inherit" ? undefined : permissionMode,
-      modelOverride: modelOverride || undefined,
+      modelOverride: modelOverride.trim() || undefined,
       temperatureOverride,
       maxTokensOverride,
       a2uiEnabled,
@@ -256,7 +258,8 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
   }
 
   // Validate form
-  const isValid = name.trim().length > 0
+  const validMaxTokens = modeOverrides.shape.maxTokensOverride.safeParse(maxTokensOverride).success
+  const isValid = name.trim().length > 0 && validMaxTokens
 
   return (
     <Dialog
@@ -279,7 +282,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
             <TabsTrigger value="basic">{t("basic")}</TabsTrigger>
             <TabsTrigger value="tools">{t("tools")}</TabsTrigger>
             <TabsTrigger value="advanced">{t("advanced")}</TabsTrigger>
-            <TabsTrigger value="generate">{t("aiGenerate")}</TabsTrigger>
+            <TabsTrigger value="generate">{t("matchTemplate")}</TabsTrigger>
           </TabsList>
 
           <ScrollArea className="h-[400px] mt-4">
@@ -417,7 +420,9 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
               {/* Tool availability warnings */}
               {tools.length > 0 &&
                 (() => {
-                  const { unavailable } = checkToolAvailability(tools, availableApiKeys)
+                  const { unavailable } = checkToolAvailability(tools, availableApiKeys, {
+                    isDesktop: isTauri(),
+                  })
                   if (unavailable.length > 0) {
                     return (
                       <div className="flex items-start gap-2 p-3 bg-yellow-500/10 border border-yellow-500/20 rounded-md">
@@ -480,13 +485,15 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                     </Select>
                   </div>
 
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>{t("livePreview")}</Label>
-                      <p className="text-xs text-muted-foreground">{t("livePreviewDesc")}</p>
+                  {a2uiEnabled && a2uiTemplate && (
+                    <div className="flex items-center justify-between">
+                      <div className="space-y-0.5">
+                        <Label>{t("livePreview")}</Label>
+                        <p className="text-xs text-muted-foreground">{t("livePreviewDesc")}</p>
+                      </div>
+                      <Switch checked={previewEnabled} onCheckedChange={setPreviewEnabled} />
                     </div>
-                    <Switch checked={previewEnabled} onCheckedChange={setPreviewEnabled} />
-                  </div>
+                  )}
                 </CardContent>
               </Card>
 
@@ -516,8 +523,9 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                   </div>
 
                   <div className="space-y-2">
-                    <Label>{t("modelOverride")}</Label>
+                    <Label htmlFor="mode-model">{t("modelOverride")}</Label>
                     <Input
+                      id="mode-model"
                       value={modelOverride}
                       onChange={(e) => setModelOverride(e.target.value)}
                       placeholder={t("modelOverridePlaceholder")}
@@ -527,6 +535,15 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <Label>{t("temperature")}</Label>
+                      {temperatureOverride !== undefined && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setTemperatureOverride(undefined)}
+                        >
+                          {t("resetTemperature")}
+                        </Button>
+                      )}
                       <span className="text-sm text-muted-foreground">
                         {temperatureOverride !== undefined
                           ? temperatureOverride.toFixed(1)
@@ -543,15 +560,29 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                   </div>
 
                   <div className="space-y-2">
-                    <Label>{t("maxTokens")}</Label>
+                    <Label htmlFor="mode-max-tokens">{t("maxTokens")}</Label>
                     <Input
+                      id="mode-max-tokens"
                       type="number"
-                      value={maxTokensOverride || ""}
+                      min={1}
+                      step={1}
+                      aria-invalid={!validMaxTokens}
+                      aria-describedby={validMaxTokens ? undefined : "mode-max-tokens-error"}
+                      value={maxTokensOverride ?? ""}
                       onChange={(e) =>
-                        setMaxTokensOverride(e.target.value ? parseInt(e.target.value) : undefined)
+                        setMaxTokensOverride(e.target.value ? e.target.valueAsNumber : undefined)
                       }
                       placeholder={t("maxTokensPlaceholder")}
                     />
+                    {!validMaxTokens && (
+                      <p
+                        id="mode-max-tokens-error"
+                        role="alert"
+                        className="text-xs text-destructive"
+                      >
+                        {t("invalidMaxTokens")}
+                      </p>
+                    )}
                   </div>
                 </CardContent>
               </Card>
