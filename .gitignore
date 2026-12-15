@@ -35,6 +35,7 @@ junit.xml
 # SWC plugin cache written by next build/dev.
 /.swc/
 /out/
+/out-profile/
 
 # Cloud-document P0 native fixture output (scripts/smoke/fixtures/cloud-document-native/build.mjs --public).
 # Generated, and must not ship in the static export: delete after the run.

@@ -11,6 +11,9 @@ node_modules
 
 # Build outputs
 out
+out-profile
+.out-normal-*
+.next-mobile-dev
 .next
 **/.next
 docs/.source
@@ -60,6 +63,11 @@ mobile/android
 # Tauri bundle artifacts
 src-tauri/gen
 src-tauri/binaries
+src-tauri/resources/plugin-node
+src-tauri/resources/sidecar
+src-tauri/resources/frontend-dist
+src-tauri/resources/plugins
+src-tauri/resources/browser-runtime
 
 # Docs content feeds the main app's generated Support Agent corpus.
 # Only the docs site's separate public assets are unnecessary here.

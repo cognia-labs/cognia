@@ -24,6 +24,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     ".next-mobile-dev/**",
     "out/**",
+    "out-profile/**",
     "dist/**",
     "build/**",
     // Storybook static build output (`pnpm build-storybook`) — minified vendor

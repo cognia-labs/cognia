@@ -1,9 +1,20 @@
 diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageHelper.java b/android/src/main/java/com/whitestein/securestorage/PasswordStorageHelper.java
 --- a/android/src/main/java/com/whitestein/securestorage/PasswordStorageHelper.java
 +++ b/android/src/main/java/com/whitestein/securestorage/PasswordStorageHelper.java
-@@ -48,23 +48,10 @@
+@@ -47,24 +47,21 @@
+ 
      private PasswordStorageImpl passwordStorage = null;
  
++    // Only the explicit clear operation may discard encrypted preferences
++    // without first opening the Keystore. Never replace or delete an alias.
++    static void clearPreferences(Context context) {
++        Editor editor = context.getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE).edit();
++        editor.clear();
++        if (!editor.commit()) {
++            throw new IllegalStateException("Secure storage delete commit failed");
++        }
++    }
++
      public PasswordStorageHelper(Context context) {
 -        if (android.os.Build.VERSION.SDK_INT < 18) {
 -            passwordStorage = new PasswordStorageHelper_SDK16();
@@ -29,7 +40,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
          }
      }
  
-@@ -98,53 +85,6 @@
+@@ -98,53 +95,6 @@
          void remove(String key);
  
          void clear();
@@ -83,7 +94,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
      }
  
      private static class PasswordStorageHelper_SDK18 implements PasswordStorageImpl {
-@@ -181,8 +121,15 @@
+@@ -181,8 +131,15 @@
                          return true;
                      }
                  }
@@ -100,7 +111,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
              }
  
              // Create a start and end time, for the validity range of the key pair that's about to be
-@@ -220,7 +167,7 @@
+@@ -220,7 +177,7 @@
                  // Generate private/public keys
                  kpGenerator.generateKeyPair();
              } catch (NoSuchAlgorithmException | InvalidAlgorithmParameterException | NoSuchProviderException e) {
@@ -109,7 +120,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
              }
  
              // Check if device support Hardware-backed keystore
-@@ -249,24 +196,27 @@
+@@ -249,24 +206,27 @@
                  ks = KeyStore.getInstance(KEYSTORE_PROVIDER_ANDROID_KEYSTORE);
  
                  ks.load(null);
@@ -142,7 +153,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
              }
          }
  
-@@ -281,9 +231,8 @@
+@@ -281,9 +241,8 @@
              } catch (KeyStoreException | NoSuchAlgorithmException | CertificateException | IOException
                      | UnrecoverableEntryException | InvalidKeyException | NoSuchPaddingException
                      | IllegalBlockSizeException | BadPaddingException | NoSuchProviderException e) {
@@ -154,7 +165,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
          }
  
          @Override
-@@ -296,14 +245,18 @@
+@@ -296,14 +255,18 @@
          public void remove(String key) {
              Editor editor = preferences.edit();
              editor.remove(key);
@@ -175,7 +186,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
          }
  
          private static int KEY_LENGTH = 2048;
-@@ -328,11 +281,7 @@
+@@ -328,11 +291,7 @@
                      if (data.length - position < limit)
                          limit = data.length - position;
                      byte[] tmpData = cipher.doFinal(data, position, limit);
@@ -188,7 +199,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
                      position += limit;
                  }
  
-@@ -361,11 +310,7 @@
+@@ -361,11 +320,7 @@
                      if (encryptedBuffer.length - position < limit)
                          limit = encryptedBuffer.length - position;
                      byte[] tmpData = cipher.doFinal(encryptedBuffer, position, limit);
@@ -204,13 +215,15 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/PasswordStorageH
 diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePluginPlugin.java b/android/src/main/java/com/whitestein/securestorage/SecureStoragePluginPlugin.java
 --- a/android/src/main/java/com/whitestein/securestorage/SecureStoragePluginPlugin.java
 +++ b/android/src/main/java/com/whitestein/securestorage/SecureStoragePluginPlugin.java
-@@ -15,15 +15,33 @@
+@@ -15,15 +15,38 @@
  public class SecureStoragePluginPlugin extends Plugin {
  
      private PasswordStorageHelper passwordStorageHelper;
 +    private Exception initializationError;
++    private Context storageContext;
 +
-+    private void initializeStorage(Context context) {
++    private synchronized void initializeStorage(Context context) {
++        storageContext = context;
 +        try {
 +            this.passwordStorageHelper = new PasswordStorageHelper(context);
 +            this.initializationError = null;
@@ -220,7 +233,10 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
 +        }
 +    }
 +
-+    private PasswordStorageHelper requireStorage() {
++    private synchronized PasswordStorageHelper requireStorage() {
++        if (passwordStorageHelper == null) {
++            initializeStorage(storageContext);
++        }
 +        if (passwordStorageHelper == null) {
 +            throw new IllegalStateException("Secure storage is unavailable", initializationError);
 +        }
@@ -240,7 +256,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
      }
  
      @PluginMethod
-@@ -53,7 +71,11 @@
+@@ -53,7 +76,11 @@
  
      @PluginMethod
      public void keys(PluginCall call) {
@@ -253,7 +269,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
      }
  
      @PluginMethod
-@@ -86,14 +108,14 @@
+@@ -86,14 +113,14 @@
      }
  
      public JSObject _set(String key, String value) {
@@ -270,7 +286,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
          if (buffer != null) {
              return true;
          } else {
-@@ -102,7 +124,7 @@
+@@ -102,7 +129,7 @@
      }
  
      public JSObject _get(String key) throws Exception {
@@ -279,7 +295,7 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
          if (buffer != null) {
              String value = new String(buffer, Charset.forName("UTF-8"));
              JSObject ret = new JSObject();
-@@ -114,21 +136,21 @@
+@@ -114,21 +141,21 @@
      }
  
      public JSObject _keys() {
@@ -298,9 +314,10 @@ diff --git a/android/src/main/java/com/whitestein/securestorage/SecureStoragePlu
          return ret;
      }
  
-     public JSObject _clear() {
+-    public JSObject _clear() {
 -        this.passwordStorageHelper.clear();
-+        requireStorage().clear();
++    public synchronized JSObject _clear() {
++        PasswordStorageHelper.clearPreferences(storageContext);
          JSObject ret = new JSObject();
          ret.put("value", true);
          return ret;

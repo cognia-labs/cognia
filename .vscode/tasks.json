@@ -4,7 +4,10 @@
   "version": "2.0.0",
   "tasks": [
     {
+      // VS Code owns this background task across debug sessions. Stop it via
+      // Tasks: Terminate Task. Never infer ownership from a port or lock file.
       "label": "ui:dev",
+      "dependsOn": "ui:check-port",
       "type": "shell",
       "isBackground": true,
       "command": "pnpm",
@@ -18,55 +21,17 @@
         },
         "background": {
           "activeOnStart": true,
-          "beginsPattern": ".",
-          "endsPattern": "(Local:|ready started server on)"
+          "beginsPattern": "Local:.*https?://",
+          "endsPattern": "(Ready in|ready started server on)"
         }
       }
     },
     {
-      "label": "ui:dev-if-needed",
-      "type": "shell",
-      "isBackground": true,
-      // Default command won't be used due to per-OS overrides below
-      "command": "pnpm",
-      "args": ["dev"],
-      "windows": {
-        "command": "powershell",
-        "args": [
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-Command",
-          "if (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { New-Item -ItemType File -Path \"${workspaceFolder}\\.vscode\\.ui-dev.lock\" -Force | Out-Null; pnpm dev }"
-        ]
-      },
-      "linux": {
-        "command": "bash",
-        "args": [
-          "-lc",
-          "lsof -ti :3000 >/dev/null 2>&1 && exit 0 || { mkdir -p \"${workspaceFolder}/.vscode\"; touch \"${workspaceFolder}/.vscode/.ui-dev.lock\"; pnpm dev; }"
-        ]
-      },
-      "osx": {
-        "command": "bash",
-        "args": [
-          "-lc",
-          "lsof -ti :3000 >/dev/null 2>&1 && exit 0 || { mkdir -p \"${workspaceFolder}/.vscode\"; touch \"${workspaceFolder}/.vscode/.ui-dev.lock\"; pnpm dev; }"
-        ]
-      },
-      "problemMatcher": {
-        "pattern": {
-          "regexp": ".",
-          "file": 1,
-          "location": 2,
-          "message": 3
-        },
-        "background": {
-          "activeOnStart": true,
-          "beginsPattern": ".",
-          "endsPattern": "(Local:|ready started server on)"
-        }
-      }
+      "label": "ui:check-port",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/dev/free-port.mjs", "3000"],
+      "problemMatcher": []
     },
     {
       "label": "ui:build",
@@ -76,8 +41,9 @@
     },
     {
       // The asset staging `pnpm dev` runs first, for launch configs that start
-      // next directly (see "Next.js: debug server-side").
+      // Next via with-plugin-artifacts (see "Next.js: debug server-side").
       "label": "ui:prepare",
+      "dependsOn": "ui:check-port",
       "type": "shell",
       "command": "pnpm",
       "args": ["run", "predev"],
@@ -89,21 +55,23 @@
       // development build, and an exported value would split the build-script
       // fingerprint from `pnpm tauri:dev` and rust-analyzer.
       "label": "tauri:prepare-dev",
-      "type": "shell",
-      "command": "pnpm terminal-host:prepare:dev && pnpm external-agent-launcher:prepare:dev && pnpm bootstrap-agent:prepare:dev && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/dev/tauri.mjs", "prepare-dev"],
       "problemMatcher": []
     },
     {
       "label": "tauri:debug-dev",
       "dependsOrder": "sequence",
-      "dependsOn": ["tauri:prepare-dev", "ui:dev-if-needed"],
+      "dependsOn": ["tauri:prepare-dev", "ui:dev"],
       "problemMatcher": []
     },
     {
-      // tauri.conf.json `beforeBuildCommand`, verbatim.
+      // Read beforeBuildCommand from the same config used by tauri build.
       "label": "tauri:prepare-build",
-      "type": "shell",
-      "command": "pnpm terminal-host:prepare && pnpm external-agent-launcher:prepare && pnpm bootstrap-agent:prepare && pnpm plugin-node:prepare && pnpm sidecar:codeserver-agent:build && pnpm build && pnpm tauri:frontend:check",
+      "type": "process",
+      "command": "node",
+      "args": ["scripts/dev/tauri.mjs", "prepare-build"],
       "problemMatcher": []
     },
     {
@@ -189,44 +157,6 @@
       "presentation": {
         "reveal": "always",
         "panel": "dedicated"
-      }
-    },
-    {
-      "label": "ui:stop",
-      "type": "shell",
-      "command": "",
-      "windows": {
-        "command": "powershell",
-        "args": [
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-Command",
-          "if (Test-Path \"${workspaceFolder}\\.vscode\\.ui-dev.lock\") { $pid = (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess); if ($pid) { Stop-Process -Id $pid -Force }; Remove-Item -Force \"${workspaceFolder}\\.vscode\\.ui-dev.lock\" }"
-        ]
-      },
-      "linux": {
-        "command": "bash",
-        "args": [
-          "-lc",
-          "if [ -f \"${workspaceFolder}/.vscode/.ui-dev.lock\" ]; then lsof -ti :3000 | xargs -r kill -9 2>/dev/null; rm -f \"${workspaceFolder}/.vscode/.ui-dev.lock\"; fi"
-        ]
-      },
-      "osx": {
-        "command": "bash",
-        "args": [
-          "-lc",
-          "if [ -f \"${workspaceFolder}/.vscode/.ui-dev.lock\" ]; then lsof -ti :3000 | xargs kill -9 2>/dev/null || true; rm -f \"${workspaceFolder}/.vscode/.ui-dev.lock\"; fi"
-        ]
-      },
-      "problemMatcher": [],
-      "presentation": {
-        "echo": false,
-        "reveal": "never",
-        "focus": false,
-        "panel": "shared",
-        "showReuseMessage": false,
-        "clear": false
       }
     }
   ]

@@ -4,44 +4,72 @@
     ".": {
       "entry": [
         "app/sw.ts",
+        // Mobile builds resolve these before route-body.tsx via the platform suffix.
+        "app/**/route-body.mobile.tsx",
+        // Storybook aliases these paths in .storybook/main.ts.
+        ".storybook/mocks/use-chat-pane-runtime.ts",
+        ".storybook/next-layout-router-context.tsx",
+        "hooks/chat/use-follow-up-suggestions.mock.ts",
+        // Public component barrels and app-side facades for extracted packages.
+        "components/{plugins,a2ui}/index.ts",
+        "lib/status/signing.ts",
+        "lib/plugin/interceptors/order.ts",
+        "lib/ocr/confidence.ts",
+        "lib/ai/media/provider-audio.ts",
+        // ContextSourcesMap augmentation is picked up by tsconfig.
+        "types/artifact-app/context-sources.ts",
         "components/{ai-elements,ui}/**/*.{ts,tsx}",
         "hooks/builtin/*.mjs",
         "lib/browser-stubs/*.{js,ts}",
         // Embedded into the Rust binary via `include_str!`.
         "lib/browser/*.injected.js",
         "plugins/*/src/index.{ts,tsx}",
+        // Plugin styles are loaded by plugin.json, playground CSS by index.html.
+        "plugins/*/styles.css",
+        "scripts/dev/playground/ui/styles.css",
         "plugins/*/build.mjs",
+        // Invoked via the vendored prepare:plugin package script.
+        "plugins/pi-latex-workbench/vendor/prepare-plugin.mjs",
         "plugins/*/*.harness.mjs",
         "plugins/**/tests/fixtures/**/*.{js,mjs,ts}",
         // Skill scripts are executed by the agent at runtime
         // (`node ${COGNIA_PLUGIN_ROOT}/skills/<name>/scripts/*.mjs`), not imported.
         "plugins/*/skills/**/*.{js,mjs,ts}",
         "scripts/**/*.{js,cjs,mjs,ts,mts}",
+        // Bundled directly by the fixture build and the Pro IDE manifest.
+        "scripts/smoke/fixtures/cloud-document-native/entry.tsx",
+        "lib/plugin/ide/pro-ide-fixture/servers/*-server.mjs",
         "src-tauri/scripts/**/*.{js,mjs,ts}",
         // Read by tests via path joins, or mounted into docker-compose services.
         "tests/**/fixtures/**/*.{ts,tsx,mts,mjs,js}",
         "tests/**/*-fixture.{ts,mts,mjs}",
+        "tests/bot-e2e/matrix-persistence.browser.mjs",
       ],
       "project": [
-        "{__mocks__,app,cli,components,hooks,i18n,lib,plugins,scripts,src-tauri/scripts,stores,tests,types}/**/*.{js,jsx,cjs,mjs,ts,tsx,cts,mts}",
+        "{__mocks__,app,cli,components,hooks,i18n,lib,plugins,scripts,src-tauri/scripts,stores,tests,types}/**/*.{js,jsx,cjs,mjs,ts,tsx,cts,mts,css,mdx}",
       ],
-      "ignore": [".agents/**"],
       // Loaded from CSS, dynamic imports, or as providers for workspace peer dependencies.
       "ignoreDependencies": [
-        // Host provides the router-fusion workspace peer dependency.
-        "@xmldom/xmldom",
         "@types/katex",
-        "katex",
-        "mammoth",
-        "mermaid",
         "pdfjs-dist",
-        "shadcn",
-        "tailwindcss",
         "tesseract.js",
-        "tw-animate-css",
+        // The real Yoga render probes run inline Node scripts from the repo root.
+        "ink",
       ],
       // Host toolchains installed outside pnpm and invoked by repository scripts.
-      "ignoreBinaries": ["chcp.com", "osascript", "openssl", "pwsh", "rg", "rustfmt", "uv"],
+      "ignoreBinaries": [
+        "chcp.com",
+        "clang",
+        "goose",
+        "openssl",
+        "pi",
+        "portless",
+        "pwsh",
+        "rg",
+        "rtk",
+        "rustfmt",
+        "uv",
+      ],
       "ignoreIssues": {
         "**/*.generated.{js,ts,tsx}": [
           "files",
@@ -56,9 +84,6 @@
       },
     },
     "cli": {
-      // The compiled egress-guard chunk imports undici from sidecar sources;
-      // the published CLI must carry this external dependency at runtime.
-      "ignoreDependencies": ["undici"],
       "entry": [
         // esbuild bundle entry (scripts/build/build-cli.mjs).
         "src/cli/entry.ts",
@@ -69,8 +94,9 @@
       ],
     },
     "docs": {
-      // Archived measurements are evidence artifacts, not docs application entries.
-      "ignore": ["reports/**"],
+      // Archived probes and measurements are outside the docs application.
+      "ignoreFiles": ["reports/**", "evidence/**", "research/**"],
+      "ignoreBinaries": ["portless"],
     },
     "crates/cognia-plugin-template-ts": {
       // The template intentionally predeclares the host libraries available to
@@ -89,6 +115,7 @@
         "radix-ui",
         "react-hook-form",
         "sonner",
+        "valibot",
         "zod",
       ],
     },
@@ -96,13 +123,27 @@
     "mobile": {
       "entry": ["scripts/*.{js,mjs,ts}"],
       "project": ["scripts/*.{js,mjs,ts}"],
-      "ignoreDependencies": ["^@capacitor(?:-|/)", "^@capgo/", "^capacitor-"],
+      // Native plugins are registered by Capacitor sync.
+      "ignoreDependencies": [
+        "^@capacitor(?:-|/)",
+        "^@capgo/",
+        "^capacitor-",
+        "@capawesome/capacitor-app-update",
+        "@pantrist/capacitor-plugin-ml-kit-text-recognition",
+      ],
     },
     "packages/*": {},
+    // Standalone executables staged by stage-native-agent-bridges.mjs.
+    "packages/agent-codebuff": { "entry": ["src/node-bridge.ts"] },
+    "packages/agent-crush": { "entry": ["src/node-bridge.ts"] },
+    "packages/agent-omp": { "entry": ["scripts/*-smoke.mjs"] },
+    "packages/plugin-contract": { "entry": ["scripts/import-code-128-contribution-schemas.mjs"] },
     "packages/plugin-sdk": {
+      // Supplies the native tsc alongside the TS6 compiler API. Pinned by typescript-toolchain.test.mjs.
+      "ignoreDependencies": ["@typescript/native"],
       "entry": [
-        "scripts/import-code-128-contribution-schemas.mjs",
         "tsup.author-types.config.ts",
+        "tsup.package-types.config.ts",
         // Public SDK surface: every module here is a package.json `exports`
         // subpath consumed by third-party plugin authors, not by the app.
         "src/api/*.ts",
@@ -110,6 +151,13 @@
     },
     "packages/plugin-ui": {
       "entry": ["tsup.author-types.config.ts"],
+    },
+    // The frozen workbench ships its own nested workspaces, not host dependencies.
+    "plugins/pi-latex-workbench/vendor/packages/*": {},
+    "plugins/pi-latex-workbench/vendor/packages/adapter-pi": {
+      "entry": ["extensions/{workbench,smoke}.ts"],
+      // Pi maps this peer to its own copy. manifest.test.ts pins the host contract.
+      "ignoreDependencies": ["@earendil-works/pi-tui"],
     },
     "services/workspace-runtime": {},
     "sidecar": {
@@ -122,6 +170,8 @@
         "src/entry/a2ui-mcp.ts",
         "codex-app-control/*.mjs",
         "pi-extension/cognia-pi-extension.ts",
+        // Spawned by build-options.test.ts and the code-index-workers benchmark.
+        "test-support/{ai-sdk-prefix,code-index-worker}.ts",
         "**/*.test.{mjs,ts}",
       ],
       "ignoreDependencies": [
@@ -133,10 +183,12 @@
     },
     "sidecar/vscode-ext-host": {
       "entry": ["tests/fixtures/**/*.{js,mjs,ts}"],
-      "ignoreDependencies": ["^vscode$", "vscode-languageclient"],
+      "ignoreDependencies": ["^vscode$"],
     },
     "sidecar/codeserver-agent-ext": {
-      "entry": ["src/{extension,proxy-extension}.mjs"],
+      "entry": ["src/{extension,proxy-extension}.ts"],
+      // Its tsconfig maps vscode to the sibling extension host's types.
+      "ignoreDependencies": ["@types/vscode"],
     },
     "sidecar/webclone": { "entry": ["src/runner.ts"] },
   },
@@ -148,6 +200,11 @@
     "jest-junit",
   ],
   "ignoreIssues": {
+    // This file is mounted inside Logto's connector and loads that image's got.
+    "deploy/compose/logto-mail/client.mjs": ["unlisted"],
+    // These two resolve through their owners' node_modules explicitly.
+    "components/chat/motion/chat-surface-transition.test.tsx": ["unlisted"],
+    "tests/integration/fixtures/streaming-markdown-benchmark.setup.ts": ["unlisted"],
     // Resolves css-tree / @babel/traverse from the webclone sidecar's own
     // dependency tree via createRequire — not root dependencies.
     "scripts/build/lib/webclone-bundle-plugin.mjs": ["unlisted"],

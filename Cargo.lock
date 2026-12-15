@@ -1747,12 +1747,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "zstd",
 ]
 
 [[package]]
 name = "cognia-agents"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "cognia-core",
  "dirs 7.0.0",
  "serde",
@@ -1837,6 +1839,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "xcap",
+ "zbus",
 ]
 
 [[package]]
@@ -3222,6 +3225,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "image",
  "log",
  "notify",
  "once_cell",
@@ -3552,6 +3556,8 @@ dependencies = [
  "cognia-secrets",
  "dirs 7.0.0",
  "fs2",
+ "hex",
+ "hmac 0.13.0",
  "jsonwebtoken",
  "keyring",
  "log",

@@ -2,6 +2,7 @@ node_modules
 .next
 .next-mobile-dev
 out
+out-profile
 build
 coverage
 dist

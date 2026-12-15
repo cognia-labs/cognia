@@ -194,13 +194,13 @@ pub async fn convert_to_pdf(
     };
 
     let tmp_dir = tempfile::Builder::new().prefix("liteparse-").tempdir()?;
+    let output_dir = tmp_dir
+        .path()
+        .to_str()
+        .ok_or_else(|| LiteParseError::Conversion("temporary directory must be UTF-8".into()))?;
     let pdf_path = match tool {
-        ConversionTool::ImageMagick => {
-            convert_image_to_pdf(path, tmp_dir.path().to_str().unwrap()).await?
-        }
-        ConversionTool::LibreOffice => {
-            convert_office_document(path, tmp_dir.path().to_str().unwrap(), password).await?
-        }
+        ConversionTool::ImageMagick => convert_image_to_pdf(path, output_dir).await?,
+        ConversionTool::LibreOffice => convert_office_document(path, output_dir, password).await?,
     };
 
     Ok((
@@ -277,10 +277,17 @@ fn get_resolved_path_from_output(output: &str, use_last_line: bool) -> Option<St
     l.cloned()
 }
 
+fn ps_literal(value: &str) -> String {
+    format!("'{}'", value.replace("'", "''"))
+}
+
 /// Resolve the actual executable path for a command.
 pub async fn resolve_command_path(command: &str) -> Option<String> {
     if std::env::consts::FAMILY == "windows" {
-        let ps = format!("(Get-Command '{command}' -ErrorAction Stop).Source");
+        let ps = format!(
+            "(Get-Command -Name {} -ErrorAction Stop).Source",
+            ps_literal(command)
+        );
         match execute_powershell(&ps, 5000).await {
             Ok(out) => get_resolved_path_from_output(&out, true),
             Err(_) => None,
@@ -300,9 +307,15 @@ pub async fn is_command_available(command: &str) -> bool {
 
 /// Check if a command is available on Windows (via PowerShell `Get-Command`).
 pub async fn is_command_available_windows(command: &str) -> bool {
-    execute_powershell(&format!("Get-Command {command}"), 5000)
-        .await
-        .is_ok()
+    execute_powershell(
+        &format!(
+            "Get-Command -Name {} -ErrorAction Stop",
+            ps_literal(command)
+        ),
+        5000,
+    )
+    .await
+    .is_ok()
 }
 
 /// Check if a file path exists and is executable.
@@ -405,7 +418,12 @@ pub async fn convert_office_document(
         infilter_arg = format!("--infilter=:{pw}");
         args.push(&infilter_arg);
     }
-    args.push(file_path);
+    // An absolute input cannot be interpreted as a LibreOffice switch.
+    let file = std::path::absolute(file_path)?;
+    args.push(
+        file.to_str()
+            .ok_or_else(|| LiteParseError::Conversion("input path must be UTF-8".into()))?,
+    );
 
     execute_command(&libre_office_cmd, args, 120_000).await?;
     find_pdf_in_dir(output_dir).await
@@ -970,7 +988,13 @@ pub async fn convert_data_to_pdf(
         .path()
         .join(format!("input.{}", ext.unwrap_or("bin".to_string())));
     tokio::fs::write(&tmp_path, data).await?;
-    let (converted, output_dir) = convert_to_pdf(tmp_path.to_str().unwrap(), password).await?;
+    let (converted, output_dir) = convert_to_pdf(
+        tmp_path
+            .to_str()
+            .ok_or_else(|| LiteParseError::Conversion("staging path must be UTF-8".into()))?,
+        password,
+    )
+    .await?;
     let mut temps = vec![staging_dir];
     if let Some(d) = output_dir {
         temps.push(d);
@@ -1281,6 +1305,11 @@ mod tests {
         let px_h: u32 = xobj_caps[2].parse().unwrap();
         assert_eq!(px_w, 200, "XObject width must retain full pixel count");
         assert_eq!(px_h, 100, "XObject height must retain full pixel count");
+    }
+
+    #[test]
+    fn powershell_command_names_are_literals() {
+        assert_eq!(ps_literal("a'b"), "'a''b'");
     }
 
     #[test]

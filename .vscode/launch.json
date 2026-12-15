@@ -4,35 +4,33 @@
   // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
   //
   // Rust entries need the CodeLLDB extension (vadimcn.vscode-lldb). Tasks named
-  // in preLaunchTask / postDebugTask live in .vscode/tasks.json.
+  // in preLaunchTask live in .vscode/tasks.json.
   "version": "0.2.0",
   "configurations": [
     // ─── Next.js main app (port 3000) ───────────────────────────────────────
     {
       // `pnpm dev` runs next through cross-env, which REPLACES NODE_OPTIONS and
-      // drops js-debug's bootloader, so breakpoints never bind. Launch next
-      // directly instead. Without a --max-old-space-size in NODE_OPTIONS, next
+      // drops js-debug's bootloader, so start the artifact wrapper directly.
+      // Without a --max-old-space-size in NODE_OPTIONS, Next
       // dev sizes the server heap to 50% of RAM on its own. `ui:prepare` runs
       // the same `predev` asset staging `pnpm dev` would.
       "name": "Next.js: debug server-side",
       "type": "node",
       "request": "launch",
-      "program": "${workspaceFolder}/node_modules/next/dist/bin/next",
-      "args": ["dev", "--port", "3000"],
+      "program": "${workspaceFolder}/scripts/build/with-plugin-artifacts.mjs",
+      "args": ["--", "next", "dev", "--port", "3000"],
       "cwd": "${workspaceFolder}",
       "preLaunchTask": "ui:prepare",
       "skipFiles": ["<node_internals>/**"],
       "presentation": { "group": "1-next", "order": 1 }
     },
     {
-      // Turbopack emits absolute file:// sources, so no sourceMapPathOverrides.
       "name": "Next.js: debug client-side (Chrome)",
       "type": "chrome",
       "request": "launch",
       "url": "http://localhost:3000",
       "webRoot": "${workspaceFolder}",
-      "preLaunchTask": "ui:dev-if-needed",
-      "postDebugTask": "ui:stop",
+      "preLaunchTask": "ui:dev",
       "presentation": { "group": "1-next", "order": 2 }
     },
     {
@@ -41,16 +39,15 @@
       "request": "launch",
       "url": "http://localhost:3000",
       "webRoot": "${workspaceFolder}",
-      "preLaunchTask": "ui:dev-if-needed",
-      "postDebugTask": "ui:stop",
+      "preLaunchTask": "ui:dev",
       "presentation": { "group": "1-next", "order": 3 }
     },
     {
       "name": "Next.js: debug full stack",
       "type": "node",
       "request": "launch",
-      "program": "${workspaceFolder}/node_modules/next/dist/bin/next",
-      "args": ["dev", "--port", "3000"],
+      "program": "${workspaceFolder}/scripts/build/with-plugin-artifacts.mjs",
+      "args": ["--", "next", "dev", "--port", "3000"],
       "cwd": "${workspaceFolder}",
       "preLaunchTask": "ui:prepare",
       "skipFiles": ["<node_internals>/**"],
@@ -113,16 +110,14 @@
       "sourceLanguages": ["rust"],
       // Cargo's runner (.cargo/config.toml) signs cognia-next with the stable
       // dev identity so the login keychain stops re-prompting; a debugger launch
-      // bypasses the runner, so sign here before LLDB loads the binary. The shim
-      // is a pass-through on machines without the identity.
+      // bypasses the runner, so sign here and let LLDB launch the binary.
       "osx": {
         "initCommands": [
-          "platform shell \"${workspaceFolder}/src-tauri/scripts/dev-codesign.sh\" \"${workspaceFolder}/target/debug/cognia-next\" /usr/bin/true"
+          "platform shell \"${workspaceFolder}/src-tauri/scripts/dev-codesign.sh\" --sign-only \"${workspaceFolder}/target/debug/cognia-next\""
         ]
       },
       // beforeDevCommand's native prerequisites, then the dev server on :3000.
       "preLaunchTask": "tauri:debug-dev",
-      "postDebugTask": "ui:stop",
       "presentation": { "group": "2-tauri", "order": 2 }
     },
     {
@@ -148,16 +143,15 @@
       "sourceLanguages": ["rust"],
       "osx": {
         "initCommands": [
-          "platform shell \"${workspaceFolder}/src-tauri/scripts/dev-codesign.sh\" \"${workspaceFolder}/target/dev-full/cognia-next\" /usr/bin/true"
+          "platform shell \"${workspaceFolder}/src-tauri/scripts/dev-codesign.sh\" --sign-only \"${workspaceFolder}/target/dev-full/cognia-next\""
         ]
       },
       "preLaunchTask": "tauri:debug-dev",
-      "postDebugTask": "ui:stop",
       "presentation": { "group": "2-tauri", "order": 3 }
     },
     {
-      // `tauri build` enables `tauri/custom-protocol`, which embeds out/ instead
-      // of loading devUrl; a bare cargo release build must pass it itself. The
+      // `tauri build` enables `tauri/custom-protocol`, which embeds the staged export
+      // instead of loading devUrl; a bare cargo release build must pass it itself. The
       // release profile sets `strip = true`, which leaves LLDB nothing to break
       // on, so this build keeps symbols (and therefore rebuilds separately from
       // `tauri build`). `tauri:prepare-build` runs the full beforeBuildCommand.

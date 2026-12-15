@@ -161,6 +161,15 @@ const projectCommon: Config = {
   // Automatically clear mock calls, instances, contexts and results before every test
   clearMocks: true,
 
+  // All projects index the same source tree before applying their own testMatch.
+  haste: {
+    computeSha1: false,
+    enableSymlinks: false,
+    forceNodeFilesystemAPI: true,
+    throwOnModuleCollision: false,
+    hasteMapModulePath: join(CONFIG_DIR, "scripts/test/jest-haste-map.cjs"),
+  },
+
   // An array of file extensions your modules use
   moduleFileExtensions: ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "json", "node"],
 
@@ -461,7 +470,7 @@ const projectCommon: Config = {
   // have transformed it (that is how `@workflow/serde`, a transitive ESM-only
   // dep of `@ai-sdk/provider-utils@5`, slipped through).
   transformIgnorePatterns: [
-    "/node_modules/(?!ai/|.*(?:\\.pnpm/ai@|/node_modules/ai/|\\bai/dist/|@agentclientprotocol\\+|@agentclientprotocol/|@ai-sdk\\+|@ai-sdk/|@standard-schema\\+|@standard-schema/|@workflow\\+|@workflow/|@qdrant\\+|@qdrant/|@huggingface\\+|@huggingface/|chromadb|@chroma-core|@pinecone-database\\+|@pinecone-database/|weaviate-client|simple-git|onnxruntime-common|@tokenlens\\+|@tokenlens/|use-stick-to-bottom|tokenlens|shiki|@shikijs|@streamdown|streamdown|hast-util-|mdast-util-|micromark|unist-util-|vfile|react-markdown|remark-gfm|remark-math|rehype-raw|rehype-sanitize|remark-parse|remark-rehype|rehype-stringify|unified|bail|is-plain-obj|trough|zwitch|ccount|character-entities|comma-separated-tokens|decode-named-character-reference|devlop|extend|html-void-elements|longest-streak|property-information|space-separated-tokens|stringify-entities|web-namespaces|@octokit\\+|@octokit/|universal-user-agent|before-after-hook|deprecation|once|wrappy|btoa-lite|fast-content-type-parse|toad-cache|bottleneck|@types\\+|@types/|@modelcontextprotocol\\+|@modelcontextprotocol/|@xyflow\\+|@xyflow/|chart\\.js|cheerio|@noble\\+|@noble/|@babel\\+|@babel/|@cognia\\+sync-protocol|@cognia/sync-protocol|@cognia\\+status-contract|@cognia/status-contract))",
+    "/node_modules/(?!ai/|.*(?:\\.pnpm/ai@|/node_modules/ai/|\\bai/dist/|@agentclientprotocol\\+|@agentclientprotocol/|@ai-sdk\\+|@ai-sdk/|@standard-schema\\+|@standard-schema/|@workflow\\+|@workflow/|@jitl/|@jitl\\+|@qdrant\\+|@qdrant/|@huggingface\\+|@huggingface/|chromadb|@chroma-core|@pinecone-database\\+|@pinecone-database/|weaviate-client|simple-git|onnxruntime-common|@tokenlens\\+|@tokenlens/|use-stick-to-bottom|tokenlens|shiki|@shikijs|@streamdown|streamdown|hast-util-|mdast-util-|micromark|unist-util-|vfile|react-markdown|remark-gfm|remark-math|rehype-raw|rehype-sanitize|remark-parse|remark-rehype|rehype-stringify|unified|bail|is-plain-obj|trough|zwitch|ccount|character-entities|comma-separated-tokens|decode-named-character-reference|devlop|extend|html-void-elements|longest-streak|property-information|space-separated-tokens|stringify-entities|web-namespaces|@octokit\\+|@octokit/|universal-user-agent|before-after-hook|deprecation|once|wrappy|btoa-lite|fast-content-type-parse|toad-cache|bottleneck|@types\\+|@types/|@modelcontextprotocol\\+|@modelcontextprotocol/|@xyflow\\+|@xyflow/|chart\\.js|cheerio|@noble\\+|@noble/|@babel\\+|@babel/|@cognia\\+sync-protocol|@cognia/sync-protocol|@cognia\\+status-contract|@cognia/status-contract))",
     "\\.pnp\\.[^\\\\]+$",
   ],
 }
@@ -813,62 +822,46 @@ const globalConfig: Config = {
   reporters,
 }
 
-// next/jest wraps each *project* (it injects the SWC transform, CSS/image
-// mappers, env loading — all project-scope concerns).
-const createNodeProject = createJestConfig({
-  ...projectCommon,
-  displayName: "node",
-  testEnvironment: "node",
-  testPathIgnorePatterns: [...baseTestPathIgnorePatterns, ...NON_UNIT_TEST_PATTERNS],
-  // Plain-.ts (and .mts/.cts) tests in the node-safe trees. `.tsx` is
-  // deliberately absent — React-rendering suites always need jsdom.
-  testMatch: PROJECT_TEST_MATCH.node,
-})
+// These CommonJS entry points pull hundreds of small dependencies into each
+// DOM suite. Keep React, application code and all deep imports on the normal path.
+const testingLibraryEntry = String.raw`[/\\]node_modules[/\\]@testing-library[/\\](?:(?:jest-)?dom[/\\]dist|user-event[/\\]dist[/\\]cjs)[/\\]index\.js$`
 
-const createJsdomProject = createJestConfig({
-  ...projectCommon,
-  displayName: "jsdom",
-  testEnvironment: "jsdom",
-  testMatch: PROJECT_TEST_MATCH.jsdom,
-  // Exclude everything the node project owns so no suite runs twice.
-  testPathIgnorePatterns: [
-    ...baseTestPathIgnorePatterns,
-    ...NODE_ENV_TEST_REGEXES,
-    ...NON_UNIT_TEST_PATTERNS,
-  ],
-})
+const buildConfig = async (): Promise<Config> => {
+  // Jest resolves every project before applying --selectProjects. Load the
+  // same Next.js and TypeScript settings just once per invocation.
+  const shared = await createJestConfig(projectCommon)()
+  // next/jest prepends both a catch-all SWC transform and its own dependency
+  // ignores. Give only these entry points precedence over both sets of rules.
+  shared.transform = {
+    [testingLibraryEntry]: join(CONFIG_DIR, "scripts/test/jest-testing-library.cjs"),
+    ...shared.transform,
+  }
+  const ignored = shared.transformIgnorePatterns?.join("|")
+  if (ignored) shared.transformIgnorePatterns = [`^(?!.*${testingLibraryEntry}).*?(?:${ignored})`]
 
-const createHeavyProject = createJestConfig({
-  ...projectCommon,
-  displayName: "heavy",
-  testEnvironment: "node",
-  testMatch: PROJECT_TEST_MATCH.heavy,
-  testPathIgnorePatterns: [...baseTestPathIgnorePatterns, BUILD_TEST_PATH_PATTERN],
-})
+  const project = (
+    displayName: keyof typeof PROJECT_TEST_MATCH,
+    testEnvironment: "node" | "jsdom",
+    extraIgnores: string[] = []
+  ) => ({
+    ...shared,
+    displayName,
+    testEnvironment,
+    testMatch: PROJECT_TEST_MATCH[displayName],
+    // Keep the ignores next/jest prepends to the repository's own patterns.
+    testPathIgnorePatterns: [...(shared.testPathIgnorePatterns ?? []), ...extraIgnores],
+  })
 
-const createBuildProject = createJestConfig({
-  ...projectCommon,
-  displayName: "build",
-  testEnvironment: "node",
-  testMatch: PROJECT_TEST_MATCH.build,
-})
-
-const createPtyProject = createJestConfig({
-  ...projectCommon,
-  displayName: "pty",
-  testEnvironment: "node",
-  testMatch: PROJECT_TEST_MATCH.pty,
-})
-
-const buildConfig = async (): Promise<Config> => ({
-  ...globalConfig,
-  projects: [
-    await createNodeProject(),
-    await createJsdomProject(),
-    await createHeavyProject(),
-    await createBuildProject(),
-    await createPtyProject(),
-  ],
-})
+  return {
+    ...globalConfig,
+    projects: [
+      project("node", "node", NON_UNIT_TEST_PATTERNS),
+      project("jsdom", "jsdom", [...NODE_ENV_TEST_REGEXES, ...NON_UNIT_TEST_PATTERNS]),
+      project("heavy", "node", [BUILD_TEST_PATH_PATTERN]),
+      project("build", "node"),
+      project("pty", "node"),
+    ],
+  }
+}
 
 export default buildConfig
