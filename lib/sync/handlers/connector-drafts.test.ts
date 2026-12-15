@@ -1,12 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { applyConnectorDraftRows, syncConnectorDrafts } from "./connector-drafts"
 
@@ -35,10 +35,8 @@ function draft(id: string, over: Partial<ConnectorDraftRow> = {}): ConnectorDraf
 }
 
 describe("syncConnectorDrafts", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("pulls connectorDrafts and mirrors full rows (segments included)", async () => {
     const tx = makeTransport([draft("d1")])

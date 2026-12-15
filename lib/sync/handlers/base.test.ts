@@ -41,6 +41,20 @@ function makeTransport(response: SyncDelta<FakeRow> | Error): Transport {
 }
 
 describe("runSyncHandler", () => {
+  it("tags mirrored rows with the host version only on opted-in tables", async () => {
+    const { table, store } = makeFakeTable()
+    await runSyncHandler(
+      {
+        table: "goals",
+        getTable: () => table,
+        snapshotMirror: { updatedAt: () => 25 },
+      },
+      makeTransport({ rows: [{ id: "goal", name: "host" }], deleted_ids: [], next_since: 25 }),
+      { since: 10 }
+    )
+    expect(store.get("goal")).toMatchObject({ syncedFromHostAt: 25 })
+  })
+
   it("discards a delayed response after the active database changes", async () => {
     const original = makeFakeTable()
     const replacement = makeFakeTable()
@@ -318,6 +332,7 @@ describe("runSyncHandler", () => {
     expect(transport.call).toHaveBeenCalledWith("sync_pull", {
       table: "characters",
       since: 25,
+      cursor: "",
       content_protocol_version: 1,
     })
   })

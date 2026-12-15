@@ -19,6 +19,8 @@ export interface SyncHandlerOptions<TRow extends { id: string }> {
   getTable: () => Table<TRow, string>
   /** Optional row filter applied before the apply step (e.g. drop built-in rows). */
   rowFilter?: (row: TRow) => boolean
+  /** Host-owned mirrors with a complete, single-response cold snapshot. */
+  snapshotMirror?: { updatedAt: (row: TRow) => number; relatedTables?: string[] }
   /**
    * Optional override for how upsert rows are written. Defaults to
    * `getTable().bulkPut(rows)`. Used by the settings singleton to merge only
@@ -208,11 +210,15 @@ export async function runSyncHandler<TRow extends { id: string }>(
 
     try {
       const t = target
+      const mirror = opts.snapshotMirror
       const sliceSize = opts.applySliceSize ?? SYNC_APPLY_SLICE_SIZE
       const applySlice = opts.applyRows ?? ((rows: TRow[]) => t.bulkPut(rows).then(() => undefined))
       const deleteSlice =
         opts.applyDeletes ?? ((ids: string[]) => t.bulkDelete(ids).then(() => undefined))
-      await applyInSlices(filtered, sliceSize, async (slice) => {
+      const upserts = mirror
+        ? filtered.map((row) => ({ ...row, syncedFromHostAt: mirror.updatedAt(row) }))
+        : filtered
+      await applyInSlices(upserts, sliceSize, async (slice) => {
         assertCurrent()
         const hold = await applySlice(slice as TRow[], assertCurrent)
         if (hold && hold.deferred > 0) {
@@ -226,6 +232,25 @@ export async function runSyncHandler<TRow extends { id: string }>(
         await deleteSlice(slice as string[], assertCurrent)
         assertCurrent()
       })
+      if (mirror && page === 0 && since === 0 && !delta.has_more && !deferred) {
+        // Tombstones may have expired. Only a complete snapshot proves
+        // absence, and only unchanged copies are ours to evict. Check and
+        // remove in one transaction so a local edit cannot land in between.
+        const live = new Set(filtered.map((row) => row.id))
+        const stores = [t, ...(mirror.relatedTables ?? []).map((name) => t.db.table(name))]
+        applied += await t.db.transaction("rw", stores, async () => {
+          assertCurrent()
+          const stale = await t
+            .filter((row) => {
+              const stamp = (row as TRow & { syncedFromHostAt?: number }).syncedFromHostAt
+              return stamp !== undefined && stamp === mirror.updatedAt(row) && !live.has(row.id)
+            })
+            .primaryKeys()
+          if (stale.length) await deleteSlice(stale, assertCurrent)
+          assertCurrent()
+          return stale.length
+        })
+      }
     } catch (err: unknown) {
       try {
         assertCurrent()

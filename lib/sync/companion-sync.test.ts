@@ -876,6 +876,23 @@ describe("installForegroundSync", () => {
 })
 
 describe("cursor persistence (Wave 4 / ADR-0026)", () => {
+  it("refreshes a goal mirror older than tombstone retention and accepts its lower snapshot cursor", async () => {
+    await whenSeeded()
+    await new Promise((r) => setTimeout(r, 5))
+    await getDb().hostSyncCursors.put({
+      serverKey: "",
+      table: "goals",
+      since: 500,
+      lastSyncAt: Date.now() - 91 * 86_400_000,
+      lastError: null,
+    })
+    const run = jest.fn().mockResolvedValue(makeOkOutcome("goals", 0, 100))
+    const handlers = [{ table: "goals" as const, run }]
+    await runSyncDown({ transport: makeTransport(), handlers })
+    await runSyncDown({ transport: makeTransport(), handlers })
+    expect(run.mock.calls.map(([, cursor]) => cursor.since)).toEqual([0, 100])
+  })
+
   it("hydrates `since` from the Dexie syncCursors table on first runSyncDown", async () => {
     await whenSeeded()
     await getDb().hostSyncCursors.put({
@@ -1686,12 +1703,40 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
     expect(await db.characters.get("from-host-b")).toBeDefined()
   })
 
+  it("retains foreign cursors and retries before pulling if a mirror could not be cleared", async () => {
+    await seedCursor("__local__:host-a", 500)
+    const db = getDb()
+    await db.chatGoals.put({ id: "a" } as never)
+    companionConfig = { deviceId: "dev-b", targetId: "host-b" }
+    const run = handlerFor(1)
+    const options = {
+      transport: makeTransport(),
+      handlers: [{ table: "characters" as const, run }],
+    }
+    const clear = jest
+      .spyOn(db.table("chatGoals"), "clear")
+      .mockRejectedValueOnce(new Error("clear failed"))
+    try {
+      expect(await runSyncDown(options)).toMatchObject([{ ok: false }])
+      expect(run).not.toHaveBeenCalled()
+      expect(await db.hostSyncCursors.get(["__local__:host-a", "characters"])).toBeDefined()
+      expect(await runSyncDown(options)).toMatchObject([{ ok: true }])
+      expect(await db.chatGoals.get("a")).toBeUndefined()
+      expect(run).toHaveBeenCalledTimes(1)
+    } finally {
+      clear.mockRestore()
+    }
+  })
+
   it("still wipes when the two hosts share one database", async () => {
     // The other side of the same rule: an install with no runtime target keeps
     // both hosts' rows in one file, so a foreign cursor is a real blend.
     await seedCursor("__local__:host-a", 500)
     const db = getDb()
     await db.characters.put({ id: "from-host-a", name: "A" } as never)
+    const mirrors = [db.chatGoals, db.chatGoalEvents, db.agentPlans, db.mcpServerSummaries]
+    for (const table of mirrors) await table.put({ id: "from-host-a" } as never)
+    await db.mcpServers.put({ id: "device-config" } as never)
 
     companionConfig = { deviceId: "dev-b", targetId: "host-b" }
     await runSyncDown({
@@ -1701,6 +1746,8 @@ describe("cursor namespace keying (ADR-0097 D13)", () => {
     await new Promise((r) => setTimeout(r, 5))
 
     expect(await db.characters.get("from-host-a")).toBeUndefined()
+    for (const table of mirrors) expect(await table.get("from-host-a")).toBeUndefined()
+    expect(await db.mcpServers.get("device-config")).toBeDefined()
     expect(await db.hostSyncCursors.get(["__local__:host-a", "characters"])).toBeUndefined()
   })
 })

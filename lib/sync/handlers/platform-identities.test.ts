@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { PlatformIdentityRow } from "@/lib/db/connector-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { syncPlatformIdentities } from "./platform-identities"
 
@@ -35,10 +35,8 @@ function makeTransport(rows: PlatformIdentityRow[], deleted: string[] = []): Tra
 }
 
 describe("syncPlatformIdentities", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("mirrors full rows, merge snapshots included", async () => {
     const absorbed = identity("p2")

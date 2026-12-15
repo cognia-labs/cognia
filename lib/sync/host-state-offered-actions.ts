@@ -18,6 +18,9 @@
  */
 
 import type { HostStateIntentKind } from "@cognia/agent-config-types/host-state"
+import { detectPlatform } from "@/lib/platform/detect"
+import { HOST_STATE_AI_SDK_MINIMAL_OPERATION } from "@/lib/platform/host-feature-manifest"
+import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 
@@ -104,6 +107,25 @@ export function hostStateActionOfferedHere(kind: HostStateIntentKind): boolean {
     getRuntimeSnapshot().host?.hostStateScope?.runtimeTargetId ??
     getActiveRuntimeTargetContext()?.targetId
   return hostStateActionOffered(kind, targetId)
+}
+
+/**
+ * Minimal needs a shell and a Host whose closed session.runtime validator
+ * understands this mode. Absence of the marker must never be treated as consent.
+ */
+export function aiSdkMinimalAvailableIn(
+  snapshot: RuntimeSnapshot,
+  platform = detectPlatform()
+): boolean {
+  if (!snapshot.target) return platform === "tauri" || platform === "headless"
+  const { host } = snapshot
+  return (
+    snapshot.target.kind === "companion" &&
+    host?.compatible === true &&
+    !host.personPartition &&
+    host.operations.includes("host_state_submit") &&
+    host.operations.includes(HOST_STATE_AI_SDK_MINIMAL_OPERATION)
+  )
 }
 
 export function subscribeOfferedHostStateActions(listener: () => void): () => void {

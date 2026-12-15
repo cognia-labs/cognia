@@ -20,6 +20,14 @@ const projects: Record<string, unknown> = {
   "p-a": { id: "p-a", name: "A", roots: [{ id: "ra", path: "/host/a", isPrimary: true }] },
   "p-b": { id: "p-b", name: "B", roots: [{ id: "rb", path: "/host/b", isPrimary: true }] },
   "p-gone": { id: "p-gone", name: "Gone", roots: [], isArchived: true },
+  "p-retry": {
+    id: "p-retry",
+    name: "Retry",
+    roots: [],
+    metadata: {
+      "cognia:removal": { mode: "detach", startedAt: 1, done: ["contents"], schedules: [] },
+    },
+  },
 }
 const folders: Record<string, unknown> = {
   "f-a": { id: "f-a", projectId: "p-a" },
@@ -78,6 +86,10 @@ describe("planHostSessionMove", () => {
   })
 
   it("treats an archived or missing destination as unknown", async () => {
+    await expect(planHostSessionMove(db, input({ projectId: "p-retry" }))).resolves.toEqual({
+      ok: false,
+      reason: "unknown-workspace",
+    })
     await expect(planHostSessionMove(db, input({ projectId: "p-gone" }))).resolves.toEqual({
       ok: false,
       reason: "unknown-workspace",

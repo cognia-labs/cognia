@@ -1,12 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ConnectorHeartbeatRow } from "@/lib/db/connector-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { HEARTBEAT_RETENTION_MS } from "@/lib/connectors/health/heartbeat"
 
 import {
@@ -32,10 +32,8 @@ function beat(id: string, at: number, adapterId = "tg-1"): ConnectorHeartbeatRow
 }
 
 describe("syncConnectorHeartbeats", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("ages the mirror out on the host's own retention window", () => {
     expect(MIRROR_HEARTBEAT_RETENTION_MS).toBe(HEARTBEAT_RETENTION_MS)

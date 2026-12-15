@@ -1,12 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import {
   listDueNow,
   pickNextDue,
@@ -117,10 +117,8 @@ describe("syncOutboundQueue", () => {
       syncedFromHost: true,
     })
   })
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("pulls outboundQueue and mirrors the projection", async () => {
     const tx = makeTransport([job("j1", { status: "sent", platformMessageId: "pm1" })])

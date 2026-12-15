@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { WorkflowDeployment } from "@/types/workflow/deployment"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { syncWorkflowDeployments } from "./workflow-deployments"
 
@@ -36,10 +36,8 @@ function makeTransport(rows: WorkflowDeployment[]): Transport {
 }
 
 describe("syncWorkflowDeployments", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("mirrors deployments and lets a disabled-in-place row overwrite the active one", async () => {
     const tx = makeTransport([deployment("d1")])

@@ -1,6 +1,7 @@
 import {
   __resetOfferedHostStateActionsForTesting,
   HostStateActionNotOfferedError,
+  aiSdkMinimalAvailableIn,
   hostStateActionOffered,
   offeredHostStateActionsVersion,
   publishOfferedHostStateActions,
@@ -17,6 +18,39 @@ beforeEach(() => __resetOfferedHostStateActionsForTesting())
 afterEach(() => __resetRuntimeSnapshotForTesting())
 
 describe("offered HostState actions", () => {
+  it("requires a local shell or a paired execution Host advertising the new mode", () => {
+    const local = { target: null, vaultState: "unavailable", connectionState: "offline" } as const
+    expect(aiSdkMinimalAvailableIn(local, "tauri")).toBe(true)
+    expect(aiSdkMinimalAvailableIn(local, "headless")).toBe(true)
+    expect(aiSdkMinimalAvailableIn(local, "web")).toBe(false)
+    expect(aiSdkMinimalAvailableIn(local, "mobile")).toBe(false)
+    const paired = {
+      target: { id: "paired", kind: "companion", platform: "mobile", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: ["host_state_submit", "host_state_ai_sdk_minimal"] },
+    } as const
+    expect(aiSdkMinimalAvailableIn(paired, "mobile")).toBe(true)
+    expect(
+      aiSdkMinimalAvailableIn(
+        { ...paired, host: { ...paired.host, personPartition: true } },
+        "mobile"
+      )
+    ).toBe(false)
+    expect(
+      aiSdkMinimalAvailableIn(
+        { ...paired, host: { ...paired.host, operations: ["host_state_submit"] } },
+        "web"
+      )
+    ).toBe(false)
+    expect(
+      aiSdkMinimalAvailableIn(
+        { ...paired, host: { ...paired.host, operations: ["host_state_ai_sdk_minimal"] } },
+        "web"
+      )
+    ).toBe(false)
+  })
+
   it("reads as offered when nothing is known", () => {
     expect(hostStateActionOffered("turn.steer", "target-a")).toBe(true)
     expect(hostStateActionOffered("turn.steer", undefined)).toBe(true)

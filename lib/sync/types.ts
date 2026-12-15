@@ -16,6 +16,16 @@ import type { Transport } from "@/lib/tauri/transport-types"
 export const SYNCABLE_TABLE_NAMES = COMPANION_SYNC_PROTOCOL_TABLE_NAMES
 export type SyncableTable = CompanionSyncProtocolTableName
 
+/** Tables with a primary-key baseline followed by monotonic revision deltas. */
+export const REVISION_CURSOR_SYNC_TABLES: ReadonlySet<SyncableTable> = new Set([
+  "sessions",
+  "characters",
+  "skills",
+  "projects",
+  "sessionFolders",
+  "chatTemplates",
+])
+
 /** Tables whose row pages need a tie-breaker independent of deletion watermarks. */
 export const PAGED_SYNC_TABLES: readonly SyncableTable[] = [
   "messages",
@@ -24,6 +34,7 @@ export const PAGED_SYNC_TABLES: readonly SyncableTable[] = [
   "connectorHeartbeats",
   "goalEvents",
   "sessionUsage",
+  ...REVISION_CURSOR_SYNC_TABLES,
 ]
 
 export interface SyncCursor {

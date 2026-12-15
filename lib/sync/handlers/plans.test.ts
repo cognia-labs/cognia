@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import "fake-indexeddb/auto"
+import { getDb } from "@/lib/db/schema"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { AgentPlan } from "@/types/agent/plan"
@@ -16,6 +17,14 @@ function makeTransport(rows: AgentPlan[], deleted_ids: string[] = [], next_since
 }
 
 describe("syncPlans", () => {
+  it("reconciles an empty replacement snapshot after the host prunes deletion evidence", async () => {
+    await syncPlans(makeTransport([{ id: "gone", updatedAt: 1 } as AgentPlan]), { since: 0 })
+    await getDb().agentPlans.put({ id: "local", updatedAt: 2 } as AgentPlan)
+    await syncPlans(makeTransport([]), { since: 0 })
+    expect(await getDb().agentPlans.get("gone")).toBeUndefined()
+    expect(await getDb().agentPlans.get("local")).toBeDefined()
+  })
+
   it("calls sync_pull with table=plans + the given cursor", async () => {
     const tx = makeTransport([], [], 7)
     const out = await syncPlans(tx, { since: 99 })

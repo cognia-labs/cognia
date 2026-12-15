@@ -21,6 +21,7 @@ export function syncGoals(transport: Transport, cursor: SyncCursor): Promise<Syn
     {
       table: "goals",
       getTable: () => getDb().chatGoals,
+      snapshotMirror: { updatedAt: (row) => row.updatedAt, relatedTables: ["chatGoalEvents"] },
       applyDeletes: deleteGoalRows,
     },
     transport,

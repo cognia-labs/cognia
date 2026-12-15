@@ -46,6 +46,19 @@ describe("syncAppSettings", () => {
     expect((await getDb().settings.get("singleton"))?.theme).toBe("dark")
   })
 
+  it("mirrors and clears the Host's AI SDK policy for paired thread controls", async () => {
+    const aiSdkRuntime = { engineMode: "minimal", minimalDisabled: true, bashMaxTimeoutMs: 60_000 }
+    for (const value of [aiSdkRuntime, null]) {
+      const tx = makeTransport({
+        rows: [{ id: "singleton", aiSdkRuntime: value } as never],
+        deleted_ids: [],
+        next_since: 7,
+      })
+      expect((await syncAppSettings(tx, { since: 0 })).ok).toBe(true)
+      expect((await getDb().settings.get("singleton"))?.aiSdkRuntime).toEqual(value ?? undefined)
+    }
+  })
+
   it("keeps a fresh phone in system mode when its first settings row comes from the host", async () => {
     const languages = jest.spyOn(navigator, "languages", "get").mockReturnValue(["zh-CN"])
     try {

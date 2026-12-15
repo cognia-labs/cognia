@@ -1,12 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import Dexie from "dexie"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { LEGACY_GRACE_MS } from "@/lib/connectors/callback-binding-cleanup"
 
 import {
@@ -46,10 +46,8 @@ function makeTransport(rows: ConnectorCallbackBindingRow[] = []): Transport {
 }
 
 describe("syncConnectorCallbackBindings", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("expires legacy rows on the host cleanup's own grace window", () => {
     expect(MIRROR_BINDING_LEGACY_GRACE_MS).toBe(LEGACY_GRACE_MS)

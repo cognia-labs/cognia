@@ -970,6 +970,47 @@ describe("HostState durable store", () => {
       expect(row).not.toHaveProperty("model")
     })
 
+    it.each([
+      ["project-browser-only", "root", "host_state_project_not_found"],
+      ["project-host", "deleted", "host_state_root_not_found"],
+    ])(
+      "rejects an unfulfillable placement for %s in the creation receipt",
+      async (projectId, rootId, code) => {
+        await acquireWritableLease()
+        const seed = { projectId, execution: { location: "local" as const, rootId } }
+        const result = await commitHostStateAction({
+          action: createAction({ kind: "session.create", seed }),
+          sessionSeed: await ownedSessionSeed(seed),
+          mutation: { kind: "session.renamed", title: "Do not misplace", revision: 1 },
+          now: 30,
+        })
+        expect(result.event).toMatchObject({ outcome: "rejected", rejection: { code } })
+        expect(await getDb().sessions.get("session-new")).toBeUndefined()
+      }
+    )
+
+    it("refuses stale environments instead of running with project defaults", async () => {
+      await getDb().projects.update("project-host", {
+        roots: [{ id: "root", path: "/host/root", isPrimary: true } as never],
+      })
+      await acquireWritableLease()
+      const seed = {
+        projectId: "project-host",
+        execution: { location: "local" as const, rootId: "root", environmentId: "removed" },
+      }
+      const result = await commitHostStateAction({
+        action: createAction({ kind: "session.create", seed }),
+        sessionSeed: await ownedSessionSeed(seed),
+        mutation: { kind: "session.renamed", title: "Invalid environment", revision: 1 },
+        now: 30,
+      })
+      expect(result.event).toMatchObject({
+        outcome: "rejected",
+        rejection: { code: "host_state_environment_unavailable" },
+      })
+      expect(await getDb().sessions.get("session-new")).toBeUndefined()
+    })
+
     it("persists executionContext from a validated execution seed on session.create (F2)", async () => {
       await getDb().projects.put({
         id: "project-exec",
@@ -982,6 +1023,11 @@ describe("HostState durable store", () => {
         updatedAt: 1,
       } as never)
 
+      await getDb().projectEnvironments.put({
+        id: "env-py",
+        projectId: "project-exec",
+        isEnabled: true,
+      } as never)
       const seed = await ownedSessionSeed({
         projectId: "project-exec",
         execution: {
@@ -1656,6 +1702,34 @@ describe("HostState durable store", () => {
     })
   })
 
+  it("keeps a paired conversation's executor in sync with a mode change", async () => {
+    await acquireWritableLease()
+    const apply = (
+      composition: {
+        presetId: string
+        orchestration?: "team" | "direct"
+        orchestrationRef?: string
+      },
+      now: number
+    ) =>
+      commitHostStateAction({
+        action: draftAction({
+          actionId: "mode-" + now,
+          clientSeq: now - 900,
+          baseRevision: undefined,
+          action: { kind: "session.runtime", composition },
+        }),
+        now,
+      })
+    await apply({ presetId: "standard", orchestration: "team", orchestrationRef: "sq" }, 901)
+    expect((await getDb().sessions.get("session-1"))?.squadId).toBe("sq")
+    await apply({ presetId: "standard", orchestration: "direct" }, 902)
+    expect((await getDb().sessions.get("session-1"))?.squadId).toBeUndefined()
+    await apply({ presetId: "standard", orchestration: "team", orchestrationRef: "sq" }, 903)
+    await apply({ presetId: "standard" }, 904)
+    expect((await getDb().sessions.get("session-1"))?.squadId).toBeUndefined()
+  })
+
   it("records an engine and mode pick on the sessions row with no channel mutation", async () => {
     await acquireWritableLease()
     await getDb().sessions.update("session-1", {
@@ -1709,6 +1783,21 @@ describe("HostState durable store", () => {
       composition: { presetId: "minimal" },
       engineMode: "pure",
       updatedAt: 902,
+    })
+
+    await commitHostStateAction({
+      action: draftAction({
+        actionId: "action-4",
+        clientSeq: 4,
+        baseRevision: undefined,
+        action: { kind: "session.runtime", engineMode: "minimal" },
+      }),
+      now: 903,
+    })
+    expect(await getDb().sessions.get("session-1")).toMatchObject({
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      engineMode: "minimal",
+      updatedAt: 903,
     })
   })
 

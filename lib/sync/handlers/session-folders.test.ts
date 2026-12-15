@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { SessionFolder } from "@cognia/agent-config-types"
 import type { Transport } from "@/lib/tauri/transport-types"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { syncSessionFolders } from "./session-folders"
 
@@ -25,16 +25,15 @@ function makeTransport(rows: SessionFolder[], deletedIds: string[] = []): Transp
 }
 
 describe("syncSessionFolders", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("pulls the sessionFolders table and mirrors the Host's rows", async () => {
     const tx = makeTransport([folder("f1", { name: "Work" }), folder("f2", { order: 1 })])
     const out = await syncSessionFolders(tx, { since: 0 })
     expect(tx.call).toHaveBeenCalledWith("sync_pull", {
       table: "sessionFolders",
+      cursor: "",
       since: 0,
       content_protocol_version: 1,
     })

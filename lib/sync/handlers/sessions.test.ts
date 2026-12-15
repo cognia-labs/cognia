@@ -323,7 +323,25 @@ describe("syncSessions managed workspace boundary", () => {
       kind: "builtin",
       engine: "ai-sdk",
     })
+    expect(await getDb().sessions.get("mine")).toHaveProperty("sourceHostAgent", true)
+    expect(await getDb().sessions.get("new")).toHaveProperty("sourceHostAgent", true)
     expect(await getDb().sessions.get("new")).not.toHaveProperty("runtimeRef")
+    await syncSessions(
+      transportFor([
+        {
+          id: "new",
+          title: "Incoming",
+          createdAt: 1,
+          updatedAt: 30,
+          runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+          sourceHostAgent: true,
+          remoteExternalRunOutcomes: { id: "foreign" },
+        },
+      ]),
+      { since: 20 }
+    )
+    expect(await getDb().sessions.get("new")).not.toHaveProperty("sourceHostAgent")
+    expect(await getDb().sessions.get("new")).not.toHaveProperty("remoteExternalRunOutcomes")
   })
 
   it("ignores an inbound Host binding on both new and existing unbound rows", async () => {

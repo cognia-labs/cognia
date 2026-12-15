@@ -27,7 +27,9 @@
 import { subscribeResume } from "@/lib/capacitor/app"
 import { subscribe as subscribeNetwork } from "@/lib/capacitor/network"
 import { companionCursorNamespace } from "@/lib/companion/credential-book/adapter"
+import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
 import { getDb } from "@/lib/db/schema"
+import { TOMBSTONE_RETENTION_MS } from "@/lib/db/tombstones"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
 import { transport } from "@/lib/tauri"
 import { getCompanionConfigGeneration, loadCompanionConfig } from "@/lib/tauri/transport-companion"
@@ -658,7 +660,7 @@ async function ensureHydrated(): Promise<void> {
   hydratedServerKey = serverKey
   hydratedDatabase = database
   hydratedGeneration = generation
-  hydratePromise = (async () => {
+  const pending = (async () => {
     await resetMirrorsSharedWithAnotherHost(serverKey, assertCurrent)
     assertCurrent()
     const persisted = await loadCursors(serverKey)
@@ -676,7 +678,13 @@ async function ensureHydrated(): Promise<void> {
       })
     }
   })()
-  return hydratePromise
+  hydratePromise = pending
+  try {
+    await pending
+  } catch (error) {
+    if (hydratePromise === pending) hydratePromise = null
+    throw error
+  }
 }
 
 /**
@@ -689,50 +697,34 @@ async function ensureHydrated(): Promise<void> {
  * together. These tables are a cache of a host's state, not the client's own
  * data, so clearing and re-pulling loses nothing.
  *
- * Failures are swallowed: a wipe that could not run leaves a stale cache,
- * which is what the user had before, whereas throwing here would break sync
- * entirely.
+ * Clearing the stores and forgetting the old host must commit together.
+ * A failed wipe keeps the foreign cursor so the next pull retries first.
  */
 async function resetMirrorsForHostChange(
   previousServerKeys: readonly string[],
   assertCurrent: () => void
 ): Promise<void> {
   if (previousServerKeys.length === 0) return
-  try {
-    const { getDb } = await import("@/lib/db/schema")
+  assertCurrent()
+  const db = getDb()
+  // Settle local deliveries before clearing summaries. Usage has its own
+  // ledger. Device settings keep fields the host never had.
+  await deleteOutboundJobs(db.outboundQueue.toCollection(), { tombstones: false })
+  assertCurrent()
+  await resetUsageMirror(db, assertCurrent)
+  assertCurrent()
+  const mirrors = SYNC_HANDLER_TABLES.filter(
+    (table) => table !== "settings" && table !== "outboundQueue" && table !== "sessionUsage"
+  ).map((table) => db.table(SYNC_TABLE_SOURCES[table]))
+  await db.transaction("rw", [...mirrors, db.hostSyncCursors], async () => {
     assertCurrent()
-    const db = getDb()
-    // Settle any locally owned delivery before clearing execution summaries.
-    // Pure mirrored summaries have no local journal entry and are left alone.
-    await deleteOutboundJobs(db.outboundQueue.toCollection(), { tombstones: false }).catch(
-      () => undefined
-    )
+    await Promise.all(mirrors.map((store) => store.clear()))
     assertCurrent()
-    await Promise.all(
-      SYNC_HANDLER_TABLES.map(async (table) => {
-        // `settings` is a singleton the client also writes locally; clearing it
-        // would throw away device-local preferences the host never had. The
-        // mirrored subset is overwritten by the first pull anyway.
-        if (table === "settings" || table === "outboundQueue") return
-        try {
-          if (table === "sessionUsage") {
-            await resetUsageMirror(db, assertCurrent)
-            return
-          }
-          await (db as unknown as Record<string, { clear: () => Promise<void> }>)[table]?.clear()
-        } catch {
-          // One table failing must not stop the rest.
-        }
-      })
-    )
-    const { clearCursorsForServer } = await import("./cursor-store")
-    for (const key of previousServerKeys) {
-      assertCurrent()
-      await clearCursorsForServer(key)
-    }
-  } catch {
-    // See jsdoc.
-  }
+    await db.hostSyncCursors
+      .where("serverKey")
+      .anyOf([...previousServerKeys])
+      .delete()
+  })
 }
 
 /**
@@ -1211,7 +1203,15 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
   }
 
   const runPromise: Promise<SyncOutcome[]> = (async () => {
-    await ensureHydrated()
+    try {
+      await ensureHydrated()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return handlers.map(({ table }) => ({
+        ok: false as const,
+        failure: { table, reason: "schema" as const, message },
+      }))
+    }
     return runHandlerGraph(handlers, async (handler, startedBefore) => {
       const { table, run } = handler
       // Hand the thread back before every table but the first. A pull is
@@ -1236,10 +1236,18 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         const state = getState(table)
         const rewindAtStart = rewindGenerations.get(table) ?? 0
         const rewound = () => (rewindGenerations.get(table) ?? 0) !== rewindAtStart
-        let resumeCursor: SyncCursor = {
-          since: state.since,
-          ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
-        }
+        // Only these host-authored mirrors support authoritative replacement.
+        // A message tail or a mixed local/remote table is never a snapshot.
+        const expired =
+          (table === "goals" || table === "plans") &&
+          state.lastSyncAt !== null &&
+          Date.now() - state.lastSyncAt >= TOMBSTONE_RETENTION_MS
+        let resumeCursor: SyncCursor = expired
+          ? { since: 0 }
+          : {
+              since: state.since,
+              ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
+            }
         // A refusal recorded by any chain parks every table, including this one,
         // before it spends a token that is not there.
         await awaitQuotaCooldown(opts.signal)
@@ -1285,7 +1293,7 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         // restarts. The outcome still reaches the caller, which says so.
         if (!outcome.ok && outcome.failure.reason === "no_host") return outcome
         const progress = outcome.ok ? outcome.result : outcome.failure.progress
-        if (progress && !rewound() && progress.nextSince >= state.since) {
+        if (progress && !rewound() && (expired ? outcome.ok : progress.nextSince >= state.since)) {
           state.since = progress.nextSince
           state.cursor = progress.nextCursor
         }

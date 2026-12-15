@@ -28,6 +28,7 @@ describe("chat template mobile sync", () => {
 
     expect(call).toHaveBeenCalledWith("sync_pull", {
       table: "chatTemplates",
+      cursor: "",
       since: 3,
       content_protocol_version: RETRIEVAL_CONTENT_PROTOCOL_VERSION,
     })

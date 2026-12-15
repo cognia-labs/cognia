@@ -35,3 +35,30 @@ describe("syncTerminalHistory", () => {
     expect(out.result.nextSince).toBe(42)
   })
 })
+
+it("expires history that aged off the desktop on repeated pulls", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  const table = getDb().terminalHistory
+  await table.clear()
+  const tx = makeTransport()
+  const rows = Array.from({ length: 5002 }, (_, i) => ({
+    id: String(i),
+    ts: i + 1,
+    command: "h" + i,
+    projectId: "",
+    uses: 1,
+    sessionId: "test",
+    shell: "zsh",
+    cwd: null,
+    exitCode: 0,
+  }))
+  await table.bulkPut(rows.slice(0, 5000))
+  for (const index of [5000, 5001]) {
+    jest
+      .mocked(tx.call)
+      .mockResolvedValueOnce({ rows: [rows[index]], deleted_ids: [], next_since: index + 1 })
+    expect((await syncTerminalHistory(tx, { since: index })).ok).toBe(true)
+    expect(await table.count()).toBe(5000)
+    expect(await table.get(String(index - 5000))).toBeUndefined()
+  }
+}, 30000)

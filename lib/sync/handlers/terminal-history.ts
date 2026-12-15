@@ -1,6 +1,6 @@
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
-import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
+import { pruneTerminalHistory, type TerminalHistoryRow } from "@/lib/db/terminal-history"
 
 import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
@@ -23,6 +23,16 @@ export function syncTerminalHistory(
     {
       table: "terminalHistory",
       getTable: () => getDb().terminalHistory,
+      async applyRows(rows, assertCurrent) {
+        const db = getDb()
+        await db.transaction("rw", db.terminalHistory, async () => {
+          assertCurrent()
+          await db.terminalHistory.bulkPut(rows)
+          assertCurrent()
+          await pruneTerminalHistory()
+          assertCurrent()
+        })
+      },
     },
     transport,
     cursor

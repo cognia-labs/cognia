@@ -29,8 +29,14 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                 hostBinding: _untrustedBinding,
                 externalAgentModels: _hostAgentModels,
                 remoteExternalOwners: _hostInternalOwners,
+                remoteExternalRunOutcomes: _hostOutcomes,
+                sourceHostAgent: _untrustedMarker,
                 ...row
-              } = rawRow as ChatSession & { remoteExternalOwners?: unknown }
+              } = rawRow as ChatSession & {
+                remoteExternalOwners?: unknown
+                remoteExternalRunOutcomes?: unknown
+                sourceHostAgent?: unknown
+              }
               const local = existing.get(row.id) as
                 (ChatSession & { remoteExternalOwners?: unknown }) | undefined
               // Device-local binding, non-builtin lane and per-agent model picks stay
@@ -60,6 +66,11 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
               const lane = deviceLane(incomingLane, local?.runtimeRef)
               return {
                 ...rest,
+                // A Host-local agent cannot become this device's runtime, but the
+                // attached viewer must not send a builtin turn into its session.
+                ...(incomingLane && incomingLane.kind !== "builtin"
+                  ? { sourceHostAgent: true }
+                  : {}),
                 ...(lane ? { runtimeRef: lane } : {}),
                 ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),
                 ...(local?.externalAgentModels

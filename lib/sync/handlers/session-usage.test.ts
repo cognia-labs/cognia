@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 import { commitUsageRow } from "@/lib/usage/usage-ledger"
 
 import {
@@ -46,10 +46,8 @@ function makeTransport(rows: SessionUsageWireRow[], deleted: string[] = []): Tra
 }
 
 describe("syncSessionUsage", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("pulls with the paged cursor and stores rows under their message id", async () => {
     const tx = makeTransport([usage("assistant-1")])

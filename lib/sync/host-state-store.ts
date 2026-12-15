@@ -1,4 +1,6 @@
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
+import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import { primaryRootOf } from "@/lib/workspace/roots"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
@@ -560,6 +562,71 @@ export interface CommitHostStateActionInput {
   now?: number
 }
 
+/**
+ * Only the ledger transaction can verify that the selected checkout still
+ * exists. An unowned workspace is fine for a bare chat, never for a turn
+ * that would run in a directory the operator did not choose.
+ */
+async function placementForCreate(
+  db: ReturnType<typeof getDb>,
+  input: CommitHostStateActionInput,
+  now: number
+): Promise<{
+  context?: ChatSession["executionContext"]
+  rejection?: CommitHostStateActionInput["rejection"]
+}> {
+  const action = input.action.action
+  if (action.kind !== "session.create" || !action.seed?.execution) return {}
+  const { projectId, execution } = input.sessionSeed ?? {}
+  const project = projectId ? await db.projects.get(projectId) : undefined
+  if (!project || !execution) {
+    return {
+      rejection: {
+        code: "host_state_project_not_found",
+        message: "The chosen workspace is unavailable on this Host.",
+      },
+    }
+  }
+  const requestedId = action.seed.execution.rootId
+  const root = requestedId
+    ? project.roots.find((candidate) => candidate.id === requestedId)
+    : primaryRootOf(project)
+  if (!root?.path) {
+    return {
+      rejection: {
+        code: "host_state_root_not_found",
+        message: "The chosen workspace folder is unavailable on this Host.",
+      },
+    }
+  }
+  if (execution.environmentId) {
+    const environment = await db.projectEnvironments.get(execution.environmentId)
+    if (!environment?.isEnabled || environment.projectId !== project.id) {
+      return {
+        rejection: {
+          code: "host_state_environment_unavailable",
+          message: "The chosen environment is unavailable on this Host.",
+        },
+      }
+    }
+  }
+  return {
+    context: createSessionExecutionContext({
+      sessionId: input.action.sessionId!,
+      projectId: project.id,
+      projectRoot: root.path,
+      rootId: root.id,
+      environmentId: execution.environmentId,
+      requestedLocation: execution.location,
+      isGitRepository: true,
+      base: execution.base,
+      worktreeName: execution.worktreeName,
+      ...(execution.mode === "permanent" ? { environmentKind: "permanent" as const } : {}),
+      now,
+    }),
+  }
+}
+
 export interface CommitHostStateActionResult {
   event: HostStateAppliedAction
   snapshot: HostStateSnapshot
@@ -733,6 +800,7 @@ export async function commitHostStateAction(
       // inside this transaction (and the session's folder, already below),
       // and re-stamps the conversation's own rows with it.
       db.projects,
+      db.projectEnvironments,
       ...sessionOwnedRowTables(db),
       // The folder intents write `sessionFolders`, unfile member sessions and
       // tombstone a deleted folder, all inside this ledger transaction.
@@ -774,7 +842,9 @@ export async function commitHostStateAction(
           : input.mutation
       const conflict =
         requiresMatchingRevision(input.action) && input.action.baseRevision !== current.revision
-      const event: HostStateAppliedAction = input.rejection
+      const placement = input.rejection || conflict ? {} : await placementForCreate(db, input, now)
+      const rejection = input.rejection ?? placement.rejection
+      const event: HostStateAppliedAction = rejection
         ? {
             channel: input.action.channel,
             hostId: meta.hostId,
@@ -782,7 +852,7 @@ export async function commitHostStateAction(
             hostSeq,
             origin: actionOrigin(input.action),
             outcome: "rejected",
-            rejection: input.rejection,
+            rejection,
           }
         : conflict
           ? {
@@ -808,7 +878,7 @@ export async function commitHostStateAction(
               ...(mutation ? { mutation } : {}),
             }
       const state =
-        input.rejection || conflict || !mutation
+        rejection || conflict || !mutation
           ? current.state
           : reduceHostStateMutation(current.state, mutation)
       const nextChannel: HostStateChannelRow = {
@@ -858,9 +928,7 @@ export async function commitHostStateAction(
         action: input.action,
         event,
         dispatchState:
-          input.rejection || conflict || !input.runtimeDispatchRequired
-            ? "not-required"
-            : "pending",
+          rejection || conflict || !input.runtimeDispatchRequired ? "not-required" : "pending",
         broadcastState: "pending",
         // Only a change to the channel can change its index summary. The
         // list-organization intents commit with no mutation (their effect is
@@ -877,7 +945,7 @@ export async function commitHostStateAction(
         db.hostStateChannels.put(nextChannel),
         db.hostStateActions.put(actionRow),
         db.hostStateMeta.put(nextMeta),
-        ...(input.rejection || conflict
+        ...(rejection || conflict
           ? []
           : [
               persistBusinessProjection(
@@ -887,7 +955,8 @@ export async function commitHostStateAction(
                 now,
                 input.sessionSeed,
                 handoffMediaRefs,
-                handoffContinuation
+                handoffContinuation,
+                placement.context
               ),
             ]),
       ])
@@ -1627,7 +1696,8 @@ async function persistBusinessProjection(
   now: number,
   sessionSeed?: HostStateSessionSeed,
   handoffMediaRefs?: ReadonlyMap<string, string> | null,
-  handoffContinuation?: ResolvedHandoffTargetContinuation
+  handoffContinuation?: ResolvedHandoffTargetContinuation,
+  executionContext?: ChatSession["executionContext"]
 ): Promise<void> {
   if (event.outcome !== "applied") return
   if (hostStateIntentTargetsSessionIndex(action.action.kind)) {
@@ -1651,37 +1721,6 @@ async function persistBusinessProjection(
   switch (action.action.kind) {
     case "session.create": {
       const seed = sessionSeed
-      let executionContext: ChatSession["executionContext"]
-      if (seed?.execution && seed.projectId) {
-        const [{ createSessionExecutionContext }, { allRootPaths }] = await Promise.all([
-          import("@/lib/task-workspace/session-execution-context"),
-          import("@/lib/workspace/roots"),
-        ])
-        const project = await db.projects.get(seed.projectId)
-        if (project) {
-          const selectedRoot = seed.execution.rootId
-            ? project.roots.find((root) => root.id === seed.execution!.rootId)
-            : undefined
-          const projectRoot = selectedRoot?.path ?? allRootPaths(project)[0] ?? ""
-          executionContext = createSessionExecutionContext({
-            sessionId: action.sessionId,
-            projectId: seed.projectId,
-            projectRoot,
-            ...(selectedRoot ? { rootId: selectedRoot.id } : {}),
-            ...(seed.execution.environmentId
-              ? { environmentId: seed.execution.environmentId }
-              : {}),
-            requestedLocation: seed.execution.location,
-            isGitRepository: true,
-            ...(seed.execution.base ? { base: seed.execution.base } : {}),
-            ...(seed.execution.worktreeName ? { worktreeName: seed.execution.worktreeName } : {}),
-            ...(seed.execution.mode === "permanent"
-              ? { environmentKind: "permanent" as const }
-              : {}),
-            now,
-          })
-        }
-      }
       await db.sessions.add({
         id: action.sessionId,
         programmaticCreator: "host-state",
@@ -1967,7 +2006,13 @@ async function persistBusinessProjection(
       const { engine, composition, engineMode } = action.action
       await db.sessions.update(action.sessionId, {
         ...(engine ? { runtimeRef: { kind: "builtin" as const, engine } } : {}),
-        ...(composition ? { composition } : {}),
+        ...(composition
+          ? {
+              composition,
+              squadId:
+                composition.orchestration === "team" ? composition.orchestrationRef : undefined,
+            }
+          : {}),
         ...(engineMode ? { engineMode } : {}),
         updatedAt: now,
       })

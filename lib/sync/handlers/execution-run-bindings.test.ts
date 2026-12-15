@@ -1,11 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ExecutionRunBinding } from "@/types/execution/run"
-import { getDb, __resetDbForTesting } from "@/lib/db/schema"
+import { getDb } from "@/lib/db/schema"
 
 import { syncExecutionRunBindings } from "./execution-run-bindings"
 
@@ -36,10 +36,8 @@ function makeTransport(rows: ExecutionRunBinding[]): Transport {
 }
 
 describe("syncExecutionRunBindings", () => {
-  beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
-  })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(restoreDb)
 
   it("mirrors bindings so the delegation chips can resolve a conversation's runs", async () => {
     const tx = makeTransport([binding("b1"), binding("b2", { status: "finished" })])

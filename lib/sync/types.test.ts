@@ -32,3 +32,17 @@ it("keeps cancellation local to a cursor without changing durable fields", () =>
   }
   expect(JSON.parse(JSON.stringify(cursor))).toEqual({ since: 9, cursor: "opaque" })
 })
+
+it("requests a paged baseline for tables with a revision cursor", async () => {
+  const { PAGED_SYNC_TABLES } = await import("./types")
+  expect(PAGED_SYNC_TABLES).toEqual(
+    expect.arrayContaining([
+      "characters",
+      "sessions",
+      "projects",
+      "skills",
+      "chatTemplates",
+      "sessionFolders",
+    ])
+  )
+})

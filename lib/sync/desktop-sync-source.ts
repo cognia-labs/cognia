@@ -1,5 +1,6 @@
 "use client"
 
+import { mapBounded } from "@/lib/utils/map-bounded"
 import {
   preparePairedHistory,
   projectPersonalSessionHistory,
@@ -57,9 +58,15 @@ import { invoke } from "@tauri-apps/api/core"
 import Dexie from "dexie"
 
 import { SYNC_REVISION_CLOCK_OF } from "@/lib/db/message-sync-revision"
-import { readTombstonesFrom } from "@/lib/db/tombstones"
+import { readTombstonesFrom, readTombstonesSinceInDb } from "@/lib/db/tombstones"
+import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
 import { sha256String } from "@/lib/utils/hash"
-import { PAGED_SYNC_TABLES, type SyncDelta, type SyncableTable } from "./types"
+import {
+  PAGED_SYNC_TABLES,
+  REVISION_CURSOR_SYNC_TABLES,
+  type SyncDelta,
+  type SyncableTable,
+} from "./types"
 import { excludeLiveKeys, finalizeDelta, type UpdatedAtRow } from "./delta"
 import { portableExecutionContext } from "@/lib/task-workspace/managed-workspace"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
@@ -69,19 +76,7 @@ import type { GoalEvent } from "@/types/goal"
 
 /** Page size for paged tables (messages). One round-trip pulls at most this many rows. */
 const MESSAGES_PAGE_SIZE = 500
-/**
- * Core tables overlapping Account Sync and Companion Sync (v267): accept a v2
- * monotonic `syncRevision` cursor alongside legacy `updatedAt` pulls so remote
- * Account Sync writes carrying older wall-clock `updatedAt` still replicate.
- */
-export const REVISION_CURSOR_SYNC_TABLES: ReadonlySet<SyncableTable> = new Set([
-  "sessions",
-  "characters",
-  "skills",
-  "projects",
-  "sessionFolders",
-  "chatTemplates",
-])
+export { REVISION_CURSOR_SYNC_TABLES } from "./types"
 const REVISION_PAGE_SIZE = 500
 interface SyncPullRequestEvent {
   pairedReader?: unknown
@@ -201,7 +196,7 @@ export async function readDexieDelta(
   }
   if (cursor !== undefined) {
     const syncTable = table as SyncableTable
-    if (!PAGED_SYNC_TABLES.includes(syncTable) && !REVISION_CURSOR_SYNC_TABLES.has(syncTable)) {
+    if (!PAGED_SYNC_TABLES.includes(syncTable)) {
       throw new Error("unsupported sync cursor table")
     }
     return readCursorDelta(syncTable, since, cursor, pairedReader)
@@ -324,54 +319,72 @@ export async function readDexieDelta(
 }
 
 /**
- * Reads a revision-stamped table's delta rows and its revision clock in one
- * read-only transaction. The cursor resumes after that revision, so it must
- * cover exactly the rows returned: read separately, a write committed between
- * the rows and the clock carried a revision at or below the cursor and was in
- * neither this delta nor the next page. IndexedDB serializes a read-only
- * transaction against overlapping writes, and every write bumps the clock in
- * its own transaction (`message-sync-revision.ts`).
+ * A stale live row must never suppress a deletion committed after the read.
+ * Capture both clocks and tombstones with the rows, then project outside the
+ * transaction (personal-history projection can await non-IndexedDB work).
  */
-async function readAtRevision<R>(
+async function readSnapshot<R extends { id: string }>(
   table: SyncableTable,
-  read: () => Promise<R>
-): Promise<{ rows: R; revision: number | null }> {
-  const clockId = SYNC_REVISION_CLOCK_OF[table]
-  if (!clockId) return { rows: await read(), revision: null }
+  since: number,
+  read: () => Promise<R[]>
+) {
   const db = getDb()
-  return db.transaction("r", db.table(table), db.messageSyncClock, async () => {
-    const rows = await read()
-    const clock = await db.messageSyncClock.get(clockId)
-    return { rows, revision: clock?.revision ?? 0 }
-  })
-}
-
-function attachRevisionCursor<T>(
-  table: SyncableTable,
-  delta: SyncDelta<T>,
-  revision: number | null
-): SyncDelta<T> {
-  if (revision === null) return delta
-  const nextCursor: PagedSyncCursor = {
-    version: 2,
-    table,
-    at: revision,
-    id: "",
-    deletedAt: delta.next_since,
+  const store = db.table<R, string>(SYNC_TABLE_SOURCES[table])
+  const clockId = SYNC_REVISION_CLOCK_OF[table]
+  const { rows, revision, deletedRevision, tombstones } = await db.transaction(
+    "r",
+    store,
+    db.syncTombstones,
+    db.messageSyncClock,
+    async () => {
+      const rows = await read()
+      const tombstones = await readTombstonesSinceInDb(db, table, since)
+      // Restoring a backup can recreate a tombstoned key with its original
+      // updatedAt. Read those live rows in this snapshot before applying
+      // per-table projections, or the client would delete the restored copy.
+      if (tombstones.ids.length) {
+        const included = new Set(rows.map((row) => row.id))
+        const missing = tombstones.ids.filter((id) => !included.has(id))
+        for (let i = 0; i < missing.length; i += REVISION_PAGE_SIZE) {
+          const restored = await store.bulkGet(missing.slice(i, i + REVISION_PAGE_SIZE))
+          for (const row of restored) if (row) rows.push(row)
+        }
+      }
+      // A numeric watermark cannot acknowledge stamped rows with an older
+      // remote updatedAt. Drain those revisions once on the next token pull.
+      const revision =
+        clockId && since === 0 ? ((await db.messageSyncClock.get(clockId))?.revision ?? 0) : 0
+      const deletedRevision =
+        clockId && since === 0
+          ? ((await db.messageSyncClock.get("syncTombstones"))?.revision ?? 0)
+          : undefined
+      return { rows, revision, deletedRevision, tombstones }
+    }
+  )
+  async function finish<T extends UpdatedAtRow>(projected: T[]): Promise<SyncDelta<T>> {
+    const delta = await finalizeDelta(table, projected, since, false, undefined, tombstones)
+    if (!clockId) return delta
+    const nextCursor: PagedSyncCursor = {
+      version: 2,
+      table,
+      at: revision,
+      id: "",
+      // A legacy number may have come from a newer upsert. It cannot prove
+      // delivery of older or tied deletions, including pre-revision markers.
+      deletedAt: since === 0 ? delta.next_since : 0,
+      deletedRevision,
+    }
+    return { ...delta, next_cursor: JSON.stringify(nextCursor) }
   }
-  return { ...delta, next_cursor: JSON.stringify(nextCursor) }
+  return { rows, finish }
 }
 
 async function readCharactersDelta(since: number): Promise<SyncDelta<Character>> {
-  const { rows: raw, revision } = await readAtRevision("characters", () =>
+  const { rows: raw, finish } = await readSnapshot("characters", since, () =>
     getDb().characters.where("updatedAt").above(since).toArray()
   )
   const rows = raw.filter((row) => !row.isBuiltIn)
-  return attachRevisionCursor(
-    "characters",
-    await finalizeDelta("characters", rows, since),
-    revision
-  )
+  return finish(rows)
 }
 
 async function readSkillsDelta(since: number): Promise<SyncDelta<Skill>> {
@@ -379,33 +392,33 @@ async function readSkillsDelta(since: number): Promise<SyncDelta<Skill>> {
   // so pull only the rows past the cursor instead of scanning the whole
   // table into memory and filtering — a large skill library otherwise
   // hydrated every row on every pull. Mirrors readSessionsDelta.
-  const { rows, revision } = await readAtRevision("skills", () =>
+  const { rows, finish } = await readSnapshot("skills", since, () =>
     getDb().skills.where("updatedAt").above(since).toArray()
   )
-  return attachRevisionCursor("skills", await finalizeDelta("skills", rows, since), revision)
+  return finish(rows)
 }
 
 async function projectSessionsForCompanion(
   rawRows: ChatSession[],
   pairedReader?: unknown
 ): Promise<ChatSession[]> {
-  // `hostBinding`, `externalAgentModels`, and `remoteExternalOwners` are
-  // Host/device-local records (the latter carries paired device ids and native
-  // session ownership); strip all three so Host deltas never leak them (F8).
+  // Device bindings, model selections and cached run results belong to the
+  // Host. A phone requests its own results via the device-scoped status RPC.
   const projected = rawRows.map((raw) => {
     const {
       hostBinding: _hostBinding,
       externalAgentModels: _externalAgentModels,
       remoteExternalOwners: _remoteExternalOwners,
+      remoteExternalRunOutcomes: _remoteExternalRunOutcomes,
       ...row
-    } = raw as ChatSession & { remoteExternalOwners?: unknown }
+    } = raw as ChatSession & { remoteExternalOwners?: unknown; remoteExternalRunOutcomes?: unknown }
     return row.executionContext
       ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
       : row
   })
-  return Promise.all(
-    projected.map((session) => projectPersonalSessionHistory(session, pairedReader))
-  )
+  // Each projection consults the source history and any parent conversation.
+  // Limit those reads independently of the number of rows in the wire page.
+  return mapBounded(projected, 8, (session) => projectPersonalSessionHistory(session, pairedReader))
 }
 
 async function readSessionsDelta(
@@ -415,11 +428,11 @@ async function readSessionsDelta(
   // The client applies this complete delta in slices. Send recent sessions
   // first so a cold sidebar fills with recent history before older rows.
   // finalizeDelta still advances the cursor to the maximum across all rows.
-  const { rows: raw, revision } = await readAtRevision("sessions", () =>
+  const { rows: raw, finish } = await readSnapshot("sessions", since, () =>
     getDb().sessions.where("updatedAt").above(since).reverse().toArray()
   )
   const rows = await projectSessionsForCompanion(raw, pairedReader)
-  return attachRevisionCursor("sessions", await finalizeDelta("sessions", rows, since), revision)
+  return finish(rows)
 }
 
 async function readMessagesDelta(
@@ -482,16 +495,15 @@ interface PagedSyncCursor {
   at: number
   id: string
   deletedAt: number
-  /**
-   * Digest of the tombstone ids already sent AT `deletedAt`. A deletion
-   * recorded in that same millisecond after the pull changes it, and the
-   * boundary is sent again; without it the second one was never sent. Absent
-   * on a cursor from before it existed, which keeps the old exclusive rule
-   * for one pull.
-   */
+  /** A baseline continuation is (deletedAt, deletedId) plus its clock cut. */
+  deletedId?: string
+  deletedClock?: number
+  /** Once the baseline finishes, only the monotonic revision is needed. */
+  deletedRevision?: number
+  /** Legacy clients with a digest can replay their boundary once on upgrade. */
   deletedDigest?: string
   /**
-   * `sessionUsage` version 1 only: the usage change clock read when this walk
+   * `sessionUsage` and `executionRuns` version 1: the change clock read when this walk
    * by `at` began. When the walk ends the cursor turns into version 2 at this
    * revision, so every row written or corrected during the walk, however old
    * its `at`, still comes once. A version 1 cursor without it predates the
@@ -505,25 +517,11 @@ async function idSetDigest(ids: readonly string[]): Promise<string> {
   return sha256String([...ids].sort().join("\u0000"))
 }
 
-/** The Dexie store each paged table reads; its primary key is the tombstoned id. */
-const PAGED_STORE: Partial<Record<SyncableTable, string>> = {
-  messages: "messages",
-  executionRuns: "executionRuns",
-  workflowRuns: "workflowRuns",
-  connectorHeartbeats: "connectorHeartbeats",
-  goalEvents: "chatGoalEvents",
-  sessionUsage: "sessionUsage",
-  sessions: "sessions",
-  characters: "characters",
-  skills: "skills",
-  projects: "projects",
-  sessionFolders: "sessionFolders",
-  chatTemplates: "chatTemplates",
-}
+const DELETION_PAGE_SIZE = 500
 
 function decodeSyncCursor(table: string, since: number, value: string): PagedSyncCursor {
   if (!Number.isSafeInteger(since) || since < 0) throw new Error("invalid sync cursor")
-  if (!value) return { version: 1, table, at: since, id: "", deletedAt: since }
+  if (!value) return { version: 1, table, at: since, id: "", deletedAt: 0 }
   let cursor: PagedSyncCursor
   try {
     cursor = JSON.parse(value) as PagedSyncCursor
@@ -532,6 +530,7 @@ function decodeSyncCursor(table: string, since: number, value: string): PagedSyn
   }
   const supportsV2 =
     table === "messages" ||
+    table === "executionRuns" ||
     table === "sessionUsage" ||
     REVISION_CURSOR_SYNC_TABLES.has(table as SyncableTable)
   if (
@@ -545,6 +544,12 @@ function decodeSyncCursor(table: string, since: number, value: string): PagedSyn
     cursor.deletedAt < 0 ||
     typeof cursor.id !== "string" ||
     cursor.id.length > 1024 ||
+    (cursor.deletedId !== undefined &&
+      (typeof cursor.deletedId !== "string" || cursor.deletedId.length > 1024)) ||
+    (cursor.deletedClock !== undefined &&
+      (!Number.isSafeInteger(cursor.deletedClock) || cursor.deletedClock < 0)) ||
+    (cursor.deletedRevision !== undefined &&
+      (!Number.isSafeInteger(cursor.deletedRevision) || cursor.deletedRevision < 0)) ||
     (cursor.deletedDigest !== undefined &&
       (typeof cursor.deletedDigest !== "string" || cursor.deletedDigest.length > 64)) ||
     value.length > 4096
@@ -565,33 +570,58 @@ async function readPagedDeletions(
   db: ReturnType<typeof getDb>,
   table: SyncableTable,
   cursor: PagedSyncCursor
-): Promise<{ ids: string[]; deletedAt: number; deletedDigest?: string }> {
-  let tombstones: Awaited<ReturnType<typeof readTombstonesFrom>>
+): Promise<{ ids: string[]; hasMore: boolean; error?: unknown }> {
+  const baseline = cursor.deletedRevision === undefined
+  const clock = async () => (await db.messageSyncClock.get("syncTombstones"))?.revision ?? 0
+  // Take the cut before reading the first page. Later writes may sort on
+  // either side of that page and are delivered by revision after the walk.
+  const cut = baseline ? (cursor.deletedClock ?? (await clock())) : undefined
+  let page: Awaited<ReturnType<typeof readTombstonesFrom>>
   try {
-    tombstones = await readTombstonesFrom(db, table, cursor.deletedAt)
-  } catch {
-    // Unreadable tombstones send no deletions and keep the deletion position,
-    // so the next pull sends them; the rows still flow.
-    return { ids: [], deletedAt: cursor.deletedAt, deletedDigest: cursor.deletedDigest }
+    page = await readTombstonesFrom(db, table, cursor.deletedAt, {
+      limit: DELETION_PAGE_SIZE + 1,
+      afterId: cursor.deletedId,
+      revision: cursor.deletedRevision,
+      includeBoundary: cursor.deletedDigest !== undefined,
+    })
+  } catch (error) {
+    // Keep the deletion position. A row page may still advance, but the
+    // client must continue the pull before it can mark this table complete.
+    return { ids: [], hasMore: true, error }
   }
-  const boundary = tombstones
-    .filter((row) => row.deletedAt === cursor.deletedAt)
+  let hasMore = page.length > DELETION_PAGE_SIZE
+  const rows = page.slice(0, DELETION_PAGE_SIZE)
+  const last = rows.at(-1)
+  const ids = rows
+    .filter((row) => cut === undefined || (row.syncRevision ?? 0) <= cut)
     .map((row) => row.id)
-  const newer = tombstones.filter((row) => row.deletedAt > cursor.deletedAt)
-  const ids = newer.map((row) => row.id)
-  // Same-millisecond deletions recorded after the last pull change the
-  // boundary's digest: send the boundary again, minus ids live again now.
-  if (
-    cursor.deletedDigest !== undefined &&
-    boundary.length > 0 &&
-    (await idSetDigest(boundary)) !== cursor.deletedDigest
-  ) {
-    const live = await db.table(PAGED_STORE[table] ?? table).bulkGet(boundary)
-    ids.push(...boundary.filter((_, index) => live[index] == null))
+  // A recreated id may be on another row page. Check primary keys without
+  // loading the live messages or run payloads.
+  const live = ids.length
+    ? new Set(await db.table(SYNC_TABLE_SOURCES[table]).where(":id").anyOf(ids).primaryKeys())
+    : new Set()
+  if (cut !== undefined) {
+    if (last) cursor.deletedAt = last.deletedAt
+    if (hasMore) {
+      cursor.deletedId = last!.id
+      cursor.deletedClock = cut
+    } else {
+      cursor.deletedRevision = cut
+      delete cursor.deletedClock
+      delete cursor.deletedId
+      hasMore = (await clock()) > cut
+    }
+    // Older readers recognize the digest. Computing it once at migration
+    // costs at most one page, regardless of how many ids share a timestamp.
+    cursor.deletedDigest = await idSetDigest(
+      rows.filter((row) => row.deletedAt === cursor.deletedAt).map((row) => row.id)
+    )
+  } else if (last) {
+    cursor.deletedRevision = last.syncRevision
+    cursor.deletedAt = Math.max(cursor.deletedAt, ...rows.map((row) => row.deletedAt))
+    delete cursor.deletedDigest
   }
-  const deletedAt = newer.reduce((max, row) => Math.max(max, row.deletedAt), cursor.deletedAt)
-  const atBoundary = tombstones.filter((row) => row.deletedAt === deletedAt).map((row) => row.id)
-  return { ids, deletedAt, deletedDigest: await idSetDigest(atBoundary) }
+  return { ids: ids.filter((id) => !live.has(id)), hasMore }
 }
 
 /** Rows and deletions advance independently; a later deletion cannot skip unsent rows. */
@@ -652,14 +682,52 @@ async function readCursorDelta(
     }
     cursor.version = 2
   } else if (table === "executionRuns") {
-    const page = await db.executionRuns
-      .where("updatedAt")
-      .aboveOrEqual(cursor.at)
-      .filter(after)
-      .limit(RUN_PAGE_SIZE + 1)
-      .toArray()
-    hasMore = page.length > RUN_PAGE_SIZE
-    rows = page.slice(0, RUN_PAGE_SIZE)
+    positioned = true
+    if (cursor.version === 1) {
+      // Pre-revision rows have no index entry. Walk the old order once and
+      // replay every write after this cut, including a late smaller tied id.
+      if (cursor.clock === undefined) {
+        cursor.clock = (await db.messageSyncClock.get("executionRuns"))?.revision ?? 0
+        cursor.at = 0
+        cursor.id = ""
+      }
+      const page = await db.executionRuns
+        .where("updatedAt")
+        .aboveOrEqual(cursor.at)
+        .filter(after)
+        .limit(RUN_PAGE_SIZE + 1)
+        .toArray()
+      hasMore = page.length > RUN_PAGE_SIZE
+      const cut = cursor.clock
+      const batch = page.slice(0, RUN_PAGE_SIZE)
+      // A filtered cursor yields raw records. Drop the local stamp explicitly
+      // and leave writes made during the walk for the revision stream.
+      for (const raw of batch) {
+        const { syncRevision = 0, ...row } = raw as typeof raw & { syncRevision?: number }
+        if (syncRevision <= cut) rows.push(row)
+      }
+      if (hasMore) {
+        const last = batch.at(-1)!
+        cursor.at = cursorOf(last)
+        cursor.id = last.id
+      } else {
+        cursor.version = 2
+        cursor.at = cut
+        cursor.id = ""
+        delete cursor.clock
+        hasMore = ((await db.messageSyncClock.get("executionRuns"))?.revision ?? 0) > cut
+      }
+    } else {
+      const page = await db.executionRuns
+        .where("[syncRevision+id]")
+        .above([cursor.at, Dexie.maxKey])
+        .limit(RUN_PAGE_SIZE + 1)
+        .toArray()
+      hasMore = page.length > RUN_PAGE_SIZE
+      rows = page.slice(0, RUN_PAGE_SIZE)
+      const last = rows.at(-1)
+      if (last) cursor.at = (last as UpdatedAtRow & { syncRevision: number }).syncRevision
+    }
   } else if (table === "goalEvents") {
     // Appended once, never edited: `ts` is the position and the event id
     // breaks ties (the `ts` index orders equal keys by primary key), so a page
@@ -690,14 +758,32 @@ async function readCursorDelta(
     cursorOf = (row) => (row as UpdatedAtRow & { syncRevision?: number }).syncRevision ?? 0
     positioned = true
     const clockId = SYNC_REVISION_CLOCK_OF[table]!
-    if (!token && since === 0) {
-      let raw: UpdatedAtRow[] = []
+    if ((!token && since === 0) || (cursor.version === 1 && cursor.clock !== undefined)) {
+      // Rows predating the revision index still need a baseline. Keep the
+      // first page's clock cut while walking the immutable primary key, then
+      // drain writes behind the walk (even those with older wall timestamps).
       await db.transaction("r", db.table(table), db.messageSyncClock, async () => {
-        raw = (await db.table(table).toArray()) as UpdatedAtRow[]
-        cursor.at = (await db.messageSyncClock.get(clockId))?.revision ?? 0
+        const head = (await db.messageSyncClock.get(clockId))?.revision ?? 0
+        const cut = cursor.clock ?? head
+        const page = await db
+          .table(table)
+          .where(":id")
+          .above(cursor.id)
+          .limit(REVISION_PAGE_SIZE + 1)
+          .toArray()
+        rows = page.slice(0, REVISION_PAGE_SIZE)
+        if (page.length > REVISION_PAGE_SIZE) {
+          hasMore = true
+          cursor.clock = cut
+          cursor.id = rows[rows.length - 1].id
+        } else {
+          cursor.at = cut
+          cursor.id = ""
+          cursor.version = 2
+          delete cursor.clock
+          hasMore = head > cut
+        }
       })
-      cursor.id = ""
-      rows = raw
     } else {
       if (cursor.version === 1) {
         cursor.at = 0
@@ -716,8 +802,8 @@ async function readCursorDelta(
         cursor.at = cursorOf(last)
         cursor.id = last.id
       }
+      cursor.version = 2
     }
-    cursor.version = 2
     if (table === "characters") {
       rows = rows.filter((row) => !(row as unknown as Character).isBuiltIn)
     } else if (table === "sessions") {
@@ -762,15 +848,19 @@ async function readCursorDelta(
   const next: PagedSyncCursor = {
     ...cursor,
     ...(last && !positioned ? { at: cursorOf(last), id: last.id } : {}),
-    deletedAt: deleted.deletedAt,
-    deletedDigest: deleted.deletedDigest,
   }
+  const nextCursor = JSON.stringify(next)
+  if ("error" in deleted && nextCursor === token) throw deleted.error
   return {
     rows,
     deleted_ids: excludeLiveKeys(table, rows, deleted.ids),
-    next_since: Math.max(since, next.at, next.deletedAt),
-    next_cursor: JSON.stringify(next),
-    has_more: hasMore,
+    next_since: Math.max(
+      since,
+      next.deletedAt,
+      table === "executionRuns" ? Math.max(0, ...rows.map(cursorOf)) : next.at
+    ),
+    next_cursor: nextCursor,
+    has_more: hasMore || deleted.hasMore,
   }
 }
 
@@ -864,14 +954,10 @@ async function readWorkflowsDelta(since: number): Promise<SyncDelta<unknown>> {
  * Deletions ride the shared tombstone fold in `finalizeDelta`.
  */
 async function readChatTemplatesDelta(since: number): Promise<SyncDelta<unknown>> {
-  const { rows, revision } = await readAtRevision("chatTemplates", () =>
+  const { rows, finish } = await readSnapshot("chatTemplates", since, () =>
     getDb().chatTemplates.where("updatedAt").above(since).toArray()
   )
-  return attachRevisionCursor(
-    "chatTemplates",
-    await finalizeDelta("chatTemplates", rows, since),
-    revision
-  )
+  return finish(rows)
 }
 
 async function readTemplateDefinitionsDelta(since: number): Promise<SyncDelta<unknown>> {
@@ -1077,20 +1163,16 @@ async function readTwinDraftsDelta(since: number): Promise<SyncDelta<unknown>> {
  * as many rows as the user has workspaces.
  */
 async function readProjectsDelta(since: number): Promise<SyncDelta<unknown>> {
-  const { rows: all, revision } = await readAtRevision("projects", () => getDb().projects.toArray())
-  const rows = all
-    .map((row) => ({
-      ...row,
-      createdAt: new Date(row.createdAt).getTime(),
-      updatedAt: new Date(row.updatedAt).getTime(),
-      lastAccessedAt: new Date(row.lastAccessedAt).getTime(),
-    }))
-    .filter((row) => row.updatedAt > since)
-  return attachRevisionCursor(
-    "projects",
-    await finalizeDelta("projects", rows as UpdatedAtRow[], since),
-    revision
+  const { rows: all, finish } = await readSnapshot("projects", since, async () =>
+    (await getDb().projects.toArray()).filter((row) => new Date(row.updatedAt).getTime() > since)
   )
+  const rows = all.map((row) => ({
+    ...row,
+    createdAt: new Date(row.createdAt).getTime(),
+    updatedAt: new Date(row.updatedAt).getTime(),
+    lastAccessedAt: new Date(row.lastAccessedAt).getTime(),
+  }))
+  return finish(rows as UpdatedAtRow[])
 }
 
 async function readIssuesDelta(since: number): Promise<SyncDelta<unknown>> {
@@ -1618,14 +1700,10 @@ async function readConnectorCallbackBindingsDelta(
  * tombstones `finalizeDelta` folds in.
  */
 async function readSessionFoldersDelta(since: number): Promise<SyncDelta<SessionFolder>> {
-  const { rows, revision } = await readAtRevision("sessionFolders", () =>
+  const { rows, finish } = await readSnapshot("sessionFolders", since, () =>
     getDb().sessionFolders.where("updatedAt").above(since).toArray()
   )
-  return attachRevisionCursor(
-    "sessionFolders",
-    await finalizeDelta("sessionFolders", rows, since),
-    revision
-  )
+  return finish(rows)
 }
 
 /**
@@ -1659,8 +1737,10 @@ async function readExecutionRunBindingsDelta(
 async function readGoalsDelta(since: number): Promise<SyncDelta<unknown>> {
   // chatGoals carries an `updatedAt` index (schema `…, createdAt, updatedAt`),
   // so pull only the rows past the cursor instead of scanning the whole table.
-  const rows = await getDb().chatGoals.where("updatedAt").above(since).toArray()
-  return finalizeDelta("goals", rows as UpdatedAtRow[], since)
+  const { rows, finish } = await readSnapshot("goals", since, () =>
+    getDb().chatGoals.where("updatedAt").above(since).toArray()
+  )
+  return finish(rows as UpdatedAtRow[])
 }
 
 /** Goal events one pull carries at most; a page boundary never splits a timestamp. */
@@ -1701,8 +1781,10 @@ async function readGoalEventsDelta(since: number): Promise<SyncDelta<unknown>> {
 async function readPlansDelta(since: number): Promise<SyncDelta<unknown>> {
   // `agentPlans` carries an `updatedAt` index (schema v71), so this is a range
   // read rather than a table scan — same shape as `readGoalsDelta`.
-  const rows = await getDb().agentPlans.where("updatedAt").above(since).toArray()
-  return finalizeDelta("plans", rows as UpdatedAtRow[], since)
+  const { rows, finish } = await readSnapshot("plans", since, () =>
+    getDb().agentPlans.where("updatedAt").above(since).toArray()
+  )
+  return finish(rows as UpdatedAtRow[])
 }
 
 async function readAgentTeamBoardDelta(since: number): Promise<SyncDelta<unknown>> {

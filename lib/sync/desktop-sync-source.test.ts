@@ -820,6 +820,251 @@ describe("readDexieDelta", () => {
     }
   )
 
+  it.each(["goals", "sessions"] as const)(
+    "delivers a %s delete racing the initial snapshot",
+    async (table) => {
+      const db = getDb()
+      const store = db.table(table === "goals" ? "chatGoals" : table)
+      await store.put({ id: "doomed", title: "Plan", createdAt: 1, updatedAt: 50 })
+      let deleted: Promise<void> | undefined
+      const onRead = (row: unknown) => {
+        deleted ??= Dexie.ignoreTransaction(() =>
+          db.transaction("rw", store, db.syncTombstones, async () => {
+            await store.delete("doomed")
+            await db.syncTombstones.put({ table, id: "doomed", deletedAt: 100 })
+          })
+        )
+        return row
+      }
+      store.hook("reading", onRead)
+      let first
+      try {
+        first = await readDexieDelta(table, 0)
+        await deleted
+      } finally {
+        store.hook("reading").unsubscribe(onRead)
+      }
+      expect(await store.get("doomed")).toBeUndefined()
+      const next = await readDexieDelta(
+        table,
+        first.next_since,
+        undefined,
+        undefined,
+        first.next_cursor
+      )
+      expect([...first.deleted_ids, ...next.deleted_ids]).toContain("doomed")
+    }
+  )
+
+  it("catches older remote sessions while upgrading a numeric watermark", async () => {
+    await getDb().sessions.put({ id: "behind", title: "Plan", createdAt: 1, updatedAt: 50 })
+    const first = await readDexieDelta("sessions", 100)
+    const next = await readDexieDelta(
+      "sessions",
+      first.next_since,
+      undefined,
+      undefined,
+      first.next_cursor
+    )
+    expect([...first.rows, ...next.rows]).toContainEqual(expect.objectContaining({ id: "behind" }))
+  })
+
+  it.each([
+    ["goals", "chatGoals"],
+    ["plans", "agentPlans"],
+    ["projects", "projects"],
+    ["sessions", "sessions"],
+  ] as const)(
+    "sends a restored %s row even when its saved timestamp predates the pull",
+    async (table, local) => {
+      const db = getDb()
+      await db.syncTombstones.bulkPut([
+        { table, id: "restored", deletedAt: 150 },
+        { table, id: "missing", deletedAt: 151 },
+      ])
+      await db.table(local).put({
+        id: "restored",
+        title: "from-backup",
+        createdAt: 1,
+        updatedAt: 50,
+        lastAccessedAt: 50,
+      })
+      try {
+        const delta = await readDexieDelta(table, 100)
+        expect(delta.deleted_ids).toEqual(["missing"])
+        expect(delta.rows).toContainEqual(
+          expect.objectContaining({ id: "restored", updatedAt: 50 })
+        )
+        expect(delta.next_since).toBe(151)
+      } finally {
+        await db.table(local).delete("restored")
+      }
+    }
+  )
+
+  it.each(["sessions", "executionRuns"] as const)(
+    "does not acknowledge earlier or tied deletions during a numeric %s cursor upgrade",
+    async (table) => {
+      const db = getDb()
+      // Markers retained from a pre-v277 client have no syncRevision index entry.
+      await db.transaction("rw", db.syncTombstones, (tx) => {
+        tx.idbtrans.objectStore("syncTombstones").put({ table, id: "behind", deletedAt: 50 })
+      })
+      await db.syncTombstones.bulkPut([
+        { table, id: "tied", deletedAt: 100 },
+        { table, id: "recreated", deletedAt: 100 },
+      ])
+      await db.table(table).put({ id: "recreated", createdAt: 1, updatedAt: 50, title: "active" })
+      const first = await readDexieDelta(
+        table,
+        100,
+        undefined,
+        undefined,
+        table === "sessions" ? undefined : ""
+      )
+      const next = await readDexieDelta(
+        table,
+        first.next_since,
+        undefined,
+        undefined,
+        first.next_cursor
+      )
+      expect([...first.deleted_ids, ...next.deleted_ids].sort()).toEqual(["behind", "tied"])
+      const settled = await readDexieDelta(
+        table,
+        next.next_since,
+        undefined,
+        undefined,
+        next.next_cursor
+      )
+      expect(settled.deleted_ids).toEqual([])
+    }
+  )
+
+  it("sends a late smaller execution run at the same timestamp once", async () => {
+    const db = getDb()
+    await db.executionRuns.put({ id: "z", updatedAt: 100 } as never)
+    const first = await readDexieDelta("executionRuns", 0, undefined, undefined, "")
+    await db.executionRuns.put({ id: "a", updatedAt: 100 } as never)
+    const next = await readDexieDelta(
+      "executionRuns",
+      first.next_since,
+      undefined,
+      undefined,
+      first.next_cursor
+    )
+    expect(next.rows).toEqual([{ id: "a", updatedAt: 100 }])
+    expect(
+      (
+        await readDexieDelta(
+          "executionRuns",
+          next.next_since,
+          undefined,
+          undefined,
+          next.next_cursor
+        )
+      ).rows
+    ).toEqual([])
+  })
+
+  it("replays a late run behind an unfinished legacy walk and resumes the saved page", async () => {
+    const db = getDb()
+    await db.executionRuns.bulkPut(
+      Array.from({ length: 201 }, (_, i) => ({ id: `z${i}`, updatedAt: 50 })) as never[]
+    )
+    const legacy = JSON.stringify({
+      table: "executionRuns",
+      version: 1,
+      at: 51,
+      id: "z",
+      deletedAt: 0,
+    })
+    const first = await readDexieDelta("executionRuns", 51, undefined, undefined, legacy)
+    expect(first.rows).toHaveLength(200)
+    expect(Object.keys(first.rows[0] as object)).not.toContain("syncRevision")
+    await db.executionRuns.put({ id: "a", updatedAt: 10 } as never)
+    await db.executionRuns.put({ id: "after", updatedAt: 80 } as never)
+    const resume = () =>
+      readDexieDelta("executionRuns", first.next_since, undefined, undefined, first.next_cursor)
+    const last = await resume()
+    expect(await resume()).toEqual(last)
+    expect(last.rows).toHaveLength(1)
+    expect(last.has_more).toBe(true)
+    const replay = await readDexieDelta(
+      "executionRuns",
+      last.next_since,
+      undefined,
+      undefined,
+      last.next_cursor
+    )
+    expect(replay.rows).toEqual([
+      { id: "a", updatedAt: 10 },
+      { id: "after", updatedAt: 80 },
+    ])
+    expect(replay.has_more).toBe(false)
+  })
+
+  it("keeps a failed deletion page available when the row cursor advances", async () => {
+    const db = getDb()
+    await db.syncTombstones.put({ table: "executionRuns", id: "gone", deletedAt: 2 })
+    await db.executionRuns.put({ id: "z", updatedAt: 100 } as never)
+    mockTombstoneRead.hook = async () => {
+      throw new Error("injected read failure")
+    }
+    const first = await readDexieDelta("executionRuns", 0, undefined, undefined, "")
+    expect(first.deleted_ids).toEqual([])
+    expect(first.next_since).toBe(100)
+    expect(first.has_more).toBe(true)
+    const second = await readDexieDelta(
+      "executionRuns",
+      first.next_since,
+      undefined,
+      undefined,
+      first.next_cursor
+    )
+    expect(second.deleted_ids).toEqual(["gone"])
+    mockTombstoneRead.hook = async () => {
+      throw new Error("stable cursor read failed")
+    }
+    await expect(
+      readDexieDelta("executionRuns", second.next_since, undefined, undefined, second.next_cursor)
+    ).rejects.toThrow("stable cursor read failed")
+  })
+
+  it("bounds deletion pages and resumes across same-time late writes without rereading an exhausted bucket", async () => {
+    const db = getDb()
+    const ids = Array.from({ length: 2200 }, (_, i) => String(i + 1000))
+    await db.syncTombstones.bulkPut(
+      ids.map((id) => ({ table: "executionRuns" as const, id, deletedAt: 1000 }))
+    )
+    let delta = await readDexieDelta("executionRuns", 0, undefined, undefined, "")
+    expect(delta.has_more).toBe(true)
+    expect(delta.deleted_ids.length).toBeLessThanOrEqual(500)
+    const received = [...delta.deleted_ids]
+    await db.syncTombstones.put({ table: "executionRuns", id: "0001", deletedAt: 1000 })
+    const next = () =>
+      readDexieDelta("executionRuns", delta.next_since, undefined, undefined, delta.next_cursor)
+    for (let i = 0; i < 10 && delta.has_more; i++) {
+      delta = await next()
+      expect(delta.deleted_ids.length).toBeLessThanOrEqual(500)
+      received.push(...delta.deleted_ids)
+    }
+    expect(delta.has_more).toBe(false)
+    expect(received.sort()).toEqual(["0001", ...ids])
+    const spy = jest.fn()
+    const onRead = (row: unknown) => {
+      spy()
+      return row
+    }
+    db.syncTombstones.hook("reading", onRead)
+    try {
+      expect((await next()).deleted_ids).toEqual([])
+      expect(spy).not.toHaveBeenCalled()
+    } finally {
+      db.syncTombstones.hook("reading").unsubscribe(onRead)
+    }
+  })
+
   it("sends a deletion recorded in the millisecond the last pull ended on (F26)", async () => {
     const db = getDb()
     await db.syncTombstones.put({ table: "executionRuns", id: "first", deletedAt: 1000 })
@@ -2659,4 +2904,70 @@ it("sends a session written while a pull read its rows, in this pull or the next
   const sent = [...first.rows, ...next.rows].map((row) => (row as { id: string }).id)
   expect(sent).toContain("s-before")
   expect(sent).toContain("s-during")
+})
+
+it("pages a cold revision baseline and catches updates behind the first page", async () => {
+  const { sessions } = getDb()
+  await sessions.clear()
+  const rows = Array.from({ length: 550 }, (_, i) => ({
+    id: "mobile-" + String(i).padStart(3, "0"),
+    title: "title",
+    updatedAt: 1,
+    createdAt: 1,
+  }))
+  await sessions.bulkPut(rows)
+  // Projecting a session can read its entire source history. A bounded
+  // response must not materialize 500 conversation histories concurrently.
+  let pending = 0,
+    peak = 0
+  const read = sessions.get.bind(sessions)
+  const spy = jest.spyOn(sessions, "get").mockImplementation(((id: string) => {
+    peak = Math.max(peak, ++pending)
+    return read(id).finally(() => {
+      pending--
+    })
+  }) as typeof sessions.get)
+  let first
+  try {
+    first = await readDexieDelta("sessions", 0, undefined, undefined, "", "owner")
+  } finally {
+    spy.mockRestore()
+  }
+  expect(peak).toBeLessThanOrEqual(8)
+  expect(first.has_more).toBe(true)
+  expect(first.rows).toHaveLength(500)
+  const id = (first.rows[0] as { id: string }).id
+  await sessions.update(id, { title: "changed" })
+  let page = first
+  const result = new Map<string, string>()
+  for (let i = 0; i < 6; i++) {
+    for (const row of page.rows as { id: string; title: string }[]) result.set(row.id, row.title)
+    if (!page.has_more) break
+    page = await readDexieDelta(
+      "sessions",
+      page.next_since,
+      undefined,
+      undefined,
+      page.next_cursor,
+      "owner"
+    )
+  }
+  expect(page.has_more).toBe(false)
+  expect(result.get(id)).toBe("changed")
+  for (const row of rows) expect(result.has(row.id)).toBe(true)
+}, 30000)
+it("keeps per-device external run outcomes out of the session mirror", async () => {
+  await getDb().sessions.clear()
+  const session = {
+    id: "mobile-private",
+    title: "session",
+    createdAt: 2,
+    updatedAt: 2,
+    remoteExternalRunOutcomes: { one: { finalResponse: "answer" } },
+  }
+  await getDb().sessions.put(session as never)
+  const delta = await readDexieDelta("sessions", 0, undefined, undefined, "", "owner")
+  const row = delta.rows.find((r) => (r as { id: string }).id === session.id)
+  expect(row).toBeDefined()
+  expect(row).not.toHaveProperty("remoteExternalRunOutcomes")
 })
