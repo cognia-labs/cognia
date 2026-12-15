@@ -344,6 +344,14 @@ it("blocks removal when the refreshed canonical row no longer allows it", async 
   expect(await screen.findByRole("alert")).toHaveTextContent("loadError:registryProtected")
 })
 
+it("shows a failed workspace write in the existing error banner", async () => {
+  listMock.mockResolvedValue([manual])
+  openMock.mockRejectedValueOnce(new Error("disk full"))
+  render(<WorkspaceEnvironmentList rootDir="/repo" />)
+  await userEvent.setup().click(await screen.findByRole("button", { name: "open" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full")
+})
+
 it("opens and prunes a manual environment only when those actions are allowed", async () => {
   listMock.mockResolvedValue([manual, prunableManual])
   const user = userEvent.setup()

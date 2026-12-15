@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
@@ -16,6 +16,7 @@ jest.mock("next-intl", () => ({
     return t
   },
   // The invitation list, the audit and the invite dialog format dates.
+  useNow: () => new Date(2026, 11, 13),
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
@@ -24,7 +25,6 @@ jest.mock("@/hooks/collab/use-current-collab-org", () => ({
   useCurrentCollabOrgId: () => mockOrgId,
 }))
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { putOrgMembership, replaceWorkspaceRoster } from "@/lib/db/identity"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
@@ -35,14 +35,10 @@ const ORG = "org_acme"
 const WORKSPACE = "proj_1"
 
 describe("WorkspaceMembers", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     mockOrgId = ORG
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
   })
 
   it("renders nothing at all without a workspace", () => {
@@ -198,6 +194,55 @@ describe("WorkspaceMembers", () => {
     expect(screen.queryByTestId("workspace-member-role-usr_ada")).not.toBeInTheDocument()
   })
 
+  it("keeps the active role filter clearable after the roster shrinks", async () => {
+    const members = Array.from({ length: 9 }, (_, i) => ({
+      userId: "usr_" + i,
+      displayName: "Person " + i,
+      role: i === 8 ? ("maintainer" as const) : ("member" as const),
+      orgMember: true,
+    }))
+    await replaceWorkspaceRoster({ orgId: ORG, workspaceId: WORKSPACE, members, now: 1 })
+    render(<WorkspaceMembers workspaceId={WORKSPACE} />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId("workspace-members-role-filter"))
+    await user.click(await screen.findByRole("option", { name: "role.maintainer" }))
+    await act(async () => {
+      await replaceWorkspaceRoster({
+        orgId: ORG,
+        workspaceId: WORKSPACE,
+        members: members.slice(0, 8),
+        now: 2,
+      })
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(await screen.findByTestId("workspace-members-no-matches")).toBeVisible()
+    await user.click(screen.getByTestId("workspace-members-role-filter"))
+    await user.click(await screen.findByRole("option", { name: "allRoles" }))
+    expect(await screen.findByTestId("workspace-member-usr_0")).toBeVisible()
+  })
+
+  it("keeps organization browsing after an admin gives up an explicit seat", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await replaceWorkspaceRoster({
+      orgId: ORG,
+      workspaceId: WORKSPACE,
+      members: [{ userId: "usr_ada", role: "member", displayName: "Ada", orgMember: true }],
+      now: 1,
+    })
+    const client = { leaveWorkspace: jest.fn(async () => undefined) }
+    const onLeft = jest.fn()
+    render(
+      <WorkspaceMembers workspaceId={WORKSPACE} onLeft={onLeft} adminDeps={managerDeps(client)} />
+    )
+    await waitFor(() => expect(screen.getByTestId("workspace-members-invite")).toBeEnabled())
+    fireEvent.click(await screen.findByTestId("workspace-member-leave-usr_ada"))
+    expect(await screen.findByTestId("workspace-leave-dialog")).toHaveTextContent("adminBody")
+    fireEvent.click(screen.getByTestId("workspace-leave-confirm"))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("toast.leftSeat"))
+    expect(client.leaveWorkspace).toHaveBeenCalledTimes(1)
+    expect(onLeft).not.toHaveBeenCalled()
+  })
+
   function managerDeps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => null)) {
     const context: CurrentCollabContext = {
       localAccountId: getActiveAccountId(),
@@ -206,6 +251,7 @@ describe("WorkspaceMembers", () => {
       // The ownerless-conversations section reads on mount for an org admin.
       client: {
         listOwnerlessSessions: jest.fn(async () => []),
+        seatReminderDays: jest.fn(async () => 7),
         ...client,
       } as unknown as CurrentCollabContext["client"],
     }
@@ -229,7 +275,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
         { userId: "usr_gus", displayName: "Gus", role: "viewer", orgMember: false },
       ],
       now: 1,
@@ -310,8 +362,14 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_bo", displayName: "Bo", role: "member", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        { userId: "usr_bo", displayName: "Bo", role: "member", orgMember: true, orgRole: "owner" },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
         { userId: "usr_gus", displayName: "Gus", role: "viewer", orgMember: false },
       ],
       now: 1,
@@ -341,6 +399,33 @@ describe("WorkspaceMembers", () => {
     expect(refresh).toHaveBeenCalled()
   })
 
+  it("never offers org changes or transfer on a roster that no longer discloses roles", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "owner", now: 1 })
+    const member = {
+      userId: "usr_cleo",
+      displayName: "Cleo",
+      role: "member" as const,
+      orgMember: true,
+    }
+    await replaceWorkspaceRoster({
+      workspaceId: WORKSPACE,
+      orgId: ORG,
+      members: [{ ...member, orgRole: "member" }],
+    })
+    render(<WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({})} />)
+    fireEvent.click(await screen.findByTestId("workspace-member-transfer-usr_cleo"))
+    expect(await screen.findByTestId("workspace-transfer-confirm")).toBeVisible()
+    await act(async () => {
+      await replaceWorkspaceRoster({ workspaceId: WORKSPACE, orgId: ORG, members: [member] })
+    })
+    expect(await screen.findByText("unknownOrgRole")).toBeVisible()
+    expect(screen.queryByTestId("workspace-transfer-confirm")).toBeNull()
+    expect(screen.queryByTestId("workspace-member-org-role-usr_cleo")).toBeNull()
+    expect(screen.queryByTestId("workspace-member-transfer-usr_cleo")).toBeNull()
+    expect(screen.queryByTestId("workspace-member-offboard-usr_cleo")).toBeNull()
+    expect(screen.queryByTestId("workspace-member-guest-usr_cleo")).toBeNull()
+  })
+
   it("does not offer the handover to an admin who is not an owner", async () => {
     await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
     await replaceWorkspaceRoster({
@@ -348,7 +433,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
       ],
       now: 1,
     })
@@ -365,7 +456,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
       ],
       now: 1,
     })
@@ -408,8 +505,8 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_bo", displayName: "Bo", role: "member", orgMember: true },
-        { userId: "usr_oz", displayName: "Oz", role: "member", orgMember: true },
+        { userId: "usr_bo", displayName: "Bo", role: "member", orgMember: true, orgRole: "admin" },
+        { userId: "usr_oz", displayName: "Oz", role: "member", orgMember: true, orgRole: "owner" },
       ],
       now: 1,
     })
@@ -431,7 +528,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
         { userId: "usr_max", displayName: "Max", role: "maintainer", orgMember: true },
       ],
       now: 1,
@@ -482,7 +585,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
       ],
       now: 1,
     })
@@ -508,7 +617,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
       ],
       now: 1,
     })
@@ -529,7 +644,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "member", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
       ],
       now: 1,
     })
@@ -582,7 +703,13 @@ describe("WorkspaceMembers", () => {
       orgId: ORG,
       members: [
         { userId: "usr_ada", displayName: "Ada", role: "maintainer", orgMember: true },
-        { userId: "usr_cleo", displayName: "Cleo", role: "member", orgMember: true },
+        {
+          userId: "usr_cleo",
+          displayName: "Cleo",
+          role: "member",
+          orgMember: true,
+          orgRole: "member",
+        },
         { userId: "usr_gus", displayName: "Gus", role: "viewer", orgMember: false },
       ],
       now: 1,
@@ -646,6 +773,84 @@ describe("WorkspaceMembers", () => {
     expect(screen.getByTestId("workspace-leave-dialog")).toBeInTheDocument()
   })
 
+  it("retries reading a failed reminder preference without saving the default", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    await replaceWorkspaceRoster({
+      orgId: ORG,
+      workspaceId: WORKSPACE,
+      now: 1,
+      members: [
+        {
+          userId: "usr_ada",
+          displayName: "Ada",
+          role: "maintainer",
+          orgMember: true,
+          expiresAt: +new Date(2026, 11, 26),
+        },
+      ],
+    })
+    const seatReminderDays = jest.fn(async () => 14).mockRejectedValueOnce(new Error("offline"))
+    render(
+      <WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({ seatReminderDays })} />
+    )
+    fireEvent.click(await screen.findByRole("button", { name: "renewal.retryLoad" }))
+    expect(await screen.findByText("renewal.self")).toBeVisible()
+    expect(seatReminderDays.mock.calls).toEqual([[ORG], [ORG]])
+  })
+
+  it("reminds holders and shows managers only seats due within the chosen period", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    const seats = [
+      {
+        userId: "usr_ada",
+        displayName: "Ada",
+        role: "maintainer" as const,
+        orgMember: true,
+        expiresAt: +new Date(2026, 11, 16),
+      },
+      {
+        userId: "usr_gus",
+        displayName: "Gus",
+        role: "viewer" as const,
+        orgMember: false,
+        expiresAt: +new Date(2026, 11, 23),
+      },
+      {
+        userId: "usr_end",
+        displayName: "Ended",
+        role: "viewer" as const,
+        orgMember: false,
+        expiresAt: +new Date(2026, 11, 12),
+      },
+    ]
+    await replaceWorkspaceRoster({ orgId: ORG, workspaceId: WORKSPACE, members: seats, now: 1 })
+    const seatReminderDays = jest.fn(async (_org: string, days?: number) => days ?? 7)
+    render(
+      <WorkspaceMembers workspaceId={WORKSPACE} adminDeps={managerDeps({ seatReminderDays })} />
+    )
+    expect(await screen.findByText("renewal.self")).toBeVisible()
+    await waitFor(() => expect(seatReminderDays).toHaveBeenCalledWith(ORG))
+    expect(screen.queryByTestId("workspace-member-usr_end")).toBeNull()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("combobox", { name: "renewal.lead" }))
+    await user.click((await screen.findAllByRole("option", { name: "renewal.window" }))[2]!)
+    await waitFor(() => expect(seatReminderDays).toHaveBeenCalledWith(ORG, 14))
+    fireEvent.click(await screen.findByRole("button", { name: "renewal.show" }))
+    expect(screen.getByTestId("workspace-member-renew-usr_gus")).toBeVisible()
+    expect(screen.queryByTestId("workspace-member-usr_end")).toBeNull()
+    expect(screen.queryByTestId("workspace-member-usr_ada")).toBeNull()
+    await act(async () => {
+      await replaceWorkspaceRoster({
+        orgId: ORG,
+        workspaceId: WORKSPACE,
+        members: [{ ...seats[1]!, expiresAt: +new Date(2027, 6, 1) }],
+        now: 2,
+      })
+    })
+    await waitFor(() => expect(screen.queryByText("renewal.self")).toBeNull())
+    expect(screen.queryByRole("button", { name: "renewal.show" })).toBeNull()
+  })
+
   /** F06: a seat's end shows on its row, and a manager renews it there. */
   it("shows when a seat ends and lets a manager renew it", async () => {
     await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
@@ -659,7 +864,7 @@ describe("WorkspaceMembers", () => {
           displayName: "Gus",
           role: "viewer",
           orgMember: false,
-          expiresAt: 5_000_000,
+          expiresAt: Date.UTC(2030, 0, 4),
         },
       ],
       now: 1,

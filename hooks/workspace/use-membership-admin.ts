@@ -29,6 +29,9 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { CollabError } from "@/lib/collab/client"
 import type { RefreshCollabPlaneResult } from "@/lib/collab/refresh"
 import {
+  assignWorkspaceSeats,
+  type AssignWorkspaceSeatsInput,
+  type SeatAssignmentResult,
   changeOrgRole,
   changeSharedWorkspace,
   changeWorkspaceRole,
@@ -38,6 +41,7 @@ import {
   leaveWorkspace,
   listInvitations,
   offboardFromOrg,
+  setOrgMemberPaused,
   removeFromWorkspace,
   renewWorkspaceSeat,
   revokeInvitation,
@@ -51,6 +55,7 @@ import {
   type LeaveWorkspaceInput,
   type MembershipAdminDeps,
   type OffboardFromOrgInput,
+  type SetOrgMemberPausedInput,
   type RemoveFromWorkspaceInput,
   type RenewWorkspaceSeatInput,
   type TransferOrgOwnershipInput,
@@ -118,13 +123,15 @@ export interface MembershipAdminState {
     input: Omit<InviteToWorkspaceInput, "workspaceId">
   ) => Promise<IssuedCollabInvitation>
   inviteToOrg: (input: InviteToOrgInput) => Promise<IssuedCollabInvitation>
+  assignWorkspaceSeats: (input: AssignWorkspaceSeatsInput) => Promise<SeatAssignmentResult[]>
   changeWorkspaceRole: (input: Omit<ChangeWorkspaceRoleInput, "workspaceId">) => Promise<void>
   removeFromWorkspace: (input: Omit<RemoveFromWorkspaceInput, "workspaceId">) => Promise<void>
   /** Give a seat here an end, renew it, or make it last (F06). */
   renewWorkspaceSeat: (input: Omit<RenewWorkspaceSeatInput, "workspaceId">) => Promise<void>
   /** Give up the signed-in person's own seat here (F29). */
   leaveWorkspace: (input: Omit<LeaveWorkspaceInput, "workspaceId">) => Promise<void>
-  changeOrgRole: (input: ChangeOrgRoleInput) => Promise<void>
+  changeOrgRole: (input: Omit<ChangeOrgRoleInput, "workspaceId">) => Promise<void>
+  setOrgMemberPaused: (input: SetOrgMemberPausedInput) => Promise<void>
   offboardFromOrg: (input: OffboardFromOrgInput) => Promise<void>
   transferOwnership: (input: TransferOrgOwnershipInput) => Promise<void>
   /** Create a shared workspace (F01). The org's owners and admins only. */
@@ -198,20 +205,9 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
     case "refused":
       if (failure.status === 401) return { key: "errors.notSignedIn" }
       if (failure.status === 403) return { key: "errors.forbidden" }
-      // A membership rule's refusal names what to do next (F29).
-      if (failure.status === 409 && failure.reason === "last_maintainer") {
-        return { key: "errors.lastMaintainer" }
-      }
-      if (failure.status === 409 && failure.reason === "successor_ineligible") {
-        return { key: "errors.successorIneligible" }
-      }
-      if (failure.status === 409 && failure.reason === "recipient_unverifiable") {
-        return { key: "errors.recipientUnverifiable" }
-      }
-      // F01: the workspace's lifecycle refused the write.
       if (failure.status === 409 && failure.reason) {
-        const lifecycle = WORKSPACE_LIFECYCLE_REFUSALS[failure.reason]
-        if (lifecycle) return { key: lifecycle }
+        const key = MEMBERSHIP_REFUSALS[failure.reason]
+        if (key) return { key }
       }
       return { key: "errors.server", values: { message: failure.message } }
     case "failed":
@@ -219,8 +215,13 @@ export function membershipFailureMessage(failure: MembershipAdminFailure): {
   }
 }
 
-/** F01: the lifecycle refusals a write can meet, by the server's reason. */
-const WORKSPACE_LIFECYCLE_REFUSALS: Record<string, string> = {
+/** Membership and lifecycle decisions named by the collaboration server. */
+const MEMBERSHIP_REFUSALS: Record<string, string> = {
+  last_maintainer: "errors.lastMaintainer",
+  successor_ineligible: "errors.successorIneligible",
+  recipient_unverifiable: "errors.recipientUnverifiable",
+  directory_paused: "errors.directoryPaused",
+  member_paused: "errors.memberPaused",
   workspace_archived: "errors.workspaceArchived",
   workspace_retired: "errors.workspaceRetired",
   workspace_exists: "errors.workspaceExists",
@@ -400,6 +401,7 @@ export function useMembershipAdmin(
         return inviteToWorkspace(ready, { ...input, workspaceId })
       }),
     inviteToOrg: (input) => run((ready) => inviteToOrg(ready, input)),
+    assignWorkspaceSeats: (input) => run((ready) => assignWorkspaceSeats(ready, input, adminDeps)),
     changeWorkspaceRole: (input) =>
       afterWrite(
         run((ready) => {
@@ -428,7 +430,20 @@ export function useMembershipAdmin(
           return leaveWorkspace(ready, { ...input, workspaceId }, adminDeps)
         })
       ),
-    changeOrgRole: (input) => afterWrite(run((ready) => changeOrgRole(ready, input, adminDeps))),
+    changeOrgRole: (input) =>
+      afterWrite(
+        run((ready) => {
+          // A change to our own org role can affect all our workspaces.
+          const peer = input.userId !== ready.userId && !selfUserIds.includes(input.userId)
+          return changeOrgRole(
+            ready,
+            peer && workspaceId ? { ...input, workspaceId } : input,
+            adminDeps
+          )
+        })
+      ),
+    setOrgMemberPaused: (input) =>
+      afterWrite(run((ready) => setOrgMemberPaused(ready, input, adminDeps))),
     offboardFromOrg: (input) =>
       afterWrite(run((ready) => offboardFromOrg(ready, input, adminDeps))),
     transferOwnership: (input) =>

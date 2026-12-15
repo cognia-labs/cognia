@@ -1,7 +1,11 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+jest.mock("@/hooks/collab/use-shared-chat-enabled", () => ({
+  useSharedChatEnabled: jest.fn(() => true),
+}))
+import { useSharedChatEnabled } from "@/hooks/collab/use-shared-chat-enabled"
 jest.mock("next-intl", () => ({
   useTranslations: () => {
     const t = (key: string, values?: Record<string, unknown>) =>
@@ -76,7 +80,7 @@ describe("WorkspaceOwnerlessSessions", () => {
         workspaceId="proj_1"
       />
     )
-    await waitFor(() => expect(list).toHaveBeenCalledWith("org_acme"))
+    await waitFor(() => expect(list).toHaveBeenCalledWith("org_acme", "proj_1"))
     expect(container).toBeEmptyDOMElement()
   })
 
@@ -172,5 +176,39 @@ describe("WorkspaceOwnerlessSessions", () => {
     expect(await screen.findByTestId("workspace-ownerless-error")).toHaveTextContent(
       "ownerless.failed(errors.server(storage unavailable))"
     )
+  })
+  it("does not request handovers when shared chat is unavailable", async () => {
+    jest.mocked(useSharedChatEnabled).mockReturnValueOnce(false)
+    const list = jest.fn(async () => [])
+    await act(async () => {
+      render(
+        <WorkspaceOwnerlessSessions
+          admin={adminWith({ listOwnerlessSessions: list })}
+          workspaceId="proj_1"
+        />
+      )
+    })
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it("does not let an earlier workspace response replace the new handover", async () => {
+    let release!: (rows: CollabOwnerlessSession[]) => void
+    const list = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve
+          })
+      )
+      .mockResolvedValue([ownerless({ sessionId: "latest", workspaceId: "proj_2" })])
+    const admin = adminWith({ listOwnerlessSessions: list })
+    const { rerender } = render(<WorkspaceOwnerlessSessions admin={admin} workspaceId="proj_1" />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    rerender(<WorkspaceOwnerlessSessions admin={admin} workspaceId="proj_2" />)
+    expect(await screen.findByTestId("workspace-ownerless-latest")).toBeVisible()
+    await act(async () => release([ownerless()]))
+    expect(screen.getByTestId("workspace-ownerless-latest")).toBeVisible()
+    expect(screen.queryByTestId("workspace-ownerless-ses_1")).toBeNull()
   })
 })

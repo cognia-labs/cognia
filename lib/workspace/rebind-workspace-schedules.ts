@@ -118,9 +118,32 @@ export async function planWorkspaceScheduleRebind(
   deps?: Pick<RebindWorkspaceSchedulesDeps, "listTasks">
 ): Promise<ScheduleRebindStep[]> {
   const { listTasks } = deps ?? (await defaultDeps())
+  return scheduleSteps(await listTasks(), projectId, mode, new Set(sessionIds))
+}
+
+/** Both choices in a single confirmation use exactly the same task snapshot. */
+export async function previewWorkspaceSchedules(
+  projectId: string,
+  sessionIds: readonly string[],
+  deps?: Pick<RebindWorkspaceSchedulesDeps, "listTasks">
+) {
+  const { listTasks } = deps ?? (await defaultDeps())
+  const tasks = await listTasks()
   const conversations = new Set(sessionIds)
+  return {
+    detach: scheduleSteps(tasks, projectId, "detach", conversations),
+    "delete-data": scheduleSteps(tasks, projectId, "delete-data", conversations),
+  }
+}
+
+function scheduleSteps(
+  tasks: RebindableTask[],
+  projectId: string,
+  mode: ProjectRemovalMode,
+  conversations: ReadonlySet<string>
+): ScheduleRebindStep[] {
   const steps: ScheduleRebindStep[] = []
-  for (const task of await listTasks()) {
+  for (const task of tasks) {
     const owned = task.projectId === projectId
     const sessionId = payloadOf(task).sessionId
     const postsHere = typeof sessionId === "string" && conversations.has(sessionId)

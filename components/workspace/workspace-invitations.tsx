@@ -126,7 +126,7 @@ export function WorkspaceInvitations({
   const [open, setOpen] = useState(false)
   const [filters, setFilters] = useState<InvitationFilters>({
     state: "pending",
-    scope: "workspace",
+    scope: admin.workspaceId ? "workspace" : "org",
     mine: false,
   })
   const [page, setPage] = useState<InvitationPage | null>(null)
@@ -162,10 +162,11 @@ export function WorkspaceInvitations({
    * `fresh`: the first page again (as many rows as are shown, for a refresh);
    * otherwise the page after the last row.
    */
-  const load = useCallback(async (mode: "fresh" | "more") => {
+  const load = useCallback(async (mode: "fresh" | "more", displayed?: InvitationPage) => {
     const { admin: current, key: asked, effective: wanted, page: shown } = latest.current
     if (!asked || !current.context) return
-    const shownHere = shown?.key === asked ? shown : null
+    const pageAtRequest = displayed ?? shown
+    const shownHere = pageAtRequest?.key === asked ? pageAtRequest : null
     const last = mode === "more" ? shownHere?.rows.at(-1) : undefined
     if (mode === "more" && !last) return
     inflight.current?.abort()
@@ -176,22 +177,34 @@ export function WorkspaceInvitations({
       workspaceId: wanted.scope === "workspace" ? (current.workspaceId ?? undefined) : undefined,
       createdBy: wanted.mine ? current.context.userId : undefined,
       before: last ? { createdAt: last.createdAt, id: last.id } : undefined,
-      limit:
-        mode === "more"
-          ? INVITATION_PAGE
-          : Math.min(Math.max(shownHere?.rows.length ?? 0, INVITATION_PAGE), INVITATION_MAX_PAGE),
+
       signal: controller.signal,
     }
     setLoading(true)
     try {
-      const rows = await current.listInvitations(query)
-      // An answer for a scope or filter no longer shown is dropped (F17).
-      if (controller.signal.aborted || latest.current.key !== asked) return
+      // Preserve the whole expanded window. Publish it atomically so a later
+      // page failure leaves the existing rows and their cursor intact.
+      const depth =
+        mode === "more" ? INVITATION_PAGE : Math.max(shownHere?.rows.length ?? 0, INVITATION_PAGE)
+      const rows: CollabInvitation[] = []
+      let complete = false
+      while (rows.length < depth) {
+        const limit = Math.min(depth - rows.length, INVITATION_MAX_PAGE)
+        const batch = await current.listInvitations({ ...query, limit })
+        if (controller.signal.aborted || latest.current.key !== asked) return
+        rows.push(...batch)
+        if (batch.length < limit) {
+          complete = true
+          break
+        }
+        const tail = batch[batch.length - 1]!
+        query.before = { createdAt: tail.createdAt, id: tail.id }
+      }
       setFailure(null)
       setPage((previous) => ({
         key: asked,
         rows: mode === "more" && previous?.key === asked ? [...previous.rows, ...rows] : rows,
-        complete: rows.length < (query.limit ?? INVITATION_PAGE),
+        complete,
       }))
     } catch (cause) {
       if (controller.signal.aborted || latest.current.key !== asked) return
@@ -218,7 +231,8 @@ export function WorkspaceInvitations({
     if (!open || !key) return
     const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden"
     const onVisible = () => {
-      if (visible()) void load("fresh")
+      // Background polling must not cancel the page the reader asked for.
+      if (visible() && !inflight.current) void load("fresh")
     }
     const timer = setInterval(onVisible, refreshIntervalMs)
     document.addEventListener("visibilitychange", onVisible)
@@ -243,7 +257,11 @@ export function WorkspaceInvitations({
     }
   }
 
-  if (admin.status !== "ready" || !admin.canManageWorkspace) return null
+  if (
+    admin.status !== "ready" ||
+    !(admin.workspaceId ? admin.canManageWorkspace : admin.canManageOrg)
+  )
+    return null
 
   // Only what answers the current scope and filters is ever drawn.
   const rows = page && page.key === key ? page.rows : null
@@ -312,23 +330,25 @@ export function WorkspaceInvitations({
           </NativeSelect>
           {admin.canManageOrg ? (
             <>
-              <NativeSelect
-                size="sm"
-                className="w-40"
-                aria-label={t("invitations.filterScopeAria")}
-                value={filters.scope}
-                onChange={(event) =>
-                  setFilters((value) => ({ ...value, scope: event.target.value as ScopeFilter }))
-                }
-                data-testid="workspace-invitations-scope"
-              >
-                <NativeSelectOption value="workspace">
-                  {t("invitations.filterThisWorkspace")}
-                </NativeSelectOption>
-                <NativeSelectOption value="org">
-                  {t("invitations.filterWholeOrg")}
-                </NativeSelectOption>
-              </NativeSelect>
+              {admin.workspaceId ? (
+                <NativeSelect
+                  size="sm"
+                  className="w-40"
+                  aria-label={t("invitations.filterScopeAria")}
+                  value={filters.scope}
+                  onChange={(event) =>
+                    setFilters((value) => ({ ...value, scope: event.target.value as ScopeFilter }))
+                  }
+                  data-testid="workspace-invitations-scope"
+                >
+                  <NativeSelectOption value="workspace">
+                    {t("invitations.filterThisWorkspace")}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="org">
+                    {t("invitations.filterWholeOrg")}
+                  </NativeSelectOption>
+                </NativeSelect>
+              ) : null}
               <div className="flex items-center gap-1.5">
                 <Checkbox
                   id="workspace-invitations-mine"
@@ -443,7 +463,7 @@ export function WorkspaceInvitations({
                 variant="ghost"
                 className="h-7 self-start text-xs"
                 disabled={loading}
-                onClick={() => void load("more")}
+                onClick={() => void load("more", page)}
                 data-testid="workspace-invitations-more"
               >
                 {t("invitations.loadMore")}

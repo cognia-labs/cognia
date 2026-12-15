@@ -870,7 +870,14 @@ export function WorkspaceEnvironmentList({
           <Button
             size="icon-sm"
             variant="ghost"
-            onClick={() => openPathAsWorkspace(row.path)}
+            onClick={async () => {
+              clearError()
+              try {
+                await openPathAsWorkspace(row.path)
+              } catch (cause) {
+                setError(errorDetail(cause))
+              }
+            }}
             aria-label={t("open")}
           >
             <FolderOpenIcon aria-hidden className="size-4" />

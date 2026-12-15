@@ -1,9 +1,18 @@
 import {
   applyWorkspaceScheduleRebind,
   planWorkspaceScheduleRebind,
+  previewWorkspaceSchedules,
   type RebindWorkspaceSchedulesDeps,
   type ScheduleRebindStep,
 } from "./rebind-workspace-schedules"
+
+it("uses one task snapshot for both removal choices", async () => {
+  const d = deps([task({ id: "once", projectId: "p" })])
+  const plans = await previewWorkspaceSchedules("p", [], d)
+  expect(d.listTasks).toHaveBeenCalledTimes(1)
+  expect(plans.detach[0]?.action).toBe("move")
+  expect(plans["delete-data"][0]?.action).toBe("unbind")
+})
 
 type Task = Awaited<ReturnType<RebindWorkspaceSchedulesDeps["listTasks"]>>[number]
 

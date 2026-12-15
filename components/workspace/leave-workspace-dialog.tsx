@@ -22,7 +22,7 @@
  */
 
 import { useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useNow, useTranslations } from "next-intl"
 
 import {
   AlertDialog,
@@ -42,9 +42,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { isWorkspaceSeatActive } from "@/types/identity"
 import type { WorkspaceRosterEntry } from "@/lib/db/identity"
 
 export interface LeavePlan {
+  hasSeat: boolean
   /** This person holds the last maintainer seat an org member holds. */
   needsSuccessor: boolean
   /** Seated org members other than this person, who could take that seat. */
@@ -56,14 +58,20 @@ export interface LeavePlan {
  * applies (`plan_workspace_leave`), so the dialog asks for a successor exactly
  * when the server would refuse without one.
  */
-export function planLeave(roster: WorkspaceRosterEntry[], selfUserIds: string[]): LeavePlan {
+export function planLeave(
+  roster: WorkspaceRosterEntry[],
+  selfUserIds: string[],
+  now = Date.now()
+): LeavePlan {
   const isSelf = (entry: WorkspaceRosterEntry) => selfUserIds.includes(entry.membership.userId)
-  const self = roster.find(isSelf)
-  const others = roster.filter((entry) => !isSelf(entry))
+  const active = roster.filter(({ membership }) => isWorkspaceSeatActive(membership, now))
+  const self = active.find(isSelf)
+  const others = active.filter((entry) => !isSelf(entry))
   const otherManagingMaintainer = others.some(
     (entry) => entry.membership.role === "maintainer" && !entry.guest
   )
   return {
+    hasSeat: !!self,
     needsSuccessor: self?.membership.role === "maintainer" && !otherManagingMaintainer,
     candidates: others.filter((entry) => !entry.guest),
   }
@@ -73,6 +81,7 @@ export interface LeaveWorkspaceDialogProps {
   open: boolean
   roster: WorkspaceRosterEntry[]
   selfUserIds: string[]
+  retainsOrgAccess?: boolean
   busy: boolean
   onCancel: () => void
   onConfirm: (input: { successorUserId?: string }) => void
@@ -83,18 +92,22 @@ export function LeaveWorkspaceDialog({
   roster,
   selfUserIds,
   busy,
+  retainsOrgAccess = false,
   onCancel,
   onConfirm,
 }: LeaveWorkspaceDialogProps) {
+  const format = useFormatter()
   const t = useTranslations("workspace.members.leave")
   const tCommon = useTranslations("common")
   const [successor, setSuccessor] = useState<string>("")
-  const plan = planLeave(roster, selfUserIds)
+  const now = useNow({ updateInterval: 60_000 }).getTime()
+  const plan = planLeave(roster, selfUserIds, now)
   // A pick that left the roster since it was made is no pick at all.
-  const picked = plan.candidates.some((entry) => entry.membership.userId === successor)
-    ? successor
-    : ""
-  const blocked = plan.needsSuccessor && (plan.candidates.length === 0 || !picked)
+  const selected = plan.candidates.find((entry) => entry.membership.userId === successor)
+  const picked = selected?.membership.userId ?? ""
+  const describeTerm = (expiresAt: number) =>
+    t("successorTermEnds", { date: format.dateTime(new Date(expiresAt), { dateStyle: "medium" }) })
+  const blocked = !plan.hasSeat || (plan.needsSuccessor && !picked)
 
   return (
     <AlertDialog
@@ -109,7 +122,9 @@ export function LeaveWorkspaceDialog({
       <AlertDialogContent data-testid="workspace-leave-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("body")}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {t(retainsOrgAccess ? "adminBody" : "body")}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         {plan.needsSuccessor ? (
           plan.candidates.length === 0 ? (
@@ -135,10 +150,18 @@ export function LeaveWorkspaceDialog({
                   {plan.candidates.map((entry) => (
                     <SelectItem key={entry.membership.userId} value={entry.membership.userId}>
                       {entry.user?.displayName ?? entry.membership.userId}
+                      {entry.membership.expiresAt
+                        ? " · " + describeTerm(entry.membership.expiresAt)
+                        : null}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              {selected?.membership.expiresAt ? (
+                <p role="status" className="text-xs font-medium">
+                  {describeTerm(selected.membership.expiresAt)}
+                </p>
+              ) : null}
             </div>
           )
         ) : null}
@@ -151,7 +174,14 @@ export function LeaveWorkspaceDialog({
             onClick={(event) => {
               // Stays open until the write settles; the caller closes it.
               event.preventDefault()
-              onConfirm(plan.needsSuccessor ? { successorUserId: picked } : {})
+              const latest = planLeave(roster, selfUserIds)
+              if (!latest.hasSeat) return
+              if (
+                latest.needsSuccessor &&
+                !latest.candidates.some((row) => row.membership.userId === picked)
+              )
+                return
+              onConfirm(latest.needsSuccessor ? { successorUserId: picked } : {})
             }}
           >
             {t("confirm")}

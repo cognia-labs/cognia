@@ -4,6 +4,7 @@ import type { Project } from "@/types"
 import { isTauri } from "@/lib/tauri"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
 /** Last path segment, for the default workspace name. */
@@ -11,6 +12,8 @@ function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean)
   return parts[parts.length - 1] ?? path
 }
+
+const opening = new Map<string, Promise<Project | null>>()
 
 /**
  * Create-or-activate a single-root workspace for `path`, then activate it.
@@ -25,10 +28,27 @@ function basename(path: string): string {
  *
  * `name` overrides the folder-derived default; only creation passes it.
  */
-export function openPathAsWorkspace(path: string, name?: string): Project | null {
+export async function openPathAsWorkspace(path: string, name?: string): Promise<Project | null> {
   const trimmed = path.trim()
   if (!trimmed) return null
-  const { projects, createProject, setActiveProject, unarchiveProject } = useProjectStore.getState()
+  const scope = getRuntimeTargetScopeKey()
+  const key = JSON.stringify([scope, trimmed])
+  const pending = opening.get(key)
+  if (pending) return pending
+  const request = openInScope(trimmed, name, scope).finally(() => opening.delete(key))
+  opening.set(key, request)
+  return request
+}
+
+async function openInScope(
+  trimmed: string,
+  name: string | undefined,
+  scope: string
+): Promise<Project | null> {
+  await useProjectStore.getState().load()
+  if (getRuntimeTargetScopeKey() !== scope) return null
+  const { projects, createProjectDurably, setActiveProject, updateProjectDurably } =
+    useProjectStore.getState()
   const matching = projects.filter((p) => primaryRootOf(p)?.path === trimmed)
   const existing = matching.find((p) => !p.isArchived) ?? matching[0]
   if (isPairedWorkspaceClient()) {
@@ -42,17 +62,21 @@ export function openPathAsWorkspace(path: string, name?: string): Project | null
     return null
   }
   if (existing) {
-    if (existing.isArchived) unarchiveProject(existing.id)
-    setActiveProject(existing.id)
-    return useProjectStore.getState().projects.find((p) => p.id === existing.id) ?? existing
+    const project = existing.isArchived
+      ? await updateProjectDurably(existing.id, { isArchived: false })
+      : existing
+    if (getRuntimeTargetScopeKey() !== scope) return null
+    setActiveProject(project.id)
+    return useProjectStore.getState().activeProjectId === project.id ? project : null
   }
-  const created = createProject({
+  const created = await createProjectDurably({
     // "New workspace" passes the name the user typed, which the folder name is
     // only a sanitized derivative of ("My App: v2" becomes `My App- v2` on
     // disk). Opening an existing folder passes nothing and keeps the basename.
     name: name?.trim() || basename(trimmed),
     roots: [{ id: `root-${nanoid()}`, path: trimmed, isPrimary: true }],
   })
+  if (getRuntimeTargetScopeKey() !== scope) return null
   setActiveProject(created.id)
   return created
 }
@@ -69,7 +93,6 @@ export async function openPathAsWorkspaceWhenLoaded(
   path: string,
   name?: string
 ): Promise<Project | null> {
-  await useProjectStore.getState().load()
   return openPathAsWorkspace(path, name)
 }
 

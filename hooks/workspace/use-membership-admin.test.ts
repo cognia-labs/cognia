@@ -1,11 +1,16 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { putOrgMembership, putWorkspaceMembership } from "@/lib/db/identity"
 import { CollabError } from "@/lib/collab/client"
+import { refreshCollabPlaneQuietly } from "@/lib/collab/refresh"
+
+jest.mock("@/lib/collab/refresh", () => ({
+  ...jest.requireActual("@/lib/collab/refresh"),
+  refreshCollabPlaneQuietly: jest.fn(async () => null),
+}))
 import { parseOrgCapabilities, type OrgCapabilitiesResult } from "@/lib/collab/capabilities"
 import { notifyCollabScopeChanged } from "@/lib/collab/scope-events"
 import { __resetOrgCapabilitiesCacheForTesting } from "@/hooks/collab/use-org-capabilities"
@@ -41,6 +46,7 @@ function stubClient() {
     leaveWorkspace: jest.fn(async () => undefined),
     setWorkspaceSeatExpiry: jest.fn(async () => undefined),
     setOrgMemberRole: jest.fn(async () => undefined),
+    setOrgMemberPaused: jest.fn(async () => undefined),
     offboardOrgMember: jest.fn(async () => undefined),
     transferOrgOwnership: jest.fn(async () => undefined),
     listInvitations: jest.fn(async () => [
@@ -100,14 +106,10 @@ function serverSays(actions: string[]): OrgCapabilitiesResult {
 }
 
 describe("useMembershipAdmin", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
     __resetOrgCapabilitiesCacheForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
   })
 
   it("is unavailable with the reason when nobody is signed in", async () => {
@@ -139,6 +141,26 @@ describe("useMembershipAdmin", () => {
    * who is also an org admin may manage both. A plain member may manage
    * neither, whatever the server would say.
    */
+  it("assigns people to workspaces from the organization view", async () => {
+    const client = stubClient()
+    const refresh = jest.fn(async () => null)
+    const { result } = render(null, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+      refresh,
+    })
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    await act(async () => {
+      expect(
+        await result.current.assignWorkspaceSeats({
+          people: [{ userId: "usr_cleo", seats: [] }],
+          workspaceIds: [WORKSPACE],
+          reason: "project",
+        })
+      ).toEqual([{ userId: "usr_cleo", workspaceId: WORKSPACE, status: "assigned" }])
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
   it("derives what may be managed from the local projection", async () => {
     await putOrgMembership({ orgId: ORG, userId: ADA, role: "admin", now: 1 })
     await putWorkspaceMembership({
@@ -387,6 +409,54 @@ describe("useMembershipAdmin", () => {
     await waitFor(() => expect(resolveContext.mock.calls.length).toBeGreaterThan(before))
   })
 
+  it("resumes a member without a selected workspace", async () => {
+    const client = stubClient()
+    const { result } = render(null, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+    })
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    await act(async () => {
+      await result.current.setOrgMemberPaused({
+        userId: "usr_cleo",
+        paused: false,
+        reason: "returned",
+      })
+    })
+    expect(client.setOrgMemberPaused).toHaveBeenCalledWith(ORG, "usr_cleo", {
+      paused: false,
+      reason: "returned",
+    })
+    expect(refreshCollabPlaneQuietly).toHaveBeenCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+    })
+  })
+
+  it("uses the current roster when changing another member's org role", async () => {
+    const client = stubClient()
+    const { result } = render(WORKSPACE, {
+      resolveContext: async () => contextFor(client),
+      registry: registryWith({ userId: ADA, orgId: ORG }),
+    })
+    await waitFor(() => expect(result.current.status).toBe("ready"))
+    await act(async () => {
+      await result.current.changeOrgRole({ userId: "usr_cleo", role: "admin", reason: "r" })
+    })
+    expect(refreshCollabPlaneQuietly).toHaveBeenCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+      rosterWorkspaceIds: [WORKSPACE],
+    })
+    await act(async () => {
+      await result.current.changeOrgRole({ userId: ADA, role: "member", reason: "step down" })
+    })
+    expect(refreshCollabPlaneQuietly).toHaveBeenLastCalledWith({
+      localAccountId: "acct_a",
+      legs: ["workspaces"],
+    })
+  })
+
   it("runs a write through the client, refreshes, and clears busy", async () => {
     const client = stubClient()
     const refresh = jest.fn(async () => null)
@@ -517,6 +587,8 @@ describe("membershipFailureMessage", () => {
     ).toEqual({ key: "errors.recipientUnverifiable" })
     // F01: each workspace lifecycle refusal has its own sentence.
     for (const [reason, key] of [
+      ["directory_paused", "errors.directoryPaused"],
+      ["member_paused", "errors.memberPaused"],
       ["workspace_archived", "errors.workspaceArchived"],
       ["workspace_retired", "errors.workspaceRetired"],
       ["workspace_exists", "errors.workspaceExists"],

@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => {
@@ -303,4 +303,54 @@ describe("WorkspaceInvitations", () => {
     fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
     expect(await screen.findByTestId("workspace-invitations-empty")).toBeInTheDocument()
   })
+  it("finishes an explicit load-more before a focus refresh can replace it", async () => {
+    const first = Array.from({ length: 50 }, (_, index) =>
+      invitation({ id: "i" + index, createdAt: NOW - index })
+    )
+    const admin = adminStub(first)
+    let finish!: (rows: CollabInvitation[]) => void
+    admin.listInvitations.mockResolvedValueOnce(first).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    fireEvent.click(await screen.findByTestId("workspace-invitations-more"))
+    fireEvent(window, new Event("focus"))
+    await act(async () => finish([invitation({ id: "last", createdAt: 5 })]))
+    expect(screen.getByTestId("workspace-invitation-last")).toBeInTheDocument()
+    expect(admin.listInvitations).toHaveBeenCalledTimes(2)
+  })
+
+  it("reloads the entire expanded window beyond the server page limit", async () => {
+    const all = Array.from({ length: 250 }, (_, i) =>
+      invitation({ id: "i" + i, createdAt: NOW - i })
+    )
+    const admin = adminStub()
+    admin.listInvitations.mockImplementation(async (value) => {
+      const query = value as { before?: { createdAt: number }; limit: number }
+      const start = query.before ? NOW - query.before.createdAt + 1 : 0
+      return all.slice(start, start + query.limit)
+    })
+    const { rerender } = render(<WorkspaceInvitations admin={admin} now={() => NOW} />)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("workspace-invitations-toggle"))
+    })
+    for (let i = 0; i < 4; i++) {
+      expect(screen.getByTestId("workspace-invitation-i" + (i * 50 + 49))).toBeInTheDocument()
+      const more = screen.getByTestId("workspace-invitations-more")
+      expect(more).toBeEnabled()
+      await act(async () => {
+        fireEvent.click(more)
+      })
+    }
+    expect(screen.getByTestId("workspace-invitation-i249")).toBeInTheDocument()
+    await act(async () => {
+      rerender(<WorkspaceInvitations admin={admin} now={() => NOW} reloadKey={1} />)
+    })
+    expect(admin.listInvitations).toHaveBeenCalledTimes(7)
+    expect(screen.getByTestId("workspace-invitation-i249")).toBeInTheDocument()
+  }, 20000)
 })

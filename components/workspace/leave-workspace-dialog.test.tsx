@@ -4,6 +4,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
+  useNow: () => new Date(5000),
+  useFormatter: () => ({ dateTime: () => "Jan 4" }),
   useTranslations: (namespace: string) => (key: string) => `${namespace}.${key}`,
 }))
 
@@ -38,6 +40,19 @@ describe("planLeave", () => {
     const plan = planLeave(roster, ["usr_ada"])
     expect(plan.needsSuccessor).toBe(true)
     expect(plan.candidates.map((row) => row.membership.userId)).toEqual(["usr_cleo"])
+  })
+
+  it("ignores expired maintainers and successor candidates at the exact deadline", () => {
+    const old = entry("old", "maintainer")
+    old.membership.expiresAt = 42
+    const next = entry("next", "member")
+    next.membership.expiresAt = 43
+    const roster = [entry("self", "maintainer"), old, next]
+    expect(planLeave(roster, ["self"], 42)).toMatchObject({
+      needsSuccessor: true,
+      candidates: [next],
+    })
+    expect(planLeave(roster, ["self"], 43).candidates).toEqual([])
   })
 
   it("recognises the reader under a legacy alias", () => {
@@ -127,5 +142,23 @@ describe("LeaveWorkspaceDialog", () => {
       />
     )
     expect(screen.getByTestId("workspace-leave-confirm")).toBeDisabled()
+  })
+  it("explains the end of a limited term before handing over", async () => {
+    const successor = entry("usr_cleo", "member")
+    successor.membership.expiresAt = Date.UTC(2030, 0, 4)
+    render(
+      <LeaveWorkspaceDialog
+        open
+        roster={[entry("usr_ada", "maintainer"), successor]}
+        selfUserIds={["usr_ada"]}
+        busy={false}
+        onCancel={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("workspace-leave-successor"))
+    await user.click(await screen.findByRole("option", { name: /cleo/ }))
+    expect(screen.getByTestId("workspace-leave-dialog")).toHaveTextContent("successorTermEnds")
   })
 })

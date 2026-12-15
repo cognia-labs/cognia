@@ -124,6 +124,23 @@ describe("WorkspaceMembershipAudit", () => {
     expect(row).toHaveTextContent("date(1,medium,short)")
   })
 
+  it("describes a paused member without reporting a role change", async () => {
+    const list = jest.fn(async () => [
+      event({
+        action: "org.member.paused",
+        workspaceId: undefined,
+        oldRole: "member",
+        newRole: "member",
+      }),
+    ])
+    render(<WorkspaceMembershipAudit admin={adminWith(list)} />)
+    fireEvent.click(screen.getByTestId("workspace-membership-audit-toggle"))
+    const row = await screen.findByTestId("workspace-membership-audit-aud_1")
+    expect(row).toHaveTextContent("audit.actions.orgMemberPaused")
+    expect(row).toHaveTextContent("orgRole.member")
+    expect(row).not.toHaveTextContent("audit.roleChange")
+  })
+
   it("labels an org event's roles as org roles", async () => {
     const list = jest.fn(async () => [
       event({ action: "org.member.changed", workspaceId: undefined, newRole: "admin" }),
@@ -300,6 +317,9 @@ describe("WorkspaceMembershipAudit", () => {
 describe("auditActionKey", () => {
   it("flattens the server's dotted action into one message key", () => {
     expect(auditActionKey("org.member.changed")).toBe("orgMemberChanged")
+    expect(MEMBERSHIP_AUDIT_ACTIONS).toEqual(
+      expect.arrayContaining(["org.member.paused", "org.member.resumed", "directory.user.updated"])
+    )
     expect(auditActionKey("invitation.created")).toBe("invitationCreated")
     expect(auditActionKey("account.bootstrapped")).toBe("accountBootstrapped")
   })
@@ -368,5 +388,17 @@ describe("auditFilterFor", () => {
         personUserId: undefined,
       })
     )
+  })
+  it.each([
+    [2, 8],
+    [10, 1],
+  ])("calculates the local calendar boundary on DST dates %i/%i", (month, day) => {
+    const date = "2026-" + String(month + 1).padStart(2, "0") + "-" + String(day).padStart(2, "0")
+    const range = auditFilterFor(
+      { category: "membership", scope: "org", person: "", since: date, until: date },
+      null
+    )
+    expect(range.since).toBe(new Date(2026, month, day).getTime())
+    expect(range.until).toBe(new Date(2026, month, day + 1).getTime())
   })
 })

@@ -25,6 +25,10 @@ import {
 
 function adminStub(overrides: Partial<WorkspaceInviteDialogProps["admin"]> = {}) {
   return {
+    authority: {
+      actions: new Set(["workspace.members.manage", "org.members.manage"] as const),
+      via: "membership" as const,
+    },
     canManageOrg: false,
     canManageWorkspace: true,
     busy: false,
@@ -249,6 +253,76 @@ describe("WorkspaceInviteDialog", () => {
       />
     )
     expect(screen.getByTestId("workspace-invite-submit")).toBeDisabled()
+  })
+  it("offers only roles the operator can grant to a new member", async () => {
+    const user = userEvent.setup()
+    render(
+      <WorkspaceInviteDialog
+        open
+        onOpenChange={jest.fn()}
+        admin={adminStub({ canManageOrg: true })}
+      />
+    )
+    await user.click(screen.getByTestId("workspace-invite-role"))
+    expect(await screen.findByRole("option", { name: "workspaceRole.member" })).toBeVisible()
+    expect(screen.queryByRole("option", { name: "workspaceRole.maintainer" })).toBeNull()
+    await user.keyboard("{Escape}")
+    await user.click(screen.getByTestId("workspace-invite-scope-org"))
+    await user.click(screen.getByTestId("workspace-invite-role"))
+    expect(await screen.findByRole("option", { name: "orgRole.member" })).toBeVisible()
+    expect(screen.queryByRole("option", { name: "orgRole.owner" })).toBeNull()
+    expect(screen.queryByRole("option", { name: "orgRole.admin" })).toBeNull()
+  })
+
+  it("requires a fresh term when a longer link invalidates a fixed seat", async () => {
+    const user = userEvent.setup()
+    const admin = adminStub()
+    render(<WorkspaceInviteDialog open onOpenChange={jest.fn()} admin={admin} />)
+    const pick = async (field: string, name: string) => {
+      await user.click(screen.getByTestId("workspace-invite-" + field))
+      await user.click(await screen.findByRole("option", { name }))
+    }
+    await pick("seat-term", "seatTermDays(30)")
+    await pick("expiry", "expiryDays(30)")
+    fireEvent.change(screen.getByTestId("workspace-invite-reason"), { target: { value: "review" } })
+    expect(screen.getByRole("alert")).toHaveTextContent("seatTermInvalid")
+    expect(screen.getByTestId("workspace-invite-submit")).toBeDisabled()
+    await pick("expiry", "expiryDays(7)")
+    expect(screen.getByTestId("workspace-invite-submit")).toBeDisabled()
+    await pick("seat-term", "seatTermDays(90)")
+    await user.click(screen.getByTestId("workspace-invite-submit"))
+    expect(admin.inviteToWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({ seatExpiresInDays: 90 })
+    )
+  })
+  it("issues one invitation per unique recipient and keeps successes visible alongside failures", async () => {
+    const issued = jest.fn()
+    const admin = adminStub({
+      inviteToWorkspace: jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: "inv_test",
+          token: "invite-a",
+          workspaceRole: "member",
+          recipientEmail: "a@example.org",
+          expiresAt: 5000,
+        })
+        .mockRejectedValueOnce(new Error("failed")),
+    })
+    render(<WorkspaceInviteDialog open onOpenChange={jest.fn()} admin={admin} onIssued={issued} />)
+    fireEvent.change(screen.getByTestId("workspace-invite-recipient-input"), {
+      target: { value: "a@example.org, b@example.org, a@example.org" },
+    })
+    fireEvent.change(screen.getByTestId("workspace-invite-reason"), { target: { value: "team" } })
+    fireEvent.click(screen.getByTestId("workspace-invite-submit"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("b@example.org")
+    expect(screen.getByTestId("workspace-invite-token")).toHaveTextContent("invite-a")
+    expect(admin.inviteToWorkspace).toHaveBeenCalledTimes(2)
+    expect(admin.inviteToWorkspace).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ recipientEmail: "b@example.org" })
+    )
+    expect(issued).toHaveBeenCalledTimes(1)
   })
 })
 

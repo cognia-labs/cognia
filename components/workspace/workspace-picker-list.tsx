@@ -27,7 +27,14 @@
  * desktop shell at once.
  */
 
-import { useEffect, useMemo, useState, type ReactElement } from "react"
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+  useSyncExternalStore,
+  type ReactElement,
+} from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import {
@@ -44,6 +51,7 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -53,8 +61,20 @@ import { isTauri } from "@/lib/tauri"
 import { useProjectStore } from "@/stores/project/project-store"
 import { primaryRootOf, allRootPaths } from "@/lib/workspace/roots"
 import { pinnedWorkspaces, recentWorkspaces } from "@/lib/workspace/quick-access"
-import { isHostTrusted } from "@/lib/workspace/host-trust"
-import { openFolderAsWorkspace, openPathAsWorkspace } from "@/lib/workspace/open-folder"
+import { toast } from "sonner"
+import {
+  getRuntimeTargetScopeKey,
+  subscribeRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import { registerApprovedWorkspaceOnHost } from "@/lib/workspace/host-approved-fs"
+import { isDescendant } from "@/lib/agents/instructions/paths"
+import {
+  isHostTrusted,
+  onHostTrustChange,
+  hostTrustVersion,
+  hostTrustChangedFolders,
+} from "@/lib/workspace/host-trust"
+import { openFolderAsWorkspace } from "@/lib/workspace/open-folder"
 import { useAdoptionCandidates } from "@/hooks/workspace/use-adoption-candidates"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
 import { WorkspaceFolderPicker } from "@/components/shell/workspace-folder-picker"
@@ -97,8 +117,7 @@ export interface WorkspacePickerActions {
 function useCanOpenFolder(): boolean {
   const gate = useWorkspaceCommandGate()
   const pairedClient = useIsPairedWorkspaceClient()
-  if (pairedClient) return false
-  return isTauri() || gate("fs_list_workspace_dir").available
+  return (!pairedClient && isTauri()) || gate("fs_list_workspace_dir").available
 }
 
 /**
@@ -152,6 +171,8 @@ export function useWorkspacePickerDialogs(): {
   actions: WorkspacePickerActions
   element: ReactElement
 } {
+  const t = useTranslations("workspace.switcher")
+  const pairedClient = useIsPairedWorkspaceClient()
   const [manageOpen, setManageOpen] = useState(false)
   const [manageTarget, setManageTarget] = useState<string | undefined>(undefined)
   const [createOpen, setCreateOpen] = useState(false)
@@ -161,8 +182,8 @@ export function useWorkspacePickerDialogs(): {
 
   const actions: WorkspacePickerActions = {
     openFolder: () => {
-      if (isTauri()) {
-        void openFolderAsWorkspace()
+      if (!pairedClient && isTauri()) {
+        void openFolderAsWorkspace().catch(() => toast.error(t("openFailed")))
         return
       }
       setFolderPickerOpen(true)
@@ -181,7 +202,10 @@ export function useWorkspacePickerDialogs(): {
       <WorkspaceFolderPicker
         open={folderPickerOpen}
         onOpenChange={setFolderPickerOpen}
-        onSelect={(path) => openPathAsWorkspace(path)}
+        onSelect={async (path) => {
+          const opened = await registerApprovedWorkspaceOnHost(path, "").catch(() => null)
+          if (!opened) toast.error(t("openFailed"))
+        }}
       />
       <NewWorkspaceDialog open={createOpen} onOpenChange={setCreateOpen} />
       <AdoptWorkspacesDialog open={adoptOpen} onOpenChange={setAdoptOpen} />
@@ -229,7 +253,7 @@ export function WorkspacePickerList({
 
   const [query, setQuery] = useState("")
   // project id to "has any untrusted root".
-  const [untrustedMap, setUntrustedMap] = useState<Record<string, boolean>>({})
+  const [trust, setTrust] = useState<{ scope: string; version: number; restricted: Set<string> }>()
   // Workspaces somebody shared with this person that have no folder here
   // (F30). Only the generic switcher lists them: a controlled list (the Lark
   // workbench) shows exactly the rows its caller's authority supplied.
@@ -247,7 +271,7 @@ export function WorkspacePickerList({
   const recent = useMemo(() => recentWorkspaces(visible), [visible])
   const pinned = useMemo(() => pinnedWorkspaces(visible), [visible])
 
-  const isLarge = visible.length >= LARGE_THRESHOLD
+  const isLarge = visible.length + shared.length >= LARGE_THRESHOLD || query.length > 0
   const trimmed = query.trim().toLowerCase()
   const filtered = useMemo(() => {
     if (!trimmed) return visible
@@ -265,27 +289,61 @@ export function WorkspacePickerList({
   const showRecent = !selection && isLarge && !trimmed && recent.length > 0
   const showPinned = !selection && !trimmed && pinned.length > 0
 
-  // Resolve per-workspace trust badges lazily from the Host, whose trust file
-  // every shell reaches over the routing transport.
+  // A pin or a rename changes the project rows but leaves the Host's decision
+  // for a path intact. Keep requests local to this picker and this trust version.
+  const scope = useSyncExternalStore(
+    subscribeRuntimeTargetContext,
+    getRuntimeTargetScopeKey,
+    () => ""
+  )
+  const trustVersion = useSyncExternalStore(onHostTrustChange, hostTrustVersion, () => 0)
+  type Check = { promise: Promise<boolean>; canonical?: string }
+  const cached = useRef<{ scope: string; version: number; checks: Map<string, Check> } | null>(null)
   useEffect(() => {
-    if (selection || visible.length === 0) return
+    if (selection) return
     let cancelled = false
-    void Promise.all(
-      visible.map(async (p) => {
-        const paths = allRootPaths(p)
-        if (paths.length === 0) return [p.id, false] as const
-        const verdicts = await Promise.all(paths.map((path) => isHostTrusted(path)))
-        return [p.id, verdicts.some((v) => !v)] as const
+    const previous = cached.current
+    const sameHost = previous?.scope === scope
+    const changed =
+      sameHost && previous.version !== trustVersion ? hostTrustChangedFolders(previous.version) : []
+    const checks = new Map<string, Check>()
+    const restricted = new Set<string>()
+    let queued = false
+    const publish = () => {
+      if (queued || cancelled) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        if (!cancelled) setTrust({ scope, version: trustVersion, restricted: new Set(restricted) })
       })
-    ).then((entries) => {
-      if (cancelled) return
-
-      setUntrustedMap(Object.fromEntries(entries))
-    })
+    }
+    for (const path of new Set(visible.flatMap(allRootPaths))) {
+      const prior = sameHost ? previous.checks.get(path) : undefined
+      const reuse =
+        prior &&
+        changed &&
+        (previous?.version === trustVersion ||
+          (prior.canonical && !changed.some((root) => isDescendant(root, prior.canonical!))))
+      const check: Check = reuse
+        ? prior
+        : {
+            promise: isHostTrusted(path, (status) => {
+              if (!status.error) check.canonical = status.canonical
+            }),
+          }
+      checks.set(path, check)
+      void check.promise.then((trusted) => {
+        if (cancelled) return
+        if (!trusted) restricted.add(path)
+        publish()
+      })
+    }
+    cached.current = { scope, version: trustVersion, checks }
+    publish()
     return () => {
       cancelled = true
     }
-  }, [visible, selection])
+  }, [visible, selection, scope, trustVersion])
 
   const roomy = density === "comfortable"
   const handleSwitch = (id: string) => {
@@ -306,7 +364,7 @@ export function WorkspacePickerList({
     const rootCount = p.roots?.length ?? 0
     const isActive = activeProjectId === p.id
     return (
-      <div
+      <Surface
         key={`${keyPrefix}${p.id}`}
         className={cn(
           "group flex w-full min-w-0 items-center rounded-lg border border-transparent text-sm transition-colors hover:bg-accent/60",
@@ -326,7 +384,8 @@ export function WorkspacePickerList({
           <span
             className={cn(
               "flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-muted-foreground",
-              isActive && "bg-background text-foreground shadow-xs ring-1 ring-border/60"
+              isActive &&
+                "bg-background text-foreground shadow-(--elevation-1) ring-1 ring-border/60"
             )}
           >
             {isActive ? (
@@ -347,12 +406,15 @@ export function WorkspacePickerList({
               >
                 {p.name}
               </span>
-              {!selection && untrustedMap[p.id] && (
-                <ShieldAlertIcon
-                  aria-label={t("untrustedHint")}
-                  className="size-3 shrink-0 text-amber-500"
-                />
-              )}
+              {!selection &&
+                trust?.scope === scope &&
+                trust.version === trustVersion &&
+                allRootPaths(p).some((path) => trust.restricted.has(path)) && (
+                  <ShieldAlertIcon
+                    aria-label={t("untrustedHint")}
+                    className="size-3 shrink-0 text-amber-500"
+                  />
+                )}
             </span>
             {primaryPath && (
               <span
@@ -392,7 +454,7 @@ export function WorkspacePickerList({
             <StarIcon className={cn("size-3.5", p.pinned && "fill-current text-amber-500")} />
           </button>
         )}
-      </div>
+      </Surface>
     )
   }
 
@@ -510,7 +572,7 @@ export function WorkspacePickerList({
         )}
       >
         <div className="flex flex-col gap-0.5">
-          {visible.length === 0 ? (
+          {visible.length === 0 && !trimmed ? (
             shared.length === 0 ? (
               <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("empty")}</div>
             ) : null
@@ -558,8 +620,7 @@ export function WorkspacePickerList({
       {actions && (
         <>
           <Separator className="my-1" />
-          {!pairedClient &&
-            actions.canOpenFolder &&
+          {actions.canOpenFolder &&
             footerButton(
               "workspace-switcher-open-folder",
               <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" />,

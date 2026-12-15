@@ -90,9 +90,14 @@ export async function getHostTrustStatus(path: string): Promise<HostTrustStatus>
 }
 
 /** Whether the Host lets project content run in `path`. */
-export async function isHostTrusted(path: string): Promise<boolean> {
+export async function isHostTrusted(
+  path: string,
+  observe?: (status: HostTrustStatus) => void
+): Promise<boolean> {
   if (!path.trim()) return false
-  return !(await getHostTrustStatus(path)).restricted
+  const status = await getHostTrustStatus(path)
+  observe?.(status)
+  return !status.restricted
 }
 
 /** The Host's trust file; throws when the Host cannot be asked. */
@@ -111,14 +116,20 @@ export const HOST_TRUST_WATCH_MS = 10_000
 
 const changeListeners = new Set<() => void>()
 let changeCount = 0
+let changedFolders: readonly string[] | undefined
+/** Missing detail or skipped revisions mean the whole decision set changed. */
+export function hostTrustChangedFolders(previous: number) {
+  return previous === changeCount - 1 ? changedFolders : undefined
+}
 
 /** The trust file as last read for the current Host; `undefined` before the first read. */
-let lastRevision: string | undefined
+let lastListing: HostTrustListing | null | undefined
 /** Bumped on a Host switch and on this app's own changes, so an older read is dropped. */
 let watchGeneration = 0
 let stopWatching: (() => void) | null = null
 
-function notifyChange(): void {
+function notifyChange(paths?: readonly string[]): void {
+  changedFolders = paths
   changeCount += 1
   for (const listener of [...changeListeners]) {
     try {
@@ -149,14 +160,31 @@ export async function checkHostTrustNow(): Promise<void> {
   const generation = watchGeneration
   const listing = await getHostTrustListing().catch(() => null)
   if (generation !== watchGeneration) return
-  const revision = revisionOf(listing)
-  const previous = lastRevision
-  lastRevision = revision
-  if (previous !== undefined && previous !== revision) notifyChange()
+  const previous = lastListing
+  lastListing = listing
+  if (previous === undefined || revisionOf(previous) === revisionOf(listing)) return
+  if (
+    !previous ||
+    !listing ||
+    previous.error ||
+    listing.error ||
+    previous.enforce !== listing.enforce
+  ) {
+    notifyChange()
+    return
+  }
+  const was = new Set(previous.folders)
+  const current = new Set(listing.folders)
+  notifyChange(
+    [...new Set([...was, ...current])].filter(
+      (path) =>
+        was.has(path) !== current.has(path) || previous.grants?.[path] !== listing.grants?.[path]
+    )
+  )
 }
 
 function startWatching(): () => void {
-  lastRevision = undefined
+  lastListing = undefined
   void checkHostTrustNow()
   const timer = setInterval(() => void checkHostTrustNow(), HOST_TRUST_WATCH_MS)
   const onVisible = () => {
@@ -172,7 +200,7 @@ function startWatching(): () => void {
   // Another Host answers every question from now on.
   const stopRouting = subscribeActiveRemoteTransport(() => {
     watchGeneration += 1
-    lastRevision = undefined
+    lastListing = undefined
     notifyChange()
     void checkHostTrustNow()
   })
@@ -214,24 +242,32 @@ export function hostTrustVersion(): number {
   return changeCount
 }
 
-async function changing<T>(change: Promise<T>): Promise<T> {
+async function changing<T>(
+  change: Promise<T>,
+  paths?: (result: T) => string[] | undefined
+): Promise<T> {
   const result = await change
   // Listeners hear this change now; the watcher's next read only records it.
   watchGeneration += 1
-  lastRevision = undefined
-  notifyChange()
+  lastListing = undefined
+  notifyChange(paths?.(result))
   if (stopWatching) void checkHostTrustNow()
   return result
 }
 
 /** Trust `path` on the Host (its repository root when it is in one). */
 export function grantHostTrust(path: string): Promise<HostTrustStatus> {
-  return changing(hostCall<HostTrustStatus>("workspace_trust_grant", { path }))
+  return changing(hostCall<HostTrustStatus>("workspace_trust_grant", { path }), (result) =>
+    result.root ? [result.root] : undefined
+  )
 }
 
 /** Withdraw the Host's trust from `path`: every entry covering it goes. */
 export function revokeHostTrust(path: string): Promise<HostTrustRevocation> {
-  return changing(hostCall<HostTrustRevocation>("workspace_trust_revoke", { path }))
+  return changing(
+    hostCall<HostTrustRevocation>("workspace_trust_revoke", { path }),
+    (result) => result.removed
+  )
 }
 
 /** Switch trust enforcement for every runner on the Host (D23). */

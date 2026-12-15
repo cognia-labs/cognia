@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import "fake-indexeddb/auto"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { render, screen } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
@@ -17,10 +17,14 @@ jest.mock("@/hooks/collab/use-current-collab-org", () => ({
   useCurrentCollabOrgId: () => mockOrgId,
 }))
 
+const mockStaleBadge = jest.fn((_props: unknown) => null)
+jest.mock("@/components/issues/collab-refresh-stale-badge", () => ({
+  CollabRefreshStaleBadge: (props: unknown) => mockStaleBadge(props),
+}))
+
 import enWorkspace from "@/i18n/messages/en/workspace.json"
 import zhWorkspace from "@/i18n/messages/zh-CN/workspace.json"
 
-import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { replaceCollabPlans } from "@/lib/db/collab-plan-mirror"
 import { replaceCollabRuns } from "@/lib/db/collab-run-mirror"
 import { PLAN_STATUSES_FOR_TEST, RUN_STATUSES_FOR_TEST } from "./workspace-activity-catalogue"
@@ -40,14 +44,10 @@ const runStatusLabels = (m: WorkspaceMessages) => labels(m, "runStatus")
 const runKindLabels = (m: WorkspaceMessages) => labels(m, "runKind")
 
 describe("WorkspaceActivity", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
     mockOrgId = ORG
-    await getDb().delete()
-    __resetDbForTesting()
-  })
-  afterEach(async () => {
-    await getDb().delete()
-    __resetDbForTesting()
+    await restoreDb()
   })
 
   it("renders nothing at all without a workspace", () => {
@@ -58,6 +58,7 @@ describe("WorkspaceActivity", () => {
   it("says a workspace with no shared work is empty, not broken", async () => {
     render(<WorkspaceActivity workspaceId={WORKSPACE} />)
     expect(await screen.findByTestId("workspace-activity-empty")).toBeInTheDocument()
+    expect(mockStaleBadge).toHaveBeenCalledWith({ orgId: ORG, leg: "activity" })
   })
 
   /**

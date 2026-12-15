@@ -38,7 +38,7 @@ function read(relPath: string): string {
 
 describe("plugins stay machine-wide", () => {
   it("axis 1 — the type says so, with the reason", () => {
-    const source = read("lib/workspace/capability-overlay.ts")
+    const source = read("packages/plugin-contract/src/lib/workspace/capability-overlay.ts")
     expect(source).toContain("Why plugins are not here")
     expect(source).toContain("setPluginIntent")
   })

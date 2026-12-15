@@ -47,6 +47,7 @@ import { sharedWorkspaceStateOf, type SharedWorkspaceState } from "@/lib/collab/
 import { getCollabWorkspace, removeCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
 import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-types"
 import { getOrg } from "@/lib/db/identity"
+import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useProjectStore } from "@/stores/project/project-store"
 
 import { SharedWorkspaceConversations } from "./shared-workspace-conversations"
@@ -60,6 +61,7 @@ export interface SharedWorkspaceViewProps {
   orgId: string | null
   /** From `?id=`. */
   workspaceId: string | null
+  renewal?: { userId: string; end: number }
 }
 
 const STATE_STATUS_TONE: Record<
@@ -70,7 +72,7 @@ const STATE_STATUS_TONE: Record<
   retired: "warning",
 }
 
-export function SharedWorkspaceView({ orgId, workspaceId }: SharedWorkspaceViewProps) {
+export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorkspaceViewProps) {
   const t = useTranslations("workspace.shared")
   const router = useRouter()
   const currentOrgId = useCurrentCollabOrgId()
@@ -130,23 +132,27 @@ export function SharedWorkspaceView({ orgId, workspaceId }: SharedWorkspaceViewP
       />
     )
   }
-  if (local) {
+  if (local && !(renewal && row)) {
     // Already on this device: its own page is where it lives.
     return (
       <SharedWorkspaceNotice
         testId="shared-workspace-local"
         title={t("localTitle", { name: local.name })}
-        description={t("localDescription")}
+        description={t(local.isArchived ? "localArchived" : "localDescription")}
         action={
           <Button
             size="sm"
             onClick={() => {
+              if (local.isArchived) {
+                requestWorkspaceDialog("manage", { workspaceId: local.id })
+                return
+              }
               setActiveProject(local.id)
-              router.push("/workspace")
+              if (useProjectStore.getState().activeProjectId === local.id) router.push("/workspace")
             }}
             data-testid="shared-workspace-open-local"
           >
-            {t("openLocal")}
+            {t(local.isArchived ? "manageLocal" : "openLocal")}
           </Button>
         }
       />
@@ -203,6 +209,8 @@ export function SharedWorkspaceView({ orgId, workspaceId }: SharedWorkspaceViewP
           <div className="grid items-start gap-3.5 @3xl/workspace-pane:grid-cols-2">
             <WorkspaceAccessSummary workspaceId={workspaceId} sharedWorkspaceState={state} />
             <WorkspaceMembers
+              key={JSON.stringify([orgId, workspaceId, renewal])}
+              renewal={renewal}
               workspaceId={workspaceId}
               onLeft={() => {
                 // Drop the local mirror immediately so the read-only shared view

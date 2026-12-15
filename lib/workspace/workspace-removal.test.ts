@@ -1,4 +1,5 @@
 import {
+  acceptsWorkspaceMove,
   currentRemovalLeaseOwnerId,
   hasActiveRemovalLease,
   isForeignRemovalLeaseHeld,
@@ -20,6 +21,26 @@ const marker: ProjectRemovalMarker = {
 }
 
 describe("removal marker", () => {
+  it("closes destinations during a lease and after contents settle", () => {
+    const project = { id: "target", isArchived: false }
+    expect(acceptsWorkspaceMove(project)).toBe(true)
+    expect(acceptsWorkspaceMove(undefined)).toBe(false)
+    expect(acceptsWorkspaceMove({ ...project, isArchived: true })).toBe(false)
+    const pending = {
+      ...project,
+      metadata: metadataWithRemovalMarker(undefined, {
+        ...marker,
+        done: [],
+        lease: { ownerId: "other", expiresAt: 10 },
+      }),
+    }
+    expect(acceptsWorkspaceMove(pending, 9)).toBe(false)
+    expect(acceptsWorkspaceMove(pending, 10)).toBe(true)
+    expect(
+      acceptsWorkspaceMove({ ...project, metadata: metadataWithRemovalMarker(undefined, marker) })
+    ).toBe(false)
+  })
+
   it("round-trips through the row's metadata, beside what else is there", () => {
     const metadata = metadataWithRemovalMarker({ plugin: 1 }, marker)
     expect(metadata).toEqual({ plugin: 1, [REMOVAL_METADATA_KEY]: marker })

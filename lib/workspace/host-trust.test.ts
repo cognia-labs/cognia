@@ -19,6 +19,7 @@ import {
   HOST_TRUST_WATCH_MS,
   checkHostTrustNow,
   hostTrustVersion,
+  hostTrustChangedFolders,
   onHostTrustChange,
   getHostTrustListing,
   getHostTrustStatus,
@@ -162,11 +163,13 @@ describe("watching the Host's trust file (B12)", () => {
     jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
     await flush()
     expect(heard).not.toHaveBeenCalled()
+    const version = hostTrustVersion()
     // The CLI revokes the folder.
     call.mockResolvedValue(listing([]))
     jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
     await flush()
     expect(heard).toHaveBeenCalledTimes(1)
+    expect(hostTrustChangedFolders(version)).toEqual(["/repo"])
     jest.advanceTimersByTime(HOST_TRUST_WATCH_MS)
     await flush()
     expect(heard).toHaveBeenCalledTimes(1)

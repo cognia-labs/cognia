@@ -17,10 +17,13 @@ import { SharedWorkspaceView } from "@/components/workspace/shared-workspace-vie
 
 function SharedWorkspacePageInner() {
   const params = useSearchParams()
+  const userId = params?.get("renew")
+  const end = Number(params?.get("end"))
   return (
     <SharedWorkspaceView
       orgId={params?.get("org") ?? null}
       workspaceId={params?.get("id") ?? null}
+      {...(userId && Number.isSafeInteger(end) && end > 0 ? { renewal: { userId, end } } : {})}
     />
   )
 }

@@ -9,7 +9,6 @@
  * board that could not show the rows it was opened for.
  */
 
-import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { CircleDotIcon } from "lucide-react"
 
@@ -17,8 +16,7 @@ import { IssueStatusIcon } from "@/components/issues/issue-glyphs"
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
-import { listCollabIssues } from "@/lib/db/collab-issue-mirror"
-import type { CollabIssueMirrorRow } from "@/lib/db/collab-issue-mirror-types"
+import { readCollabIssuePreview, type CollabIssuePreview } from "@/lib/db/collab-issue-mirror"
 import { collabIssueIdentifier } from "@/lib/issues/sources/collab-source"
 
 /** Enough to say what is moving; the rest is a count. */
@@ -32,20 +30,13 @@ export interface SharedWorkspaceIssuesProps {
 export function SharedWorkspaceIssues({ orgId, workspaceId }: SharedWorkspaceIssuesProps) {
   const t = useTranslations("workspace.shared")
   const tIssues = useTranslations("issues")
-  const rows = useClientLiveQuery<CollabIssueMirrorRow[] | undefined>(
-    () => listCollabIssues({ orgId, workspaceId }),
+  const preview = useClientLiveQuery<CollabIssuePreview | undefined>(
+    () => readCollabIssuePreview({ orgId, workspaceId }, SHARED_ISSUES_SHOWN),
     [orgId, workspaceId],
     undefined
   )
-  const newest = useMemo(
-    () =>
-      [...(rows ?? [])].sort(
-        (left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id)
-      ),
-    [rows]
-  )
-  const shown = newest.slice(0, SHARED_ISSUES_SHOWN)
-  const hidden = newest.length - shown.length
+  const shown = preview?.rows ?? []
+  const hidden = (preview?.total ?? 0) - shown.length
 
   return (
     <ConsoleSection
@@ -54,12 +45,12 @@ export function SharedWorkspaceIssues({ orgId, workspaceId }: SharedWorkspaceIss
       idPrefix="workspace-section"
       icon={CircleDotIcon}
       title={t("issuesTitle")}
-      meta={rows?.length}
+      meta={preview?.total}
       description={t("issuesDescription")}
     >
-      {rows === undefined ? (
+      {preview === undefined ? (
         <Skeleton className="h-9 w-full" data-testid="shared-workspace-issues-loading" />
-      ) : rows.length === 0 ? (
+      ) : shown.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid="shared-workspace-issues-empty">
           {t("issuesEmpty")}
         </p>

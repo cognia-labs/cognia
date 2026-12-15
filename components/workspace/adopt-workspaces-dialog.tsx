@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useAdoptionCandidates } from "@/hooks/workspace/use-adoption-candidates"
+import { toast } from "sonner"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
 
 export interface AdoptWorkspacesDialogProps {
@@ -47,6 +48,7 @@ export function AdoptWorkspacesDialog({
   adopt = openPathAsWorkspace,
 }: AdoptWorkspacesDialogProps) {
   const t = useTranslations("workspace.adopt")
+  const tSwitcher = useTranslations("workspace.switcher")
   const { candidates, ready, dismiss, refresh } = useAdoptionCandidates()
 
   return (
@@ -86,12 +88,16 @@ export function AdoptWorkspacesDialog({
                     variant="secondary"
                     className="shrink-0"
                     data-testid={`adopt-candidate-${candidate.path}-adopt`}
-                    onClick={() => {
-                      const project = adopt(candidate.path, candidate.suggestedName)
-                      // Re-collect rather than filtering locally: adopting one
-                      // repository can claim several sighted paths at once.
+                    onClick={async () => {
+                      const project = await adopt(candidate.path, candidate.suggestedName).catch(
+                        () => null
+                      )
+                      if (!project) {
+                        toast.error(tSwitcher("openFailed"))
+                        return
+                      }
                       refresh()
-                      if (project) onAdopted?.(project.id)
+                      onAdopted?.(project.id)
                     }}
                   >
                     <FolderPlusIcon className="size-3.5" />

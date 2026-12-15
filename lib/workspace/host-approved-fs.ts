@@ -32,6 +32,7 @@ import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 import type { WorkspaceRoot } from "@/lib/files/types"
 import { gitInit, runGitUserAction } from "@/lib/git/commands"
 import { gitTargetFromRemote } from "@/lib/git/target"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { approvalAwareTransport, runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
@@ -127,13 +128,16 @@ export async function registerApprovedWorkspaceOnHost(
 ): Promise<Project | null> {
   const trimmedPath = path.trim()
   if (!trimmedPath) return null
-  const existing = openPathAsWorkspace(trimmedPath, name)
+  const scope = getRuntimeTargetScopeKey()
+  const existing = await openPathAsWorkspace(trimmedPath, name)
+  if (getRuntimeTargetScopeKey() !== scope) return null
   if (existing || !isPairedWorkspaceClient()) return existing
 
   const displayName = name.trim() || folderBasename(trimmedPath)
   const proposedId = `project-${nanoid()}`
-  const outcome = await runWorkspaceUserAction("project_mutate", () =>
-    approvalAwareTransport.call<ProjectMutateResult>("project_mutate", {
+  const outcome = await runWorkspaceUserAction("project_mutate", async () => {
+    if (getRuntimeTargetScopeKey() !== scope) return null
+    return approvalAwareTransport.call<ProjectMutateResult>("project_mutate", {
       operation: "upsert",
       operationId: `create-workspace:${trimmedPath}`,
       project: {
@@ -142,7 +146,8 @@ export async function registerApprovedWorkspaceOnHost(
         roots: [{ path: trimmedPath, isPrimary: true }],
       },
     })
-  )
+  })
+  if (getRuntimeTargetScopeKey() !== scope) return null
   const canonicalId = outcome?.id?.trim()
   if (!canonicalId) return null
 

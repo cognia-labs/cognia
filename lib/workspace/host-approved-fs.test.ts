@@ -20,6 +20,10 @@ jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
   getRuntimeSnapshot: () => getRuntimeSnapshot(),
 }))
 
+const mockRuntimeScope = jest.fn(() => "host-a")
+jest.mock("@/lib/runtime/runtime-target-context", () => ({
+  getRuntimeTargetScopeKey: () => mockRuntimeScope(),
+}))
 const openPathAsWorkspace = jest.fn()
 const isPairedWorkspaceClient = jest.fn()
 const projectStoreState = {
@@ -166,11 +170,28 @@ describe("registerApprovedWorkspaceOnHost (C05)", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     projectStoreState.projects = []
-    openPathAsWorkspace.mockReturnValue(null)
+    openPathAsWorkspace.mockResolvedValue(null)
     isPairedWorkspaceClient.mockReturnValue(true)
     runWorkspaceUserAction.mockImplementation(
       (_command: string, operation: () => Promise<unknown>) => operation()
     )
+  })
+
+  it("does not register an old path on a new Host or project a late Host response", async () => {
+    mockRuntimeScope.mockReturnValue("host-a")
+    openPathAsWorkspace.mockImplementationOnce(async () => {
+      mockRuntimeScope.mockReturnValue("host-b")
+      return null
+    })
+    expect(await registerApprovedWorkspaceOnHost("/a", "A")).toBeNull()
+    expect(call).not.toHaveBeenCalled()
+    call.mockImplementationOnce(async () => {
+      mockRuntimeScope.mockReturnValue("host-c")
+      return { id: "from-b" }
+    })
+    expect(await registerApprovedWorkspaceOnHost("/b", "B")).toBeNull()
+    expect(projectStoreState.setActiveProject).not.toHaveBeenCalled()
+    expect(projectStoreState.createProject).not.toHaveBeenCalled()
   })
 
   it("registers a newly created folder on the Host via project_mutate and activates the canonical id", async () => {

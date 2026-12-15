@@ -23,6 +23,14 @@ beforeEach(() => {
 })
 
 describe("SharedWorkspacePage (F30)", () => {
+  it("forwards renewal changes when another notification opens on this page", () => {
+    params = new URLSearchParams({ org: "org_a", id: "ws-1", renew: "usr_a", end: "900" })
+    const { rerender } = render(<SharedWorkspacePage />)
+    expect(viewProps.at(-1)).toMatchObject({ renewal: { userId: "usr_a", end: 900 } })
+    params.set("renew", "usr_b")
+    rerender(<SharedWorkspacePage />)
+    expect(viewProps.at(-1)).toMatchObject({ renewal: { userId: "usr_b", end: 900 } })
+  })
   it("hands the view the org and workspace the link names, inside the wallpaper wrapper", () => {
     params = new URLSearchParams({ org: "org_a", id: "ws-1" })
     const { container } = render(<SharedWorkspacePage />)

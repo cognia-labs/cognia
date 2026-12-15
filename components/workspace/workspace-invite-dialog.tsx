@@ -19,7 +19,7 @@
  * admins, because that is who the server lets mint one.
  */
 
-import { useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
@@ -46,7 +46,8 @@ import {
 } from "@/components/ui/select"
 import { Surface } from "@/components/surface/surface"
 import { useCopy } from "@/hooks/ui/use-copy"
-import { ORG_ROLES, WORKSPACE_ROLES, type OrgRole, type WorkspaceRole } from "@/types/identity"
+import { orgRoleChoices, workspaceRoleChoices } from "@/lib/collab/capabilities"
+import type { OrgRole, WorkspaceRole } from "@/types/identity"
 
 import type { IssuedCollabInvitation } from "@/lib/collab/client"
 import {
@@ -100,7 +101,12 @@ export interface WorkspaceInviteDialogProps {
   onIssued?: (issued: IssuedCollabInvitation) => void
   admin: Pick<
     MembershipAdminState,
-    "canManageOrg" | "canManageWorkspace" | "busy" | "inviteToWorkspace" | "inviteToOrg"
+    | "authority"
+    | "canManageOrg"
+    | "canManageWorkspace"
+    | "busy"
+    | "inviteToWorkspace"
+    | "inviteToOrg"
   >
 }
 
@@ -138,29 +144,48 @@ function InviteForm({
 }) {
   const t = useTranslations("workspace.members.inviteDialog")
   const tMembers = useTranslations("workspace.members")
-  const format = useFormatter()
   const reasonId = useId()
   const scopeLabelId = useId()
-  const [scope, setScope] = useState<InviteScope>("workspace")
+  const [scope, setScope] = useState<InviteScope>(admin.canManageWorkspace ? "workspace" : "org")
+  const orgRoles = orgRoleChoices(admin.authority, null).roles
+  const workspaceRoles = workspaceRoleChoices(admin.authority, null).roles
   const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole>("member")
   const [orgRole, setOrgRole] = useState<OrgRole>("member")
   const [expiresInDays, setExpiresInDays] = useState<(typeof EXPIRY_DAYS)[number]>(7)
   const [reason, setReason] = useState("")
   const [recipientEmail, setRecipientEmail] = useState("")
-  const [seatDays, setSeatDays] = useState<number | null>(null)
+  // null is the explicit indefinite option. An invalidated fixed term needs a new choice.
+  const [seatDays, setSeatDays] = useState<number | null | undefined>(null)
   const recipientId = useId()
-  const [issued, setIssued] = useState<IssuedCollabInvitation | null>(null)
+  const [results, setResults] = useState<
+    Array<{ issued: IssuedCollabInvitation } | { email: string; message: string }>
+  >([])
+  const [submitting, setSubmitting] = useState(false)
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
   const [error, setError] = useState<string | null>(null)
-  const { copied, isCopying, copy } = useCopy({ scope: "collaboration invitation" })
   // Read once per dialog: the connection is written at sign-in, not while
   // somebody is filling in this form.
   const [webOrigin] = useState<string | null>(
     () => loadCollabConnection(getActiveAccountId())?.webOrigin ?? null
   )
-  const link = issued ? invitationLink(issued.token, webOrigin) : null
-  // A term the link now outlasts is no term: it falls back to no end.
-  const seatTerm = seatDays !== null && seatDays > expiresInDays ? seatDays : null
-  const recipient = recipientEmail.trim()
+  const canSubmit =
+    scope === "org"
+      ? admin.canManageOrg && orgRoles.includes(orgRole)
+      : admin.canManageWorkspace && workspaceRoles.includes(workspaceRole) && seatDays !== undefined
+  const recipients = [
+    ...new Set(
+      recipientEmail
+        .split(/[,;，；]/)
+        .map((email) => email.trim())
+        .filter(Boolean)
+    ),
+  ]
 
   const submit = async () => {
     setError(null)
@@ -168,30 +193,42 @@ function InviteForm({
       setError(t("reasonRequired"))
       return
     }
-    try {
-      const result =
-        scope === "org"
-          ? await admin.inviteToOrg({
-              role: orgRole,
-              reason: reason.trim(),
-              expiresInDays,
-              ...(recipient ? { recipientEmail: recipient } : {}),
-            })
-          : await admin.inviteToWorkspace({
-              role: workspaceRole,
-              reason: reason.trim(),
-              expiresInDays,
-              ...(recipient ? { recipientEmail: recipient } : {}),
-              ...(seatTerm !== null ? { seatExpiresInDays: seatTerm } : {}),
-            })
-      setIssued(result)
-      onIssued?.(result)
-    } catch (cause) {
-      // Translated headline, the server's sentence as detail. The key lives
-      // under `workspace.members`, one level above this dialog's namespace.
-      const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
-      setError(tMembers(key, values))
+    if (recipientEmail.trim() && !recipients.length) {
+      setError(t("recipientRequired"))
+      return
     }
+    setSubmitting(true)
+    const outcomes: typeof results = []
+    for (const recipient of recipients.length ? recipients : [""]) {
+      if (!active.current) return
+      try {
+        const result =
+          scope === "org"
+            ? await admin.inviteToOrg({
+                role: orgRole,
+                reason: reason.trim(),
+                expiresInDays,
+                ...(recipient ? { recipientEmail: recipient } : {}),
+              })
+            : await admin.inviteToWorkspace({
+                role: workspaceRole,
+                reason: reason.trim(),
+                expiresInDays,
+                ...(recipient ? { recipientEmail: recipient } : {}),
+                ...(typeof seatDays === "number" ? { seatExpiresInDays: seatDays } : {}),
+              })
+        outcomes.push({ issued: result })
+      } catch (cause) {
+        // Translated headline, the server's sentence as detail. The key lives
+        // under `workspace.members`, one level above this dialog's namespace.
+        const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
+        if (recipients.length <= 1) setError(tMembers(key, values))
+        else outcomes.push({ email: recipient, message: tMembers(key, values) })
+      }
+    }
+    setSubmitting(false)
+    setResults(outcomes)
+    for (const result of outcomes) if ("issued" in result) onIssued?.(result.issued)
   }
 
   return (
@@ -201,77 +238,29 @@ function InviteForm({
         <DialogDescription>{t("description")}</DialogDescription>
       </DialogHeader>
 
-      {issued ? (
+      {results.length > 0 ? (
         <div className="flex flex-col gap-3" data-testid="workspace-invite-issued">
-          <p className="text-sm">{t("issuedHint")}</p>
-          <Surface asChild layer="raised">
-            <code
-              className="select-all break-all rounded-md border p-3 font-mono text-xs"
-              data-testid="workspace-invite-token"
-            >
-              {issued.token}
-            </code>
-          </Surface>
-          <p className="text-xs text-muted-foreground">
-            {t("expires", {
-              date: format.dateTime(new Date(issued.expiresAt), {
-                dateStyle: "medium",
-                timeStyle: "short",
-              }),
-            })}
-          </p>
-          {issued.seatExpiresAt ? (
-            <p className="text-xs text-muted-foreground" data-testid="workspace-invite-seat-end">
-              {t("seatEnds", {
-                date: format.dateTime(new Date(issued.seatExpiresAt), { dateStyle: "medium" }),
-              })}
-            </p>
+          {results.some((result) => "issued" in result) ? (
+            <p className="text-sm">{t("issuedHint")}</p>
           ) : null}
-          {issued.recipientEmail ? (
-            <p className="text-xs text-muted-foreground" data-testid="workspace-invite-recipient">
-              {t("recipientOnly", { email: issued.recipientEmail })}
-            </p>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={isCopying}
-              onClick={() => void copy(issued.token)}
-              data-testid="workspace-invite-copy"
-            >
-              {copied ? (
-                <CheckIcon data-icon="inline-start" />
-              ) : (
-                <CopyIcon data-icon="inline-start" />
-              )}
-              <span aria-live="polite">{t(copied ? "copied" : "copy")}</span>
-            </Button>
-            {link ? (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isCopying}
-                onClick={() => void copy(link)}
-                data-testid="workspace-invite-copy-link"
-              >
-                <LinkIcon data-icon="inline-start" />
-                {t("copyLink")}
-              </Button>
+          {results.map((result) =>
+            "issued" in result ? (
+              <IssuedInvite key={result.issued.id} issued={result.issued} webOrigin={webOrigin} />
             ) : (
-              <p className="text-xs text-muted-foreground" data-testid="workspace-invite-no-link">
-                {t("noWebOrigin")}
+              <p key={result.email} role="alert" className="text-xs text-destructive">
+                {t("recipientFailed", { email: result.email, message: result.message })}
               </p>
-            )}
-
+            )
+          )}
+          <DialogFooter>
             <Button type="button" onClick={close}>
               {t("done")}
             </Button>
           </DialogFooter>
         </div>
       ) : (
-        <div className="flex flex-col gap-3">
-          {admin.canManageOrg ? (
+        <fieldset disabled={submitting} className="flex flex-col gap-3">
+          {admin.canManageOrg && admin.canManageWorkspace ? (
             <div className="flex flex-col gap-1.5">
               <Label id={scopeLabelId}>{t("scopeLabel")}</Label>
               {/*
@@ -310,7 +299,7 @@ function InviteForm({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {ORG_ROLES.map((role) => (
+                  {orgRoles.map((role) => (
                     <SelectItem key={role} value={role}>
                       {t(`orgRole.${role}`)}
                     </SelectItem>
@@ -326,7 +315,7 @@ function InviteForm({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {WORKSPACE_ROLES.map((role) => (
+                  {workspaceRoles.map((role) => (
                     <SelectItem key={role} value={role}>
                       {t(`workspaceRole.${role}`)}
                     </SelectItem>
@@ -340,9 +329,11 @@ function InviteForm({
             <Label>{t("expiryLabel")}</Label>
             <Select
               value={String(expiresInDays)}
-              onValueChange={(value) =>
-                setExpiresInDays(Number(value) as (typeof EXPIRY_DAYS)[number])
-              }
+              onValueChange={(value) => {
+                const days = Number(value) as (typeof EXPIRY_DAYS)[number]
+                setExpiresInDays(days)
+                if (typeof seatDays === "number" && seatDays <= days) setSeatDays(undefined)
+              }}
             >
               <SelectTrigger aria-label={t("expiryLabel")} data-testid="workspace-invite-expiry">
                 <SelectValue />
@@ -361,14 +352,15 @@ function InviteForm({
             <div className="flex flex-col gap-1.5">
               <Label>{t("seatTermLabel")}</Label>
               <Select
-                value={seatTerm === null ? "none" : String(seatTerm)}
+                value={seatDays === undefined ? "" : seatDays === null ? "none" : String(seatDays)}
                 onValueChange={(value) => setSeatDays(value === "none" ? null : Number(value))}
               >
                 <SelectTrigger
                   aria-label={t("seatTermLabel")}
                   data-testid="workspace-invite-seat-term"
+                  aria-invalid={seatDays === undefined}
                 >
-                  <SelectValue />
+                  <SelectValue placeholder={t("seatTermChoose")} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{t("seatTermNone")}</SelectItem>
@@ -379,7 +371,13 @@ function InviteForm({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">{t("seatTermHint")}</p>
+              {seatDays === undefined ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {t("seatTermInvalid")}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t("seatTermHint")}</p>
+              )}
             </div>
           ) : null}
 
@@ -388,6 +386,7 @@ function InviteForm({
             <Input
               id={recipientId}
               type="email"
+              multiple
               value={recipientEmail}
               placeholder={t("recipientPlaceholder")}
               onChange={(event) => setRecipientEmail(event.target.value)}
@@ -424,16 +423,96 @@ function InviteForm({
             </Button>
             <Button
               type="button"
-              disabled={admin.busy || !admin.canManageWorkspace}
+              disabled={admin.busy || !canSubmit}
               onClick={() => void submit()}
               data-testid="workspace-invite-submit"
             >
               {t("submit")}
             </Button>
           </DialogFooter>
-        </div>
+        </fieldset>
       )}
     </>
+  )
+}
+
+function IssuedInvite({
+  issued,
+  webOrigin,
+}: {
+  issued: IssuedCollabInvitation
+  webOrigin: string | null
+}) {
+  const t = useTranslations("workspace.members.inviteDialog")
+  const tMembers = useTranslations("workspace.members")
+  const format = useFormatter()
+  const { copied, isCopying, copy } = useCopy({ scope: "collaboration invitation" })
+  const link = invitationLink(issued.token, webOrigin)
+  return (
+    <div className="flex flex-col gap-2">
+      {issued.workspaceRole ? (
+        <span className="text-xs">{tMembers(`role.${issued.workspaceRole}`)}</span>
+      ) : null}
+      {issued.orgRole ? (
+        <span className="text-xs">{tMembers(`orgRole.${issued.orgRole}`)}</span>
+      ) : null}
+      <Surface asChild layer="raised">
+        <code
+          className="select-all break-all rounded-md border p-3 font-mono text-xs"
+          data-testid="workspace-invite-token"
+        >
+          {issued.token}
+        </code>
+      </Surface>
+      <p className="text-xs text-muted-foreground">
+        {t("expires", {
+          date: format.dateTime(new Date(issued.expiresAt), {
+            dateStyle: "medium",
+            timeStyle: "short",
+          }),
+        })}
+      </p>
+      {issued.seatExpiresAt ? (
+        <p className="text-xs text-muted-foreground" data-testid="workspace-invite-seat-end">
+          {t("seatEnds", {
+            date: format.dateTime(new Date(issued.seatExpiresAt), { dateStyle: "medium" }),
+          })}
+        </p>
+      ) : null}
+      {issued.recipientEmail ? (
+        <p className="text-xs text-muted-foreground" data-testid="workspace-invite-recipient">
+          {t("recipientOnly", { email: issued.recipientEmail })}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isCopying}
+          onClick={() => void copy(issued.token)}
+          data-testid="workspace-invite-copy"
+        >
+          {copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
+          <span aria-live="polite">{t(copied ? "copied" : "copy")}</span>
+        </Button>
+        {link ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isCopying}
+            onClick={() => void copy(link)}
+            data-testid="workspace-invite-copy-link"
+          >
+            <LinkIcon data-icon="inline-start" />
+            {t("copyLink")}
+          </Button>
+        ) : (
+          <p className="text-xs text-muted-foreground" data-testid="workspace-invite-no-link">
+            {t("noWebOrigin")}
+          </p>
+        )}
+      </div>
+    </div>
   )
 }
 

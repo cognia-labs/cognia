@@ -36,8 +36,28 @@ import {
   COLLAB_FEATURE_KEYS,
   type CollabFeatureState,
 } from "@/lib/collab/capabilities"
+import capabilityContract from "@/protocol/collab-capabilities-v1.json"
 import { cn } from "@/lib/utils"
-import { useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
+import Link from "next/link"
+import { useLiveQuery } from "dexie-react-hooks"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { useHostAdminReachForCommand } from "@/hooks/connectivity/use-host-admin-reach"
+import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
+import { getWorkspaceMembership } from "@/lib/db/identity"
+import { deviceConsoleHref } from "@/lib/devices/device-console-href"
+import { pairedDeviceRef } from "@/lib/devices/build-device-rows"
+import {
+  grantRootNames,
+  isDormantHistoryGrant,
+  isWorkspaceGrantExpired,
+  listWorkspaceGrants,
+  type WorkspaceGrantRecord,
+} from "@/lib/devices/workspace-grants"
+import {
+  WORKSPACE_CAPABILITY_KINDS,
+  type WorkspaceCapabilityOverlay,
+} from "@/lib/workspace/capability-overlay"
 import {
   useOrgCapabilities,
   type UseOrgCapabilitiesDeps,
@@ -46,6 +66,12 @@ import { useHostTrust } from "@/hooks/workspace/use-host-trust"
 import { resolveEffectiveWorkspaceAccess } from "@/lib/workspace/effective-access"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { useProjectStore } from "@/stores/project/project-store"
+import type { WorkspaceRoot } from "@/types/workspace"
+import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
+
+const actionRules = new Map(
+  Array.from(capabilityContract.actions, (rule) => [rule.action, rule] as const)
+)
 
 const STATE_TONE: Record<CollabFeatureState, string> = {
   available: "border-emerald-500/30 text-emerald-700 dark:text-emerald-400",
@@ -73,6 +99,8 @@ export function WorkspaceAccessSummary({
   const tCaps = useTranslations("collabCapabilities")
   const tWorkspaceRole = useTranslations("workspace.members.role")
   const tOrgRole = useTranslations("account.identity.roleName")
+  const [inspect, setInspect] = useState(false)
+  const [revision, setRevision] = useState(0)
   const view = useOrgCapabilities(workspaceId, deps)
   const format = useFormatter()
   // Re-render once a minute so "confirmed 2 minutes ago" keeps telling the truth.
@@ -122,7 +150,8 @@ export function WorkspaceAccessSummary({
   if (
     view.status === "unavailable" &&
     view.reason === "not-configured" &&
-    crossLayerLimits.length === 0
+    crossLayerLimits.length === 0 &&
+    !project
   ) {
     return null
   }
@@ -143,6 +172,7 @@ export function WorkspaceAccessSummary({
           aria-label={t("refresh")}
           onClick={() => {
             view.refresh()
+            setRevision((value) => value + 1)
             if (!folderTrustOverride) void refreshHostTrust()
           }}
           data-testid="workspace-access-refresh"
@@ -329,7 +359,253 @@ export function WorkspaceAccessSummary({
                 : t(`unavailable.${view.status}`)}
           </p>
         )}
+        {view.status === "ready" || project ? (
+          <div className="flex flex-col gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              aria-expanded={inspect}
+              onClick={() => setInspect((value) => !value)}
+            >
+              {t(inspect ? "closeInspect" : "inspect")}
+            </Button>
+            {inspect ? (
+              <>
+                {view.status === "ready" ? (
+                  <section className="flex flex-col gap-1">
+                    <h4 className="font-medium">{t("collabSource")}</h4>
+                    <SeatTerm
+                      key={view.capabilities.orgId}
+                      orgId={view.capabilities.orgId}
+                      workspaceId={workspaceId}
+                      resolveContext={deps?.resolveContext}
+                    />
+                    <ul className="flex flex-col gap-1">
+                      {COLLAB_ACTIONS.map((action) => {
+                        const label = tCaps(`action.${action}`)
+                        const { orgRole, workspaceRole, guest, via } = view.capabilities.standing
+                        // Explain the contract, but leave the decision to the server's action set.
+                        const rule = actionRules.get(action)
+                        const org = orgRole ? tOrgRole(orgRole) : guest ? t("guest") : t("none")
+                        const source =
+                          rule?.scope === "org"
+                            ? t("roleSource", { kind: t("orgRole"), role: org })
+                            : via === "org-admin"
+                              ? t("roleSource", { kind: t("viaOrgAdmin"), role: org })
+                              : via === "membership" && workspaceRole
+                                ? t("seatSource", { role: tWorkspaceRole(workspaceRole), org })
+                                : t("noSeat")
+                        const requirement =
+                          rule?.scope === "org"
+                            ? rule.orgRoles?.includes("admin")
+                              ? "admin"
+                              : "owner"
+                            : rule?.minimumCapability === "manage"
+                              ? "manage"
+                              : rule?.minimumCapability === "write"
+                                ? rule.guestAllowed
+                                  ? "write"
+                                  : "internalWrite"
+                                : "read"
+                        return (
+                          <li key={action}>
+                            {view.capabilities.actions.has(action)
+                              ? t("granted", { action: label, source })
+                              : t("notGranted", {
+                                  action: label,
+                                  source,
+                                  requirement: t(`requirements.${requirement}`),
+                                })}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    <a href="#workspace-section-members" className="underline">
+                      {t("reviewMembers")}
+                    </a>
+                  </section>
+                ) : null}
+                {project ? (
+                  <WorkspaceHostDetails
+                    key={JSON.stringify([workspaceId, revision])}
+                    roots={project.roots}
+                    overlay={project.capabilityOverlay as WorkspaceCapabilityOverlay | undefined}
+                    now={now}
+                    hasFolders={rootPaths.length > 0}
+                  />
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </ConsoleSection>
+  )
+}
+
+function SeatTerm({
+  orgId,
+  workspaceId,
+  resolveContext = resolveCurrentCollabContext,
+}: {
+  orgId: string
+  workspaceId: string
+  resolveContext?: UseOrgCapabilitiesDeps["resolveContext"]
+}) {
+  const t = useTranslations("workspace.access")
+  const format = useFormatter()
+  const seat = useLiveQuery(async () => {
+    const context = await resolveContext()
+    if (!context || context.orgId !== orgId) return null
+    return getWorkspaceMembership(orgId, workspaceId, context.userId)
+  }, [orgId, workspaceId, resolveContext])
+  if (!seat) return null
+  return (
+    <p>
+      {seat.expiresAt
+        ? t("seatEnd", {
+            date: format.dateTime(new Date(seat.expiresAt), {
+              dateStyle: "medium",
+              timeStyle: "short",
+            }),
+          })
+        : t("seatPermanent")}
+    </p>
+  )
+}
+
+function WorkspaceHostDetails({
+  roots,
+  overlay,
+  now,
+  hasFolders,
+}: {
+  roots: WorkspaceRoot[]
+  overlay?: WorkspaceCapabilityOverlay
+  now: Date
+  hasFolders: boolean
+}) {
+  const t = useTranslations("workspace.access")
+  const host = useRuntimeSnapshot().target
+  const reach = useHostAdminReachForCommand("companion_workspace_grants_list")
+  return (
+    <section className="flex flex-col gap-1">
+      <h4 className="font-medium">{t("hostDetails")}</h4>
+      {hasFolders ? (
+        <a href="#workspace-section-roots" className="underline">
+          {t("reviewTrust")}
+        </a>
+      ) : null}
+      <Link className="underline" href="/workspace?tab=capabilities">
+        {t("reviewOverrides")}
+      </Link>
+      {WORKSPACE_CAPABILITY_KINDS.flatMap((kind) =>
+        Object.entries(overlay?.[kind] ?? {}).map(([id, value]) => (
+          <span key={kind + ":" + id}>
+            {t(value ? "overrideOn" : "overrideOff", { kind: t(`overrideKind.${kind}`), id })}
+          </span>
+        ))
+      )}
+      <Link className="underline" href={deviceConsoleHref()}>
+        {t("reviewDevices")}
+      </Link>
+      {reach.available ? (
+        <DeviceGrants
+          key={JSON.stringify([host?.id, roots?.map(({ id, path, label }) => [id, path, label])])}
+          roots={roots}
+          paired={host?.kind === "companion"}
+          now={now}
+        />
+      ) : (
+        <p>{t("grantsUnavailable")}</p>
+      )}
+    </section>
+  )
+}
+
+const GRANT_LABEL = {
+  "files.read": "filesRead",
+  "files.write": "filesWrite",
+  "sessions.read": "sessionsRead",
+} as const
+function DeviceGrants({
+  roots,
+  paired,
+  now,
+}: {
+  roots: WorkspaceRoot[]
+  paired: boolean
+  now: Date
+}) {
+  const t = useTranslations("workspace.access")
+  const grant = useTranslations("devices.access.workspaceGrants")
+  const format = useFormatter()
+  const [rows, setRows] = useState<(WorkspaceGrantRecord & { folder: string })[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    if (!roots?.length) return
+    void Promise.all([listWorkspaceGrants(), paired ? listWorkspaceRoots() : []]).then(
+      ([all, hostRoots]) => {
+        if (!active) return
+        if (paired && !hostRoots.length) {
+          setFailed(true)
+          return
+        }
+        const names = grantRootNames(roots, hostRoots)
+        setRows(
+          all.flatMap((row) => {
+            const folder = names.get(row.workspaceId)
+            return folder && row.revokedAt == null ? [{ ...row, folder }] : []
+          })
+        )
+      },
+      () => {
+        if (active) setFailed(true)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [roots, paired])
+  if (!roots?.length) return <p>{t("noDeviceGrants")}</p>
+  if (failed) return <p role="alert">{t("grantsUnavailable")}</p>
+  if (!rows) return <Skeleton className="h-8" />
+  if (!rows.length) return <p>{t("noDeviceGrants")}</p>
+  return (
+    <ul className="flex flex-col gap-1">
+      {rows.map((row) => {
+        const status = isDormantHistoryGrant(row)
+          ? grant("dormant")
+          : isWorkspaceGrantExpired(row, now.getTime())
+            ? grant("expired")
+            : row.resourceState === "stale" || row.resourceState === "missing"
+              ? grant(row.resourceState)
+              : t("grantCurrent")
+        return (
+          <li className="flex flex-wrap gap-1" key={row.id}>
+            <Link
+              href={deviceConsoleHref(pairedDeviceRef(row.deviceId), "access")}
+              className="underline"
+            >
+              {row.deviceId}
+            </Link>
+            <span>{row.folder}</span>
+            <span>{grant(`capabilities.${GRANT_LABEL[row.capability]}`)}</span>
+            <span>{status}</span>
+            <span>
+              {row.expiresAt != null
+                ? t("grantEnd", {
+                    date: format.dateTime(new Date(row.expiresAt * 1000), {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }),
+                  })
+                : grant("durations.never")}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

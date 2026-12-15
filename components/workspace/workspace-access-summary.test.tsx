@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { putWorkspaceMembership } from "@/lib/db/identity"
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import enCaps from "@/i18n/messages/en/collabCapabilities.json"
@@ -20,12 +22,21 @@ jest.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) =>
     `${namespace}.${key}${values ? `:${Object.values(values).join(",")}` : ""}`,
   useFormatter: () => ({
+    dateTime: (date: Date) => String(date.getTime()),
     relativeTime: (date: Date, now: Date) =>
       `${Math.round((now.getTime() - date.getTime()) / 60_000)}m-ago`,
   }),
   useNow: () => new Date(10 * 60_000),
 }))
 
+const mockGrants = jest.fn()
+jest.mock("@/hooks/connectivity/use-host-admin-reach", () => ({
+  useHostAdminReachForCommand: () => ({ available: true }),
+}))
+jest.mock("@/lib/devices/workspace-grants", () => ({
+  ...jest.requireActual("@/lib/devices/workspace-grants"),
+  listWorkspaceGrants: (...args: unknown[]) => mockGrants(...args),
+}))
 let view: Record<string, unknown> = { status: "loading" }
 const refresh = jest.fn()
 jest.mock("@/hooks/collab/use-org-capabilities", () => ({
@@ -75,6 +86,7 @@ beforeEach(() => {
 })
 
 describe("WorkspaceAccessSummary", () => {
+  const restore = setupDbTestFixture({ seeded: false })
   it("renders nothing without a workspace or without a collaboration plane", () => {
     const { container, rerender } = render(<WorkspaceAccessSummary workspaceId={null} />)
     expect(container).toBeEmptyDOMElement()
@@ -84,6 +96,107 @@ describe("WorkspaceAccessSummary", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("explains actions, the direct seat and the local workspace grants on demand", async () => {
+    const { useProjectStore } = await import("@/stores/project/project-store")
+    useProjectStore.setState({
+      projects: [
+        {
+          id: "ws_1",
+          roots: [
+            { id: "r_docs", label: "Documentation", path: "/projects/docs", isPrimary: true },
+            { id: "r_examples", label: "Examples", path: "/projects/examples" },
+          ],
+          name: "Docs",
+          capabilityOverlay: { skill: { demo: false } },
+        } as never,
+      ],
+    })
+    view = readyView()
+    await restore()
+    await putWorkspaceMembership({
+      workspaceId: "ws_1",
+      orgId: "org_a",
+      userId: "usr_a",
+      role: "maintainer",
+      expiresAt: 1234567,
+    })
+    await putWorkspaceMembership({
+      workspaceId: "ws_1",
+      orgId: "org_b",
+      userId: "usr_a",
+      role: "maintainer",
+      expiresAt: 9876543,
+    })
+    mockGrants.mockResolvedValue([
+      {
+        id: "g1",
+        deviceId: "phone",
+        workspaceId: "r_docs",
+        capability: "files.read",
+        expiresAt: 900,
+      },
+      {
+        id: "g2",
+        deviceId: "phone",
+        workspaceId: "r_docs",
+        capability: "files.write",
+        expiresAt: 500,
+      },
+      {
+        id: "g3",
+        deviceId: "gone",
+        workspaceId: "r_docs",
+        capability: "files.read",
+        revokedAt: 200,
+      },
+      { id: "g4", deviceId: "other", workspaceId: "ws_1", capability: "files.write" },
+      { id: "g5", deviceId: "old", workspaceId: "r_docs", capability: "sessions.read" },
+      {
+        id: "g6",
+        deviceId: "history",
+        workspaceId: "r_examples",
+        capability: "sessions.read",
+        historyScope: "workspace-text-v1",
+      },
+    ])
+    const { unmount } = render(
+      <WorkspaceAccessSummary
+        workspaceId="ws_1"
+        deps={{ resolveContext: async () => ({ userId: "usr_a", orgId: "org_a" }) as never }}
+      />
+    )
+    try {
+      expect(mockGrants).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole("button", { name: "workspace.access.inspect" }))
+      expect(await screen.findByText(/workspace.access.seatEnd:1234567/)).toBeVisible()
+      expect(screen.queryByText(/workspace.access.seatEnd:9876543/)).toBeNull()
+      expect(await screen.findByText(/workspace.access.grantEnd:900000/)).toBeVisible()
+      expect(
+        screen.getByText(/workspace.access.notGranted:collabCapabilities.action.workspace.write/)
+      ).toBeVisible()
+      expect(screen.getByText(/workspace.access.overrideOff:.*demo/)).toBeVisible()
+      expect(screen.getAllByRole("link", { name: "phone" })[0]).toHaveAttribute(
+        "href",
+        "/devices?device=device%3Aphone&deviceSection=access"
+      )
+      expect(screen.queryByText("gone")).toBeNull()
+      expect(screen.queryByText("other")).toBeNull()
+      expect(screen.getAllByRole("link", { name: "phone" })[0].closest("li")).toHaveTextContent(
+        "Documentation"
+      )
+      expect(screen.getByRole("link", { name: "history" }).closest("li")).toHaveTextContent(
+        "Examples"
+      )
+      expect(screen.getByText(/devices.access.workspaceGrants.expired/)).toBeVisible()
+      expect(screen.getByText(/devices.access.workspaceGrants.dormant/)).toBeVisible()
+      expect(screen.getByRole("link", { name: "history" }).closest("li")).toHaveTextContent(
+        "workspace.access.grantCurrent"
+      )
+    } finally {
+      unmount()
+      useProjectStore.setState({ projects: [] })
+    }
+  })
   it("shows a loading state while the server is asked", () => {
     render(<WorkspaceAccessSummary workspaceId="ws_1" />)
     expect(screen.getByTestId("workspace-access-loading")).toHaveAttribute("aria-busy", "true")
@@ -149,6 +262,17 @@ describe("WorkspaceAccessSummary", () => {
       "workspace.access.guest"
     )
     expect(screen.getByTestId("workspace-access-no-actions")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "workspace.access.inspect" }))
+    expect(
+      screen.getByText(
+        /workspace.access.notGranted:collabCapabilities.action.credential.use,.*workspace.access.guest.*workspace.access.requirements.internalWrite/
+      )
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        /workspace.access.notGranted:collabCapabilities.action.org.admins.manage,.*workspace.access.requirements.owner/
+      )
+    ).toBeVisible()
   })
 
   it.each([

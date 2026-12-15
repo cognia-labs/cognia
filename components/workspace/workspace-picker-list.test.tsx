@@ -11,8 +11,16 @@ jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 const isTauriMock = jest.requireMock("@/lib/tauri").isTauri as jest.Mock
 jest.mock("@/lib/workspace/host-trust", () => ({
   isHostTrusted: jest.fn(async () => true),
+  hostTrustVersion: jest.fn(() => 0),
+  hostTrustChangedFolders: jest.fn(),
+  onHostTrustChange: jest.fn(() => () => {}),
 }))
-const openFolderAsWorkspaceMock = jest.fn()
+const openFolderAsWorkspaceMock = jest.fn(async (..._args: unknown[]) => null)
+const mockRegister = jest.fn()
+jest.mock("@/lib/workspace/host-approved-fs", () => ({
+  registerApprovedWorkspaceOnHost: (...args: unknown[]) => mockRegister(...args),
+}))
+jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("@/lib/workspace/open-folder", () => ({
   openFolderAsWorkspace: (...a: unknown[]) => openFolderAsWorkspaceMock(...a),
   openPathAsWorkspace: jest.fn(),
@@ -30,8 +38,10 @@ jest.mock("@/hooks/collab/use-shared-workspaces", () => ({
   useSharedWorkspaces: () => sharedMock(),
 }))
 jest.mock("@/components/shell/workspace-folder-picker", () => ({
-  WorkspaceFolderPicker: (p: { open: boolean }) =>
-    p.open ? <div data-testid="remote-folder-picker" /> : null,
+  WorkspaceFolderPicker: (p: { open: boolean; onSelect: (path: string) => void }) =>
+    p.open ? (
+      <button data-testid="remote-folder-picker" onClick={() => p.onSelect("/srv/new")} />
+    ) : null,
 }))
 jest.mock("@/components/shell/workspace-manage-dialog", () => ({
   WorkspaceManageDialog: (p: { open: boolean; initialId?: string }) =>
@@ -297,11 +307,35 @@ describe("WorkspacePickerList — shared with you", () => {
     expect(useProjectStore.getState().activeProjectId).toBe("p0")
   })
 
+  it("shows no matches in a shared-only directory", () => {
+    seed(0)
+    sharedMock.mockReturnValue(Array.from({ length: 20 }, (_, i) => shared("s" + i, "Shared " + i)))
+    render(<Harness />)
+    fireEvent.change(screen.getByTestId("workspace-switcher-search"), {
+      target: { value: "missing" },
+    })
+    expect(screen.getByText("noMatches")).toBeVisible()
+  })
+
   it("shows the shared group instead of the empty line when nothing is local", () => {
     sharedMock.mockReturnValue([shared("ws-v", "Venus")])
     render(<Harness />)
     expect(screen.queryByText("empty")).not.toBeInTheDocument()
     expect(screen.getByTestId("workspace-shared-ws-v")).toBeInTheDocument()
+  })
+
+  it("keeps search available for shared rows and when a filtered list shrinks", () => {
+    seed(1)
+    sharedMock.mockReturnValue(Array.from({ length: 100 }, (_, i) => shared("s" + i, "Space " + i)))
+    const view = render(<Harness />)
+    fireEvent.change(screen.getByTestId("workspace-switcher-search"), {
+      target: { value: "Space 99" },
+    })
+    expect(screen.getByTestId("workspace-shared-s99")).toBeInTheDocument()
+    sharedMock.mockReturnValue([])
+    view.rerender(<Harness />)
+    fireEvent.change(screen.getByTestId("workspace-switcher-search"), { target: { value: "" } })
+    expect(screen.getByText("Workspace 0")).toBeInTheDocument()
   })
 
   it("searches shared rows with the local ones, and says no match only when neither has one", () => {
@@ -421,13 +455,94 @@ describe("useWorkspacePickerDialogs", () => {
   })
 })
 
+it("renders a restricted root without waiting for a slow sibling", async () => {
+  const { isHostTrusted } = jest.requireMock("@/lib/workspace/host-trust")
+  seed(2)
+  isHostTrusted.mockResolvedValueOnce(false).mockReturnValueOnce(new Promise(() => {}))
+  await act(async () => {
+    render(<Harness />)
+  })
+  expect(screen.getByLabelText("untrustedHint")).toBeVisible()
+})
+
+it("only rechecks paths inside the changed trust root", async () => {
+  const { isHostTrusted, hostTrustVersion, onHostTrustChange, hostTrustChangedFolders } =
+    jest.requireMock("@/lib/workspace/host-trust")
+  seed(3)
+  const trusted = async (path: string, observe: (status: { canonical: string }) => void) => {
+    await Promise.resolve()
+    observe({ canonical: path })
+    return true
+  }
+  isHostTrusted
+    .mockImplementationOnce(trusted)
+    .mockImplementationOnce(trusted)
+    .mockImplementationOnce(trusted)
+  await act(async () => {
+    render(<Harness />)
+  })
+  hostTrustChangedFolders.mockReturnValueOnce(["/repos/w1"])
+  hostTrustVersion.mockReturnValue(3)
+  await act(async () => {
+    onHostTrustChange.mock.calls.at(-1)[0]()
+  })
+  expect(isHostTrusted).toHaveBeenCalledTimes(4)
+  expect(isHostTrusted.mock.calls.at(-1)[0]).toBe("/repos/w1")
+  hostTrustVersion.mockReturnValue(0)
+})
+
+it("reuses unchanged roots on pin and reloads after a Host trust change", async () => {
+  const { isHostTrusted, hostTrustVersion, onHostTrustChange } = jest.requireMock(
+    "@/lib/workspace/host-trust"
+  )
+  seed(40)
+  await act(async () => {
+    render(<Harness />)
+  })
+  expect(isHostTrusted).toHaveBeenCalledTimes(40)
+  await act(async () => {
+    useProjectStore.getState().updateProject("p2", { pinned: true })
+  })
+  expect(isHostTrusted).toHaveBeenCalledTimes(40)
+  await act(async () => {
+    useProjectStore
+      .getState()
+      .updateProject("p2", { roots: [{ id: "r2", path: "/repos/changed", isPrimary: true }] })
+  })
+  expect(isHostTrusted).toHaveBeenCalledTimes(41)
+  hostTrustVersion.mockReturnValue(1)
+  await act(async () => {
+    onHostTrustChange.mock.calls.at(-1)[0]()
+  })
+  expect(isHostTrusted).toHaveBeenCalledTimes(81)
+})
+
 describe("WorkspacePickerList — paired client (F13)", () => {
   afterEach(() => {
     __resetRuntimeSnapshotForTesting()
   })
 
+  it("registers a paired directory with the Host and reports a declined registration", async () => {
+    seed(1)
+    isTauriMock.mockReturnValue(false)
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    mockRegister.mockResolvedValue(null)
+    render(<Harness />)
+    fireEvent.click(screen.getByTestId("workspace-switcher-open-folder"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("remote-folder-picker"))
+    })
+    expect(mockRegister).toHaveBeenCalledWith("/srv/new", "")
+    expect(jest.requireMock("sonner").toast.error).toHaveBeenCalledWith("openFailed")
+  })
+
   it("hides local-only open-folder, new-workspace, adopt and pin actions on a paired client", () => {
     seed(2)
+    gateMock.mockReturnValue({ available: false, reason: "unsupported" })
     adoptionMock.mockReturnValue({ candidates: [{ path: "/srv/unclaimed" }] })
     setRuntimeSnapshot({
       target: { id: "host-1", kind: "companion", platform: "web", hostKind: "desktop" },

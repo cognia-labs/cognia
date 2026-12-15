@@ -63,6 +63,19 @@ describe("SharedWorkspaceIssues (F30)", () => {
     expect(within(list).queryByRole("link")).toBeNull()
   })
 
+  it("keeps a stable order for simultaneous updates even when the preview cuts through a tie", async () => {
+    await replaceCollabIssues(
+      { orgId: "org_a" },
+      Array.from({ length: 25 }, (_, i) => issue({ id: `iss_${100 - i}`, updatedAt: 5 }))
+    )
+    render(<SharedWorkspaceIssues orgId="org_a" workspaceId="ws-1" />)
+    const list = await screen.findByTestId("shared-workspace-issues")
+    const rows = within(list).getAllByRole("listitem")
+    expect(rows[0]).toHaveAttribute("data-testid", "shared-workspace-issue-iss_100")
+    expect(rows.at(-1)).toHaveAttribute("data-testid", "shared-workspace-issue-iss_94")
+    expect(screen.getByTestId("shared-workspace-issues-more")).toHaveTextContent("issuesMore:5")
+  })
+
   it("says so when there are none", async () => {
     render(<SharedWorkspaceIssues orgId="org_a" workspaceId="ws-1" />)
     expect(await screen.findByTestId("shared-workspace-issues-empty")).toBeInTheDocument()

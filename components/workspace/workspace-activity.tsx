@@ -101,7 +101,7 @@ export function WorkspaceActivity({ workspaceId }: { workspaceId: string | null 
         // Same honesty the roster carries: this reads a mirror, so it has to
         // say when the mirror is behind.
         <span className="flex items-center gap-1.5">
-          <CollabRefreshStaleBadge />
+          <CollabRefreshStaleBadge orgId={orgId} leg="activity" />
           {loading ? null : <span className="tabular-nums">{plans.length + runs.length}</span>}
         </span>
       }

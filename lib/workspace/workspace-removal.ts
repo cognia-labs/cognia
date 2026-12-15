@@ -24,6 +24,7 @@
 import type { Project } from "@/types"
 import type { ProjectCleanupStep, ProjectRemovalMode } from "@/lib/db/project-scope"
 import type { ScheduleRebindResult, ScheduleRebindStep } from "./rebind-workspace-schedules"
+import { isWorkspaceBeingRemoved } from "./workspace-removal-fence"
 
 export const REMOVAL_METADATA_KEY = "cognia:removal"
 
@@ -134,6 +135,16 @@ export function hasActiveRemovalLease(
 ): boolean {
   const lease = readRemovalMarker(project)?.lease
   return Boolean(lease && lease.expiresAt > now)
+}
+
+/** A failed removal releases its lease but won't revisit already evacuated contents. */
+export function acceptsWorkspaceMove(
+  project: Pick<Project, "id" | "isArchived" | "metadata"> | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!project || project.isArchived || isWorkspaceBeingRemoved(project.id)) return false
+  const removal = readRemovalMarker(project)
+  return !removal?.done.includes("contents") && !(removal?.lease && removal.lease.expiresAt > now)
 }
 
 /** True when a DIFFERENT process holds a non-expired removal lease on `project` (F27 / X11). */

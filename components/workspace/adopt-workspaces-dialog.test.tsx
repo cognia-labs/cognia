@@ -37,7 +37,7 @@ function seed(options: { roots?: string[]; terminalCwds?: string[] }) {
 beforeEach(() => {
   localStorage.clear()
   adopt.mockReset()
-  adopt.mockReturnValue({ id: "new-workspace" })
+  adopt.mockResolvedValue({ id: "new-workspace" })
   listWorkspaceEnvironments.mockReset()
   listWorkspaceEnvironments.mockResolvedValue([])
 })
@@ -76,11 +76,11 @@ it("reports the adopted workspace to its caller", async () => {
   render(<AdoptWorkspacesDialog open onOpenChange={() => {}} adopt={adopt} onAdopted={onAdopted} />)
 
   fireEvent.click(await screen.findByTestId("adopt-candidate-/work/site-adopt"))
-  expect(onAdopted).toHaveBeenCalledWith("new-workspace")
+  await waitFor(() => expect(onAdopted).toHaveBeenCalledWith("new-workspace"))
 })
 
 it("does not report anything when the adoption was refused", async () => {
-  adopt.mockReturnValue(null)
+  adopt.mockResolvedValue(null)
   const onAdopted = jest.fn()
   seed({ terminalCwds: ["/work/site"] })
   render(<AdoptWorkspacesDialog open onOpenChange={() => {}} adopt={adopt} onAdopted={onAdopted} />)

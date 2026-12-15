@@ -55,11 +55,14 @@ export const AUDIT_PAGE = 50
 export const MEMBERSHIP_AUDIT_ACTIONS = [
   "account.bootstrapped",
   "audit.exported",
+  "directory.user.updated",
   "invitation.created",
   "invitation.redeemed",
   "invitation.revoked",
   "org.member.changed",
   "org.member.offboarded",
+  "org.member.paused",
+  "org.member.resumed",
   "org.ownership.transferred",
   "session.ownership.reclaimed",
   "session.ownership.succeeded",
@@ -114,13 +117,11 @@ export interface AuditFilterState {
   until: string
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000
-
 /** Midnight local time of a `YYYY-MM-DD` date, or `undefined` for none or a bad one. */
-function localMidnight(date: string): number | undefined {
+function localMidnight(date: string, dayOffset = 0): number | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined
   const [year, month, day] = date.split("-").map(Number)
-  const at = new Date(year!, month! - 1, day!).getTime()
+  const at = new Date(year!, month! - 1, day! + dayOffset).getTime()
   return Number.isNaN(at) ? undefined : at
 }
 
@@ -130,7 +131,6 @@ export function auditFilterFor(
   workspaceId: string | null
 ): CollabAuditFilter {
   const since = localMidnight(state.since)
-  const untilDay = localMidnight(state.until)
   return {
     actions:
       state.category === "membership"
@@ -141,7 +141,8 @@ export function auditFilterFor(
     workspaceId: state.scope === "workspace" ? (workspaceId ?? undefined) : undefined,
     personUserId: state.person.trim() || undefined,
     since,
-    until: untilDay === undefined ? undefined : untilDay + DAY_MS,
+    // The next local midnight can be 23 or 25 hours away.
+    until: localMidnight(state.until, 1),
   }
 }
 
@@ -354,24 +355,26 @@ export function WorkspaceMembershipAudit({ admin, reloadKey = 0 }: WorkspaceMemb
             </NativeSelectOption>
             <NativeSelectOption value="all">{t("audit.categoryAll")}</NativeSelectOption>
           </NativeSelect>
-          <NativeSelect
-            size="sm"
-            className="w-40"
-            aria-label={t("audit.filterScopeAria")}
-            value={filters.scope}
-            onChange={(event) =>
-              setFilters((value) => ({
-                ...value,
-                scope: event.target.value as AuditWorkspaceScope,
-              }))
-            }
-            data-testid="workspace-membership-audit-scope"
-          >
-            <NativeSelectOption value="org">{t("audit.scopeOrg")}</NativeSelectOption>
-            <NativeSelectOption value="workspace">
-              {t("audit.scopeThisWorkspace")}
-            </NativeSelectOption>
-          </NativeSelect>
+          {admin.workspaceId ? (
+            <NativeSelect
+              size="sm"
+              className="w-40"
+              aria-label={t("audit.filterScopeAria")}
+              value={filters.scope}
+              onChange={(event) =>
+                setFilters((value) => ({
+                  ...value,
+                  scope: event.target.value as AuditWorkspaceScope,
+                }))
+              }
+              data-testid="workspace-membership-audit-scope"
+            >
+              <NativeSelectOption value="org">{t("audit.scopeOrg")}</NativeSelectOption>
+              <NativeSelectOption value="workspace">
+                {t("audit.scopeThisWorkspace")}
+              </NativeSelectOption>
+            </NativeSelect>
+          ) : null}
           <Input
             className="h-8 w-44 text-xs"
             placeholder={t("audit.personPlaceholder")}
@@ -440,7 +443,7 @@ export function WorkspaceMembershipAudit({ admin, reloadKey = 0 }: WorkspaceMemb
                     ) : null}
                     {event.oldRole || event.newRole ? (
                       <span className="text-muted-foreground">
-                        {event.oldRole && event.newRole
+                        {event.oldRole && event.newRole && event.oldRole !== event.newRole
                           ? t("audit.roleChange", {
                               from: roleLabel(event.oldRole, event),
                               to: roleLabel(event.newRole, event),

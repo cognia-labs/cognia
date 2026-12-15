@@ -40,8 +40,8 @@
  * "not permitted" and "not available on this device" into one silence.
  */
 
-import { useMemo, useState } from "react"
-import { useFormatter, useTranslations } from "next-intl"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useNow, useFormatter, useTranslations } from "next-intl"
 import Link from "next/link"
 import {
   CalendarClockIcon,
@@ -55,6 +55,7 @@ import {
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { CollabRefreshStaleBadge } from "@/components/issues/collab-refresh-stale-badge"
 import { ConsoleSection } from "@/components/surface/console-section"
 import {
@@ -82,8 +83,13 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
-import { listOrgMembers, listWorkspaceRoster, type WorkspaceRosterEntry } from "@/lib/db/identity"
-import { WORKSPACE_ROLES, type OrgRole, type WorkspaceRole } from "@/types/identity"
+import { listWorkspaceRoster, type WorkspaceRosterEntry } from "@/lib/db/identity"
+import {
+  isWorkspaceSeatActive,
+  WORKSPACE_ROLES,
+  type OrgRole,
+  type WorkspaceRole,
+} from "@/types/identity"
 import { orgRoleChoices, workspaceRoleChoices, type RoleChoices } from "@/lib/collab/capabilities"
 import { cn } from "@/lib/utils"
 import { settingsHref } from "@/lib/settings/deep-link"
@@ -126,6 +132,7 @@ export function initialsFor(entry: WorkspaceRosterEntry): string {
 }
 
 export interface WorkspaceMembersProps {
+  renewal?: { userId: string; end: number }
   workspaceId: string | null
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
@@ -133,7 +140,12 @@ export interface WorkspaceMembersProps {
   onLeft?: () => void
 }
 
-export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMembersProps) {
+export function WorkspaceMembers({
+  workspaceId,
+  adminDeps,
+  onLeft,
+  renewal,
+}: WorkspaceMembersProps) {
   const t = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
   const format = useFormatter()
@@ -141,15 +153,21 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
   // Removing someone, and above all offboarding them from the organization,
   // took one tap on a 24px icon with no second chance. Both now name the
   // person and what they lose before anything is sent.
-  const [confirm, setConfirm] = useState<{
+  const [pendingConfirmation, setConfirm] = useState<{
     kind: "remove" | "offboard"
     userId: string
     name: string
   } | null>(null)
-  const [transferTarget, setTransferTarget] = useState<{ userId: string; name: string } | null>(
+  const [pendingTransfer, setTransferTarget] = useState<{ userId: string; name: string } | null>(
     null
   )
   const [leaveOpen, setLeaveOpen] = useState(false)
+  const [windowDays, setWindowDays] = useState<{ scope: string; days: number }>()
+  const [savingWindow, setSavingWindow] = useState(false)
+  const [failedWindow, setFailedWindow] = useState<{ scope: string; write?: number }>()
+  const [reloadWindow, setReloadWindow] = useState(0)
+  const [dismissedRenewal, setDismissedRenewal] = useState(false)
+  const now = useNow({ updateInterval: 60_000 }).getTime()
   const [roleFilter, setRoleFilter] = useState<string>("all")
   const [inviteOpen, setInviteOpen] = useState(false)
   /** Bumped after every server write, so the live sections below re-read. */
@@ -170,18 +188,10 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
           : listWorkspaceRoster(currentOrgId, workspaceId),
     [currentOrgId, workspaceId]
   )
-  // Memoised rather than `?? []` inline: a fresh literal on every render makes
-  // the filter below recompute forever, which the hook lint catches.
-  const roster = useMemo(() => rosterQuery ?? [], [rosterQuery])
-
-  // Org roles per person, for the org-role control. The roster entry carries
-  // the workspace seat and the guest flag, not the org standing.
-  const orgRolesQuery = useLiveQuery<Record<string, OrgRole>>(async () => {
-    if (typeof window === "undefined" || !orgId) return {}
-    const rows = await listOrgMembers(orgId)
-    return Object.fromEntries(rows.map((row) => [row.userId, row.role]))
-  }, [orgId])
-  const orgRoles = useMemo(() => orgRolesQuery ?? {}, [orgRolesQuery])
+  const roster = useMemo(
+    () => (rosterQuery ?? []).filter(({ membership }) => isWorkspaceSeatActive(membership, now)),
+    [rosterQuery, now]
+  )
 
   /**
    * Which of these people is the reader.
@@ -193,14 +203,122 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
    * reconciled away from is still this person.
    */
   const selfUserIds = admin.selfUserIds
+  const canTransfer = (entry: WorkspaceRosterEntry) =>
+    admin.canTransferOwnership &&
+    !selfUserIds.includes(entry.membership.userId) &&
+    !!entry.orgRole &&
+    entry.orgRole !== "owner"
+  // A live roster can change while a confirmation is open.
+  const transferTarget =
+    pendingTransfer &&
+    roster.some((entry) => entry.membership.userId === pendingTransfer.userId && canTransfer(entry))
+      ? pendingTransfer
+      : null
+  const confirm =
+    pendingConfirmation &&
+    roster.some((entry) => {
+      if (
+        entry.membership.userId !== pendingConfirmation.userId ||
+        selfUserIds.includes(entry.membership.userId)
+      )
+        return false
+      return pendingConfirmation.kind === "offboard"
+        ? entry.orgRole && orgRoleChoices(admin.authority, entry.orgRole).mayRemove
+        : workspaceRoleChoices(admin.authority, entry.membership.role).mayRemove
+    })
+      ? pendingConfirmation
+      : null
 
-  const filtered = useMemo(
-    () =>
-      roleFilter === "all"
-        ? roster
-        : roster.filter((entry) => entry.membership.role === roleFilter),
-    [roster, roleFilter]
+  const temporary = roster.filter(
+    ({ membership }) => membership.expiresAt && membership.expiresAt > now
   )
+  const person = admin.context
+  const scope = JSON.stringify([
+    person?.localAccountId,
+    person?.client.baseUrl,
+    orgId,
+    person?.userId,
+  ])
+  const leadDays = windowDays?.scope === scope ? windowDays.days : 7
+  const showWindow = temporary.some(
+    ({ membership }) => admin.canManageWorkspace || selfUserIds.includes(membership.userId)
+  )
+  const request = useRef(0)
+  useEffect(() => {
+    if (!orgId || !showWindow || !person || person.orgId !== orgId) return
+    let cancelled = false
+    const generation = ++request.current
+    void person.client
+      .seatReminderDays(orgId)
+      .then((days) => {
+        if (!cancelled && generation === request.current) {
+          setWindowDays({ scope, days })
+          setFailedWindow(undefined)
+        }
+      })
+      .catch(() => {
+        if (!cancelled && generation === request.current) setFailedWindow({ scope })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [orgId, scope, showWindow, person, reloadWindow])
+  const saveWindow = async (days: number) => {
+    if (!orgId || !person || person.orgId !== orgId) return
+    const generation = ++request.current
+    setWindowDays({ scope, days })
+    setSavingWindow(true)
+    try {
+      await person.client.seatReminderDays(orgId, days)
+      if (generation === request.current) setFailedWindow(undefined)
+    } catch {
+      if (generation === request.current) setFailedWindow({ scope, write: days })
+    } finally {
+      setSavingWindow(false)
+    }
+  }
+  // Only the live roster can open the seat indicated by a notification.
+  const linkedSeat =
+    renewal &&
+    !dismissedRenewal &&
+    admin.canManageWorkspace &&
+    !selfUserIds.includes(renewal.userId)
+      ? temporary.find(
+          (entry) =>
+            entry.membership.userId === renewal.userId &&
+            entry.membership.expiresAt === renewal.end &&
+            workspaceRoleChoices(admin.authority, entry.membership.role).mayRemove
+        )
+      : undefined
+  const shownRenewal =
+    renewTarget ??
+    (linkedSeat
+      ? {
+          userId: linkedSeat.membership.userId,
+          name: linkedSeat.user?.displayName ?? linkedSeat.membership.userId,
+          expiresAt: linkedSeat.membership.expiresAt,
+        }
+      : null)
+  const closeRenewal = () => {
+    setDismissedRenewal(true)
+    setRenewTarget(null)
+  }
+
+  const upcoming = temporary.filter(
+    ({ membership }) => membership.expiresAt! <= now + leadDays * 86_400_000
+  )
+  const mine = upcoming.find(({ membership }) => selfUserIds.includes(membership.userId))
+  const due = upcoming.filter(
+    ({ membership }) =>
+      !selfUserIds.includes(membership.userId) &&
+      workspaceRoleChoices(admin.authority, membership.role).mayRemove
+  )
+  const showingDue = roleFilter === "due"
+  const filtered = showingDue
+    ? due
+    : roleFilter === "all"
+      ? roster
+      : roster.filter((entry) => entry.membership.role === roleFilter)
 
   if (!workspaceId) return null
 
@@ -208,7 +326,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
   // that as an empty roster flashed the "set up collaboration" call to action
   // at every workspace that does have members.
   const loading = rosterQuery === undefined
-  const showFilter = roster.length > FILTER_THRESHOLD
+  const showFilter = roster.length > FILTER_THRESHOLD || roleFilter !== "all"
   const inviteDisabledReason =
     admin.status === "loading"
       ? null
@@ -269,7 +387,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
     try {
       await admin.renewWorkspaceSeat({ userId, expiresAt, reason: t("reason.seatRenewed") })
       toast.success(t("toast.seatRenewed"))
-      setRenewTarget(null)
+      closeRenewal()
       wrote()
     } catch (cause) {
       toast.error(t("toast.failed"), { description: explain(cause) })
@@ -278,9 +396,9 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
   const leave = async (input: { successorUserId?: string }) => {
     try {
       await admin.leaveWorkspace({ ...input, reason: t("reason.left") })
-      toast.success(t("toast.left"))
+      toast.success(t(admin.canManageOrg ? "toast.leftSeat" : "toast.left"))
       setLeaveOpen(false)
-      onLeft?.()
+      if (!admin.canManageOrg) onLeft?.()
       wrote()
     } catch (cause) {
       toast.error(t("toast.failed"), { description: explain(cause) })
@@ -305,12 +423,58 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
       title={t("title")}
       meta={
         <span className="flex items-center gap-1.5">
-          <CollabRefreshStaleBadge />
+          <CollabRefreshStaleBadge workspaceId={workspaceId} orgId={orgId} />
           {loading ? null : <span className="tabular-nums">{roster.length}</span>}
         </span>
       }
     >
-      <div className="flex flex-col gap-2" data-testid="workspace-members">
+      <div id="workspace-members" className="flex flex-col gap-2" data-testid="workspace-members">
+        {showWindow ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <NativeSelect
+              aria-label={t("renewal.lead")}
+              value={leadDays}
+              disabled={savingWindow || !person}
+              onChange={(event) => void saveWindow(Number(event.target.value))}
+            >
+              {[1, 7, 14, 30].map((days) => (
+                <NativeSelectOption key={days} value={days}>
+                  {t("renewal.window", { days })}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {failedWindow?.scope === scope ? (
+              <Button
+                variant="link"
+                size="sm"
+                disabled={savingWindow || !person}
+                onClick={() =>
+                  failedWindow.write === undefined
+                    ? setReloadWindow((v) => v + 1)
+                    : void saveWindow(failedWindow.write)
+                }
+              >
+                {failedWindow.write === undefined ? t("renewal.retryLoad") : t("renewal.retry")}
+              </Button>
+            ) : (
+              <span>{t("renewal.scope")}</span>
+            )}
+            {mine ? (
+              <p role="status" className="font-medium">
+                {t("renewal.self", {
+                  date: format.dateTime(new Date(mine.membership.expiresAt!), {
+                    dateStyle: "medium",
+                  }),
+                })}
+              </p>
+            ) : null}
+            {due.length > 0 && !showingDue ? (
+              <Button size="sm" variant="outline" onClick={() => setRoleFilter("due")}>
+                {t("renewal.show", { count: due.length })}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {showFilter ? (
           <Select value={roleFilter} onValueChange={setRoleFilter}>
             <SelectTrigger
@@ -323,6 +487,9 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("allRoles")}</SelectItem>
+              {due.length || showingDue ? (
+                <SelectItem value="due">{t("renewal.show", { count: due.length })}</SelectItem>
+              ) : null}
               {WORKSPACE_ROLES.map((role) => (
                 <SelectItem key={role} value={role}>
                   {t(`role.${role}`)}
@@ -375,9 +542,9 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
                 ? NO_CHOICES
                 : workspaceRoleChoices(admin.authority, entry.membership.role)
               const orgSeat: RoleChoices<OrgRole> =
-                isSelf || entry.guest
+                isSelf || !entry.orgRole
                   ? NO_CHOICES
-                  : orgRoleChoices(admin.authority, orgRoles[entry.membership.userId] ?? "member")
+                  : orgRoleChoices(admin.authority, entry.orgRole)
               return (
                 /*
                   Wraps rather than squeezes. An admin's row carries two
@@ -469,9 +636,12 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
                         {t(`role.${entry.membership.role}`)}
                       </Badge>
                     )}
-                    {orgSeat.roles.length > 1 ? (
+                    {!isSelf && !entry.guest && !entry.orgRole && admin.canManageOrg ? (
+                      <Badge variant="secondary">{t("unknownOrgRole")}</Badge>
+                    ) : null}
+                    {entry.orgRole && orgSeat.roles.length > 1 ? (
                       <Select
-                        value={orgRoles[entry.membership.userId] ?? "member"}
+                        value={entry.orgRole}
                         onValueChange={(value) =>
                           void changeOrgRole(entry.membership.userId, value as OrgRole)
                         }
@@ -538,10 +708,7 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
                     ) : null}
                     {/* The handover is the server's one-transaction route,
                         never the org-role select (see the dialog's header). */}
-                    {!isSelf &&
-                    !entry.guest &&
-                    admin.canTransferOwnership &&
-                    orgRoles[entry.membership.userId] !== "owner" ? (
+                    {canTransfer(entry) ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -649,24 +816,27 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
           )}
         </div>
         <WorkspaceInvitations admin={admin} reloadKey={writes} />
-        <WorkspaceOwnerlessSessions
-          admin={admin}
-          workspaceId={workspaceId}
-          reloadKey={writes}
-          onReclaimed={() => setWrites((count) => count + 1)}
-        />
+        {admin.canManageOrg ? (
+          <WorkspaceOwnerlessSessions
+            admin={admin}
+            workspaceId={workspaceId}
+            reloadKey={writes}
+            onReclaimed={wrote}
+          />
+        ) : null}
         <WorkspaceMembershipAudit admin={admin} reloadKey={writes} />
       </div>
       <RenewSeatDialog
-        target={renewTarget}
+        target={shownRenewal}
         busy={admin.busy}
-        onCancel={() => setRenewTarget(null)}
+        onCancel={closeRenewal}
         onConfirm={(expiresAt) => {
-          if (renewTarget) void renew(renewTarget.userId, expiresAt)
+          if (shownRenewal) void renew(shownRenewal.userId, expiresAt)
         }}
       />
       <LeaveWorkspaceDialog
         open={leaveOpen}
+        retainsOrgAccess={admin.canManageOrg}
         roster={roster}
         selfUserIds={selfUserIds}
         busy={admin.busy}
@@ -708,6 +878,12 @@ export function WorkspaceMembers({ workspaceId, adminDeps, onLeft }: WorkspaceMe
         </AlertDialogContent>
       </AlertDialog>
       <WorkspaceInviteDialog
+        key={JSON.stringify([
+          admin.context?.client.baseUrl,
+          orgId,
+          admin.context?.userId,
+          workspaceId,
+        ])}
         open={inviteOpen}
         onOpenChange={setInviteOpen}
         admin={admin}

@@ -74,6 +74,7 @@ import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-
 import { upsertOrg } from "@/lib/db/identity"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { onWorkspaceDialogRequest } from "@/lib/workspace/workspace-dialog-request"
 import { useProjectStore } from "@/stores/project/project-store"
 
 import { SharedWorkspaceView } from "./shared-workspace-view"
@@ -183,6 +184,38 @@ describe("SharedWorkspaceView (F30)", () => {
       "otherOrgDescription:Beta Corp"
     )
     expect(screen.queryByText("Not this one")).not.toBeInTheDocument()
+  })
+
+  it("offers management without switching to an archived local workspace", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    act(() => {
+      useProjectStore.setState({
+        projects: [{ id: "ws-1", name: "My Mercury", isArchived: true }] as never,
+      })
+    })
+    const manage = jest.fn()
+    const unsubscribe = onWorkspaceDialogRequest(manage)
+    try {
+      render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" />)
+      expect(await screen.findByTestId("shared-workspace-local")).toHaveTextContent("localArchived")
+      fireEvent.click(screen.getByRole("button", { name: "manageLocal" }))
+      expect(manage).toHaveBeenCalledWith({ kind: "manage", workspaceId: "ws-1" })
+      expect(useProjectStore.getState().activeProjectId).toBe("local-1")
+      expect(pushMock).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("opens a renewal in the member panel even when the directory is already local", async () => {
+    await replaceCollabWorkspaces("org_a", [row()])
+    act(() => {
+      useProjectStore.setState({ projects: [{ id: "ws-1", name: "Local" }] as never })
+    })
+    const renewal = { userId: "usr_a", end: 900 }
+    render(<SharedWorkspaceView orgId="org_a" workspaceId="ws-1" renewal={renewal} />)
+    expect(await screen.findByTestId("stub-members")).toBeVisible()
+    expect(sectionProps.members.at(-1)).toMatchObject({ workspaceId: "ws-1", renewal })
   })
 
   it("opens a workspace a local row stands for as itself", async () => {

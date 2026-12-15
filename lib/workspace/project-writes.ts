@@ -210,7 +210,8 @@ export async function setWorkspaceArchived(
 /** Remove a workspace in the mode the person picked. */
 export async function removeWorkspace(
   id: string,
-  mode: ProjectRemovalMode
+  mode: ProjectRemovalMode,
+  confirmedInstallIds: readonly string[] = []
 ): Promise<ProjectRemovalOutcome> {
   currentProject(id)
   if (await sendToHost({ kind: "project.remove", projectId: id, mode })) {
@@ -219,7 +220,11 @@ export async function removeWorkspace(
   if (isPairedWorkspaceClient()) {
     throw new WorkspaceHostManagedWriteError("remove")
   }
-  return { kind: "removed", summary: await useProjectStore.getState().deleteProject(id, mode) }
+  const { deleteProject } = useProjectStore.getState()
+  const summary = confirmedInstallIds.length
+    ? await deleteProject(id, mode, confirmedInstallIds)
+    : await deleteProject(id, mode)
+  return { kind: "removed", summary }
 }
 
 /**
