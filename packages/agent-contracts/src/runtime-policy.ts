@@ -39,6 +39,12 @@ export interface AgentRuntimePolicy {
   serializeConnections?: boolean
   ownsConnectionTimeout?: boolean
   ownsExecutionRetries?: boolean
+  /**
+   * True when `connect()` does not start or probe the runtime's local service
+   * or SDK bridge until the first session opens. Manager leaves `healthStatus`
+   * at `"unknown"` until a live session or explicit endpoint health probe runs.
+   */
+  deferredServiceStartup?: boolean
   passEffectivePermissionMode?: boolean
   scopeLabel?: string
   processWriteScope?: boolean

@@ -11,6 +11,32 @@ describe("canonical event vocabulary", () => {
   it("round-trips portable delivery timing and quota metadata", () => {
     const events: CanonicalAgentEvent[] = [
       {
+        kind: "hook",
+        phase: "completed",
+        hookId: "hk_1",
+        hookName: "command",
+        hookEvent: "PreToolUse",
+        stage: "ran",
+        handlerResult: "failed",
+        result: "blocked",
+        finalResult: "blocked",
+        startedAt: 123,
+        latencyMs: 6,
+        spawnMs: 1,
+        trustCheckMs: 0,
+        budgetWaitMs: 2,
+        pluginRoundTripMs: 3,
+      },
+      {
+        kind: "hook",
+        phase: "completed",
+        hookId: "hk_2",
+        hookName: "http",
+        hookEvent: "PreToolUse",
+        stage: "unmatched",
+        additionalEntryIds: ["hk_3"],
+      },
+      {
         kind: "lifecycle",
         phase: "ended",
         timing: { firstTextQueueWaitMs: 0, firstTextQueueReason: "retry-backoff" },

@@ -1,35 +1,79 @@
-/**
- * How Cognia runs an official engine (ADR-0268 §2): Claude Code on the Agent
- * SDK rail, and Codex on its app-server.
- *
- * - `enhanced`: the engine's own prompt with Cognia's sections appended, the
- *   trusted project's settings loaded natively, and none of Cognia's tools
- *   that duplicate native ones.
- * - `pure`: nothing of Cognia's is added and the person's user-level settings
- *   load too, so the engine behaves as its CLI does.
- *
- * The default is per engine (Claude Code's runtime preferences, a Codex
- * configuration's options); a thread can override it.
- */
-
-export type EngineMode = "enhanced" | "pure"
-
-export const ENGINE_MODES: readonly EngineMode[] = Object.freeze(["enhanced", "pure"])
-
-/** The mode an engine runs in when neither it nor the thread names one. */
-export const DEFAULT_ENGINE_MODE: EngineMode = "enhanced"
+/** The persisted vocabulary spans all lanes. Only the destination lane can resolve it. */
+const OFFICIAL_MODES = Object.freeze(["enhanced", "pure"] as const)
+const AI_SDK_MODES = Object.freeze(["enhanced", "minimal"] as const)
+export type OfficialEngineMode = (typeof OFFICIAL_MODES)[number]
+export type AiSdkEngineMode = (typeof AI_SDK_MODES)[number]
+export type EngineMode = OfficialEngineMode | AiSdkEngineMode
+export type EngineModeLane = "claude-agent-sdk" | "codex-app-server" | "ai-sdk"
+export const ENGINE_MODES: readonly EngineMode[] = Object.freeze(["enhanced", "pure", "minimal"])
+export const DEFAULT_ENGINE_MODE = "enhanced" as const
 
 export function isEngineMode(value: unknown): value is EngineMode {
-  return value === "enhanced" || value === "pure"
+  return ENGINE_MODES.some((mode) => mode === value)
 }
 
-/**
- * The mode a thread's next turn runs in: the thread's own pick, else the
- * engine's default, else {@link DEFAULT_ENGINE_MODE}. A value that is not a
- * mode (a row written by a newer build) counts as absent.
- */
-export function resolveEngineMode(threadMode: unknown, engineDefault: unknown): EngineMode {
-  if (isEngineMode(threadMode)) return threadMode
-  if (isEngineMode(engineDefault)) return engineDefault
-  return DEFAULT_ENGINE_MODE
+export function supportedEngineModes(lane: "ai-sdk"): readonly AiSdkEngineMode[]
+export function supportedEngineModes(
+  lane: Exclude<EngineModeLane, "ai-sdk">
+): readonly OfficialEngineMode[]
+export function supportedEngineModes(lane: EngineModeLane): readonly EngineMode[]
+export function supportedEngineModes(lane: EngineModeLane): readonly EngineMode[] {
+  return lane === "ai-sdk" ? AI_SDK_MODES : OFFICIAL_MODES
+}
+
+export function resolveEngineModeForLane(
+  lane: "ai-sdk",
+  threadMode: unknown,
+  engineDefault: unknown
+): AiSdkEngineMode
+export function resolveEngineModeForLane(
+  lane: Exclude<EngineModeLane, "ai-sdk">,
+  threadMode: unknown,
+  engineDefault: unknown
+): OfficialEngineMode
+export function resolveEngineModeForLane(
+  lane: EngineModeLane,
+  threadMode: unknown,
+  engineDefault: unknown
+): EngineMode
+export function resolveEngineModeForLane(
+  lane: EngineModeLane,
+  threadMode: unknown,
+  engineDefault: unknown
+): EngineMode {
+  const allowed = supportedEngineModes(lane)
+  return (
+    allowed.find((mode) => mode === threadMode) ??
+    allowed.find((mode) => mode === engineDefault) ??
+    DEFAULT_ENGINE_MODE
+  )
+}
+
+export interface AiSdkRuntimePreferences {
+  engineMode?: AiSdkEngineMode
+  /** Stop using minimal even on threads with a saved override. */
+  minimalDisabled?: boolean
+  /** Defaults to true for minimal and false for standard. */
+  runtimeMeterEnabled?: boolean
+  /** Foreground ceiling in milliseconds, bounded by the execution backend and run budget. */
+  bashMaxTimeoutMs?: number
+}
+
+interface RuntimeTokenRates {
+  inputUsd: number
+  cachedInputUsd?: number
+  cacheWriteUsd?: number
+  outputUsd: number
+}
+
+export interface RuntimeMeterPricingPerToken extends RuntimeTokenRates {
+  longContextAbove?: number
+  long?: RuntimeTokenRates
+}
+
+export interface RuntimeMeterOptions {
+  enabled: boolean
+  pricingPerToken?: RuntimeMeterPricingPerToken
+  contextWindow?: number
+  factsOnly?: boolean
 }

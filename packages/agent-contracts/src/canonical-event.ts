@@ -117,8 +117,8 @@ export type CanonicalAgentEvent =
       text: string
       attachments?: Array<{ kind: string; ref: string; digest?: string; mediaType?: string }>
     }
-  | { kind: "text-delta"; delta: string }
-  | { kind: "thinking-delta"; delta: string }
+  | { kind: "text-delta"; delta: string; parentToolCallId?: string }
+  | { kind: "thinking-delta"; delta: string; parentToolCallId?: string }
   | { kind: "commentary-delta"; delta: string; messageId?: string; done?: boolean }
   | {
       kind: "content-part"
@@ -288,6 +288,8 @@ export type CanonicalAgentEvent =
       kind: "hook"
       phase: "started" | "progress" | "completed"
       hookId: string
+      /** Other entries with identical unmatched selectors and metadata. */
+      additionalEntryIds?: string[]
       hookName: string
       hookEvent: string
       outcome?: "success" | "error" | "cancelled"
@@ -302,7 +304,12 @@ export type CanonicalAgentEvent =
       provider?: string
       handlerType?: string
       policyClass?: "user" | "managed"
+      startedAt?: number
       latencyMs?: number
+      spawnMs?: number
+      trustCheckMs?: number
+      budgetWaitMs?: number
+      pluginRoundTripMs?: number
       redacted?: boolean
       error?: string
       /**
@@ -321,7 +328,11 @@ export type CanonicalAgentEvent =
       source?: string
       unmatchedBy?: string
       skippedBecause?: string
+      /** Original handler result, when policy changed it. */
+      handlerResult?: string
       result?: string
+      /** A fire-level block applied after folding the entries. */
+      finalResult?: "blocked"
       failure?: string
       effect?: string
     }

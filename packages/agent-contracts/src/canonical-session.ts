@@ -44,6 +44,8 @@ export interface CanonicalToolCall {
 }
 
 export interface CanonicalTurnUsage {
+  /** Reported counters omit at least one usage dimension or step. */
+  incomplete?: boolean
   inputTokens?: number
   outputTokens?: number
   cachedInputTokens?: number

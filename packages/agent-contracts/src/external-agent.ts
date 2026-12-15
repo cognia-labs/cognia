@@ -13,7 +13,7 @@
 // Protocol Types
 // ============================================================================
 
-import type { EngineMode } from "./engine-mode"
+import type { EngineMode, OfficialEngineMode } from "./engine-mode"
 import type { ProtocolPermissionMode } from "./permission-lattice"
 import type {
   ExternalAgentCapabilityId,
@@ -2027,7 +2027,7 @@ export interface CodexAgentOptions {
    * its own (ADR-0268 §2). Enhanced sends Codex a short note about the app
    * in place of Cognia's thread prompt; pure sends nothing. Absent: enhanced.
    */
-  engineMode?: EngineMode
+  engineMode?: OfficialEngineMode
 }
 
 // ============================================================================

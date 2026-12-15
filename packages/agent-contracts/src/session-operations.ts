@@ -159,6 +159,10 @@ export function stableAppendSystemPrompt(
 }
 
 export interface RuntimeSurfaceDigestInput {
+  engineMode?: unknown
+  bashMaxTimeoutMs?: unknown
+  contextPruneEnabled?: unknown
+  compaction?: { enabled?: boolean; trigger?: unknown; maxToolResultTokens?: number }
   systemPrompt?: unknown
   appendSystemPrompt?: unknown
   dynamicSystemPrompt?: unknown
@@ -296,6 +300,16 @@ export function runtimeSurfaceDigest(
   if (!options) return undefined
   const payload: Record<string, unknown> = {}
 
+  if (options.engineMode) payload.engineMode = options.engineMode
+  if (typeof options.bashMaxTimeoutMs === "number")
+    payload.bashMaxTimeoutMs = options.bashMaxTimeoutMs
+  if (options.contextPruneEnabled === true) payload.contextPruneEnabled = true
+  if (options.compaction?.trigger) payload.compactionTrigger = options.compaction.trigger
+  // The cap controls whether a session publishes the result reader at all.
+  const resultBudget =
+    options.compaction?.enabled === false ? 0 : options.compaction?.maxToolResultTokens
+  if (typeof resultBudget === "number" && resultBudget > 0)
+    payload.maxToolResultTokens = resultBudget
   if (typeof options.systemPrompt === "string" && options.systemPrompt.trim().length > 0) {
     payload.systemPrompt = options.systemPrompt
   }

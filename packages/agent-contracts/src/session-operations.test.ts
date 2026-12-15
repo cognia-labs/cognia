@@ -100,6 +100,17 @@ describe("portable runtime feature intent", () => {
     )
   })
 
+  it("refreshes the reader surface only when its effective budget changes", () => {
+    const digest = (maxToolResultTokens: number) =>
+      runtimeSurfaceDigest({ compaction: { maxToolResultTokens } })
+    expect(digest(0)).toBe(runtimeSurfaceDigest({}))
+    expect(digest(200)).not.toBe(digest(0))
+    expect(digest(200)).not.toBe(digest(300))
+    expect(runtimeSurfaceDigest({ compaction: { enabled: false, maxToolResultTokens: 200 } })).toBe(
+      digest(0)
+    )
+  })
+
   it("computes a secret-free runtimeSurfaceDigest covering structural surface drift only", () => {
     expect(runtimeSurfaceDigest({})).toBeUndefined()
     expect(
@@ -127,6 +138,13 @@ describe("portable runtime feature intent", () => {
       },
     }
     const baseDigest = runtimeSurfaceDigest(base)
+    for (const options of [
+      { engineMode: "minimal" },
+      { contextPruneEnabled: true },
+      { bashMaxTimeoutMs: 3600000 },
+      { compaction: { trigger: "overflow-only" } },
+    ])
+      expect(runtimeSurfaceDigest({ ...base, ...options })).not.toBe(baseDigest)
     expect(baseDigest).toMatch(/^surface-v1:[0-9a-f]{64}$/)
     expect(baseDigest).not.toContain("super-secret-token")
     expect(baseDigest).not.toContain("Base prompt")

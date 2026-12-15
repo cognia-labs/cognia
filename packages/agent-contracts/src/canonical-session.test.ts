@@ -55,6 +55,11 @@ describe("computeSequenceDigest", () => {
     const a = computeSequenceDigest(turns())
     const b = computeSequenceDigest(turns().map((t) => ({ ...t, at: "2099-01-01T00:00:00Z" })))
     expect(a).toBe(b)
+    const partial: CanonicalTurn[] = turns().map((turn) => ({
+      ...turn,
+      usage: { inputTokens: 20, incomplete: true },
+    }))
+    expect(computeSequenceDigest(partial)).toBe(a)
     const mutated = turns()
     mutated[1].text = "different"
     expect(computeSequenceDigest(mutated)).not.toBe(a)
