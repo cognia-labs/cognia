@@ -584,7 +584,12 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
             if (contentPos) {
               const contentHeight = measureElement(scrollContentRef.current).height || 0
               const contentRow = mouse.row - 1 - contentPos.top
-              const visibleTop = scroll.offset ?? 0
+              // Following the tail, the layout pins the content's bottom and
+              // the committed offset can trail the newest rows.
+              const visibleTop =
+                scroll.following && (scroll.viewportRows ?? 0) > 0
+                  ? Math.max(0, contentHeight - scroll.viewportRows)
+                  : (scroll.offset ?? 0)
               const visibleBottom =
                 (scroll.viewportRows ?? 0) > 0 ? visibleTop + scroll.viewportRows : contentHeight
               if (

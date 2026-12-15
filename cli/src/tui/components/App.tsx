@@ -32,6 +32,7 @@ import { ThemeProvider } from "../theme/context"
 import { CliI18nProvider, createCliTranslator } from "../i18n"
 import { loadGitDiff } from "../runtime/git-diff"
 import { measurePhase } from "../runtime/render-diagnostics"
+import { createStreamBatcher } from "../state/stream-batcher"
 import {
   applyEditBranch,
   openEditBranch,
@@ -644,9 +645,15 @@ function SessionPane({
     () => createCliTranslator(state.config.locale, "cliUiEffects"),
     [state.config.locale]
   )
+  // Streamed deltas reach the reducer at most once per stream frame, so Ink's
+  // frame window stays open for keystrokes (`state/stream-batcher`). Every
+  // dispatch goes through it, so actions keep their order.
+  const streamBatcher = useMemo(() => createStreamBatcher(reducerDispatch), [])
+  useEffect(() => () => streamBatcher.dispose(), [streamBatcher])
+  const batchedDispatch = streamBatcher.dispatch
   // `btw` messages typed while a turn runs, and the turn-boundary drain that
   // delivers them. Both belong to the conversation on screen: a RESET drops them.
-  const steerQueue = useSteerQueue(reducerDispatch)
+  const steerQueue = useSteerQueue(batchedDispatch)
   const drainRef = useRef<Promise<void> | null>(null)
   // The follow-up drain is defined after the sender, hence the ref hop.
   const drainFollowUpsRef = useRef<() => Promise<void>>(async () => undefined)
@@ -666,12 +673,12 @@ function SessionPane({
         steerQueue.reset()
         drainRef.current = null
       }
-      reducerDispatch(action)
+      batchedDispatch(action)
       if (action.type === "SET_LAYOUT") syncTerminal(paneKey, { layout: action.layout })
       if (action.type === "SET_MOUSE") syncTerminal(paneKey, { mouse: action.mode })
       if (action.type === "SET_SELECTION") syncTerminal(paneKey, { selection: action.mode })
     },
-    [paneKey, steerQueue, syncTerminal]
+    [batchedDispatch, paneKey, steerQueue, syncTerminal]
   )
   const modelContextRef = useRef({ config: state.config, sessionId: state.sessionId })
   useEffect(() => {

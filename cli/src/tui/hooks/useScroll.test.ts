@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
 
-import { useScroll } from "./useScroll"
+import { nextSizes, useScroll } from "./useScroll"
 
 describe("useScroll", () => {
   it("does not re-index unchanged blocks when the viewport moves", () => {
@@ -119,6 +119,108 @@ describe("useScroll", () => {
     // Still pinned to the top (offset 0) since we're not sticking.
     expect(result.current.offset).toBe(0)
     expect(result.current.hidden.below).toBe(60)
+  })
+
+  describe("following the tail", () => {
+    const counted = () => {
+      const tally = { renders: 0 }
+      const hook = renderHook(() => {
+        tally.renders++
+        return useScroll()
+      })
+      return { ...hook, tally }
+    }
+
+    it("re-renders nothing for growth the pinned layout draws", () => {
+      const { result, tally } = counted()
+      act(() => result.current.measure(50, 20))
+      const before = tally.renders
+      act(() => result.current.measure(55, 20))
+      act(() => result.current.measure(69, 20))
+      expect(tally.renders).toBe(before)
+      expect(result.current.following).toBe(true)
+      // The committed offset trails the newest rows by less than a viewport,
+      // inside the two viewports the windows mount beyond it.
+      expect(result.current.offset).toBe(30)
+      // A viewport of growth since the last commit catches the size up.
+      act(() => result.current.measure(70, 20))
+      expect(tally.renders).toBe(before + 1)
+      expect(result.current.offset).toBe(50)
+    })
+
+    it("leaves the tail from the newest geometry", () => {
+      const { result } = counted()
+      act(() => result.current.measure(50, 20))
+      act(() => result.current.measure(65, 20))
+      act(() => result.current.lineUp())
+      expect(result.current.following).toBe(false)
+      expect(result.current.offset).toBe(44)
+      expect(result.current.hidden).toEqual({ above: 44, below: 1 })
+    })
+
+    it("commits every measurement once scrolled up", () => {
+      const { result } = counted()
+      act(() => result.current.measure(50, 20))
+      act(() => result.current.pageUp())
+      act(() => result.current.measure(55, 20))
+      expect(result.current.offset).toBe(11)
+      expect(result.current.hidden).toEqual({ above: 11, below: 24 })
+    })
+
+    it("counts no streamed rows and re-renders nothing for them", () => {
+      const { result, tally } = counted()
+      act(() => result.current.measure(50, 20))
+      const before = tally.renders
+      act(() => result.current.reportLiveReply("r", { rows: 10, contentRevision: 0 }))
+      act(() => result.current.reportLiveReply("r", { rows: 14, contentRevision: 1 }))
+      expect(tally.renders).toBe(before)
+      expect(result.current.newRowsBelow).toBe(0)
+    })
+  })
+
+  it("asks ScrollView to measure when a streamed reply changes height while following", () => {
+    const { result } = renderHook(() => useScroll())
+    const remeasure = jest.fn()
+    result.current.remeasureRef.current = remeasure
+    act(() => result.current.measure(50, 20))
+    act(() => result.current.reportLiveReply("r", { rows: 10, contentRevision: 0 }))
+    act(() => result.current.reportLiveReply("r", { rows: 10, contentRevision: 0 }))
+    act(() => result.current.reportLiveReply("r", { rows: 12, contentRevision: 1 }))
+    expect(remeasure).toHaveBeenCalledTimes(2)
+    // Scrolled up, ScrollView tracks the content itself; the rows are counted.
+    act(() => result.current.lineUp())
+    act(() => result.current.reportLiveReply("r", { rows: 15, contentRevision: 2 }))
+    expect(remeasure).toHaveBeenCalledTimes(2)
+    expect(result.current.newRowsBelow).toBe(3)
+  })
+
+  describe("nextSizes", () => {
+    const prev = { content: 50, viewport: 20 }
+
+    it("keeps the committed sizes for pinned growth under a viewport", () => {
+      expect(nextSizes(prev, { content: 69, viewport: 20 }, true)).toBe(prev)
+    })
+
+    it("keeps the committed sizes for an unchanged measurement", () => {
+      expect(nextSizes(prev, { content: 50, viewport: 20 }, false)).toBe(prev)
+    })
+
+    it.each([
+      ["growth while scrolled up", { content: 60, viewport: 20 }, false],
+      ["a viewport of growth", { content: 70, viewport: 20 }, true],
+      ["a shrink", { content: 40, viewport: 20 }, true],
+      ["a viewport change", { content: 55, viewport: 18 }, true],
+    ])("commits %s", (_label, next, following) => {
+      expect(nextSizes(prev, next, following)).toEqual(next)
+    })
+
+    it("commits the first overflow, which brings the hint row", () => {
+      const fits = { content: 20, viewport: 20 }
+      expect(nextSizes(fits, { content: 25, viewport: 20 }, true)).toEqual({
+        content: 25,
+        viewport: 20,
+      })
+    })
   })
 
   it("preserves the top block anchor across width-dependent height corrections", () => {

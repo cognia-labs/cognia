@@ -131,6 +131,12 @@ The reply still streaming is virtualized the same way: `StreamingReplyBlock`
 lays it out into exactly the block the committed cell becomes, re-wrapping only
 its open tail, and only rows near the viewport are mounted. Rows it adds below a
 scrolled-up reader count toward "· N new", and its commit does not move the view.
+While the view follows the tail, `ScrollView` pins the content's bottom by
+layout (`pinned`), so streamed rows appear in the frame that adds them; the
+scroll state catches up only once the growth nears a viewport. Streamed deltas
+are merged to at most one reducer commit per 33 ms (`state/stream-batcher.ts`)
+and Ink draws up to 120 frames a second, so a key typed mid-stream is drawn at
+once instead of waiting out Ink's frame window.
 
 ### Messages typed while a turn runs
 

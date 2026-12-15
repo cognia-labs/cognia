@@ -9,9 +9,8 @@
  *
  * Measured heights live in state so the indicator re-renders when they change.
  * `measure` only updates state when a value actually changes, so the per-render
- * measure call converges instead of looping. The size-dependent handlers close
- * over the current `sizes` (re-created when it changes) — and since the whole
- * controller object is rebuilt every render, App always calls the latest ones.
+ * measure call converges instead of looping. Handlers act on the newest
+ * geometry, which can run ahead of the committed `sizes` (below).
  *
  * Positions use one coordinate space: the committed blocks of the virtualized
  * transcript followed by the live region (Inflight, the workflow panel) that
@@ -23,8 +22,18 @@
  * commits as and reports its exact height ({@link ScrollController.reportLiveReply}),
  * so rows it streams in while the reader is scrolled up count as new as they
  * arrive, and committing it moves nothing.
+ *
+ * While the view follows the tail, ScrollView pins the content's bottom in the
+ * same layout pass ({@link ScrollController.following}), so new rows show in
+ * the commit that adds them. A taller measurement then changes nothing on
+ * screen and is not committed as state until it nears the edge of the mounted
+ * window (less than a viewport of growth), which saves the render a second,
+ * measurement-driven commit used to cost on every streamed frame. The sizes and
+ * the view share one state, so that decision reads the follow intent of the
+ * same update; a handler that leaves the tail commits the newest geometry with
+ * the move.
  */
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react"
 
 import {
   INITIAL_SCROLL,
@@ -54,6 +63,10 @@ export interface ScrollController {
   hidden: { above: number; below: number }
   /** Is the view pinned to / scrolled to the bottom? */
   atBottom: boolean
+  /** Following the tail. Pass it as ScrollView's `pinned`: the layout then
+   * keeps the content's bottom in view itself, and {@link offset} may trail the
+   * newest rows by less than a viewport. */
+  following: boolean
   /** Last measured viewport height, used to size the virtual window. */
   viewportRows: number
   /** Rows of new content committed since the user left follow-tail mode. */
@@ -77,6 +90,9 @@ export interface ScrollController {
   blockIndex: VirtualBlockIndex | null
   /** Feed measured content / viewport heights (called by ScrollView). */
   measure: (contentHeight: number, viewportHeight: number) => void
+  /** Pass as ScrollView's `remeasureRef`: a streamed reply that grows on its
+   * own while following re-measures through it. Stable. */
+  remeasureRef: MutableRefObject<(() => void) | null>
   pageUp: () => void
   pageDown: () => void
   halfPageUp: () => void
@@ -109,6 +125,38 @@ interface ViewState {
 }
 
 const INITIAL_VIEW: ViewState = { intent: INITIAL_SCROLL, newRowsBelow: 0, seenLiveRows: 0 }
+
+/** Measured content and viewport heights, in rows. */
+interface Sizes {
+  content: number
+  viewport: number
+}
+
+/** View and committed sizes together: `measure` decides against the intent of
+ * the same update, never one a pending move is about to replace. */
+interface ScrollState {
+  view: ViewState
+  sizes: Sizes
+}
+
+const INITIAL_STATE: ScrollState = { view: INITIAL_VIEW, sizes: { content: 0, viewport: 0 } }
+
+/**
+ * Commit a measurement, or keep `prev` when following the tail of a transcript
+ * that already overflows and grew by less than a viewport: the pinned layout
+ * draws that growth, and the windows mount two viewports beyond the committed
+ * offset, so the rows it adds are mounted.
+ */
+export function nextSizes(prev: Sizes, next: Sizes, following: boolean): Sizes {
+  if (prev.content === next.content && prev.viewport === next.viewport) return prev
+  const pinnedGrowth =
+    following &&
+    prev.viewport === next.viewport &&
+    prev.content > next.viewport &&
+    next.content > prev.content &&
+    next.content - prev.content < next.viewport
+  return pinnedGrowth ? prev : next
+}
 
 /** Move to `next`: re-pinning to the tail clears the bookkeeping, leaving it
  * records the live rows the user has already seen. */
@@ -179,37 +227,68 @@ function contentGrowth(
 }
 
 export function useScroll(): ScrollController {
-  const [view, setView] = useState<ViewState>(INITIAL_VIEW)
-  const [sizes, setSizes] = useState({ content: 0, viewport: 0 })
+  const [state, setState] = useState<ScrollState>(INITIAL_STATE)
+  const { view, sizes } = state
+  // The committed state, so a measurement that changes nothing queues no
+  // update: React can call the component again just to find the state equal.
+  // ScrollView measures in a passive effect, after this layout effect.
+  const committedRef = useRef<ScrollState>(INITIAL_STATE)
+  useLayoutEffect(() => {
+    committedRef.current = state
+  })
+  // ScrollView's measure-now, installed by it (see `reportLiveReply`).
+  const remeasureRef = useRef<(() => void) | null>(null)
   // Track ScrollView's authoritative total measurement separately from settled
   // cell rows so committing a new cell while `Inflight` is mounted below never
   // snaps `sizes.content` down for one frame (P14).
   const measuredContentRef = useRef(0)
+  // The newest geometry `sizes` converges to; ahead of it while pinned growth
+  // goes uncommitted. Handlers act on it.
+  const latestSizesRef = useRef<Sizes>(INITIAL_STATE.sizes)
+  const setView = useCallback((update: (current: ViewState) => ViewState) => {
+    setState((state) => {
+      const next = update(state.view)
+      return next === state.view ? state : { ...state, view: next }
+    })
+  }, [])
   const [blockIndex, setBlockIndex] = useState<VirtualBlockIndex | null>(null)
   // The content revision the installed block model describes.
   const contentRevisionRef = useRef<number | null>(null)
   // The last height each streamed reply reported, by reply id.
   const liveRepliesRef = useRef(new Map<string, LiveReplyMetric>())
-  // Rows measured below the committed blocks: the live region.
-  const liveRows = blockIndex ? Math.max(0, sizes.content - blockIndex.totalRows) : 0
-
   const measure = useCallback((content: number, viewport: number) => {
     measuredContentRef.current = content
-    setSizes((prev) =>
-      prev.content === content && prev.viewport === viewport ? prev : { content, viewport }
-    )
+    const measured = { content, viewport }
+    latestSizesRef.current = measured
+    const committed = committedRef.current
+    if (nextSizes(committed.sizes, measured, committed.view.intent.stick) === committed.sizes)
+      return
+    setState((state) => {
+      const next = nextSizes(state.sizes, measured, state.view.intent.stick)
+      return next === state.sizes ? state : { ...state, sizes: next }
+    })
   }, [])
 
-  // Apply a pure transform using the current measured size. Re-created when
-  // `sizes` changes; the controller is rebuilt every render, so callers always
-  // invoke the version bound to the latest geometry.
+  // Apply a pure transform to the newest geometry, and commit that geometry
+  // with the move: leaving the tail must not clamp to an offset that trails it.
   const apply = useCallback(
     (fn: (i: ScrollIntent, content: number, viewport: number) => ScrollIntent) => {
-      setView((current) =>
-        moveTo(current, fn(current.intent, sizes.content, sizes.viewport), liveRows)
-      )
+      const latest = latestSizesRef.current
+      const live = blockIndex ? Math.max(0, latest.content - blockIndex.totalRows) : 0
+      setState((state) => {
+        const view = moveTo(
+          state.view,
+          fn(state.view.intent, latest.content, latest.viewport),
+          live
+        )
+        const sizes =
+          state.sizes.content === latest.content && state.sizes.viewport === latest.viewport
+            ? state.sizes
+            : latest
+        return view === state.view && sizes === state.sizes ? state : { view, sizes }
+      })
     },
-    [sizes, liveRows]
+    [blockIndex]
   )
 
   const pageUp = useCallback(() => apply((i, c, v) => scrollPage(i, "up", c, v)), [apply])
@@ -245,10 +324,11 @@ export function useScroll(): ScrollController {
         const growth = contentChanged ? contentGrowth(prev, next) : null
         // A stale measurement must not clamp a committed row (tests and the
         // first frames measure 0).
-        const content = Math.max(sizes.content, prev.totalRows)
+        const { viewport } = latestSizesRef.current
+        const content = Math.max(latestSizesRef.current.content, prev.totalRows)
         setView((current) => {
           if (current.intent.stick) return current
-          const top = convertRow(prev, next, effectiveTop(current.intent, content, sizes.viewport))
+          const top = convertRow(prev, next, effectiveTop(current.intent, content, viewport))
           const intent: ScrollIntent = { top, stick: false }
           if (!growth) return { ...current, intent }
           return {
@@ -260,57 +340,72 @@ export function useScroll(): ScrollController {
         })
       }
       setBlockIndex(next)
-      setSizes((current) => {
-        // Never overwrite a larger ScrollView total (which includes live
-        // Inflight / WorkflowRunPanel rows) down to settled-only `next.totalRows` (P14).
-        const nextContent = Math.max(next.totalRows, measuredContentRef.current)
-        return current.content === nextContent ? current : { ...current, content: nextContent }
-      })
+      // Never overwrite a larger ScrollView total (which includes live
+      // Inflight / WorkflowRunPanel rows) down to settled-only `next.totalRows` (P14).
+      const nextContent = Math.max(next.totalRows, measuredContentRef.current)
+      latestSizesRef.current = { ...latestSizesRef.current, content: nextContent }
+      setState((state) =>
+        state.sizes.content === nextContent
+          ? state
+          : { ...state, sizes: { ...state.sizes, content: nextContent } }
+      )
     },
-    [blockIndex, sizes.content, sizes.viewport]
+    [blockIndex, setView]
   )
 
-  const reportLiveReply = useCallback((id: string, reply: LiveReplyMetric | null) => {
-    const replies = liveRepliesRef.current
-    const previous = replies.get(id)
-    if (!reply) {
-      replies.delete(id)
-      return
-    }
-    replies.set(id, reply)
-    // A reply that appears is new from its first row; one that grows says
-    // more only when its text changed, never when it reflowed.
-    const added = !previous
-      ? reply.rows
-      : previous.contentRevision === reply.contentRevision
-        ? 0
-        : Math.max(0, reply.rows - previous.rows)
-    if (added === 0) return
-    setView((current) =>
-      current.intent.stick
-        ? current
-        : {
-            ...current,
-            newRowsBelow: current.newRowsBelow + added,
-            seenLiveRows: current.seenLiveRows + added,
-          }
-    )
-  }, [])
+  const reportLiveReply = useCallback(
+    (id: string, reply: LiveReplyMetric | null) => {
+      const replies = liveRepliesRef.current
+      const previous = replies.get(id)
+      if (!reply) {
+        replies.delete(id)
+        return
+      }
+      replies.set(id, reply)
+      // A reply that appears is new from its first row; one that grows says
+      // more only when its text changed, never when it reflowed.
+      const added = !previous
+        ? reply.rows
+        : previous.contentRevision === reply.contentRevision
+          ? 0
+          : Math.max(0, reply.rows - previous.rows)
+      // Following the tail counts nothing, so no update (committedRef). The
+      // reply may have grown without re-rendering ScrollView, which does not
+      // measure on its own while pinned: measure so the size can catch up.
+      if (committedRef.current.view.intent.stick) {
+        if (reply.rows !== previous?.rows) remeasureRef.current?.()
+        return
+      }
+      if (added === 0) return
+      setView((current) =>
+        current.intent.stick
+          ? current
+          : {
+              ...current,
+              newRowsBelow: current.newRowsBelow + added,
+              seenLiveRows: current.seenLiveRows + added,
+            }
+      )
+    },
+    [setView]
+  )
 
   const jumpBottom = useCallback(() => {
     setView((current) => moveTo(current, scrollToBottom(), 0))
-  }, [])
+  }, [setView])
 
   return {
     offset: effectiveTop(view.intent, sizes.content, sizes.viewport),
     hidden: hiddenRows(view.intent, sizes.content, sizes.viewport),
     atBottom: atBottom(view.intent, sizes.content, sizes.viewport),
+    following: view.intent.stick,
     viewportRows: sizes.viewport,
     newRowsBelow: view.newRowsBelow,
     setBlockMetrics,
     reportLiveReply,
     blockIndex,
     measure,
+    remeasureRef,
     pageUp,
     pageDown,
     halfPageUp,

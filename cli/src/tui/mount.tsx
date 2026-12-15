@@ -56,6 +56,7 @@ import {
 } from "../config/schema"
 import type { CreateSession } from "./hooks/useAgentSession"
 import type { ResolvedConfig } from "../config/schema"
+import { INK_MAX_FPS } from "./state/stream-batcher"
 
 export interface RenderTuiDeps {
   config: ResolvedConfig
@@ -244,6 +245,9 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
         // FrameBuffer now tracks row-level incremental updates (P03), so Ink 7
         // incremental rendering can stay enabled for lower SSH/tmux bandwidth.
         incrementalRendering: true,
+        // Streamed deltas are batched to 30 commits/s, so this cap only lets
+        // keystrokes draw at once instead of waiting out a streaming frame.
+        maxFps: INK_MAX_FPS,
         kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] },
         onRender: ({ renderTime }) => recordRenderDuration(renderTime),
         isScreenReaderEnabled: config.screenReader ?? false,

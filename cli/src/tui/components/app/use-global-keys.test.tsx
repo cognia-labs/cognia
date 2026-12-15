@@ -672,7 +672,7 @@ function fakeSelection(over: Partial<SelectionController> = {}) {
 }
 
 describe("useGlobalKeys — text selection", () => {
-  function cardDeps(selection: SelectionController) {
+  function cardDeps(selection: SelectionController, over: Partial<GlobalKeysDeps> = {}) {
     mockPos.mockReturnValue({ top: 0, left: 0 })
     return buildDeps({
       fullscreen: true,
@@ -684,6 +684,7 @@ describe("useGlobalKeys — text selection", () => {
         state: { find: null },
         cellIdAtContentRow: jest.fn(() => "tool-1"),
       } as unknown as TranscriptCursor,
+      ...over,
     })
   }
 
@@ -699,6 +700,28 @@ describe("useGlobalKeys — text selection", () => {
     )
     act(() => __fireInput("[<0;5;3m"))
     expect(deps.dispatch).toHaveBeenCalledWith({ type: "TOGGLE_COLLAPSE", id: "tool-1" })
+  })
+
+  it("hit-tests the rows the pinned layout shows while following the tail", () => {
+    // The mock measures the content 24 rows tall; the viewport (10 rows) starts
+    // on screen row 4, so the pinned layout puts content row 14 there. The
+    // committed offset (5) trails the newest rows, as it may while following.
+    const press = (row: number) => {
+      const selection = fakeSelection()
+      const deps = cardDeps(selection, {
+        scroll: { following: true, offset: 5, viewportRows: 10 } as unknown as ScrollController,
+      })
+      mockPos.mockReturnValue({ top: 4 - 14, left: 0 })
+      const view = render(<Harness deps={deps} />)
+      act(() => __fireInput(`[<0;5;${row}M`))
+      act(() => __fireInput(`[<0;5;${row}m`))
+      view.unmount()
+      return deps.dispatch
+    }
+    // Screen row 6 shows content row 16: on screen, so the card toggles.
+    expect(press(7)).toHaveBeenCalledWith({ type: "TOGGLE_COLLAPSE", id: "tool-1" })
+    // Screen row 2 is above the viewport (content row 12 is hidden).
+    expect(press(3)).not.toHaveBeenCalledWith(expect.objectContaining({ type: "TOGGLE_COLLAPSE" }))
   })
 
   it("lets a drag that starts on a card select its text instead of toggling it (T30)", () => {

@@ -13,6 +13,7 @@ import { applyMouseMode, enterAltScreen, exitAltScreen, resetMouse } from "../sc
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { CreateSession } from "../hooks/useAgentSession"
 import { emptyScenarioRecord, scenarioCreateSession, type ConversationScenario } from "./scenario"
+import { INK_MAX_FPS } from "../state/stream-batcher"
 
 /** The scenario file the driver wrote, when this run is a scripted conversation. */
 const SCENARIO_ENV = "COGNIA_PTY_SCENARIO"
@@ -270,6 +271,7 @@ const instance = render(
     // every frame until unmount when CI is set, leaving the driver blind.
     interactive: true,
     incrementalRendering: false,
+    maxFps: INK_MAX_FPS,
     onRender: ({ renderTime }) => recordRenderDuration(renderTime),
     isScreenReaderEnabled: config.screenReader ?? false,
   }

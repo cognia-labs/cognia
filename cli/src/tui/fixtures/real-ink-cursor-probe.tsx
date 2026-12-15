@@ -78,7 +78,12 @@ function Fullscreen({ children }: { children: React.ReactNode }) {
           overlayOpen={false}
           overlays={null}
           transcript={
-            <ScrollView offset={scroll.offset} onMeasure={scroll.measure}>
+            <ScrollView
+              offset={scroll.offset}
+              pinned={scroll.following}
+              onMeasure={scroll.measure}
+              remeasureRef={scroll.remeasureRef}
+            >
               <Text>{Array.from({ length: 30 }, (_, i) => `item-${i}`).join("\n")}</Text>
             </ScrollView>
           }

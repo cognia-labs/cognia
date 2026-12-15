@@ -12,9 +12,20 @@
  *
  * After every render we measure both boxes and hand the heights back via
  * `onMeasure`, which the scroll controller uses to clamp the offset and keep the
- * view pinned to the bottom. Measurement degrades gracefully to 0 (render
- * everything, no clip) when a ref isn't laid out yet — e.g. under the jsdom test
- * mock where there is no real Yoga layout.
+ * view pinned to the bottom.
+ *
+ * `pinned` (following the tail) lets Yoga place the content instead: the
+ * viewport packs its children at the end, so the content's last row sits on the
+ * viewport's last row in the same layout pass that grew it, without waiting for
+ * a measurement to move the margin. A filler after the content takes the free
+ * space when everything fits, so short content still starts at the top. Pinned
+ * growth then changes nothing this pane draws, so the pane stops re-rendering
+ * for it (that was a second commit, and an Ink frame, per streamed delta); the
+ * streamed reply asks for a measurement through `remeasureRef` instead.
+ *
+ * Measurement degrades gracefully to 0 (render everything, no clip) when a ref
+ * isn't laid out yet — e.g. under the jsdom test mock where there is no real
+ * Yoga layout.
  */
 import React, { useCallback, useEffect, useRef } from "react"
 import { Box, measureElement, useBoxMetrics, type DOMElement } from "ink"
@@ -27,17 +38,25 @@ export function measuredHeight(el: DOMElement | null): number {
 
 export function ScrollView({
   offset,
+  pinned = false,
   onMeasure,
+  remeasureRef,
   contentRef: externalContentRef,
   children,
 }: {
   /** Rows to hide above the viewport (from the scroll controller). */
   offset: number
+  /** Keep the content's bottom on the viewport's bottom by layout, ignoring
+   * `offset`, so growth shows in the commit that adds it. */
+  pinned?: boolean
   /** Reports measured `(contentHeight, viewportHeight)` after layout. */
   onMeasure: (contentHeight: number, viewportHeight: number) => void
-  /** Optional forward of the inner content box (whose `marginTop={-offset}`
-   * already encodes the scroll position) so the App can read its absolute top
-   * and map a click row to a transcript cell. */
+  /** Receives a function that measures now and reports through `onMeasure`,
+   * for content that grows without re-rendering this pane while pinned. */
+  remeasureRef?: React.MutableRefObject<(() => void) | null>
+  /** Optional forward of the inner content box (whose laid-out top already
+   * encodes the scroll position) so the App can read its absolute top and map
+   * a click row to a transcript cell. */
   contentRef?: React.MutableRefObject<DOMElement | null>
   children: React.ReactNode
 }) {
@@ -59,8 +78,18 @@ export function ScrollView({
   // A child that re-renders on its own (Inflight's paced streaming reveal)
   // changes the content height without re-rendering this pane. Ink's box
   // metrics follow every layout commit, so tracking the content box re-renders
-  // the pane, and runs the measure below, whenever that height moves.
-  useBoxMetrics(contentRef)
+  // the pane, and runs the measure below, whenever that height moves. Pinned,
+  // only the viewport is tracked (resizes), and growth comes via remeasureRef.
+  useBoxMetrics(pinned ? viewportRef : contentRef)
+
+  useEffect(() => {
+    if (!remeasureRef) return
+    remeasureRef.current = () =>
+      onMeasure(measuredHeight(contentRef.current), measuredHeight(viewportRef.current))
+    return () => {
+      remeasureRef.current = null
+    }
+  }, [remeasureRef, onMeasure])
 
   // Runs after every render (no deps): re-measure so streamed output and window
   // resizes keep the offset accurate. `onMeasure` ignores unchanged values, so
@@ -70,10 +99,17 @@ export function ScrollView({
   })
 
   return (
-    <Box ref={viewportRef} flexGrow={1} flexDirection="column" overflow="hidden">
-      <Box ref={setContent} flexDirection="column" flexShrink={0} marginTop={-offset}>
+    <Box
+      ref={viewportRef}
+      flexGrow={1}
+      flexDirection="column"
+      overflow="hidden"
+      justifyContent={pinned ? "flex-end" : "flex-start"}
+    >
+      <Box ref={setContent} flexDirection="column" flexShrink={0} marginTop={pinned ? 0 : -offset}>
         {children}
       </Box>
+      {pinned ? <Box flexGrow={1} flexShrink={1} flexBasis={0} /> : null}
     </Box>
   )
 }

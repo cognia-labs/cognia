@@ -765,6 +765,85 @@ it("mounts only the visible rows of a long in-flight reply and follows its tail 
   expect(output).toContain("live window followed the tail")
 }, 35000)
 
+it("draws streamed rows in the commit that adds them while following the tail (real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'}];
+    const streaming=text=>({...base,cells,inflight:{text,thinking:'',tools:[]}});
+    // View sets ctl.scroll on every render it makes, its own state updates too.
+    let renders=0, current;
+    Object.defineProperty(ctl,'scroll',{get(){return current},set(value){renders++;current=value}});
+    const counted=(state)=>view(state);
+    // Ink frames: a commit made only to re-measure costs a whole frame too.
+    let frames=0;
+    app=render(counted(streaming(items(0,300))),{...${REAL_INK_OPTIONS},onRender(){frames++}});
+    try {
+      await settle();
+      assert.equal(replyMarkers().at(-1),'R0299',screen().join('\\n'));
+      // Small deltas, many in a row: each frame shows its own tail, and none
+      // waits for a measurement to move the view (one render per delta, not
+      // two), until the uncommitted growth nears a viewport.
+      let end=300, commits=0;
+      for (let step=0;step<12;step++) {
+        end+=2;
+        const before=renders, framesBefore=frames;
+        app.rerender(counted(streaming(items(0,end))));
+        await app.waitUntilRenderFlush();
+        assert.equal(replyMarkers().at(-1),'R'+String(end-1).padStart(4,'0'),'step '+step+'\\n'+screen().join('\\n'));
+        await settle();
+        const extra=renders-before-1;
+        assert.ok(extra===0||extra===1,'step '+step+' renders '+(renders-before));
+        // One frame per delta, two when the size catches up.
+        assert.equal(frames-framesBefore,1+extra,'step '+step+' frames '+(frames-framesBefore));
+        commits+=extra;
+        assert.equal(replyMarkers().at(-1),'R'+String(end-1).padStart(4,'0'),'step '+step+'\\n'+screen().join('\\n'));
+        assert.equal(ctl.scroll.atBottom,true);
+      }
+      // 24 rows over a viewport of about a dozen: the size caught up twice at
+      // most, where it used to catch up after every delta.
+      assert.ok(commits>=1&&commits<=2,'measurement commits '+commits);
+      // A jump of a viewport or more commits with the frame, and still shows
+      // the tail.
+      app.rerender(counted(streaming(items(0,end+40)))); await settle();
+      assert.equal(replyMarkers().at(-1),'R'+String(end+39).padStart(4,'0'),screen().join('\\n'));
+      // Leaving the tail starts from the newest geometry: one page up shows
+      // rows just above the tail, not a stale offset's.
+      ctl.scroll.pageUp(); await settle();
+      const shown=replyMarkers().map(m=>Number(m.slice(1)));
+      assert.ok(shown.length>0&&shown.at(-1)<end+39&&shown.at(-1)>end+39-30,screen().join('\\n'));
+      assert.equal(ctl.scroll.atBottom,false);
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('pinned tail drawn in one commit');
+  `)
+  expect(output).toContain("pinned tail drawn in one commit")
+}, 35000)
+
+it("windows a reply streaming into a queued cell below settled ones (real Ink)", () => {
+  const output = runRegionProbe(`${REAL_SCROLL_SETUP}
+    const cells=[{id:'q',kind:'user',text:'question'}];
+    const settledNote={id:'note',kind:'assistant',raw:Array.from({length:40},(_,i)=>'S'+String(i).padStart(3,'0')).join('\\n\\n')};
+    const todo={id:'todo',kind:'todo',todos:Array.from({length:8},(_,i)=>({content:'Task '+i,status:'completed'}))};
+    const queued=text=>({...base,cells,inflight:{text:'',thinking:'',tools:[]},pendingCells:[settledNote,todo,{id:'late',kind:'assistant',raw:text}]});
+    app=render(view(queued(items(0,600))),${REAL_INK_OPTIONS});
+    try {
+      await settle();
+      assert.equal(replyMarkers().at(-1),'R0599',screen().join('\\n'));
+      // Page up through the reply: every screen shows consecutive rows, so
+      // the window starts where the settled cells above it end.
+      for (let page=0;page<3;page++) {
+        ctl.scroll.pageUp(); await settle();
+        const shown=replyMarkers().map(m=>Number(m.slice(1)));
+        assert.ok(shown.length>3,'page '+page+'\\n'+screen().join('\\n'));
+        shown.forEach((n,i)=>i===0||assert.equal(n,shown[i-1]+1,'page '+page+'\\n'+screen().join('\\n')));
+      }
+      ctl.scroll.toBottom(); await settle();
+      app.rerender(view(queued(items(0,603)))); await settle();
+      assert.equal(replyMarkers().at(-1),'R0602',screen().join('\\n'));
+    } finally { app.unmount();await app.waitUntilExit();app.cleanup() }
+    console.log('queued reply windowed');
+  `)
+  expect(output).toContain("queued reply windowed")
+}, 35000)
+
 it("keeps a scrolled-up reader put while the reply streams and counts its new rows (B01, real Ink)", () => {
   const output = runRegionProbe(`${REAL_SCROLL_SETUP}
     const cells=[{id:'q',kind:'user',text:'question'}];

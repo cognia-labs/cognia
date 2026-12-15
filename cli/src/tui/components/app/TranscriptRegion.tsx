@@ -168,7 +168,13 @@ export function TranscriptRegion({
             between the banner and the composer. The live turn is drawn by the
             virtualized transcript, right below the committed rows, so its
             streamed reply is windowed in the same coordinates as the history. */}
-        <ScrollView offset={scroll.offset} onMeasure={scroll.measure} contentRef={scrollContentRef}>
+        <ScrollView
+          offset={scroll.offset}
+          pinned={scroll.following}
+          onMeasure={scroll.measure}
+          remeasureRef={scroll.remeasureRef}
+          contentRef={scrollContentRef}
+        >
           <VirtualizedTranscript
             cells={state.cells}
             width={columns}

@@ -36,6 +36,43 @@ describe("ScrollView", () => {
     expect(onMeasure).toHaveBeenCalledWith(24, 24)
   })
 
+  it("packs the content at the end when pinned, with a filler for short content", () => {
+    const { container, rerender } = render(
+      <ScrollView offset={7} pinned onMeasure={() => {}}>
+        <span>tail</span>
+      </ScrollView>
+    )
+    const viewport = container.firstElementChild as HTMLElement
+    expect(viewport.dataset.justifyContent).toBe("flex-end")
+    expect(viewport.children).toHaveLength(2)
+    expect((viewport.children[1] as HTMLElement).dataset.flexGrow).toBe("1")
+    expect(viewport.children[1].textContent).toBe("")
+
+    rerender(
+      <ScrollView offset={7} onMeasure={() => {}}>
+        <span>tail</span>
+      </ScrollView>
+    )
+    expect(viewport.dataset.justifyContent).toBe("flex-start")
+    expect(viewport.children).toHaveLength(1)
+  })
+
+  it("installs a measure-now in remeasureRef and removes it on unmount", () => {
+    const onMeasure = jest.fn()
+    const remeasureRef: React.MutableRefObject<(() => void) | null> = { current: null }
+    const { unmount } = render(
+      <ScrollView offset={0} pinned onMeasure={onMeasure} remeasureRef={remeasureRef}>
+        <span>body</span>
+      </ScrollView>
+    )
+    onMeasure.mockClear()
+    remeasureRef.current?.()
+    // The ink mock's measureElement returns a fixed 80×24 box for both refs.
+    expect(onMeasure).toHaveBeenCalledWith(24, 24)
+    unmount()
+    expect(remeasureRef.current).toBeNull()
+  })
+
   it("forwards the content box node to an external contentRef", () => {
     const contentRef = React.createRef<DOMElement>() as React.MutableRefObject<DOMElement | null>
     render(

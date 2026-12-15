@@ -84,7 +84,7 @@ TUI 有两种布局模型,由 `config.layout` 选择,并可经 **`/layout`** 运
 
 `fullscreen` 现通过与宽度相关的 `TerminalBlock` 和前缀和 block index 渲染，只挂载可见 cell 以及上下各两个 viewport 的 overscan。viewport 以 cell id 与 cell 内行号锚定，因此 resize 校正和流式追加不会拉走已向上滚动的读者；`End` 或 `G` 会恢复 follow-tail。旧的整段 transcript renderer 及其 `COGNIA_TUI_RENDERER=legacy` 开关已删除。`/transcript` 在两种布局中都可打开完整、可搜索、可复制的记录。
 
-仍在流式输出的回复也以同样方式虚拟化：`StreamingReplyBlock` 把它排成与提交后 cell 完全相同的 block，只重排尚未结束的尾部，并且只挂载 viewport 附近的行。读者向上滚动时，回复新增的行计入“· N new”，回复提交时视图也不会跳动。
+仍在流式输出的回复也以同样方式虚拟化：`StreamingReplyBlock` 把它排成与提交后 cell 完全相同的 block，只重排尚未结束的尾部，并且只挂载 viewport 附近的行。读者向上滚动时，回复新增的行计入“· N new”，回复提交时视图也不会跳动。跟随末尾时，`ScrollView` 通过布局把内容底部钉在视口底部（`pinned`），流式新增的行在添加它们的那一帧就会出现；滚动状态只在增长接近一个视口时才追上。流式增量最多每 33 ms 合并成一次 reducer 提交（`state/stream-batcher.ts`），Ink 每秒最多绘制 120 帧，因此流式输出期间键入的字符会立即绘制，不必等 Ink 的帧窗口结束。
 
 ### 回合进行中输入的消息
 

@@ -36,7 +36,12 @@ function Pane() {
   const scroll = useScroll()
   return (
     <Box height={stdout.rows} flexDirection="column">
-      <ScrollView offset={scroll.offset} onMeasure={scroll.measure}>
+      <ScrollView
+        offset={scroll.offset}
+        pinned={scroll.following}
+        onMeasure={scroll.measure}
+        remeasureRef={scroll.remeasureRef}
+      >
         <Growing />
       </ScrollView>
     </Box>

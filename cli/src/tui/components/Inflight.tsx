@@ -206,11 +206,15 @@ function ViewportLive({
 }) {
   const headRef = React.useRef<DOMElement | null>(null)
   const headBox = useBoxMetrics(headRef)
-  const settledRef = React.useRef<DOMElement | null>(null)
-  const settledBox = useBoxMetrics(settledRef)
   // Text that arrives while cells are queued streams into the last of them.
   const last = pending.at(-1)
   const streaming = last?.kind === "assistant" ? last : undefined
+  const settledRef = React.useRef<DOMElement | null>(null)
+  const untracked = React.useRef<DOMElement | null>(null)
+  // Only that reply's first row needs the settled cells' box. The box sits
+  // below the main reply, so its top moves with every row that reply streams:
+  // tracking it regardless re-rendered this region, an extra Ink frame, per delta.
+  const settledBox = useBoxMetrics(streaming ? settledRef : untracked)
   const settled = streaming ? pending.slice(0, -1) : pending
   const afterReply = settled[0] ?? streaming
   const rows = { top: viewport.top, rows: viewport.rows }
