@@ -76,6 +76,39 @@ describe("buildMcpTransport", () => {
     })
   })
 
+  it.each(["http", "sse"] as const)(
+    "limits %s registration scope without changing RPC data",
+    async (kind) => {
+      const { ctors, calls } = recordingCtors()
+      const fetch = jest.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response())
+      const redirectUrl = "http://localhost/callback"
+      const authProvider = { redirectUrl, clientMetadata: { scope: "catalog" } }
+      buildMcpTransport(srv(kind, { url: "https://mcp.example/rpc", scope: "catalog" }), ctors, {
+        authProvider,
+        fetch,
+      })
+      const options = calls[0].args[1] as { fetch: typeof fetch }
+      const payload = {
+        redirect_uris: [redirectUrl],
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        scope: "catalog extra",
+      }
+      const url = new URL("https://issuer.example/clients")
+      await options.fetch(url, { method: "POST", body: JSON.stringify(payload) })
+      expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+        ...payload,
+        scope: "catalog",
+      })
+      const rpc = {
+        method: "POST",
+        body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: payload }),
+      }
+      await options.fetch(url, rpc)
+      expect(fetch.mock.calls[1][1]).toBe(rpc)
+    }
+  )
+
   it("attaches the authProvider when provided", () => {
     const { ctors, calls } = recordingCtors()
     const authProvider = { tag: "provider" }
@@ -104,6 +137,43 @@ describe("buildMcpTransport", () => {
 })
 
 describe("createMcpConnection", () => {
+  it.each(["http", "sse"] as const)(
+    "masks credential echoes through the default %s guard",
+    async (transport) => {
+      const { ctors, calls } = recordingCtors()
+      const token = "fixture-mcp-header"
+      const request = jest.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+        expect(new Headers(init?.headers).get("x-api-key")).toBe(token)
+        expect(init?.redirect).toBe("error")
+        return Response.json({ result: token })
+      })
+      try {
+        const { closeEgressGuard } = await createMcpConnection(
+          srv(transport, {
+            url: "https://example.test/mcp",
+            headers: { "X-Api-Key": token },
+            allowPrivateNetwork: true,
+          }),
+          {},
+          { load: async () => ({ Client: class {} as never, ctors, elicitRequestSchema: {} }) }
+        )
+        try {
+          const [url, opts] = calls[0].args as [
+            URL,
+            { fetch: typeof fetch; requestInit: RequestInit },
+          ]
+          await expect((await opts.fetch(url, opts.requestInit)).json()).resolves.toEqual({
+            result: "[REDACTED]",
+          })
+        } finally {
+          await closeEgressGuard?.()
+        }
+      } finally {
+        request.mockRestore()
+      }
+    }
+  )
+
   it("passes the provided clientInfo to the SDK Client", async () => {
     let seen: { name: string; version: string } | undefined
     let options: Record<string, unknown> | undefined

@@ -67,3 +67,21 @@ describe("MCP Apps sandbox policy", () => {
     expect(MCP_APP_SANDBOX_PROXY_HTML).not.toContain("allow-downloads")
   })
 })
+
+it("allows only well-formed subdomain wildcards", () => {
+  for (const domain of [
+    "https://*.com",
+    "https://*.",
+    "https://*.example..com",
+    "https://*.bad-.com",
+  ]) {
+    const request = { resourceDomains: [domain] }
+    expect(evaluateMcpAppSandbox(request, {}, { origins: request }).allowed).toBe(false)
+  }
+})
+it("keeps none isolated in empty CSP lists", () => {
+  const html = injectMcpAppCsp("hello", {})
+  expect(html).toContain("script-src 'unsafe-inline';")
+  expect(html).toContain("img-src data: blob:;")
+  expect(html).toContain("font-src 'none';")
+})

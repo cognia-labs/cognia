@@ -41,7 +41,7 @@ function project(
 ): unknown {
   const root: RawVsCodeConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = {}
+  const next: Record<string, unknown> = Object.create(null)
 
   if (root.servers && typeof root.servers === "object") {
     for (const [name, value] of Object.entries(root.servers)) {

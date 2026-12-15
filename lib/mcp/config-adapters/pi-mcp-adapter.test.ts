@@ -183,4 +183,38 @@ describe("project", () => {
   it("defaults to the canonical key on a fresh file", () => {
     expect(project(null, [])).toEqual({ mcpServers: {} })
   })
+
+  it("preserves Pi-owned per-server fields (protocol 2026-07-28, exposure, auth, oauth) when syncing a managed server", () => {
+    const existing = {
+      mcpServers: {
+        radius: {
+          url: "https://old.example.com/mcp",
+          protocol: "2026-07-28",
+          exposure: "codemode",
+          auth: { provider: "radius" },
+          description: "Radius MCP",
+          timeout: 30000,
+        },
+      },
+    }
+    const out = project(
+      existing,
+      [
+        server({
+          name: "radius",
+          transport: "http",
+          config: { url: "https://new.example.com/mcp" },
+        }),
+      ],
+      new Set(["radius"])
+    ) as { mcpServers: Record<string, Record<string, unknown>> }
+    expect(out.mcpServers.radius).toEqual({
+      url: "https://new.example.com/mcp",
+      protocol: "2026-07-28",
+      exposure: "codemode",
+      auth: { provider: "radius" },
+      description: "Radius MCP",
+      timeout: 30000,
+    })
+  })
 })

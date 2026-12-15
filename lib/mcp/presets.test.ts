@@ -1,6 +1,15 @@
 import { applyPresetFields, getPreset, MCP_PRESETS } from "./presets"
 
 describe("MCP_PRESETS catalog", () => {
+  it("adds Treg with explicit catalog-only consent and no embedded headers", () => {
+    const preset = getPreset("treg")!
+    expect(preset).toMatchObject({ transport: "http", auth: "oauth", fields: [] })
+    expect(applyPresetFields(preset, {})).toEqual({
+      url: "https://treg.to/mcp/",
+      scope: "treg:catalog",
+    })
+  })
+
   it("has unique IDs", () => {
     const ids = MCP_PRESETS.map((p) => p.id)
     expect(new Set(ids).size).toBe(ids.length)

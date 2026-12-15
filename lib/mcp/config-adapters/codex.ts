@@ -73,7 +73,7 @@ function project(
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
 
   // Merge whichever map the file used; canonicalize on the way out.
-  const merged: Record<string, unknown> = { ...pickServerMap(root) }
+  const merged: Record<string, unknown> = Object.assign(Object.create(null), pickServerMap(root))
   // If the file used the typo'd key, drop it so we don't leave a dupe.
   const nextRoot: RawCodexConfig = { ...root }
   delete nextRoot["mcp.servers"]

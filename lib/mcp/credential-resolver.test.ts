@@ -1,9 +1,13 @@
+/** @jest-environment node */
+jest.mock("@/lib/execution/personal-marks", () => ({
+  markPersonalCredential: jest.fn(async () => undefined),
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
   resolveRunActingIdentity: jest.fn(),
 }))
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-/** @jest-environment node */
+import { markPersonalCredential } from "@/lib/execution/personal-marks"
 import type { McpServer } from "@cognia/agent-config-types"
 
 import { resolveMcpRuntimeCredential } from "./credential-resolver"
@@ -158,13 +162,30 @@ it("keeps operator SecretRefs service-only and refuses refresh after authority c
     authorizingPrincipal: { kind: "local-person" },
     requesters: [],
   } as never)
+  const credentialContext = { sessionId: "s", executionRunId: "r" }
   const refresh = jest.fn()
+  jest.mocked(markPersonalCredential).mockRejectedValueOnce(new Error("mark unavailable"))
+  await expect(
+    resolveMcpRuntimeCredential(server(), {
+      isDesktop: () => true,
+      credentialContext,
+      loadEntry,
+      status: async () => ({ hasTokens: true }),
+    })
+  ).rejects.toMatchObject({ decision: { reason: "mark-unavailable" } })
+  expect(loadEntry).not.toHaveBeenCalled()
   const resolved = await resolveMcpRuntimeCredential(server(), {
     isDesktop: () => true,
     loadEntry: async () => ({ accessToken: "initial" }),
     refresh,
-    credentialContext: { sessionId: "s", executionRunId: "r" },
+    credentialContext,
   })
+  expect(markPersonalCredential).toHaveBeenLastCalledWith(
+    credentialContext,
+    expect.anything(),
+    expect.anything(),
+    "mcp-oauth"
+  )
   jest
     .mocked(resolveRunActingIdentity)
     .mockResolvedValue({ trigger: "external-event", requesters: [] } as never)

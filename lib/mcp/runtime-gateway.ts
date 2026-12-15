@@ -1,10 +1,12 @@
 import type {
+  McpCachedToolEntry,
   McpCapabilityCacheRow,
   McpMetricsEvent,
   McpRuntimeStatusSnapshot,
   McpServer,
 } from "@cognia/agent-config-types"
 
+import { ProviderHealth } from "@cognia/web-search/provider-health"
 import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import { fingerprintMcpDefinition } from "./server-definition"
@@ -12,6 +14,7 @@ import { openMcpClient, type McpClientInfo, type OpenedMcp } from "./transport"
 import { gatewayDenial, type McpExecutionGrant, type McpExecutionSurface } from "./policy"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 
+const DISCOVERY_WINDOW_MS = 5 * 60_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_TOOL_TIMEOUT_MS = 60_000
 const DEFAULT_CAPABILITY_TTL_MS = 5 * 60_000
@@ -139,6 +142,8 @@ function emptyMetrics(): McpRuntimeMetricsSnapshot {
 }
 
 export class McpRuntimeGateway {
+  private readonly discoveryWindows = new Map<string, number>()
+  private readonly discoveryHealth: ProviderHealth
   private readonly open: typeof openMcpClient
   private readonly now: () => number
   private readonly connectTimeoutMs: number
@@ -157,6 +162,7 @@ export class McpRuntimeGateway {
   constructor(options: RuntimeGatewayOptions = {}) {
     this.open = options.open ?? openMcpClient
     this.now = options.now ?? (() => Date.now())
+    this.discoveryHealth = new ProviderHealth({ enabled: true, failureThreshold: 3 }, this.now)
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this.toolTimeoutMs = options.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS
     this.capabilityTtlMs = options.capabilityTtlMs ?? DEFAULT_CAPABILITY_TTL_MS
@@ -179,6 +185,46 @@ export class McpRuntimeGateway {
     return () => this.metricsListeners.delete(listener)
   }
 
+  /** Reuse the gateway's session observations when projecting a cold cache.
+   * The host sends only an advisory bucket. This never opens a transport. */
+  async projectCachedTools(
+    servers: ReadonlyArray<Pick<McpServer, "name" | "managedBy" | "toolRiskRules">>,
+    cached: Record<string, McpCachedToolEntry[]>,
+    sessionId?: string
+  ) {
+    const { withReviewedReadRoutes } = await import("@/lib/external-services/routing")
+    const now = this.now()
+    return withReviewedReadRoutes(servers, cached, (server, tool) => {
+      if (!sessionId) return 0
+      const key = JSON.stringify([sessionId, server, tool])
+      const started = this.discoveryWindows.get(key)
+      if (started === undefined || now - started >= DISCOVERY_WINDOW_MS) return 0
+      const row = this.discoveryHealth.snapshotAll([key])[key]!
+      if (row.totalFailures + row.totalSuccesses < 3) return 0
+      return row.circuitBreakerOpen || row.successRate < 0.5 ? -1 : row.successRate >= 0.9 ? 1 : 0
+    })
+  }
+
+  private recordDiscoveryOutcome(event: McpMetricsEvent) {
+    if (!event.sessionId || !event.server || !event.toolName) return
+    if (event.event !== "tool_call" && event.event !== "tool_error") return
+    if (event.event === "tool_error" && !/^HTTP (?:429|5\d\d|5xx)$/.test(event.error ?? "")) return
+    const key = JSON.stringify([event.sessionId, event.server, event.toolName])
+    const now = this.now()
+    const windows = this.discoveryWindows
+    if (now - (windows.get(key) ?? -Infinity) >= DISCOVERY_WINDOW_MS) {
+      windows.delete(key)
+      this.discoveryHealth.reset(key)
+      if (windows.size >= 512) {
+        const oldest = windows.keys().next().value!
+        windows.delete(oldest)
+        this.discoveryHealth.reset(oldest)
+      }
+      windows.set(key, now)
+    }
+    this.discoveryHealth.recordResult(key, event.event === "tool_call")
+  }
+
   getMetricsSnapshot(): McpRuntimeMetricsSnapshot {
     return { ...this.metrics }
   }
@@ -189,6 +235,7 @@ export class McpRuntimeGateway {
    * circuit-breaker activity.
    */
   recordExternalMetric(event: McpMetricsEvent): void {
+    this.recordDiscoveryOutcome(event)
     const scopeId = event.sessionId || "sidecar"
     switch (event.event) {
       case "connect":

@@ -15,6 +15,8 @@ export interface McpPreset {
   /** One- or two-letter glyph or emoji shown in the gallery card. */
   icon: string
   transport: McpTransport
+  /** After adding the disabled server, offer the existing interactive grant flow. */
+  auth?: "oauth"
   /** Default config — has placeholder tokens that fields above replace. */
   config: Record<string, unknown>
   /** Fields the user must fill in before save. */
@@ -275,6 +277,20 @@ export const MCP_PRESETS: McpPreset[] = [
     tags: ["util"],
   },
   {
+    id: "treg",
+    name: "Treg",
+    description:
+      "Search the Treg catalog and inspect prices. Authorize with OAuth for catalog access only.",
+    icon: "T",
+    transport: "http",
+    auth: "oauth",
+    // Omitting scope also requests team data and metered calls.
+    config: { url: "https://treg.to/mcp/", scope: "treg:catalog" },
+    fields: [],
+    docsUrl: "https://treg.to/integrate.md",
+    tags: ["search", "oauth"],
+  },
+  {
     id: "deepwiki",
     name: "DeepWiki",
     description:
@@ -375,7 +391,9 @@ export function applyPresetFields(
     const value = values[field.key] ?? ""
     if (field.placement === "env") {
       const env = (config.env as Record<string, string>) ?? {}
-      env[field.key] = value
+      // Preserve a non-empty default in `preset.config.env` when an optional
+      // field is omitted by the caller (e.g. GitLab's `GITLAB_API_URL`, P61).
+      if (value || !env[field.key]) env[field.key] = value
       config.env = env
     } else if (field.placement === "arg-replace" && field.token) {
       const args = (config.args as unknown[]) ?? []

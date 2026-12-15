@@ -64,7 +64,7 @@ function project(
 ): unknown {
   const root: RawOpencodeConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = {}
+  const next: Record<string, unknown> = Object.create(null)
 
   if (root.mcp && typeof root.mcp === "object") {
     for (const [name, value] of Object.entries(root.mcp)) {

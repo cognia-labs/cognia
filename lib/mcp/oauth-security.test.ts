@@ -46,6 +46,11 @@ describe("MCP OAuth credential security", () => {
       "read",
       "write",
     ])
+    const asArray = await resolveMcpOAuthCredentialPartition("figma", {
+      transport: "http",
+      config: { url: "https://mcp.example.com/mcp", scopes: ["write", " read ", "read"] },
+    })
+    expect(asArray.credentialKey).toBe(first.credentialKey)
     expect(first.credentialKey).toBe(same.credentialKey)
     expect(broader.credentialKey).not.toBe(first.credentialKey)
     expect(broader.endpointFingerprint).toBe(first.endpointFingerprint)

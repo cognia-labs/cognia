@@ -68,7 +68,7 @@ function project(
   // projects[*], etc.) is preserved verbatim.
   const root: RawClaudeConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = {}
+  const next: Record<string, unknown> = Object.create(null)
 
   if (root.mcpServers && typeof root.mcpServers === "object") {
     for (const [name, value] of Object.entries(root.mcpServers)) {

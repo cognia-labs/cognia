@@ -26,6 +26,7 @@
 import type { AgentId, McpTransport } from "@cognia/agent-config-types"
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import { denormalizeMcpEntry, normalizeMcpEntry } from "@/lib/mcp/config-adapters/shared"
+import { normalizeMcpOAuthScopes } from "@/lib/mcp/oauth-security"
 
 export interface McpTransferDraft {
   name: string
@@ -638,6 +639,11 @@ export interface InstallCommandInput {
   config: Record<string, unknown>
 }
 
+/** The supported install command grammars cannot carry OAuth scopes. */
+export function requiresPortableMcpJson(server: InstallCommandInput): boolean {
+  return server.transport !== "stdio" && normalizeMcpOAuthScopes(server).length > 0
+}
+
 /**
  * Render a server as an `mcp add` command for one agent CLI, or as a bare
  * shell line when `agent` names no CLI we know.
@@ -647,18 +653,21 @@ export interface InstallCommandInput {
  * terminal or a chat, and neither is a place to put a decrypted token.
  */
 export function buildMcpInstallCommand(server: InstallCommandInput, agent?: AgentId): string {
+  if (requiresPortableMcpJson(server)) {
+    throw new RangeError("MCP install commands cannot preserve OAuth scopes")
+  }
   const target = agent ? INSTALL_COMMAND_TARGETS[agent] : undefined
   const config = server.config ?? {}
   const parts: string[] = []
 
   if (!target) {
     // No CLI grammar for this agent — a runnable shell line is still useful.
-    if (server.transport !== "stdio") return String(renderValue(config.url) ?? "")
+    if (server.transport !== "stdio") return renderMcpConfigValue(config.url)
     for (const [key, value] of Object.entries(asRecord(config.env))) {
-      parts.push(`${key}=${shellQuote(renderValue(value) ?? "")}`)
+      parts.push(`${key}=${shellQuote(renderMcpConfigValue(value))}`)
     }
     parts.push(shellQuote(String(config.command ?? "")))
-    for (const arg of asArray(config.args)) parts.push(shellQuote(renderValue(arg) ?? ""))
+    for (const arg of asArray(config.args)) parts.push(shellQuote(renderMcpConfigValue(arg)))
     return parts.join(" ")
   }
 
@@ -668,11 +677,11 @@ export function buildMcpInstallCommand(server: InstallCommandInput, agent?: Agen
   }
   if (server.transport === "stdio") {
     for (const [key, value] of Object.entries(asRecord(config.env))) {
-      parts.push("--env", shellQuote(`${key}=${renderValue(value) ?? ""}`))
+      parts.push("--env", shellQuote(`${key}=${renderMcpConfigValue(value)}`))
     }
   } else {
     for (const [key, value] of Object.entries(asRecord(config.headers))) {
-      parts.push("--header", shellQuote(`${key}: ${renderValue(value) ?? ""}`))
+      parts.push("--header", shellQuote(`${key}: ${renderMcpConfigValue(value)}`))
     }
   }
   parts.push(shellQuote(server.name))
@@ -680,9 +689,9 @@ export function buildMcpInstallCommand(server: InstallCommandInput, agent?: Agen
   if (server.transport === "stdio") {
     if (target.separator) parts.push("--")
     parts.push(shellQuote(String(config.command ?? "")))
-    for (const arg of asArray(config.args)) parts.push(shellQuote(renderValue(arg) ?? ""))
+    for (const arg of asArray(config.args)) parts.push(shellQuote(renderMcpConfigValue(arg)))
   } else {
-    parts.push(shellQuote(renderValue(config.url) ?? ""))
+    parts.push(shellQuote(renderMcpConfigValue(config.url)))
   }
   return parts.join(" ")
 }
@@ -698,12 +707,12 @@ function asArray(value: unknown): unknown[] {
 }
 
 /** Render a config leaf, keeping a SecretRef as its locator, never its value. */
-function renderValue(value: unknown): string | null {
+export function renderMcpConfigValue(value: unknown): string {
   if (typeof value === "string") return value
   if (value && typeof value === "object" && "secretRef" in value) {
     return `\${${String((value as { secretRef: string }).secretRef)}}`
   }
-  return value === undefined || value === null ? null : String(value)
+  return String(value ?? "")
 }
 
 /**

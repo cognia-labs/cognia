@@ -1,7 +1,7 @@
 /**
  * Renderer-side wrappers for the desktop MCP-OAuth Tauri commands. The actual
  * token storage (OS keyring) and the interactive authorization flow live in
- * Rust (`src-tauri/src/mcp_oauth/`) + a Node helper; the renderer only ever
+ * Rust (`crates/cognia-companion-rpc/src/mcp_oauth/`) + a Node helper; the renderer only ever
  * calls these commands and never touches `node:fs` / loopback servers (the
  * static-export build forbids it).
  *
@@ -10,6 +10,7 @@
  * with a concrete endpoint never falls back because the former entry cannot
  * prove which origin issued it.
  */
+import { matchesMcpGrant } from "@cognia/agent-contracts/mcp-oauth"
 import {
   admitPersonalCredential,
   LOCAL_PERSON,
@@ -54,26 +55,34 @@ export interface McpOAuthResult {
   message: string
 }
 
-/** Whether a server currently has stored tokens (+ optional expiry). */
+interface NativeGrant {
+  scope?: string
+  expires_at_ms?: number | null
+}
+type NativeStatus = NativeGrant & { has_tokens: boolean }
+type NativeEntry = NativeGrant & { access_token?: string | null }
+
+function projectGrant(raw: NativeEntry | null, scopes?: string[]): McpOAuthEntry | undefined {
+  if (!raw?.access_token || !matchesMcpGrant(raw.scope, scopes?.join(" "))) return undefined
+  return { accessToken: raw.access_token, expiresAtMs: raw.expires_at_ms ?? undefined }
+}
+
+/** Whether the saved grant is usable under the server's current scope. */
 export async function mcpOAuthStatus(
   serverId: string,
   legacyName?: string,
   server?: McpServerDescriptor
 ): Promise<McpOAuthStatus> {
-  const credentialKey = server
-    ? (await resolveMcpOAuthCredentialPartition(serverId, server)).credentialKey
-    : serverId
-  const raw = await transport.call<{ has_tokens: boolean; expires_at_ms?: number | null }>(
-    "mcp_oauth_status",
-    { serverName: credentialKey }
-  )
+  const partition = server ? await resolveMcpOAuthCredentialPartition(serverId, server) : undefined
+  const credentialKey = partition?.credentialKey ?? serverId
+  const raw = await transport.call<NativeStatus>("mcp_oauth_status", { serverName: credentialKey })
   if (!raw.has_tokens && legacyName && legacyName !== serverId && credentialKey === serverId) {
-    const legacy = await transport.call<{ has_tokens: boolean; expires_at_ms?: number | null }>(
-      "mcp_oauth_status",
-      { serverName: legacyName }
-    )
+    const legacy = await transport.call<NativeStatus>("mcp_oauth_status", {
+      serverName: legacyName,
+    })
     return { hasTokens: legacy.has_tokens, expiresAtMs: legacy.expires_at_ms ?? undefined }
   }
+  if (!matchesMcpGrant(raw.scope, partition?.scopes.join(" "))) return { hasTokens: false }
   return { hasTokens: raw.has_tokens, expiresAtMs: raw.expires_at_ms ?? undefined }
 }
 
@@ -89,13 +98,11 @@ export async function mcpOAuthLoadEntry(
     person: LOCAL_PERSON,
   })
   if (!admission.ok) throw new PersonalCredentialRefusedError(admission)
-  const credentialKey = server
-    ? (await resolveMcpOAuthCredentialPartition(serverId, server)).credentialKey
-    : serverId
-  const raw = await transport.call<{
-    access_token?: string | null
-    expires_at_ms?: number | null
-  } | null>("mcp_oauth_load_entry", { serverName: credentialKey })
+  const partition = server ? await resolveMcpOAuthCredentialPartition(serverId, server) : undefined
+  const credentialKey = partition?.credentialKey ?? serverId
+  const raw = await transport.call<NativeEntry | null>("mcp_oauth_load_entry", {
+    serverName: credentialKey,
+  })
   if (
     (!raw || !raw.access_token) &&
     credentialKey === serverId &&
@@ -104,8 +111,7 @@ export async function mcpOAuthLoadEntry(
   ) {
     return mcpOAuthLoadEntry(legacyName, undefined, undefined, credentialContext)
   }
-  if (!raw?.access_token) return undefined
-  return { accessToken: raw.access_token, expiresAtMs: raw.expires_at_ms ?? undefined }
+  return projectGrant(raw, partition?.scopes)
 }
 
 /** Run a headless refresh (PKCE refresh token) and return the new entry. */
@@ -122,16 +128,12 @@ export async function mcpOAuthRefresh(
   const partition = await resolveMcpOAuthCredentialPartition(serverId, server)
   return runMcpOAuthRefreshSingleFlight(partition.credentialKey, async () => {
     const helperPath = await resolveHelperPath()
-    const raw = await transport.call<{
-      access_token?: string | null
-      expires_at_ms?: number | null
-    } | null>("mcp_oauth_refresh", {
+    const raw = await transport.call<NativeEntry | null>("mcp_oauth_refresh", {
       serverName: partition.credentialKey,
       server,
       helperPath,
     })
-    if (!raw || !raw.access_token) return undefined
-    return { accessToken: raw.access_token, expiresAtMs: raw.expires_at_ms ?? undefined }
+    return projectGrant(raw, partition.scopes)
   })
 }
 

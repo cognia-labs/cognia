@@ -64,6 +64,28 @@ function parse(value: unknown): McpImportDraft[] {
   return dropInvalidDrafts(out)
 }
 
+/** Connection keys owned by Cognia's MCP projection; all other keys belong to Pi. */
+const COGNIA_OWNED_TRANSPORT_KEYS = new Set([
+  "command",
+  "args",
+  "env",
+  "cwd",
+  "url",
+  "headers",
+  "type",
+  "transport",
+  "httpTransport",
+])
+
+function preservedPiServerFields(existing: unknown): Record<string, unknown> {
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) return {}
+  const kept: Record<string, unknown> = Object.create(null)
+  for (const [key, value] of Object.entries(existing as Record<string, unknown>)) {
+    if (!COGNIA_OWNED_TRANSPORT_KEYS.has(key)) kept[key] = value
+  }
+  return kept
+}
+
 function project(
   existing: unknown | null,
   servers: McpServer[],
@@ -78,7 +100,7 @@ function project(
   const root: RawPiMcpConfig = asRoot(existing) ?? {}
   const current = serversOf(asRoot(existing)) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = {}
+  const next: Record<string, unknown> = Object.create(null)
 
   for (const [name, value] of Object.entries(current)) {
     if (!managedSet.has(name)) next[name] = value
@@ -86,11 +108,14 @@ function project(
 
   for (const server of servers) {
     // Both native Pi and the legacy extension infer transport from command/url.
+    // Preserve Pi-owned per-server fields (e.g. Pi 1.8.0 `protocol: "2026-07-28"`,
+    // `exposure`, `toolExposure`, `oauth`, `auth`, `enabled`, `description`,
+    // `timeout`) from the existing file when Cognia does not override them.
     const entry = denormalizeMcpEntry(server.transport, server.config, { typeKey: null })
     delete entry.httpTransport
     delete entry.type
     delete entry.transport
-    next[server.name] = entry
+    next[server.name] = { ...preservedPiServerFields(current[server.name]), ...entry }
   }
 
   // Preserve every unmanaged top-level key: this file also carries the

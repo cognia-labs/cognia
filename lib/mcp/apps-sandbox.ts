@@ -26,13 +26,24 @@ export interface McpAppSandboxPolicy {
 
 function normalizeOrigin(value: string): string {
   const wildcard = value.match(/^(https:|wss:)\/\/\*\.([a-z0-9.-]+)$/i)
-  if (wildcard) return `${wildcard[1].toLowerCase()}//*.${wildcard[2].toLowerCase()}`
+  if (wildcard) {
+    const labels = wildcard[2].split(".")
+    if (
+      labels.length < 2 ||
+      wildcard[2].length > 253 ||
+      labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+    ) {
+      throw new Error("Invalid MCP App wildcard origin")
+    }
+    return value.toLowerCase()
+  }
   const parsed = new URL(value)
   const loopback = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
   if (!["https:", "wss:"].includes(parsed.protocol) && !(parsed.protocol === "http:" && loopback)) {
     throw new Error(`MCP App origin must use HTTPS/WSS or loopback HTTP: ${value}`)
   }
   if (
+    parsed.hostname.includes("*") ||
     parsed.username ||
     parsed.password ||
     parsed.pathname !== "/" ||
@@ -123,7 +134,7 @@ export const MCP_APP_SANDBOX_PROXY_HTML = `<!doctype html>
 
 export function injectMcpAppCsp(html: string, csp: McpUiResourceCsp): string {
   const connect = csp.connectDomains?.join(" ") || "'none'"
-  const resources = csp.resourceDomains?.join(" ") || "'none'"
+  const resources = csp.resourceDomains?.join(" ") ?? ""
   const frames = csp.frameDomains?.join(" ") || "'none'"
   const base = csp.baseUriDomains?.join(" ") || "'none'"
   return injectFrameCsp(
@@ -131,11 +142,11 @@ export function injectMcpAppCsp(html: string, csp: McpUiResourceCsp): string {
     serializeFrameCsp([
       ["default-src", "'none'"],
       ["connect-src", connect],
-      ["script-src", `'unsafe-inline' ${resources}`],
-      ["style-src", `'unsafe-inline' ${resources}`],
-      ["img-src", `data: blob: ${resources}`],
-      ["font-src", resources],
-      ["media-src", `blob: ${resources}`],
+      ["script-src", `'unsafe-inline' ${resources}`.trimEnd()],
+      ["style-src", `'unsafe-inline' ${resources}`.trimEnd()],
+      ["img-src", `data: blob: ${resources}`.trimEnd()],
+      ["font-src", resources || "'none'"],
+      ["media-src", `blob: ${resources}`.trimEnd()],
       ["frame-src", frames],
       ["base-uri", base],
       ["form-action", "'none'"],

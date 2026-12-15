@@ -62,7 +62,7 @@ function project(
 ): unknown {
   const root: RawZedConfig = asRoot(existing) ?? {}
   const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = {}
+  const next: Record<string, unknown> = Object.create(null)
 
   if (root.context_servers && typeof root.context_servers === "object") {
     for (const [name, value] of Object.entries(root.context_servers)) {
@@ -75,7 +75,7 @@ function project(
   }
 
   for (const server of servers) {
-    if (next[server.name] !== undefined) continue
+    if (Object.hasOwn(next, server.name)) continue
     next[server.name] = {
       // Zed has a first-class `enabled` flag, so honour the server's own
       // toggle instead of projecting a disabled server as live.

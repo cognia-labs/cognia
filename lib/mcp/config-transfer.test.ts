@@ -283,6 +283,20 @@ describe("shellQuote", () => {
 })
 
 describe("buildMcpInstallCommand", () => {
+  it.each([{ scope: "treg:catalog" }, { scopes: ["read", "list"] }])(
+    "refuses to drop OAuth restrictions from %j, which round-trip through portable JSON",
+    (scopes) => {
+      const remote = {
+        name: "catalog",
+        transport: "http" as const,
+        config: { url: "https://x.dev/mcp", ...scopes },
+      }
+      expect(() => buildMcpInstallCommand(remote, "claude-code")).toThrow(/OAuth/)
+      expect(() => buildMcpInstallCommand(remote)).toThrow(/OAuth/)
+      expect(parseMcpConfigJson(buildMcpTransferJson([remote])).drafts).toEqual([remote])
+    }
+  )
+
   const stdio = {
     name: "filesystem",
     transport: "stdio" as const,

@@ -11,6 +11,7 @@
  * loads the split MCP v2 client/core packages and connects. The SDK is loaded lazily
  * (`await import`) so the static-exported renderer never bundles it.
  */
+import { withMcpRegistrationScope } from "@cognia/agent-contracts/mcp-oauth"
 import type { McpServer } from "@cognia/agent-config-types"
 import { hasMcpSecretRefs, resolveMcpSecrets } from "./credentials"
 import {
@@ -221,8 +222,9 @@ export function buildMcpTransport(
   transportOpts.requestInit = { ...(headers ? { headers } : {}), redirect: "error" }
   if (opts.authProvider) transportOpts.authProvider = opts.authProvider
   if (opts.fetch) {
-    transportOpts.fetch = opts.fetch
-    if (server.transport === "sse") transportOpts.eventSourceInit = { fetch: opts.fetch }
+    const guardedFetch = withMcpRegistrationScope(opts.fetch, opts.authProvider)
+    transportOpts.fetch = guardedFetch
+    if (server.transport === "sse") transportOpts.eventSourceInit = { fetch: guardedFetch }
   }
   const Ctor = server.transport === "sse" ? ctors.Sse : ctors.Http
   return new Ctor(url, transportOpts)

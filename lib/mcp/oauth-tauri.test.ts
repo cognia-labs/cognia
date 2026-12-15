@@ -69,6 +69,28 @@ describe("oauth-tauri wrappers", () => {
 
   const desc = { transport: "http" as const, config: { url: "https://x" } }
 
+  it.each([
+    ["catalog", true],
+    ["catalog extra", false],
+    [undefined, false],
+  ] as const)(
+    "checks saved and refreshed grant %p against the requested scopes",
+    async (scope, accepted) => {
+      const server = { ...desc, config: { ...desc.config, scope: "catalog" } }
+      const context = { localAuthorization: LOCAL_PERSON_RUN } as const
+      callMock
+        .mockResolvedValueOnce({ has_tokens: true, scope, expires_at_ms: 42 })
+        .mockResolvedValueOnce({ access_token: "fixture", scope, expires_at_ms: 42 })
+        .mockResolvedValueOnce({ access_token: "fixture", scope, expires_at_ms: 42 })
+      const status = await mcpOAuthStatus("srv", undefined, server)
+      const token = await mcpOAuthLoadEntry("srv", undefined, server, context)
+      const refreshed = await mcpOAuthRefresh("srv", server, context)
+      expect(status.hasTokens).toBe(accepted)
+      expect(token).toEqual(accepted ? { accessToken: "fixture", expiresAtMs: 42 } : undefined)
+      expect(refreshed).toEqual(token)
+    }
+  )
+
   it("mcpOAuthRefresh projects the refreshed token and resolves the helper path", async () => {
     callMock.mockResolvedValue({ access_token: "new", expires_at_ms: null })
     expect(await mcpOAuthRefresh("srv", desc, { localAuthorization: LOCAL_PERSON_RUN })).toEqual({

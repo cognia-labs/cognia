@@ -89,12 +89,15 @@ describe("claude-desktop adapter", () => {
     expect(out.mcpServers.fs).not.toHaveProperty("type")
   })
 
-  it("skips remote servers (file format is stdio-only)", () => {
-    const out = CLAUDE_DESKTOP_AGENT.project(null, [
-      mkServer("api", "http", { url: "https://x/mcp" }),
-      mkServer("fs", "stdio", { command: "npx" }),
-    ]) as { mcpServers: Record<string, unknown> }
-    expect(Object.keys(out.mcpServers)).toEqual(["fs"])
+  it("rejects remote servers before changing the stdio-only configuration", () => {
+    const existing = { mcpServers: { fs: { command: "original" } } }
+    expect(() =>
+      CLAUDE_DESKTOP_AGENT.project(existing, [
+        mkServer("api", "http", { url: "https://x/mcp" }),
+        mkServer("fs", "stdio", { command: "npx" }),
+      ])
+    ).toThrow(/only supports stdio/)
+    expect(existing).toEqual({ mcpServers: { fs: { command: "original" } } })
   })
 })
 
@@ -205,12 +208,15 @@ describe("codex adapter — TOML-shaped JSON tree", () => {
     expect(m.added).toEqual({ command: "a" })
   })
 
-  it("skips SSE-only servers (Codex doesn't support SSE)", () => {
-    const out = CODEX_AGENT.project(null, [
-      mkServer("sse-only", "sse", { url: "https://sse.example/mcp" }),
-      mkServer("ok", "stdio", { command: "ok" }),
-    ]) as { mcp_servers: Record<string, unknown> }
-    expect(Object.keys(out.mcp_servers)).toEqual(["ok"])
+  it("rejects SSE-only servers before changing the Codex configuration", () => {
+    const existing = { mcp_servers: { ok: { command: "original" } } }
+    expect(() =>
+      CODEX_AGENT.project(existing, [
+        mkServer("sse-only", "sse", { url: "https://sse.example/mcp" }),
+        mkServer("ok", "stdio", { command: "ok" }),
+      ])
+    ).toThrow(/does not support SSE/)
+    expect(existing).toEqual({ mcp_servers: { ok: { command: "original" } } })
   })
 })
 
@@ -289,3 +295,20 @@ describe("read-only adapters (cline, roo-code)", () => {
     expect(() => ROO_CODE_AGENT.project(null, [])).toThrow(/read-only/)
   })
 })
+
+it.each(MCP_AGENT_ADAPTERS.filter((adapter) => adapter.writable))(
+  "$id keeps all valid map keys",
+  (adapter) => {
+    const names = ["constructor", "toString", "__proto__"]
+    const config = adapter.project(
+      null,
+      names.map((name) => mkServer(name, "stdio", { command: "example" }))
+    )
+    expect(
+      adapter
+        .parse(config)
+        .map((draft) => draft.name)
+        .sort()
+    ).toEqual(names.sort())
+  }
+)

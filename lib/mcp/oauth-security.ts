@@ -1,3 +1,4 @@
+import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import type { McpServerDescriptor } from "./oauth-tauri"
 
 export interface McpOAuthCredentialPartition {
@@ -37,16 +38,7 @@ export function canonicalMcpOAuthEndpoint(server: McpServerDescriptor): string {
 }
 
 export function normalizeMcpOAuthScopes(server: McpServerDescriptor): string[] {
-  const configured = server.config.scopes ?? server.config.scope
-  const values = Array.isArray(configured)
-    ? configured
-    : typeof configured === "string"
-      ? configured.split(/\s+/)
-      : []
-  return [...new Set(values.filter((value): value is string => typeof value === "string"))]
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .sort()
+  return mcpOAuthScopes(server.config)
 }
 
 export function reviewMcpOAuthScopes(
