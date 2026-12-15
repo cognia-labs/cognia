@@ -1,0 +1,290 @@
+{
+  "$comment": "The agent changeset and integration queue rules (ADR-0227) as data. The Host's task-workspace crate enforces them in Rust (crates/cognia-task-workspace/src/changeset.rs, integration.rs) and its `lifecycle_contract` tests read this file; the remote Git host of a lightweight SSH workspace (lib/scm/remote/lifecycle.ts, ADR-0082 2026-12-15 amendment) runs from it. Changing a rule on one side only fails both sides' parity tests.",
+  "changesetStates": [
+    "draft",
+    "ready",
+    "approved",
+    "changesRequested",
+    "queued",
+    "integrating",
+    "merged",
+    "conflicted",
+    "failed",
+    "rolledBack",
+    "abandoned"
+  ],
+  "changesetTransitions": {
+    "draft": ["ready", "abandoned"],
+    "ready": ["approved", "changesRequested", "draft", "abandoned"],
+    "approved": ["queued", "draft", "changesRequested", "abandoned", "merged"],
+    "changesRequested": ["draft", "abandoned"],
+    "queued": ["integrating", "approved", "draft", "abandoned"],
+    "integrating": ["merged", "conflicted", "failed", "queued"],
+    "conflicted": ["draft", "queued", "abandoned"],
+    "failed": ["draft", "queued", "abandoned"],
+    "merged": ["rolledBack"],
+    "rolledBack": [],
+    "abandoned": []
+  },
+  "recapturableStates": ["draft", "ready", "approved", "changesRequested", "conflicted", "failed"],
+  "reviewRecordableStates": ["ready", "approved", "changesRequested"],
+  "stateAfterReview": {
+    "approve": "approved",
+    "requestChanges": "changesRequested",
+    "comment": "ready",
+    "unavailable": "ready"
+  },
+  "checkLogTailChars": 8000,
+  "integration": {
+    "states": [
+      "planned",
+      "preparing",
+      "prepared",
+      "publishing",
+      "published",
+      "stale",
+      "conflicted",
+      "failed",
+      "aborted",
+      "interrupted",
+      "rolledBack"
+    ],
+    "prepareChangesetStates": ["approved", "queued"],
+    "maxAttempts": 3,
+    "operationStates": {
+      "recordCheck": ["prepared"],
+      "rebuild": ["stale"],
+      "drop": ["prepared", "stale", "conflicted"],
+      "abort": ["preparing", "prepared", "stale", "conflicted"],
+      "publish": ["prepared"],
+      "rollback": ["published"]
+    }
+  },
+  "eligibility": {
+    "base": {
+      "changesetId": "change-1",
+      "runId": null,
+      "taskId": null,
+      "sessionId": null,
+      "agentId": null,
+      "agentKind": null,
+      "ownerRef": null,
+      "workspaceId": "workspace-1",
+      "executionRoot": "/repo/.worktree",
+      "repoCommonDir": "/repo/.git",
+      "sourceRoot": "/repo",
+      "targetRef": "refs/heads/main",
+      "baseSha": "base",
+      "headSha": "head",
+      "changeRef": "refs/cognia/changesets/change-1",
+      "title": "Change",
+      "files": [],
+      "dependsOn": [],
+      "state": "ready",
+      "review": null,
+      "checks": [],
+      "requiredChecks": [],
+      "approval": null,
+      "pullRequest": null,
+      "integrationId": null,
+      "mergedSha": null,
+      "version": 1,
+      "createdAt": 1,
+      "updatedAt": 1
+    },
+    "cases": [
+      { "name": "no review", "patch": {}, "gaps": [{ "kind": "missingReview" }] },
+      {
+        "name": "approved at the head",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "approve",
+            "reviewer": "agent",
+            "riskTier": "low",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": false,
+            "recordedAt": 1
+          }
+        },
+        "gaps": []
+      },
+      {
+        "name": "review of an older head",
+        "patch": {
+          "review": {
+            "headSha": "old",
+            "verdict": "approve",
+            "reviewer": "agent",
+            "riskTier": "low",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": false,
+            "recordedAt": 1
+          }
+        },
+        "gaps": [{ "kind": "staleHead" }]
+      },
+      {
+        "name": "changes requested",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "requestChanges",
+            "reviewer": "user",
+            "riskTier": "low",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": false,
+            "recordedAt": 1
+          }
+        },
+        "gaps": [{ "kind": "reviewNotApproved" }]
+      },
+      {
+        "name": "review unavailable owes a person",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "unavailable",
+            "reviewer": "agent",
+            "riskTier": "high",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": true,
+            "recordedAt": 1
+          }
+        },
+        "gaps": [{ "kind": "reviewNotApproved" }, { "kind": "missingHumanApproval" }]
+      },
+      {
+        "name": "human approval at the head",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "approve",
+            "reviewer": "user",
+            "riskTier": "high",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": true,
+            "recordedAt": 1
+          },
+          "approval": { "headSha": "head", "approver": "user", "approvedAt": 1 }
+        },
+        "gaps": []
+      },
+      {
+        "name": "human approval of an older head",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "approve",
+            "reviewer": "user",
+            "riskTier": "high",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": true,
+            "recordedAt": 1
+          },
+          "approval": { "headSha": "old", "approver": "user", "approvedAt": 1 }
+        },
+        "gaps": [{ "kind": "staleHead" }, { "kind": "missingHumanApproval" }]
+      },
+      {
+        "name": "required checks missing, stale and failed",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "approve",
+            "reviewer": "agent",
+            "riskTier": "low",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": false,
+            "recordedAt": 1
+          },
+          "requiredChecks": ["unit", "lint", "e2e"],
+          "checks": [
+            {
+              "headSha": "old",
+              "profileId": "lint",
+              "outcome": "passed",
+              "tier": null,
+              "reportDigest": null,
+              "logTail": null,
+              "ranAt": 1
+            },
+            {
+              "headSha": "head",
+              "profileId": "e2e",
+              "outcome": "inconclusive",
+              "tier": null,
+              "reportDigest": null,
+              "logTail": null,
+              "ranAt": 1
+            }
+          ]
+        },
+        "gaps": [
+          { "kind": "missingCheck", "profile": "unit" },
+          { "kind": "staleHead" },
+          { "kind": "checkNotPassed", "profile": "e2e", "outcome": "inconclusive" }
+        ]
+      }
+    ]
+  },
+  "checkGaps": {
+    "cases": [
+      { "name": "nothing required", "sha": "c1", "required": [], "checks": [], "gaps": [] },
+      {
+        "name": "every required profile passed at the candidate",
+        "sha": "c1",
+        "required": ["unit"],
+        "checks": [
+          {
+            "headSha": "c1",
+            "profileId": "unit",
+            "outcome": "passed",
+            "tier": null,
+            "reportDigest": null,
+            "logTail": null,
+            "ranAt": 1
+          }
+        ],
+        "gaps": []
+      },
+      {
+        "name": "missing, stale and failed profiles",
+        "sha": "c1",
+        "required": ["unit", "lint", "e2e"],
+        "checks": [
+          {
+            "headSha": "c0",
+            "profileId": "lint",
+            "outcome": "passed",
+            "tier": null,
+            "reportDigest": null,
+            "logTail": null,
+            "ranAt": 1
+          },
+          {
+            "headSha": "c1",
+            "profileId": "e2e",
+            "outcome": "failed",
+            "tier": null,
+            "reportDigest": null,
+            "logTail": null,
+            "ranAt": 1
+          }
+        ],
+        "gaps": [
+          { "kind": "missingCheck", "profile": "unit" },
+          { "kind": "staleHead" },
+          { "kind": "checkNotPassed", "profile": "e2e", "outcome": "failed" }
+        ]
+      }
+    ]
+  }
+}

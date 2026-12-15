@@ -1,6 +1,37 @@
 {
   "schemaVersion": 1,
   "$defs": {
+    "HostSshJumpHop": {
+      "type": "object",
+      "properties": {
+        "authMethod": { "type": "string" },
+        "credentialRef": { "type": ["string", "null"] },
+        "host": { "type": "string" },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "privateKeyPath": { "type": ["string", "null"] },
+        "username": { "type": "string" }
+      },
+      "required": ["host", "port", "username", "authMethod"]
+    },
+    "HostSshProfileRecord": {
+      "type": "object",
+      "x-cognia-wire-source": "cognia_terminal::host_ssh_profiles::HostSshProfileRecord",
+      "description": "Secret-free SSH host profile owned by a headless Host.",
+      "properties": {
+        "authMethod": { "type": "string" },
+        "credentialRef": { "type": ["string", "null"] },
+        "host": { "type": "string" },
+        "id": { "type": "string" },
+        "jumpChain": { "type": "array", "items": { "$ref": "#/$defs/HostSshJumpHop" } },
+        "name": { "type": "string" },
+        "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "privateKeyPath": { "type": ["string", "null"] },
+        "proxyCommand": { "type": ["string", "null"] },
+        "updatedAt": { "type": "integer", "minimum": 0, "default": 0 },
+        "username": { "type": "string" }
+      },
+      "required": ["id", "name", "host", "port", "username", "authMethod"]
+    },
     "HostBackupVerificationResult": {
       "type": "object",
       "x-cognia-wire-source": "cognia_companion::backup::VerificationResult; cognia-server verify-restore operator response.",
@@ -3039,6 +3070,17 @@
             "additionalProperties": true,
             "x-cognia-opaque-reason": "SnapshotNode is owned by the browser runtime's accessibility projection and changes with it; the snapshot envelope around it is typed above."
           }
+        },
+        "truncated": { "type": "boolean" },
+        "clipped": {
+          "type": "object",
+          "required": ["above", "below", "total"],
+          "properties": {
+            "above": { "type": "integer" },
+            "below": { "type": "integer" },
+            "total": { "type": "integer" }
+          },
+          "additionalProperties": false
         },
         "blockedDomains": {
           "type": "array",
@@ -9686,9 +9728,42 @@
         },
         "actual": {
           "type": "string"
+        },
+        "shellGuardPath": {
+          "type": "string"
         }
       },
       "additionalProperties": false
+    },
+    "PiSessionRecord": {
+      "type": "object",
+      "x-cognia-wire-source": "crates/cognia-agents/src/pi_sessions.rs PiSessionRecord",
+      "description": "Header-only summary of one persisted Pi session on the Host.",
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PiSessionRecordList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PiSessionRecord"
+      }
     },
     "WorkspaceFileChunk": {
       "type": "object",
@@ -9867,7 +9942,7 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["files.read", "files.write"]
+                  "enum": ["files.read", "files.write", "sessions.read"]
                 }
               }
             },
@@ -10399,6 +10474,11 @@
       "enum": ["created", "modified", "deleted", "renamed"],
       "type": "string"
     },
+    "ConflictOperation": {
+      "description": "Which direction put a `PatchSet` into `PatchState::Conflict`.",
+      "enum": ["apply", "undo"],
+      "type": "string"
+    },
     "ContributionOrigin": {
       "enum": ["agent", "user", "unknown"],
       "type": "string"
@@ -10846,6 +10926,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "conflictOperation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConflictOperation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Direction of the operation that put `state` into `Conflict`, if any."
+        },
+        "conflictSelection": {
+          "default": [],
+          "description": "Exact file/hunk selection that conflicted (empty means the whole run).",
+          "items": {
+            "$ref": "#/$defs/PatchSelection"
+          },
+          "type": "array"
+        },
         "createdAt": {
           "format": "int64",
           "type": "integer"
@@ -10891,6 +10991,8 @@
         "appliedSelection",
         "appliedSelectionKnown",
         "baseRevision",
+        "conflictOperation",
+        "conflictSelection",
         "createdAt",
         "files",
         "irreversibleReason",
@@ -11337,6 +11439,14 @@
           },
           "type": "array"
         },
+        "missingBaselinePaths": {
+          "default": [],
+          "description": "Paths touched by applied runs whose pre-conversation baseline blob was\nmissing or evicted, so they could not be diffed truthfully.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "unavailableRoots": {
           "items": {
             "type": "string"
@@ -11344,7 +11454,13 @@
           "type": "array"
         }
       },
-      "required": ["appliedRunIds", "excludedRunIds", "files", "unavailableRoots"],
+      "required": [
+        "appliedRunIds",
+        "excludedRunIds",
+        "files",
+        "missingBaselinePaths",
+        "unavailableRoots"
+      ],
       "type": "object"
     },
     "SessionNetFile": {
@@ -17541,13 +17657,10 @@
     "ssh_host_profiles_list": {
       "description": "Owner-managed SSH profiles stored on this Host (D1.4).",
       "type": "array",
-      "items": {
-        "type": "object"
-      }
+      "items": { "$ref": "#/$defs/HostSshProfileRecord" }
     },
     "ssh_host_profiles_upsert": {
-      "description": "Created or updated Host-scoped SSH profile record (D1.4).",
-      "type": "object"
+      "$ref": "#/$defs/HostSshProfileRecord"
     },
     "ssh_host_profiles_delete": {
       "description": "Deletion result for a Host-scoped SSH profile (D1.4).",
@@ -17633,6 +17746,7 @@
             "type": "integer",
             "description": "When a temporary grant lapses (unix seconds); absent for a standing grant."
           },
+          "historyScope": { "type": "string", "enum": ["workspace-text-v1"] },
           "resourceState": {
             "type": "string",
             "enum": ["current", "stale", "missing", "expired"],
@@ -17653,6 +17767,7 @@
         "createdAt": { "type": "integer" },
         "revokedAt": { "type": ["integer", "null"] },
         "expiresAt": { "type": "integer" },
+        "historyScope": { "type": "string", "enum": ["workspace-text-v1"] },
         "resourceState": { "type": "string", "enum": ["current", "stale", "missing", "expired"] }
       },
       "required": ["id", "deviceId", "workspaceId", "capability", "createdAt", "resourceState"]
@@ -17907,6 +18022,84 @@
     },
     "backup_import": {
       "$ref": "#/$defs/LegacyResult"
+    },
+    "browser_act_at": {
+      "type": "object",
+      "x-cognia-wire-source": "services/workspace-runtime/src/browser-service.mjs actAtInWindow and runActionWithDialog",
+      "properties": {
+        "ok": { "const": true },
+        "error": { "type": "null" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "dialogPending": { "const": true },
+        "dialog": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string" },
+            "message": { "type": "string" },
+            "defaultValue": { "type": "string" }
+          },
+          "required": ["type", "message", "defaultValue"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "error", "generation"],
+      "dependentRequired": { "dialogPending": ["dialog"], "dialog": ["dialogPending"] },
+      "additionalProperties": false
+    },
+    "browser_download_delete": {
+      "type": "object",
+      "x-cognia-wire-source": "services/workspace-runtime/src/browser-service.mjs deleteDownload",
+      "properties": {
+        "deleted": { "const": true },
+        "id": { "type": "string", "minLength": 1 }
+      },
+      "required": ["deleted", "id"],
+      "additionalProperties": false
+    },
+    "browser_download_save": {
+      "type": "object",
+      "x-cognia-wire-source": "services/workspace-runtime/src/browser-service.mjs saveDownload with the remote file bridge",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "filename": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
+        "state": { "const": "saved" },
+        "savedRelativePath": { "type": "string", "minLength": 1 },
+        "backend": { "const": "remote" }
+      },
+      "required": ["id", "sessionId", "filename", "size", "state", "savedRelativePath", "backend"],
+      "additionalProperties": false
+    },
+    "browser_selection_for_ref": {
+      "x-cognia-wire-source": "services/workspace-runtime/src/element-selection.mjs normalizeSelectionForRef",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": { "const": true },
+            "error": { "type": "null" },
+            "selection": {
+              "type": "object",
+              "properties": { "paneId": { "type": "string", "minLength": 1 } },
+              "required": ["paneId"],
+              "additionalProperties": true
+            }
+          },
+          "required": ["ok", "error", "selection"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": { "const": false },
+            "error": { "type": "string" },
+            "selection": { "type": "null" }
+          },
+          "required": ["ok", "error", "selection"],
+          "additionalProperties": false
+        }
+      ]
     },
     "browser_act": {
       "$ref": "#/$defs/LegacyResult"
@@ -18259,6 +18452,56 @@
           "type": "string"
         },
         "reused": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_inbound_recovery_get": {
+      "type": "object",
+      "required": ["jobs"],
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "sourceMessageId", "conversationKey", "updatedAt"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sourceMessageId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "conversationKey": {
+                "type": "string",
+                "minLength": 1
+              },
+              "updatedAt": {
+                "type": "integer"
+              },
+              "recoveryReason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "executionRunId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_inbound_recovery_resolve": {
+      "type": "object",
+      "required": ["changed"],
+      "properties": {
+        "changed": {
           "type": "boolean"
         }
       },
@@ -18732,6 +18975,9 @@
     },
     "resolve_pi_extension": {
       "$ref": "#/$defs/PiExtensionVerdict"
+    },
+    "list_pi_sessions": {
+      "$ref": "#/$defs/PiSessionRecordList"
     },
     "external_agent_list": {
       "$ref": "#/$defs/ExternalAgentSummaryList"
@@ -23170,9 +23416,64 @@
       "$ref": "#/$defs/RouterFusionOutcome"
     },
     "bot_installation_mutate": {
-      "type": "object",
-      "description": "Authoritative installation projection or idempotent removal receipt; no auth-session handles.",
-      "additionalProperties": true
+      "x-cognia-wire-source": "lib/bot/control-writes/lifecycle-host.ts mutateBotInstallationOnHost and lib/sync/desktop-sync-source.ts projectBotInstallationRow",
+      "description": "Authoritative installation projection or idempotent removal receipt.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "removed": { "const": true }
+          },
+          "required": ["id", "removed"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "definitionId": { "type": "string" },
+            "definitionSource": { "enum": ["local", "plugin"] },
+            "pinnedVersion": { "type": "string" },
+            "scope": {
+              "type": "object",
+              "properties": {
+                "kind": { "enum": ["account", "workspace", "project"] },
+                "workspaceId": { "type": "string" },
+                "projectId": { "type": "string" }
+              },
+              "required": ["kind"],
+              "additionalProperties": false
+            },
+            "workspaceId": { "type": "string" },
+            "projectId": { "type": "string" },
+            "status": { "enum": ["enabled", "disabled", "needs_setup"] },
+            "triggerInputSlots": { "type": "object", "additionalProperties": { "type": "string" } },
+            "paused": { "type": "boolean" },
+            "triggerOverrides": { "type": "object", "additionalProperties": { "type": "boolean" } },
+            "owner": { "type": "object" },
+            "createdAt": { "type": "integer" },
+            "updatedAt": { "type": "integer" },
+            "config": { "type": "object", "additionalProperties": false },
+            "credentialBindings": { "type": "object", "additionalProperties": false },
+            "syncedFromHost": { "const": true }
+          },
+          "required": [
+            "id",
+            "definitionId",
+            "definitionSource",
+            "pinnedVersion",
+            "scope",
+            "status",
+            "createdAt",
+            "updatedAt",
+            "config",
+            "credentialBindings",
+            "syncedFromHost"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "bot_console_read": {
       "type": "object",

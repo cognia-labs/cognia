@@ -167,6 +167,9 @@
     "automation_settings_set": {
       "to": "automation.settings.set"
     },
+    "autostart_effective_status": {
+      "to": "desktop.autostart.status"
+    },
     "background_job_kill": {
       "to": "background.job.stop"
     },
@@ -214,6 +217,9 @@
     },
     "browser_act": {
       "to": "browser.act"
+    },
+    "browser_act_at": {
+      "to": "browser.act_at"
     },
     "browser_attachment_upload_abort": {
       "to": "browser.attachment.upload.cancel"
@@ -268,6 +274,12 @@
     },
     "browser_cookie_clear_all": {
       "to": "browser.cookie.clear_all"
+    },
+    "browser_download_delete": {
+      "to": "browser.download.delete"
+    },
+    "browser_download_save": {
+      "to": "browser.download.save"
     },
     "browser_downloads": {
       "to": "browser.download.list"
@@ -418,6 +430,9 @@
     },
     "browser_scroll": {
       "to": "browser.scroll"
+    },
+    "browser_selection_for_ref": {
+      "to": "browser.selection_for_ref"
     },
     "browser_session_close": {
       "to": "browser.session.close"
@@ -983,6 +998,12 @@
     "connector_enqueue_outbound": {
       "to": "connector.outbound.enqueue"
     },
+    "connector_inbound_recovery_get": {
+      "to": "connector.inbound_recovery.get"
+    },
+    "connector_inbound_recovery_resolve": {
+      "to": "connector.inbound_recovery.resolve"
+    },
     "connector_reject_draft": {
       "to": "connector.draft.reject"
     },
@@ -1237,6 +1258,15 @@
     },
     "desktop_hold_key": {
       "to": "desktop.key.hold"
+    },
+    "desktop_hot_backup_create": {
+      "to": "backup.desktop.create"
+    },
+    "desktop_hot_backup_restore": {
+      "to": "backup.desktop.restore"
+    },
+    "desktop_hot_backup_verify": {
+      "to": "backup.desktop.verify"
     },
     "desktop_invoke_pattern": {
       "to": "desktop.pattern.invoke"
@@ -2306,8 +2336,14 @@
     "opencode_save_zen_key": {
       "to": "opencode.zen_key.save"
     },
+    "opencode_sessions_list": {
+      "to": "opencode.session.read_summaries"
+    },
     "opencode_sessions_read": {
       "to": "opencode.session.read"
+    },
+    "opencode_sessions_read_by_ids": {
+      "to": "opencode.session.read_by_ids"
     },
     "orchestration_proxy_response": {
       "to": "orchestration.proxy.respond"
@@ -2789,6 +2825,9 @@
     "plugin_workspace_repo_remove": {
       "to": "plugin.workspace_repo.delete"
     },
+    "power_assertion_status": {
+      "to": "power.assertion.status"
+    },
     "preview_local_manifest": {
       "to": "plugin.local_manifest.preview"
     },
@@ -3137,8 +3176,14 @@
     "secret_store_set": {
       "to": "secret.set"
     },
+    "selection_toolbar_action_result": {
+      "to": "desktop.selection.toolbar.respond_result"
+    },
     "selection_toolbar_capture_clipboard": {
       "to": "desktop.selection.toolbar.clipboard.capture"
+    },
+    "selection_toolbar_control": {
+      "to": "desktop.selection.toolbar.control"
     },
     "selection_toolbar_copy_result": {
       "to": "desktop.selection.toolbar.copy_result"
@@ -3232,6 +3277,9 @@
     },
     "session_reference_snapshot": {
       "to": "session.reference.snapshot"
+    },
+    "session_resume_cwd_exists": {
+      "to": "session.history.has_cwd"
     },
     "session_timeline": {
       "to": "session.timeline.get"
@@ -3784,6 +3832,21 @@
     },
     "task_workspace_watch": {
       "to": "task.workspace.watch.start"
+    },
+    "team_files_download_abort": {
+      "to": "team.file.download.cancel"
+    },
+    "team_files_download_commit": {
+      "to": "team.file.download.commit"
+    },
+    "team_files_download_open": {
+      "to": "team.file.download.open"
+    },
+    "team_files_download_reset": {
+      "to": "team.file.download.reset"
+    },
+    "team_files_download_write_chunk": {
+      "to": "team.file.download.write_chunk"
     },
     "team_task_comment": {
       "to": "team.task.comment"

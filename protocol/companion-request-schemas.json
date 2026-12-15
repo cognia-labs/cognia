@@ -5098,6 +5098,66 @@
       },
       "additionalProperties": false
     },
+    "connector_inbound_recovery_get": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": [
+            "conversationKey"
+          ]
+        },
+        {
+          "required": [
+            "all"
+          ]
+        }
+      ],
+      "properties": {
+        "all": {
+          "type": "boolean",
+          "const": true
+        },
+        "conversationKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_inbound_recovery_resolve": {
+      "type": "object",
+      "required": [
+        "id",
+        "conversationKey",
+        "updatedAt",
+        "action"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conversationKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updatedAt": {
+          "type": "integer"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "continue",
+            "retry",
+            "dismiss"
+          ]
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "connector_reject_draft": {
       "type": "object",
       "required": [
@@ -6058,6 +6118,10 @@
                 }
               },
               "then": {
+                "properties": {
+                  "backupInfo": {},
+                  "createClaim": {}
+                },
                 "required": [
                   "backupInfo",
                   "createClaim"
@@ -6073,6 +6137,9 @@
                 }
               },
               "then": {
+                "properties": {
+                  "createClaim": {}
+                },
                 "required": [
                   "createClaim"
                 ]
@@ -6087,6 +6154,10 @@
                 }
               },
               "then": {
+                "properties": {
+                  "version": {},
+                  "backupInfo": {}
+                },
                 "required": [
                   "version",
                   "backupInfo"
@@ -6102,6 +6173,12 @@
                 }
               },
               "then": {
+                "properties": {
+                  "version": {},
+                  "backupInfo": {},
+                  "recoveryKey": {},
+                  "rooms": {}
+                },
                 "required": [
                   "version",
                   "backupInfo",
@@ -6177,6 +6254,9 @@
                 }
               },
               "then": {
+                "properties": {
+                  "serverMasterKey": {}
+                },
                 "required": [
                   "serverMasterKey"
                 ]
@@ -7407,7 +7487,7 @@
         },
         "placement": {
           "type": "object",
-          "description": "The task's runtime environment placement as the brain resolved it (prepareRunEnvironment). The spec is not described here: the host re-admits it against its own baseline, catalog and approvals and answers with a typed refusal code.",
+          "description": "The task's runtime environment placement as the brain resolved it (prepareRunEnvironment).",
           "required": [
             "kind",
             "spec"
@@ -7418,6 +7498,9 @@
               "enum": [
                 "container"
               ]
+            },
+            "spec": {
+              "description": "The Host re-admits the EnvironmentSpec against its own baseline, catalog and approvals and answers with a typed refusal code."
             }
           }
         },
@@ -7746,6 +7829,19 @@
       "properties": {
         "configId": {
           "type": "string"
+        },
+        "expectedRevision": {
+          "type": "string"
+        },
+        "activeRuns": {
+          "type": "string",
+          "enum": [
+            "cancel",
+            "drain"
+          ]
+        },
+        "retryCleanup": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -7783,19 +7879,6 @@
       "properties": {
         "configId": {
           "type": "string"
-        },
-        "expectedRevision": {
-          "type": "string"
-        },
-        "activeRuns": {
-          "type": "string",
-          "enum": [
-            "cancel",
-            "drain"
-          ]
-        },
-        "retryCleanup": {
-          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -13991,6 +14074,27 @@
       },
       "additionalProperties": false
     },
+    "list_pi_sessions": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "agentDir": {
+          "type": "string"
+        },
+        "agent_dir": {
+          "type": "string"
+        },
+        "sessionDir": {
+          "type": "string"
+        },
+        "session_dir": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "logs_list_files": {
       "type": "object",
       "properties": {},
@@ -17266,6 +17370,11 @@
         "session_id": {
           "type": "string"
         },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Host workspace root id. Required for restricted devices. Requests read-only workspace history with member visibility and plain text only."
+        },
         "pageSize": {
           "type": "integer",
           "minimum": 1,
@@ -19283,6 +19392,22 @@
         },
         "generation": {
           "type": "string"
+        },
+        "execution": {
+          "type": "object",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "cancel": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -20354,6 +20479,11 @@
     "session_list": {
       "type": "object",
       "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Host workspace root id. Required for restricted devices. Requests read-only workspace history with member visibility and plain text only."
+        },
         "pageSize": {
           "type": "integer",
           "minimum": 1,
@@ -21108,7 +21238,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "example": ""
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "additionalProperties": false
@@ -21126,8 +21257,105 @@
       "properties": {
         "profile": {
           "type": "object",
-          "additionalProperties": true,
-          "example": {}
+          "required": [
+            "id",
+            "name",
+            "host",
+            "port",
+            "username",
+            "authMethod"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "username": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "authMethod": {
+              "type": "string",
+              "enum": [
+                "password",
+                "privateKey",
+                "agent"
+              ]
+            },
+            "privateKeyPath": {
+              "type": "string"
+            },
+            "credentialRef": {
+              "type": "string"
+            },
+            "jumpChain": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "host",
+                  "port",
+                  "username",
+                  "authMethod"
+                ],
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "username": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "authMethod": {
+                    "type": "string",
+                    "enum": [
+                      "password",
+                      "privateKey",
+                      "agent"
+                    ]
+                  },
+                  "credentialRef": {
+                    "type": "string"
+                  },
+                  "privateKeyPath": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "proxyCommand": {
+              "type": "string"
+            },
+            "updatedAt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -22593,6 +22821,9 @@
             "failed",
             "cancelled"
           ]
+        },
+        "executorStopUnproven": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -22610,6 +22841,13 @@
       "properties": {
         "runId": {
           "type": "string"
+        },
+        "selection": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": false
@@ -25811,136 +26049,6 @@
         },
         "deleteBranch": {
           "type": "string"
-        }
-      },
-      "additionalProperties": false
-    },
-    "ssh_host_profiles_delete": {
-      "type": "object",
-      "required": [
-        "id"
-      ],
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        }
-      },
-      "additionalProperties": false
-    },
-    "ssh_host_profiles_list": {
-      "type": "object",
-      "properties": {},
-      "additionalProperties": false
-    },
-    "ssh_host_profiles_upsert": {
-      "type": "object",
-      "required": [
-        "profile"
-      ],
-      "properties": {
-        "profile": {
-          "type": "object",
-          "required": [
-            "id",
-            "name",
-            "host",
-            "port",
-            "username",
-            "authMethod"
-          ],
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "host": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255
-            },
-            "port": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 65535
-            },
-            "username": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "authMethod": {
-              "type": "string",
-              "enum": [
-                "password",
-                "privateKey",
-                "agent"
-              ]
-            },
-            "privateKeyPath": {
-              "type": "string"
-            },
-            "credentialRef": {
-              "type": "string"
-            },
-            "jumpChain": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "required": [
-                  "host",
-                  "port",
-                  "username",
-                  "authMethod"
-                ],
-                "properties": {
-                  "host": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "port": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 65535
-                  },
-                  "username": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "authMethod": {
-                    "type": "string",
-                    "enum": [
-                      "password",
-                      "privateKey",
-                      "agent"
-                    ]
-                  },
-                  "credentialRef": {
-                    "type": "string"
-                  },
-                  "privateKeyPath": {
-                    "type": "string"
-                  }
-                },
-                "additionalProperties": false
-              }
-            },
-            "proxyCommand": {
-              "type": "string"
-            },
-            "updatedAt": {
-              "type": "integer",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false
         }
       },
       "additionalProperties": false

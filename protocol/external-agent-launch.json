@@ -119,7 +119,8 @@
       "stateRoots": [".pi"],
       "isolation": {
         "env": {
-          "PI_CODING_AGENT_DIR": "pi"
+          "PI_CODING_AGENT_DIR": "pi",
+          "PI_CODING_AGENT_SESSION_DIR": "pi/sessions"
         },
         "sharedRoots": [".pi"],
         "denyReadable": [".pi"]

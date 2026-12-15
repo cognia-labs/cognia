@@ -110,6 +110,7 @@
     },
     "backup": {
       "children": {
+        "desktop": {},
         "stream": {}
       }
     },
@@ -382,6 +383,7 @@
         "draft": {},
         "health": {},
         "http": {},
+        "inbound_recovery": {},
         "keyring": {},
         "lark": {
           "children": {
@@ -436,6 +438,7 @@
         "action": {},
         "app": {},
         "app_state": {},
+        "autostart": {},
         "capabilities": {},
         "cursor_position": {},
         "element": {},
@@ -1279,6 +1282,11 @@
     },
     "team": {
       "children": {
+        "file": {
+          "children": {
+            "download": {}
+          }
+        },
         "run": {},
         "task": {}
       }
@@ -1416,6 +1424,7 @@
     },
     "power": {
       "children": {
+        "assertion": {},
         "screen_holds": {}
       }
     },

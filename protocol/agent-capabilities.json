@@ -1087,9 +1087,8 @@
           "reasonKey": "noProtocolSlot"
         },
         "commands.dynamic": {
-          "level": "unsupported",
-          "evidence": "protocol-spec",
-          "reasonKey": "noProtocolSlot"
+          "level": "native",
+          "evidence": "protocol-spec"
         },
         "sandbox.native": {
           "level": "unsupported",
@@ -4331,6 +4330,10 @@
         "kind": "search",
         "runtimes": ["cognia"]
       },
+      "find": {
+        "kind": "search",
+        "runtimes": ["pi"]
+      },
       "find_files": {
         "kind": "search",
         "runtimes": ["codebuff"]
@@ -4365,7 +4368,7 @@
       },
       "ls": {
         "kind": "search",
-        "runtimes": ["cognia"]
+        "runtimes": ["pi", "cognia"]
       },
       "multi_edit": {
         "kind": "edit",

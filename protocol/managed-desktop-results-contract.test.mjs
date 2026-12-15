@@ -38,7 +38,7 @@ test("results routes use existing authenticated transports and cannot create or 
   }
   assert.match(
     read("crates/cognia-companion-rpc/src/managed_desktop_results.rs"),
-    /PRODUCTION_ACCEPTANCE_ENABLED: bool = false/
+    /desktop_enablement\([\s\S]*?\.acceptance/
   )
 })
 
@@ -69,7 +69,7 @@ test("private mutation retries bind wire keys without replaying result snapshots
   const descriptor = read("crates/cognia-companion-contract/src/command_manifest.rs")
   assert.match(
     descriptor,
-    /self\.resource == "sandbox\.managed_desktop\.result"[\s\S]*CommandReceiptPolicy::HostSemantic/
+    /"sandbox\.managed_desktop\.result"[\s\S]*CommandReceiptPolicy::HostSemantic/
   )
   const execution = read("crates/cognia-companion/src/remote_execution.rs")
   const semantic = execution.slice(
@@ -83,6 +83,8 @@ test("private mutation retries bind wire keys without replaying result snapshots
   const store = read("crates/cognia-companion-security/src/security_store.rs")
   assert.match(store, /AND status != 'host-semantic'/)
   const capture = read("crates/cognia-companion-rpc/src/managed_desktop_results.rs")
-  assert.ok(capture.indexOf("s.captured(") < capture.indexOf("service.control_frame("))
+  const capturedIdx = capture.indexOf("s.captured(")
+  const controlFrameMatch = /service\s*\.\s*control_frame\(/.exec(capture)
+  assert.ok(capturedIdx >= 0 && controlFrameMatch && capturedIdx < controlFrameMatch.index)
   assert.match(capture, /CAPTURE_PUBLICATION\.lock\(\)\.await/)
 })
