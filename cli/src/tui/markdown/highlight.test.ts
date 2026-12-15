@@ -19,6 +19,49 @@ import { getBuiltinTheme } from "../theme/builtins"
 const ESC = String.fromCharCode(27)
 const RESET = `${ESC}[39m`
 
+// The highlighter reads `NO_COLOR` from the process environment, so every case
+// pins the colour environment itself instead of inheriting the shell's: a
+// colour-capable terminal by default, and the no-colour cases opt in below.
+const COLOUR_ENV_KEYS = ["NO_COLOR", "TERM"] as const
+let savedColourEnv: Partial<Record<(typeof COLOUR_ENV_KEYS)[number], string>>
+beforeEach(() => {
+  savedColourEnv = {}
+  for (const key of COLOUR_ENV_KEYS) {
+    if (process.env[key] !== undefined) savedColourEnv[key] = process.env[key]
+  }
+  delete process.env.NO_COLOR
+  process.env.TERM = "xterm-256color"
+})
+afterEach(() => {
+  for (const key of COLOUR_ENV_KEYS) {
+    const saved = savedColourEnv[key]
+    if (saved === undefined) delete process.env[key]
+    else process.env[key] = saved
+  }
+})
+
+/** A no-colour terminal, as `NO_COLOR=1 TERM=dumb` describes one. */
+function useNoColourEnv() {
+  beforeEach(() => {
+    process.env.NO_COLOR = "1"
+    process.env.TERM = "dumb"
+  })
+}
+
+/** Load `./highlight` against a highlighter that emits a real keyword colour.
+ * The Jest chalk mock is a passthrough, so without this the colour and the
+ * no-colour paths would produce the same bytes and prove nothing. */
+function withColouringHighlighter(run: (mod: typeof import("./highlight")) => void) {
+  const highlight = jest.fn((code: string) => code.replace("const", `${ESC}[34mconst${RESET}`))
+  jest.isolateModules(() => {
+    jest.doMock("cli-highlight", () => ({ supportsLanguage: () => true, highlight }))
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- isolateModules needs a sync re-require under the mock
+    run(require("./highlight") as typeof import("./highlight"))
+  })
+  jest.dontMock("cli-highlight")
+  return highlight
+}
+
 describe("highlightCode", () => {
   it("returns '' for empty code", () => {
     expect(highlightCode("")).toBe("")
@@ -36,6 +79,28 @@ describe("highlightCode", () => {
 
   it("auto-detects when no language is given without throwing", () => {
     expect(() => highlightCode("def f(): pass")).not.toThrow()
+  })
+
+  it("emits the highlighter's colours on a colour-capable terminal", () => {
+    let out = ""
+    const highlight = withColouringHighlighter((mod) => {
+      out = mod.highlightCode("const x = 1", "js")
+    })
+    expect(highlight).toHaveBeenCalledTimes(1)
+    expect(out).toBe(`${ESC}[34mconst${RESET} x = 1`)
+  })
+
+  describe("with NO_COLOR set", () => {
+    useNoColourEnv()
+
+    it("returns the code verbatim without running the highlighter", () => {
+      let out = ""
+      const highlight = withColouringHighlighter((mod) => {
+        out = mod.highlightCode("const x = 1", "js")
+      })
+      expect(highlight).not.toHaveBeenCalled()
+      expect(out).toBe("const x = 1")
+    })
   })
 })
 
@@ -179,6 +244,30 @@ describe("tintAnsi", () => {
   it("leaves text untouched for an unknown colour value", () => {
     expect(tintAnsi("hi", "not-a-colour")).toBe("hi")
     expect(tintAnsi("hi", "#xyzxyz")).toBe("hi")
+  })
+
+  it("lets an injected environment win over the process environment", () => {
+    // The process is colour-capable here; the injected env says otherwise.
+    expect(tintAnsi("hi", "green", { NO_COLOR: "1" })).toBe("hi")
+    // An empty NO_COLOR does not disable colour (https://no-color.org).
+    expect(tintAnsi("hi", "green", { NO_COLOR: "" })).toBe(`${ESC}[32mhi${RESET}`)
+  })
+
+  describe("with NO_COLOR set", () => {
+    useNoColourEnv()
+
+    it("returns the text verbatim for named, hex and nested colours", () => {
+      expect(tintAnsi("hi", "green")).toBe("hi")
+      expect(tintAnsi("hi", "#ff8800")).toBe("hi")
+      const highlighted = `${ESC}[34mconst${RESET} x`
+      // An inner colour already in the text is left as it is; no role colour
+      // is added around or inside it.
+      expect(tintAnsi(highlighted, "green")).toBe(highlighted)
+    })
+
+    it("still colours when the caller injects a colour-capable environment", () => {
+      expect(tintAnsi("hi", "green", { TERM: "xterm-256color" })).toBe(`${ESC}[32mhi${RESET}`)
+    })
   })
 })
 

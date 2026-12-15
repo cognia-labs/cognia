@@ -10,9 +10,76 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { nodePtyAvailable } from "./node-pty-harness"
-import { runConversation } from "./conversation-driver"
+import { runConversation, type ConversationSession } from "./conversation-driver"
 
 const maybe = nodePtyAvailable() ? describe : describe.skip
+
+/** The fixture's out-of-band lifecycle markers, in the order they were written. */
+const markersOf = (session: ConversationSession) =>
+  [...session.transcript().matchAll(/\u001b\]777;cognia;([^\u0007]*)\u0007/gu)].map((m) => m[1])
+const markerAt = (session: ConversationSession, marker: string) =>
+  session.transcript().indexOf(`\u001b]777;cognia;${marker}\u0007`)
+
+/** Poll a condition outside the terminal (a file the stand-in helper writes). */
+async function until(condition: () => boolean, what: string, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+/**
+ * A stand-in Task Workspace helper, speaking the capture protocol the app uses
+ * (`worker/workspace-client.ts`): it observes the turn in place and holds
+ * `settle` until the test releases it. The app is pointed at it through
+ * COGNIA_TASK_WORKSPACE_HELPER, so a turn can sit between "the backend
+ * returned" and "the app committed" for exactly as long as a test needs.
+ */
+const HELD_CAPTURE_HELPER = `#!/usr/bin/env node
+import fs from "node:fs"
+import readline from "node:readline"
+const release = process.env.COGNIA_TEST_CAPTURE_RELEASE
+const log = process.env.COGNIA_TEST_CAPTURE_LOG
+const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n")
+const lines = readline.createInterface({ input: process.stdin })
+lines.on("line", (line) => {
+  const { id, method, params } = JSON.parse(line)
+  fs.appendFileSync(log, method + "\\n")
+  if (method === "begin") {
+    const input = params.input
+    reply(id, { runId: input.runId, taskId: input.taskId, isolationKind: "observed", workspaceId: null, executorStopUnconfirmed: false, executionRoot: input.workspaceRoot })
+  } else if (method === "settle") {
+    const settle = () => (fs.existsSync(release) ? reply(id, []) : setTimeout(settle, 20))
+    settle()
+  } else reply(id, null)
+})
+lines.on("close", () => process.exit(0))
+`
+
+function heldWorkspaceCapture() {
+  const dir = mkdtempSync(join(tmpdir(), "cognia-held-capture-"))
+  const helper = join(dir, "task-workspace-helper.mjs")
+  const release = join(dir, "release")
+  const log = join(dir, "calls.log")
+  writeFileSync(helper, HELD_CAPTURE_HELPER, { mode: 0o755 })
+  writeFileSync(log, "")
+  return {
+    env: {
+      COGNIA_TASK_WORKSPACE_HELPER: helper,
+      COGNIA_TEST_CAPTURE_RELEASE: release,
+      COGNIA_TEST_CAPTURE_LOG: log,
+    },
+    /** The app asked the helper to settle the turn's capture, which it holds. */
+    settling: () => readFileSync(log, "utf8").split("\n").includes("settle"),
+    release: () => writeFileSync(release, ""),
+    dispose: () => rmSync(dir, { recursive: true, force: true }),
+  }
+}
+
+// The stand-in helper is a script. Windows refuses to spawn a script without a
+// shell, and the app spawns the helper without one, so these cases need POSIX.
+const posixIt = process.platform === "win32" ? it.skip : it
 
 const GEOMETRIES: Array<[number, number]> = [
   [20, 8],
@@ -153,7 +220,9 @@ maybe("conversation: terminal behaviour", () => {
           expect(session.screen()).not.toContain("shot.png")
         }
       )
-      expect(result.record.prompts).toEqual([`before@"${file}"after`])
+      // `before@"…"` reads as part of a word, not a file (T15): the sent
+      // prompt separates the ref from the word before it.
+      expect(result.record.prompts).toEqual([`before @"${file}"after`])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -282,7 +351,9 @@ maybe("conversation: terminal behaviour", () => {
           await session.waitForText("[Model & Reasoning]")
           await session.press("tab")
           await session.waitForText("[Appearance]")
-          await session.waitForText("Theme dark")
+          // The focused row: the selection marker, the label, the modified dot
+          // (`dark` is not the default theme) right before the value.
+          await session.waitForText("❯ Theme •dark")
           await session.waitFor((screen) => {
             const lines = screen.split("\n")
             const bottom = lines.findLastIndex((row) => row.includes("╰") && row.includes("╯"))
@@ -306,14 +377,17 @@ maybe("conversation: terminal behaviour", () => {
           await session.waitForText("‹ light ›")
           expect(saved().theme).toBeUndefined()
           await session.press("escape")
-          await session.waitForText("Theme dark")
+          await session.waitForText("❯ Theme •dark")
           expect(saved().theme).toBeUndefined()
           await session.press("enter")
           await session.waitForText("Enter save")
           await session.press("right")
           await session.waitForText("‹ light ›")
           await session.press("enter")
-          await session.waitForText("Enter edit/open")
+          // Saved: the edit footer gives way to the browsing footer and the row
+          // shows the new value.
+          await session.waitForNoText("Enter save")
+          await session.waitForText("❯ Theme •light")
           expect(saved().theme).toBe("light")
           await session.press("tab")
           await session.waitForText("[Display]")
@@ -321,9 +395,9 @@ maybe("conversation: terminal behaviour", () => {
             appearanceTop
           )
           await session.press("down")
-          await session.waitForText("2/")
+          await session.waitForText("❯ Screen reader mode")
           await session.press("down")
-          await session.waitForText("3/")
+          await session.waitForText("❯ Syntax-highlight")
           await session.raw(" ")
           await session.waitFor((screen) =>
             screen
@@ -332,9 +406,25 @@ maybe("conversation: terminal behaviour", () => {
           )
           expect(saved().render.syntaxHighlightInline).toBe(false)
           await session.resize(36, 12)
-          await session.waitForText("[Display]")
-          expect(session.rows().filter((row) => row.includes("[Display]"))).toHaveLength(1)
-          expect(session.rows().every((row) => row.length <= 36)).toBe(true)
+          // Read the panel only once it is completely re-laid out at the new
+          // width: its bottom border, drawn last, fits 36 columns.
+          await session.waitFor((screen) => {
+            const lines = screen.split("\n")
+            return (
+              lines.some((row) => row.includes("[Display]")) &&
+              lines.some((row) => row.length <= 36 && row.startsWith("╰") && row.endsWith("╯"))
+            )
+          })
+          const resized = session.rows()
+          expect(resized.every((row) => row.length <= 36)).toBe(true)
+          expect(resized.filter((row) => row.includes("[Display]"))).toHaveLength(1)
+          expect(resized.filter((row) => row.includes("Settings"))).toHaveLength(1)
+          // The selection survived the resize: still the third Display row,
+          // still marked, still showing its modified dot and new value.
+          expect(session.flat()).toContain("3/12")
+          expect(resized.filter((row) => row.includes("❯"))).toEqual([
+            expect.stringMatching(/^│ ❯ Syntax-\S* •\[ \]/u),
+          ])
           await session.press("tab")
           await session.waitForText("[Tools & Skills]")
           expect(saved().theme).toBe("light")
@@ -431,7 +521,13 @@ maybe("conversation: terminal behaviour", () => {
         },
         async (session) => {
           await session.send("table")
-          await session.waitForText("Context")
+          // Measure the committed frame. Until the turn is committed the
+          // streaming render holds the table back (its header shows as one
+          // unframed markdown line), and a slow commit - a workspace capture
+          // still settling - leaves that frame on screen long enough for a
+          // wait on "Context" alone to read it: zero framed rows.
+          await session.waitForTurnEnd(1)
+          expect(session.flat()).toContain("Context")
           const framed = session.rows().filter((row) => row.trimStart().startsWith("│ Model"))
           expect(framed.length).toBe(1)
           // The frame's rules and its body rows are the same width, or the
@@ -444,6 +540,96 @@ maybe("conversation: terminal behaviour", () => {
       )
     }
   })
+
+  posixIt(
+    "keeps the turn open while a slow workspace capture settles, so a message sent then steers",
+    async () => {
+      const capture = heldWorkspaceCapture()
+      try {
+        const result = await runConversation(
+          {
+            geometry: { columns: 100, rows: 30 },
+            env: capture.env,
+            scenario: {
+              turns: [
+                { steps: [{ kind: "text", delta: "first reply" }] },
+                { steps: [{ kind: "text", delta: "second reply" }] },
+              ],
+            },
+          },
+          async (session) => {
+            await session.send("first")
+            await session.waitForMarker("TURN-RETURNED 1")
+            await session.waitForText("first reply")
+            await until(capture.settling, "the app to ask the helper to settle the capture")
+            // The backend is done; the capture is not, so the turn is not
+            // committed and the fixture must not call it over.
+            expect(markersOf(session)).not.toContain("TURN-COMMITTED 1")
+            expect(markersOf(session)).not.toContain("TURN-END 1")
+
+            // A message sent now joins the running turn as a steer: queued, not
+            // started, and delivered once the turn has committed.
+            await session.type("second")
+            await session.press("enter")
+            await session.waitForText("Queued — will steer the run at the next turn boundary")
+            expect(markersOf(session)).not.toContain("TURN-START 2")
+
+            const releasedAt = session.transcript().length
+            capture.release()
+            await session.waitForTurnEnd(1)
+            expect(markerAt(session, "TURN-COMMITTED 1")).toBeGreaterThan(releasedAt)
+            await session.waitForTurnEnd(2)
+            await session.waitForText("second reply")
+          }
+        )
+        expect(result.record.prompts).toEqual(["first", "By the way (steering): second"])
+      } finally {
+        capture.dispose()
+      }
+    }
+  )
+
+  posixIt(
+    "starts a new turn for a message sent after the turn end, however long the capture took",
+    async () => {
+      const capture = heldWorkspaceCapture()
+      try {
+        const result = await runConversation(
+          {
+            geometry: { columns: 100, rows: 30 },
+            env: capture.env,
+            scenario: {
+              turns: [
+                { steps: [{ kind: "text", delta: "first reply" }] },
+                { steps: [{ kind: "text", delta: "second reply" }] },
+              ],
+            },
+          },
+          async (session) => {
+            await session.send("first")
+            await session.waitForMarker("TURN-RETURNED 1")
+            await until(capture.settling, "the app to ask the helper to settle the capture")
+            capture.release()
+            await session.waitForTurnEnd(1)
+            // Backend returned, then the app committed, then the frame settled.
+            const markers = markersOf(session)
+            expect(markers.indexOf("TURN-RETURNED 1")).toBeLessThan(
+              markers.indexOf("TURN-COMMITTED 1")
+            )
+            expect(markers.indexOf("TURN-COMMITTED 1")).toBeLessThan(markers.indexOf("TURN-END 1"))
+
+            await session.send("second")
+            await session.waitForTurnEnd(2)
+            await session.waitForText("second reply")
+            expect(session.flat()).not.toContain("Queued — will steer")
+          }
+        )
+        expect(result.record.prompts).toEqual(["first", "second"])
+      } finally {
+        capture.dispose()
+      }
+    }
+  )
 
   it("scrolls back through a long transcript and returns to the live tail", async () => {
     const long = Array.from({ length: 60 }, (_, i) => `line ${i + 1} of the answer`).join("\n\n")

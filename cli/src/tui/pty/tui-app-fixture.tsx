@@ -48,6 +48,14 @@ const config: ResolvedConfig = {
   ...(scenario.config ?? {}),
 }
 
+// The turn-end signal below reads the app's busy state off the terminal title.
+// A scenario that switched the title off would leave every driver waiting for a
+// turn end that can never be announced, so refuse it up front instead.
+if (scenarioPath && config.terminalTitle === false) {
+  process.stderr.write("tui-app-fixture: a scenario cannot disable terminalTitle\n")
+  process.exit(2)
+}
+
 /**
  * Announce a lifecycle moment to the driver without putting it on screen.
  *
@@ -71,18 +79,94 @@ const record = emptyScenarioRecord()
 const scripted = scenarioCreateSession(scenario, record)
 
 /**
- * The scripted session, announcing each turn's start and end.
+ * Turn lifecycle markers.
  *
  * A driver that only reads the screen cannot tell "my Enter was accepted" from
- * "my Enter arrived in the same read as the next keystroke and became text".
- * Without a signal for it, a test has to guess how long a submit takes, which
- * is the class of guess this harness exists to remove.
+ * "my Enter arrived in the same read as the next keystroke and became text",
+ * nor "the reply is on screen" from "the app is ready for the next message".
+ * Without a signal for each, a test has to guess how long a step takes, which
+ * is the class of guess this harness exists to remove. Per turn `n`, in order:
+ *
+ *  - `TURN-START n`     the scripted backend received the turn.
+ *  - `TURN-RETURNED n`  the backend's `send` settled (resolved or threw). The
+ *                       app is NOT done: it still finishes the workspace
+ *                       capture and commits the turn, and until then a message
+ *                       typed in is a steer for this turn, not a new turn.
+ *  - `TURN-COMMITTED n` the app committed the turn and went idle: the composer
+ *                       takes a new message. Read off the terminal title, which
+ *                       the app rewrites from its busy state only after React
+ *                       committed a render with that state (see `titleOut`).
+ *  - `TURN-END n`       that idle frame has been flushed to the terminal and
+ *                       every continuation queued behind the commit has run, so
+ *                       the screen is stable and the next message starts a turn.
+ *
+ * `waitForTurnEnd` waits for `TURN-END`, which is what every "the turn is over,
+ * now do the next thing" in a test means.
  */
 // Counted across the whole run, not per session. A recoverable failure makes
 // the app rebuild its agent session, and a per-session counter restarted at one
 // there, so a driver waiting for "turn 2" waited forever on a run that had
 // already taken its second turn.
 let turnsTaken = 0
+
+interface TurnProgress {
+  returned: boolean
+  /** The app reported itself busy at some point since this turn started. */
+  sawBusy: boolean
+  committed: boolean
+}
+const turns = new Map<number, TurnProgress>()
+/** The busy state the app last wrote into the terminal title. */
+let appBusy = false
+/** A session close in flight. A turn the app ends by dropping its session is
+ * not over until the drop has finished: the app counts the send in flight
+ * until then, and treats a message typed meanwhile as a steer. */
+let closing: Promise<unknown> | null = null
+/** The mounted app, once `render` has returned (no turn can start before). */
+const app: { mounted?: ReturnType<typeof render> } = {}
+
+const announceEnd = async (index: number) => {
+  marker(`TURN-COMMITTED ${index}`)
+  for (;;) {
+    // Yields a macrotask (so the promise chain behind the commit runs), flushes
+    // Ink's throttled frame, and waits for stdout to take it.
+    await app.mounted?.waitUntilRenderFlush()
+    if (!closing) break
+    await closing.catch(() => undefined)
+  }
+  marker(`TURN-END ${index}`)
+}
+
+const settleTurns = () => {
+  if (appBusy) return
+  for (const [index, turn] of turns) {
+    if (turn.committed || !turn.returned || !turn.sawBusy) continue
+    turn.committed = true
+    void announceEnd(index)
+  }
+}
+
+/** `computeTitle` (terminal-title.ts) leads with these while a turn runs or
+ * waits on the user; any other title is the idle one. */
+const BUSY_TITLE = /^\S+ \[(?:working|needs input)\]/u
+const TITLE_SEQUENCE = /\u001b\]0;([^\u0007]*)\u0007/gu
+
+/**
+ * Where the app writes its terminal title. Production writes it to Ink's
+ * stdout; this writes the same bytes there and reads the busy state back out.
+ */
+const titleOut = {
+  isTTY: true,
+  write(data: string) {
+    const written = process.stdout.write(data)
+    for (const [, title] of data.matchAll(TITLE_SEQUENCE)) {
+      appBusy = BUSY_TITLE.test(title)
+      if (appBusy) for (const turn of turns.values()) if (!turn.committed) turn.sawBusy = true
+      settleTurns()
+    }
+    return written
+  },
+}
 
 const createSession: CreateSession = (params) => {
   marker("SESSION-CREATE")
@@ -93,12 +177,32 @@ const createSession: CreateSession = (params) => {
     async send(prompt, options) {
       turnsTaken += 1
       const index = turnsTaken
+      // Sends are chained, so a new turn starting means every earlier one was
+      // committed even if no idle frame came between them.
+      for (const [earlier, turn] of turns) {
+        if (turn.committed) continue
+        turn.returned = true
+        turn.sawBusy = true
+        turn.committed = true
+        void announceEnd(earlier)
+      }
+      turns.set(index, { returned: false, sawBusy: appBusy, committed: false })
       marker(`TURN-START ${index}`)
       try {
         return await session.send(prompt, options)
       } finally {
-        marker(`TURN-END ${index}`)
+        marker(`TURN-RETURNED ${index}`)
+        turns.get(index)!.returned = true
+        settleTurns()
       }
+    },
+    close() {
+      const closed = session.close()
+      const tracked: Promise<unknown> = closed.finally(() => {
+        if (closing === tracked) closing = null
+      })
+      closing = tracked
+      return closed
     },
   }
 }
@@ -128,6 +232,7 @@ const instance = render(
       altScreenPreEntered={fullscreen}
       layoutCapability={{ stdoutIsTTY: true, stdinIsTTY: true, term: process.env.TERM }}
       home={home}
+      titleOut={titleOut}
       // Real command history, against the driver's isolated home. A no-op here
       // meant nothing crossed a restart, so the whole class of "what survives
       // quitting" was untestable through the terminal.
@@ -157,6 +262,7 @@ const instance = render(
     isScreenReaderEnabled: config.screenReader ?? false,
   }
 )
+app.mounted = instance
 
 let cleaning = false
 const cleanup = () => {

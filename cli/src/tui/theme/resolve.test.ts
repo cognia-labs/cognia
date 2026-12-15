@@ -27,6 +27,68 @@ const deps = (files: Record<string, string> = {}) => ({
   read: reader(files),
 })
 
+// `resolveTheme` falls back to `process.env` for `NO_COLOR` / `COLORFGBG` when
+// no env is injected, so every case pins the colour environment instead of
+// inheriting the shell's: a colour-capable dark terminal by default.
+const COLOUR_ENV_KEYS = ["NO_COLOR", "TERM", "COLORFGBG"] as const
+let savedColourEnv: Partial<Record<(typeof COLOUR_ENV_KEYS)[number], string>>
+beforeEach(() => {
+  savedColourEnv = {}
+  for (const key of COLOUR_ENV_KEYS) {
+    if (process.env[key] !== undefined) savedColourEnv[key] = process.env[key]
+  }
+  delete process.env.NO_COLOR
+  delete process.env.COLORFGBG
+  process.env.TERM = "xterm-256color"
+})
+afterEach(() => {
+  for (const key of COLOUR_ENV_KEYS) {
+    const saved = savedColourEnv[key]
+    if (saved === undefined) delete process.env[key]
+    else process.env[key] = saved
+  }
+})
+
+describe("resolveTheme from the process environment", () => {
+  it("resolves the configured theme on a colour-capable terminal", () => {
+    expect(resolveTheme(cfg("dark"), deps())).toEqual(getBuiltinTheme("dark"))
+    expect(resolveTheme(cfg(), deps())).toEqual(getBuiltinTheme("cognia"))
+  })
+
+  it("reads a light background from COLORFGBG for the auto theme", () => {
+    process.env.COLORFGBG = "0;15"
+    expect(resolveTheme(cfg("auto"), deps()).text?.toLowerCase()).toBe("#1f2328")
+    process.env.COLORFGBG = "15;0"
+    expect(resolveTheme(cfg("auto"), deps()).text?.toLowerCase()).toBe("#e6e6e6")
+  })
+
+  describe("with NO_COLOR set", () => {
+    beforeEach(() => {
+      process.env.NO_COLOR = "1"
+      process.env.TERM = "dumb"
+    })
+
+    it.each([undefined, "dark", "auto", "claude-code", "codex", "custom:neon"])(
+      "uses the monochrome palette whatever the configured theme (%s)",
+      (theme) => {
+        const read = jest.fn(() => JSON.stringify({ theme: "dark" }))
+        const palette = resolveTheme(cfg(theme), { ...deps(), read })
+        expect(palette).toEqual(getBuiltinTheme("mono"))
+        // NO_COLOR short-circuits before any theme file is consulted.
+        expect(read).not.toHaveBeenCalled()
+      }
+    )
+
+    it("lets an injected environment win over the process environment", () => {
+      expect(resolveTheme(cfg("dark"), { ...deps(), env: {} })).toEqual(getBuiltinTheme("dark"))
+      // An empty NO_COLOR does not disable colour (https://no-color.org).
+      expect(resolveTheme(cfg("dark"), { ...deps(), env: { NO_COLOR: "" } })).toEqual(
+        getBuiltinTheme("dark")
+      )
+    })
+  })
+})
+
 describe("resolveTheme", () => {
   it("defaults to the cognia theme when no theme is set", () => {
     expect(resolveTheme(cfg(), deps())).toEqual(getBuiltinTheme("cognia"))
