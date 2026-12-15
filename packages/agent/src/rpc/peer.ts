@@ -50,6 +50,7 @@ type PendingRequest = {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer?: ReturnType<typeof setTimeout>
+  releaseWrite?: () => void
   abortCleanup?: () => void
 }
 
@@ -68,6 +69,7 @@ export class RpcPeer {
     HostNotificationMethod,
     Set<(params: Record<string, unknown>) => void>
   >()
+  private readonly drainWaiters = new Set<(error: Error) => void>()
   private nextId = 1
   private bufferedBytes = 0
   private closed = false
@@ -82,6 +84,7 @@ export class RpcPeer {
     })
     options.readable.on("error", (error: Error) => this.close(error))
     options.writable.on("error", (error: Error) => this.close(error))
+    options.writable.on("close", () => this.close())
     if (options.onClose) {
       const callback = options.onClose
       options.readable.once("close", () => callback())
@@ -122,6 +125,7 @@ export class RpcPeer {
       if (options.timeoutMs !== undefined) {
         pending.timer = setTimeout(() => {
           this.pending.delete(id)
+          pending.releaseWrite?.()
           pending.abortCleanup?.()
           reject(new RpcError(RPC_ERROR_CODES.timeout, `timeout after ${options.timeoutMs}ms`))
         }, options.timeoutMs)
@@ -130,6 +134,7 @@ export class RpcPeer {
       if (options.signal) {
         const onAbort = () => {
           this.pending.delete(id)
+          pending.releaseWrite?.()
           if (pending.timer) clearTimeout(pending.timer)
           reject(new RpcError(RPC_ERROR_CODES.cancelled, "cancelled"))
         }
@@ -140,15 +145,15 @@ export class RpcPeer {
       this.pending.set(id, pending)
     })
 
-    try {
-      await this.write({ jsonrpc: "2.0", id, method, params: validated })
-    } catch (error) {
-      const pending = this.pending.get(id)
-      this.pending.delete(id)
-      if (pending?.timer) clearTimeout(pending.timer)
-      pending?.abortCleanup?.()
-      pending?.reject(error instanceof Error ? error : new Error(String(error)))
-    }
+    void this.write({ jsonrpc: "2.0", id, method, params: validated }, this.pending.get(id)).catch(
+      (error: unknown) => {
+        const pending = this.pending.get(id)
+        this.pending.delete(id)
+        if (pending?.timer) clearTimeout(pending.timer)
+        pending?.abortCleanup?.()
+        pending?.reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    )
 
     return (await response) as RpcMethodMap[Method]["result"]
   }
@@ -179,6 +184,7 @@ export class RpcPeer {
     if (this.closed) return
     this.closed = true
     this.lines.close()
+    for (const reject of this.drainWaiters) reject(error)
     for (const pending of this.pending.values()) {
       if (pending.timer) clearTimeout(pending.timer)
       pending.abortCleanup?.()
@@ -243,6 +249,7 @@ export class RpcPeer {
     this.pending.delete(id)
     if (pending.timer) clearTimeout(pending.timer)
     pending.abortCleanup?.()
+    pending.releaseWrite?.()
 
     if ("error" in record) {
       const response = record as unknown as JsonRpcErrorResponse
@@ -290,7 +297,7 @@ export class RpcPeer {
     }
   }
 
-  private async write(message: Record<string, unknown>): Promise<void> {
+  private async write(message: Record<string, unknown>, pending?: PendingRequest): Promise<void> {
     if (this.closed) throw new ConnectionLostError()
     const frame = `${JSON.stringify(message)}\n`
     const bytes = utf8ByteLength(frame)
@@ -308,24 +315,30 @@ export class RpcPeer {
 
     this.bufferedBytes += bytes
     try {
-      if (!this.writable.write(frame)) {
-        await new Promise<void>((resolve, reject) => {
-          const onDrain = () => {
-            cleanup()
-            resolve()
-          }
-          const onError = (error: Error) => {
-            cleanup()
-            reject(error)
-          }
-          const cleanup = () => {
-            this.writable.off("drain", onDrain)
-            this.writable.off("error", onError)
-          }
-          this.writable.once("drain", onDrain)
-          this.writable.once("error", onError)
-        })
-      }
+      // A sink can emit error or drain synchronously from write().
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          this.writable.off("drain", onDrain)
+          this.drainWaiters.delete(onError)
+          if (pending) delete pending.releaseWrite
+        }
+        const onDrain = () => {
+          cleanup()
+          resolve()
+        }
+        const onError = (error: Error) => {
+          cleanup()
+          reject(error)
+        }
+        this.drainWaiters.add(onError)
+        this.writable.once("drain", onDrain)
+        if (pending) pending.releaseWrite = onDrain
+        try {
+          if (this.writable.write(frame)) onDrain()
+        } catch (error) {
+          onError(error instanceof Error ? error : new Error(String(error)))
+        }
+      })
     } finally {
       this.bufferedBytes -= bytes
     }

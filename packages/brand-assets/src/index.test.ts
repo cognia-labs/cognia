@@ -16,6 +16,9 @@ describe("brand assets", () => {
     ["searchapi", "/icons/lobe/searchapi.svg", true],
     ["pi-rpc", "/icons/lobe/pi.svg", true],
     ["minimax-code", "/icons/lobe/minimax-color.svg", false],
+    ["xiaomi-mimo", "/icons/lobe/xiaomimimo.svg", true],
+    ["mimo", "/icons/lobe/xiaomimimo.svg", true],
+    ["mimo-code", "/icons/lobe/xiaomimimo.svg", true],
   ])("resolves the supported cross-domain brand %s", (id, src, mono) => {
     expect(brandIconAsset(id)).toEqual({ src, mono })
     expect(hasBrandIcon(id)).toBe(true)

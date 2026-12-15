@@ -170,3 +170,8 @@ describe("isPrivateOrLocalHost", () => {
     expect(isPrivateOrLocalHost("mylocal.com")).toBe(false)
   })
 })
+
+it.each(["64:ff9b::7f00:1", "64:ff9b:1::1", "::ffff:0:7f00:1", "2002:7f00:1::"])(
+  "guards translated IPv6 targets %s",
+  (ip) => expect(isPrivateIPv6(ip)).toBe(true)
+)

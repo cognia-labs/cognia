@@ -282,3 +282,15 @@ describe("fetchLarkUserInfo", () => {
     )
   })
 })
+
+it.each([200, 429, 502])(
+  "surfaces malformed token replies as typed errors (%s)",
+  async (status) => {
+    const transport: FeishuTransport = async () => ({ status, body: "html", headers: {} })
+    const opts = { transport, appId: "a", appSecret: "s" }
+    await expect(requestTenantAccessToken(opts)).rejects.toBeInstanceOf(LarkApiError)
+    await expect(
+      exchangeCodeForUserAccessToken({ ...opts, code: "c", redirectUri: "https://example.org" })
+    ).rejects.toBeInstanceOf(LarkApiError)
+  }
+)

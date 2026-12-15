@@ -16,7 +16,10 @@
  */
 
 import type { SemanticToolRoutingSettings, ToolRouteRecord } from "./routing-types"
-import { getProviderRoutingRuntimeAdapters } from "./runtime-adapters"
+import {
+  getProviderRoutingRuntimeAdapters,
+  type SemanticToolRouterRuntimeDeps,
+} from "./runtime-adapters"
 import { calculateSimilarity } from "@cognia/vector/embedding"
 
 export interface SemanticToolCandidate {
@@ -38,16 +41,7 @@ export const DEFAULT_SEMANTIC_EMBEDDING = {
   model: "Xenova/all-MiniLM-L6-v2",
 } as const
 
-interface RouterDeps {
-  listRoutes: () => Promise<ToolRouteRecord[]>
-  /** Batch-embed texts with the configured engine. */
-  embed: (
-    texts: string[],
-    config: { provider: string; model: string; dimensions?: number }
-  ) => Promise<number[][]>
-  /** Write computed vectors back onto a persisted route (best-effort). */
-  cacheRouteEmbeddings: (id: string, embeddings: number[][], model: string) => Promise<void>
-}
+type RouterDeps = SemanticToolRouterRuntimeDeps
 
 let depsOverride: RouterDeps | null = null
 
@@ -64,7 +58,7 @@ async function defaultDeps(): Promise<RouterDeps> {
   return deps
 }
 
-/** In-memory utterance-vector cache, keyed by `${model}|${text}`. */
+/** Utterance vectors are only comparable within one embedding space. */
 const vectorCache = new Map<string, number[]>()
 const VECTOR_CACHE_CAP = 2000
 
@@ -111,6 +105,7 @@ export interface SemanticPruneInput {
   query: string
   candidates: SemanticToolCandidate[]
   settings: SemanticToolRoutingSettings
+  signal?: AbortSignal
 }
 
 /**
@@ -126,94 +121,128 @@ export async function pruneToolsSemantica(
   const topK = Math.max(1, settings.topK)
   if (candidates.length <= topK) return null
 
+  if (input.signal?.aborted) return null
+  // This optional step runs before the first token. Release the caller even
+  // when an offline worker or an IndexedDB request cannot be interrupted.
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const timer = setTimeout(cancel, 1500)
+  input.signal?.addEventListener("abort", cancel, { once: true })
   try {
-    const deps = depsOverride ?? (await defaultDeps())
-    const embeddingConfig = settings.embedding ?? DEFAULT_SEMANTIC_EMBEDDING
-    const model = embeddingConfig.model
-
-    // Route lookup maps (tool-level beats plugin-level).
-    const routes = await deps.listRoutes()
-    const byTool = new Map(routes.filter((r) => r.kind === "tool").map((r) => [r.refId, r]))
-    const byPlugin = new Map(routes.filter((r) => r.kind === "plugin").map((r) => [r.refId, r]))
-
-    // Collect every text that still needs a vector (cache + persisted
-    // route embeddings count as hits), then batch-embed the misses.
-    const perCandidate = candidates.map((candidate) => ({
-      candidate,
-      ...utterancesFor(candidate, byTool, byPlugin),
-    }))
-    const missing: string[] = []
-    const seenMissing = new Set<string>()
-    for (const { texts, record } of perCandidate) {
-      const persisted =
-        record?.embeddings && record.embeddingModel === model ? record.embeddings : undefined
-      texts.forEach((text, i) => {
-        if (persisted?.[i]) {
-          rememberVector(model, text, persisted[i])
-        } else if (!vectorCache.has(cacheKey(model, text)) && !seenMissing.has(text)) {
-          seenMissing.add(text)
-          missing.push(text)
-        }
-      })
-    }
-
-    const [queryVector] = await deps.embed([query.slice(0, 2000)], embeddingConfig)
-    if (missing.length > 0) {
-      const vectors = await deps.embed(missing, embeddingConfig)
-      missing.forEach((text, i) => rememberVector(model, text, vectors[i]))
-    }
-
-    // Write fresh vectors back onto persisted routes (best-effort).
-    for (const { texts, record } of perCandidate) {
-      if (!record || (record.embeddings && record.embeddingModel === model)) continue
-      const vectors = texts
-        .map((text) => vectorCache.get(cacheKey(model, text)))
-        .filter((v): v is number[] => Array.isArray(v))
-      if (vectors.length === texts.length) {
-        // Promise.resolve guards non-thenable sinks; failures are ignored.
-        void Promise.resolve(deps.cacheRouteEmbeddings(record.id, vectors, model)).catch(() => {})
-      }
-    }
-
-    // Score: max cosine across the candidate's utterance vectors.
-    const scores: Record<string, number> = {}
-    const scored = perCandidate.map(({ candidate, texts, record }) => {
-      let best = -1
-      for (const text of texts) {
-        const vector = vectorCache.get(cacheKey(model, text))
-        if (!vector) continue
-        const similarity = calculateSimilarity(queryVector, vector)
-        if (similarity > best) best = similarity
-      }
-      scores[candidate.name] = best
-      const floor = record?.threshold ?? settings.threshold
-      return { candidate, score: best, passes: best >= floor }
-    })
-
-    const pinned = new Set(settings.pinnedTools)
-    const passing = scored
-      .filter((s) => s.passes && !pinned.has(s.candidate.name))
-      .sort((a, b) => b.score - a.score)
-    // Nothing related at all → keep a small score-ordered safety floor so
-    // the agent is never stranded with zero plugin tools.
-    const ranked =
-      passing.length > 0
-        ? passing
-        : [...scored]
-            .filter((s) => !pinned.has(s.candidate.name))
-            .sort((a, b) => b.score - a.score)
-            .slice(0, Math.min(3, topK))
-
-    const keep = new Set<string>(settings.pinnedTools)
-    for (const { candidate } of ranked.slice(0, topK)) {
-      keep.add(candidate.name)
-    }
-
-    const kept = candidates.filter((candidate) => keep.has(candidate.name))
-    if (kept.length === candidates.length) return null
-    return { kept, prunedCount: candidates.length - kept.length, scores }
+    return await Promise.race([
+      scoreTools(input, topK, controller.signal),
+      new Promise<null>((resolve) =>
+        controller.signal.addEventListener("abort", () => resolve(null), { once: true })
+      ),
+    ])
   } catch {
-    // Embedding engine unavailable / Dexie unreachable — never block a send.
     return null
+  } finally {
+    clearTimeout(timer)
+    input.signal?.removeEventListener("abort", cancel)
   }
+}
+
+async function scoreTools(
+  { query, candidates, settings }: SemanticPruneInput,
+  topK: number,
+  signal: AbortSignal
+): Promise<SemanticPruneResult | null> {
+  const deps = depsOverride ?? (await defaultDeps())
+  const embeddingConfig = settings.embedding ?? DEFAULT_SEMANTIC_EMBEDDING
+  const space = JSON.stringify([
+    embeddingConfig.provider,
+    embeddingConfig.model,
+    settings.embedding?.dimensions,
+  ])
+
+  // Route lookup maps (tool-level beats plugin-level).
+  const routes = await deps.listRoutes()
+  if (signal.aborted) return null
+  const byTool = new Map(routes.filter((r) => r.kind === "tool").map((r) => [r.refId, r]))
+  const byPlugin = new Map(routes.filter((r) => r.kind === "plugin").map((r) => [r.refId, r]))
+
+  // Collect every text that still needs a vector (cache + persisted
+  // route embeddings count as hits), then batch-embed the misses.
+  const perCandidate = candidates.map((candidate) => ({
+    candidate,
+    ...utterancesFor(candidate, byTool, byPlugin),
+  }))
+  const missing = new Set<string>()
+  const updates = new Map<string, { texts: string[]; version: string }>()
+  const loaded = new Set<string>()
+  for (const { texts, record } of perCandidate) {
+    if (record && loaded.has(record.id)) continue
+    if (record) {
+      loaded.add(record.id)
+      const version = JSON.stringify([space, texts])
+      if (record.embeddingModel === version && record.embeddings?.length === texts.length) {
+        record.embeddings.forEach((vector, i) => rememberVector(space, texts[i], vector))
+        continue
+      }
+      updates.set(record.id, { texts, version })
+    }
+    for (const text of texts) {
+      if (!vectorCache.has(cacheKey(space, text))) missing.add(text)
+    }
+  }
+
+  // The query is never stored. Both inputs use the same embedding task.
+  const [queryVector, ...vectors] = await deps.embed([query.slice(0, 2000), ...missing], {
+    ...embeddingConfig,
+    abortSignal: signal,
+  })
+  if (
+    signal.aborted ||
+    !queryVector?.length ||
+    vectors.length !== missing.size ||
+    vectors.some((vector) => vector.length !== queryVector.length)
+  )
+    return null
+  let i = 0
+  for (const text of missing) rememberVector(space, text, vectors[i++])
+
+  for (const [id, { texts, version }] of updates) {
+    const values = texts.map((text) => vectorCache.get(cacheKey(space, text)))
+    if (values.every((vector): vector is number[] => vector !== undefined))
+      void Promise.resolve(deps.cacheRouteEmbeddings(id, values, version)).catch(() => {})
+  }
+
+  // Score: max cosine across the candidate's utterance vectors.
+  const scores: Record<string, number> = {}
+  const scored = perCandidate.map(({ candidate, texts, record }) => {
+    let best = -1
+    for (const text of texts) {
+      const vector = vectorCache.get(cacheKey(space, text))
+      if (!vector) continue
+      const similarity = calculateSimilarity(queryVector, vector)
+      if (similarity > best) best = similarity
+    }
+    scores[candidate.name] = best
+    const floor = record?.threshold ?? settings.threshold
+    return { candidate, score: best, passes: best >= floor }
+  })
+
+  const pinned = new Set(settings.pinnedTools)
+  const passing = scored
+    .filter((s) => s.passes && !pinned.has(s.candidate.name))
+    .sort((a, b) => b.score - a.score)
+  // Nothing related at all → keep a small score-ordered safety floor so
+  // the agent is never stranded with zero plugin tools.
+  const ranked =
+    passing.length > 0
+      ? passing
+      : [...scored]
+          .filter((s) => !pinned.has(s.candidate.name))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, Math.min(3, topK))
+
+  const keep = new Set<string>(settings.pinnedTools)
+  for (const { candidate } of ranked.slice(0, topK)) {
+    keep.add(candidate.name)
+  }
+
+  const kept = candidates.filter((candidate) => keep.has(candidate.name))
+  if (kept.length === candidates.length) return null
+  return { kept, prunedCount: candidates.length - kept.length, scores }
 }

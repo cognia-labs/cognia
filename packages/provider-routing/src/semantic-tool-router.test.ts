@@ -174,3 +174,111 @@ describe("pruneToolsSemantica", () => {
     expect(result!.kept.map((c) => c.name)).toContain("weather")
   })
 })
+
+it("scores query and all missing utterances in one batch, writing a shared route once", async () => {
+  const route: ToolRouteRecord = {
+    id: "p",
+    kind: "plugin",
+    refId: "p",
+    utterances: ["find text in files"],
+    source: "user",
+    enabled: true,
+    updatedAt: 1,
+  }
+  const embed = jest.fn(fakeEmbed)
+  const cacheRouteEmbeddings = jest.fn()
+  __setSemanticToolRouterDepsForTesting({
+    listRoutes: async () => [route],
+    embed,
+    cacheRouteEmbeddings,
+  })
+  const input = {
+    query: "take a screenshot",
+    candidates: CANDIDATES.map((c) => ({ ...c, pluginId: "p" })),
+    settings: SETTINGS,
+  }
+  await pruneToolsSemantica(input)
+  expect(embed.mock.calls.map(([texts]) => texts)).toEqual([[input.query, ...route.utterances]])
+  expect(cacheRouteEmbeddings).toHaveBeenCalledTimes(1)
+  const [, embeddings, embeddingModel] = cacheRouteEmbeddings.mock.calls[0]
+  Object.assign(route, { embeddings, embeddingModel })
+  __resetSemanticVectorCacheForTesting()
+  await pruneToolsSemantica(input)
+  expect(embed.mock.calls.at(-1)?.[0]).toEqual([input.query])
+  expect(cacheRouteEmbeddings).toHaveBeenCalledTimes(1)
+  const settings = {
+    ...SETTINGS,
+    embedding: { provider: "different", model: "Xenova/all-MiniLM-L6-v2" },
+  }
+  await pruneToolsSemantica({ ...input, settings })
+  expect(embed.mock.calls.at(-1)?.[0]).toEqual([input.query, ...route.utterances])
+  route.utterances = ["new text"]
+  await pruneToolsSemantica(input)
+  expect(embed.mock.calls.at(-1)?.[0]).toEqual([input.query, "new text"])
+})
+
+it("does not hold a send for a stuck vector engine or persist its late result", async () => {
+  jest.useFakeTimers()
+  try {
+    const embed = jest.fn(() => new Promise<number[][]>(() => {}))
+    __setSemanticToolRouterDepsForTesting({
+      listRoutes: async () => [],
+      embed,
+      cacheRouteEmbeddings: jest.fn(),
+    })
+    const pending = pruneToolsSemantica({
+      query: "pick",
+      candidates: CANDIDATES,
+      settings: SETTINGS,
+    })
+    await jest.advanceTimersByTimeAsync(2000)
+    expect(await Promise.race([pending, Promise.resolve("still waiting")])).toBeNull()
+    expect(embed).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("cancels a pending batch and ignores late vectors when the user stops", async () => {
+  const controller = new AbortController()
+  const cacheRouteEmbeddings = jest.fn()
+  let finish!: () => void
+  let started!: () => void
+  const ready = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let workerSignal: AbortSignal | undefined
+  __setSemanticToolRouterDepsForTesting({
+    listRoutes: async () => [
+      {
+        id: "route-stop",
+        kind: "plugin",
+        refId: "p",
+        utterances: ["pending route"],
+        enabled: true,
+        updatedAt: 1,
+        source: "user",
+      },
+    ],
+    embed: (texts, config) =>
+      new Promise((resolve) => {
+        workerSignal = config.abortSignal
+        finish = () => resolve(fakeEmbed(texts))
+        started()
+      }),
+    cacheRouteEmbeddings,
+  })
+  const pending = pruneToolsSemantica({
+    query: "cancel now",
+    candidates: CANDIDATES.map((c) => ({ ...c, pluginId: "p" })),
+    settings: SETTINGS,
+    signal: controller.signal,
+  })
+  await ready
+  controller.abort()
+  expect(await pending).toBeNull()
+  expect(workerSignal?.aborted).toBe(true)
+  finish()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(cacheRouteEmbeddings).not.toHaveBeenCalled()
+})

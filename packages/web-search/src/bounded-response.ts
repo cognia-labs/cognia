@@ -79,13 +79,29 @@ export function parseContentTypeCharset(
 /** Sniff an HTML `<meta charset>` declaration from the leading ASCII bytes. */
 function sniffHtmlMetaCharset(bytes: Uint8Array): string | undefined {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.byteLength, 2048)))
-  const direct = /<meta\b[^>]*\bcharset\s*=\s*["']?\s*([a-z0-9._-]+)/i.exec(head)
-  if (direct?.[1]) return direct[1].trim()
-  const equiv =
-    /<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["']([^"']+)["']/i.exec(
-      head
-    )
-  return equiv?.[1] ? parseContentTypeCharset(equiv[1]) : undefined
+  // Match each `<meta ...>` tag and inspect real HTML attributes so `charset=`
+  // inside unrelated `content="..."` prose (e.g. `<meta name="description">`)
+  // is never mistaken for a document charset declaration.
+  const metaTagRe = /<meta\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
+  const attrRe = /([a-z0-9:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gi
+  let tagMatch: RegExpExecArray | null
+  while ((tagMatch = metaTagRe.exec(head)) !== null) {
+    const attrs = new Map<string, string>()
+    attrRe.lastIndex = 0
+    let attrMatch: RegExpExecArray | null
+    while ((attrMatch = attrRe.exec(tagMatch[1] ?? "")) !== null) {
+      const name = attrMatch[1]?.toLowerCase()
+      const value = (attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? "").trim()
+      if (name && !attrs.has(name)) attrs.set(name, value)
+    }
+    const directCharset = attrs.get("charset")
+    if (directCharset) return directCharset
+    if (attrs.get("http-equiv")?.toLowerCase() === "content-type") {
+      const parsed = parseContentTypeCharset(attrs.get("content"))
+      if (parsed) return parsed
+    }
+  }
+  return undefined
 }
 
 /** Encode raw bytes as standard base64 without Node-only Buffer APIs. */
@@ -231,6 +247,67 @@ export async function readBodyBounded(
     fatal: options.fatal,
     sniffHtmlMeta: true,
   }).text
+}
+
+/**
+ * Read at most `maxBytes` leading bytes of a response body as text without
+ * throwing {@link ResponseTooLargeError}, cancelling the rest of the stream
+ * once the prefix is collected. Used for bounded diagnostic / anti-bot /
+ * auth-wall snippets on error responses that may exceed the snippet budget.
+ */
+export async function readBodyPrefixBounded(
+  res: Response,
+  maxBytes: number,
+  options: ReadBodyOptions & { ceiling?: number } = {}
+): Promise<string> {
+  if (maxBytes <= 0 || isBodylessResponse(res, options.method)) {
+    const stream = (res as { body?: ReadableStream<Uint8Array> | null }).body
+    await stream?.cancel?.().catch(() => {})
+    return ""
+  }
+  let bytes: Uint8Array
+  const stream = (res as { body?: ReadableStream<Uint8Array> | null }).body
+  if (stream && typeof stream.getReader === "function") {
+    const reader = stream.getReader()
+    const chunks: Uint8Array[] = []
+    let received = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const remaining = maxBytes - received
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining))
+        received += remaining
+        await reader.cancel().catch(() => {})
+        break
+      }
+      chunks.push(value)
+      received += value.byteLength
+    }
+    bytes = concatChunks(chunks, received)
+  } else {
+    // On streamless Response objects, refuse to buffer an oversized body into
+    // memory just to extract a small diagnostic prefix.
+    const streamlessCeiling = options.ceiling ?? Math.max(maxBytes, 8 * 1024 * 1024)
+    const declared = declaredLength(res)
+    if (Number.isFinite(declared) && declared > streamlessCeiling) return ""
+    if (typeof (res as { arrayBuffer?: () => Promise<ArrayBuffer> }).arrayBuffer === "function") {
+      const all = new Uint8Array(await res.arrayBuffer())
+      bytes = all.byteLength > maxBytes ? all.subarray(0, maxBytes) : all
+    } else {
+      const encoded = new TextEncoder().encode(await res.text())
+      bytes = encoded.byteLength > maxBytes ? encoded.subarray(0, maxBytes) : encoded
+    }
+  }
+  const contentType = options.contentType ?? res.headers?.get?.("content-type") ?? ""
+  try {
+    return decodeResponseBytes(bytes, contentType, {
+      fatal: false,
+      sniffHtmlMeta: true,
+    }).text
+  } catch {
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes)
+  }
 }
 
 /**

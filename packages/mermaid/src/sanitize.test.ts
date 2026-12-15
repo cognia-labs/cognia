@@ -89,3 +89,14 @@ describe("sanitizeMermaidSvg", () => {
     expect(() => sanitizeMermaidSvg(atLimit)).not.toThrow()
   })
 })
+
+it("removes SVG animation and confines generated CSS to its diagram", () => {
+  const output = sanitizeMermaidSvg(
+    '<svg id="mermaid-1-9"><style>#mermaid-1-9 .node{fill:red}body{color:green}</style>' +
+      '<rect class="node"><animate attributeName="x"/><set attributeName="y"/></rect>' +
+      "<foreignObject><style>button{color:blue}</style><span>label</span></foreignObject></svg>"
+  )
+  expect(output).toContain("#mermaid-1-9 .node")
+  expect(output).toContain("label")
+  expect(output).not.toMatch(/<animate|<set|body|button/)
+})

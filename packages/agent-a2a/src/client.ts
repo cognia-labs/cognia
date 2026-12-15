@@ -669,26 +669,36 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       throw new Error("A2A agent requires network.endpoint")
     }
     this._connectionStatus = "connecting"
-    this.endpoint = net.endpoint.replace(/\/$/, "")
-    this.headers = buildAuthHeaders(net)
-    this.endpointKey = await endpointKeyOf(this.endpoint, net.rpcEndpoint)
+    try {
+      const parsedEndpoint = parseHttpUrl(net.endpoint, "network.endpoint")
+      this.endpoint = net.endpoint.replace(/\/$/, "")
+      this.headers = buildAuthHeaders(net)
+      this.endpointKey = await endpointKeyOf(this.endpoint, net.rpcEndpoint)
 
-    // Discover the Agent Card. A reachable card sets streaming capability; a
-    // missing card degrades to non-streaming rather than failing the connect.
-    this.card = await this.fetchAgentCard().catch(() => undefined)
-    const jsonRpcInterface = this.card?.supportedInterfaces?.find(
-      (candidate) =>
-        candidate.protocolBinding.toUpperCase() === "JSONRPC" &&
-        (candidate.protocolVersion === "0.3" || candidate.protocolVersion === "1.0")
-    )
-    if (this.card?.supportedInterfaces !== undefined && !jsonRpcInterface) {
-      throw new Error("A2A agent does not advertise a supported JSON-RPC interface")
+      // Discover the Agent Card. A reachable card sets streaming capability; a
+      // missing card degrades to non-streaming rather than failing the connect.
+      this.card = await this.fetchAgentCard().catch(() => undefined)
+      const jsonRpcInterface = this.card?.supportedInterfaces?.find(
+        (candidate) =>
+          candidate.protocolBinding.toUpperCase() === "JSONRPC" &&
+          (candidate.protocolVersion === "0.3" || candidate.protocolVersion === "1.0")
+      )
+      if (this.card?.supportedInterfaces !== undefined && !jsonRpcInterface) {
+        throw new Error("A2A agent does not advertise a supported JSON-RPC interface")
+      }
+      this.protocolVersion = jsonRpcInterface?.protocolVersion === "1.0" ? "1.0" : "0.3"
+      this.tenant = jsonRpcInterface?.tenant
+      this.rpcUrl = resolveTrustedRpcUrl(
+        parsedEndpoint,
+        net.rpcEndpoint,
+        jsonRpcInterface?.url ?? this.card?.url
+      )
+      this._capabilities = toAcpCapabilities(this.card)
+      this._connectionStatus = "connected"
+    } catch (error) {
+      this._connectionStatus = "error"
+      throw error
     }
-    this.protocolVersion = jsonRpcInterface?.protocolVersion === "1.0" ? "1.0" : "0.3"
-    this.tenant = jsonRpcInterface?.tenant
-    this.rpcUrl = net.rpcEndpoint ?? jsonRpcInterface?.url ?? this.card?.url ?? this.endpoint
-    this._capabilities = toAcpCapabilities(this.card)
-    this._connectionStatus = "connected"
   }
 
   async disconnect(): Promise<void> {
@@ -1143,6 +1153,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   ): Promise<Response> {
     const response = await this.fetchImpl(this.rpcUrl, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         accept: "text/event-stream",
@@ -1249,6 +1260,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
 
   private async fetchCardAt(url: string, version?: string): Promise<AgentCard> {
     const res = await this.fetchImpl(url, {
+      redirect: "error",
       headers: { ...this.headers, ...(version ? { "A2A-Version": version } : {}) },
     })
     if (!res.ok) throw new Error(`agent card HTTP ${res.status}`)
@@ -1284,6 +1296,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   ): Promise<{ result?: A2aWireResult } | undefined> {
     const res = await this.fetchImpl(this.rpcUrl, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json", ...this.requestHeaders() },
       body: JSON.stringify(this.jsonRpc(method, params)),
       ...(signal ? { signal } : {}),
@@ -1364,6 +1377,49 @@ function buildA2aParts(message: ExternalAgentMessage, v1: boolean): A2aPart[] {
   // A2A requires at least one part; default to an empty text part.
   if (parts.length === 0) parts.push(v1 ? { text: "" } : { kind: "text", text: "" })
   return parts
+}
+
+function parseHttpUrl(raw: string, label: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error(`A2A ${label} is not a valid URL`)
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`A2A ${label} must use http or https`)
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`A2A ${label} must not embed credentials`)
+  }
+  return parsed
+}
+
+/**
+ * Resolve the RPC URL without allowing an untrusted Agent Card to redirect
+ * configured credentials and prompts to a different origin. When the caller
+ * explicitly pins `network.rpcEndpoint`, that endpoint is honored directly;
+ * otherwise any URL advertised by the Agent Card must stay on the same origin
+ * as `network.endpoint`.
+ */
+function resolveTrustedRpcUrl(
+  endpointUrl: URL,
+  pinnedRpcEndpoint: string | undefined,
+  discoveredUrl: string | undefined
+): string {
+  if (pinnedRpcEndpoint) {
+    return parseHttpUrl(pinnedRpcEndpoint, "network.rpcEndpoint").href
+  }
+  if (!discoveredUrl) {
+    return endpointUrl.href.replace(/\/$/, "")
+  }
+  const parsedDiscovered = parseHttpUrl(discoveredUrl, "Agent Card RPC URL")
+  if (parsedDiscovered.origin !== endpointUrl.origin) {
+    throw new Error(
+      `A2A Agent Card advertised a cross-origin RPC endpoint (${parsedDiscovered.origin}); configure network.rpcEndpoint explicitly to allow a different origin`
+    )
+  }
+  return parsedDiscovered.href
 }
 
 function buildAuthHeaders(net: ExternalAgentConfig["network"]): Record<string, string> {

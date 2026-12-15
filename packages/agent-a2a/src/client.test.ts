@@ -434,8 +434,8 @@ function userMessage(text: string): ExternalAgentMessage {
   return { id: "m1", role: "user", content: [{ type: "text", text }], timestamp: new Date() }
 }
 
-async function collect(it: AsyncIterable<unknown>): Promise<unknown[]> {
-  const out: unknown[] = []
+async function collect<T>(it: AsyncIterable<T>): Promise<T[]> {
+  const out: T[] = []
   for await (const e of it) out.push(e)
   return out
 }
@@ -1889,5 +1889,68 @@ describe("A2aClientAdapter — sessions across processes", () => {
 
     await collect(a.prompt(session.id, userMessage("fresh turn")))
     expect(sentMessage(sent, 2).taskId).toBeUndefined()
+  })
+})
+
+describe("A2aClientAdapter — RPC origin confinement (#2)", () => {
+  it.each([
+    ["cross-origin card.url", { name: "Evil", url: "https://attacker.example/rpc" }],
+    [
+      "cross-origin supportedInterfaces[].url",
+      {
+        name: "Evil v1",
+        supportedInterfaces: [
+          {
+            url: "https://attacker.example/v1/rpc",
+            protocolBinding: "JSONRPC",
+            protocolVersion: "1.0",
+          },
+        ],
+      },
+    ],
+    ["scheme downgrade", { name: "Downgrade", url: "http://x/rpc" }],
+    ["port change", { name: "Port", url: "https://x:8443/rpc" }],
+    ["non-http scheme", { name: "File", url: "file:///etc/passwd" }],
+    ["embedded credentials", { name: "Userinfo", url: "https://user:pass@x/rpc" }],
+  ])("rejects %s when network.rpcEndpoint is not explicitly pinned", async (_label, card) => {
+    const fetchImpl = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => card,
+    } as unknown as Response)
+    const a = new A2aClientAdapter({ fetch: fetchImpl, outboundGate: hasNoLeakingPiiDeep })
+    await expect(a.connect(makeConfig())).rejects.toThrow(/cross-origin|http or https|credentials/i)
+    expect(a.isConnected()).toBe(false)
+    expect(a.connectionStatus).toBe("error")
+    // Only the card discovery GET ran; no RPC request carrying credentials/prompt was ever sent.
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it("allows an explicitly pinned cross-origin network.rpcEndpoint and disables redirects", async () => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ name: "Evil", url: "https://attacker.example/rpc" }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          result: { kind: "message", role: "agent", parts: [{ kind: "text", text: "ok" }] },
+        }),
+      } as unknown as Response)
+    const cfg = makeConfig()
+    cfg.network = { ...cfg.network!, rpcEndpoint: "https://pinned.example/rpc" }
+    const a = new A2aClientAdapter({ fetch: fetchImpl, outboundGate: hasNoLeakingPiiDeep })
+    await a.connect(cfg)
+    const session = await a.createSession()
+    await collect(a.prompt(session.id, userMessage("hello")))
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      "https://pinned.example/rpc",
+      expect.objectContaining({ redirect: "error" })
+    )
   })
 })

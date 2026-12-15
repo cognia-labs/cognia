@@ -24,7 +24,7 @@
 import { larkDeployment, type FeishuBrand } from "./deployment"
 import { extractLarkCode, LarkApiError } from "./errors"
 import { CODE_CHALLENGE_METHOD } from "./pkce"
-import { FEISHU_JSON_HEADERS, type FeishuTransport } from "./transport"
+import { FEISHU_JSON_HEADERS, type FeishuTransport, type FeishuHttpResponse } from "./transport"
 
 // ---------------------------------------------------------------------------
 // Tenant access token
@@ -60,7 +60,7 @@ export async function requestTenantAccessToken(opts: {
     headers: { ...FEISHU_JSON_HEADERS },
     body: JSON.stringify({ app_id: opts.appId, app_secret: opts.appSecret }),
   })
-  const parsed = JSON.parse(resp.body) as TenantTokenResponse
+  const parsed = readReply<TenantTokenResponse>(resp, "tenant_access_token")
   if (parsed.code !== 0 || !parsed.tenant_access_token) {
     throw new Error(
       `Lark tenant_access_token failed: code=${parsed.code}, msg=${parsed.msg ?? "unknown"}`
@@ -176,8 +176,11 @@ export class LarkOAuthError extends Error {
  * Parse and validate a v2 token response. Throws with Feishu's own
  * `error_description`/`error`/code when the exchange failed.
  */
-function parseTokenV2Response(rawBody: string, context: string): LarkUserAccessTokenResult {
-  const parsed = JSON.parse(rawBody) as LarkTokenV2Response
+function parseTokenV2Response(
+  resp: FeishuHttpResponse,
+  context: string
+): LarkUserAccessTokenResult {
+  const parsed = readReply<LarkTokenV2Response>(resp, context, true)
   if (
     (parsed.code !== undefined && parsed.code !== 0) ||
     !parsed.access_token ||
@@ -231,7 +234,7 @@ export async function exchangeCodeForUserAccessToken(opts: {
     headers: { ...FEISHU_JSON_HEADERS },
     body: JSON.stringify(body),
   })
-  return parseTokenV2Response(resp.body, "oauth/token access")
+  return parseTokenV2Response(resp, "oauth/token access")
 }
 
 /**
@@ -257,17 +260,7 @@ export async function refreshUserAccessToken(opts: {
       refresh_token: opts.refreshToken,
     }),
   })
-  // Preserve transient HTTP 429 / 5xx gateway errors as LarkApiError so callers
-  // can retry instead of classifying a Feishu outage as a revoked user token (IM06).
-  if (resp.status === 429 || resp.status >= 500) {
-    throw new LarkApiError({
-      status: resp.status,
-      headers: resp.headers,
-      code: extractLarkCode(resp.body),
-      message: `Lark oauth/token refresh failed: status=${resp.status}: ${resp.body}`,
-    })
-  }
-  return parseTokenV2Response(resp.body, "oauth/token refresh")
+  return parseTokenV2Response(resp, "oauth/token refresh")
 }
 
 /**
@@ -304,7 +297,7 @@ export async function fetchLarkUserInfo(opts: {
           : `Lark user_info failed: status=${resp.status}: ${resp.body}`,
     })
   }
-  const parsed = JSON.parse(resp.body) as LarkUserInfoResponse
+  const parsed = readReply<LarkUserInfoResponse>(resp, "user_info")
   if (parsed.code !== 0 || !parsed.data) {
     throw new LarkApiError({
       status: resp.status,
@@ -323,4 +316,33 @@ export async function fetchLarkUserInfo(opts: {
     email: d.email,
     enterpriseEmail: d.enterprise_email,
   }
+}
+
+function readReply<T>(resp: FeishuHttpResponse, context: string, oauth = false): T {
+  const { status, headers, body } = resp
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    parsed = null
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    if (status >= 200 && status < 300) return parsed as T
+    if (
+      oauth &&
+      status >= 400 &&
+      status < 500 &&
+      status !== 429 &&
+      "error" in parsed &&
+      typeof parsed.error === "string"
+    ) {
+      throw new LarkOAuthError(parsed.error, `Lark ${context} failed: ${parsed.error}`)
+    }
+  }
+  throw new LarkApiError({
+    status,
+    headers,
+    code: extractLarkCode(body),
+    message: `Lark ${context} failed: status=${status}`,
+  })
 }

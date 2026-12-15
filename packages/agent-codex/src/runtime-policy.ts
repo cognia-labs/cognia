@@ -1,4 +1,4 @@
-import { resolveEngineMode } from "@cognia/agent-contracts/engine-mode"
+import { resolveEngineModeForLane } from "@cognia/agent-contracts/engine-mode"
 import type { AgentRuntimePolicy } from "@cognia/agent-contracts/runtime-policy"
 import { validateCodexWritableRoots } from "./app-server-client"
 
@@ -34,7 +34,8 @@ export const codexRuntimePolicy: AgentRuntimePolicy = {
   // A thread's prompt is replaced by the mode: enhanced sends the app note,
   // pure sends nothing, so Codex runs as its CLI does.
   threadSystemPrompt: (config, _prompt, threadMode) =>
-    resolveEngineMode(threadMode, config.codexOptions?.engineMode) === "pure"
+    resolveEngineModeForLane("codex-app-server", threadMode, config.codexOptions?.engineMode) ===
+    "pure"
       ? undefined
       : CODEX_THREAD_APP_NOTE,
   sessionMetadata: (config, options, scope) => ({

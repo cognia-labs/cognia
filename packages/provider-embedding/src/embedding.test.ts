@@ -186,6 +186,56 @@ describe("embedding", () => {
       apiKey: "test-key",
     }
 
+    it("does not conflate equal-length texts with a common prefix or distinct deployments", async () => {
+      const config = {
+        ...baseConfig,
+        cache: createEmbeddingCache(),
+        baseURL: "https://one.test",
+        dimensions: 1,
+      }
+      const prefix = "x".repeat(100)
+      for (const n of [1, 2, 3]) {
+        mockEmbed.mockResolvedValueOnce({
+          embedding: [n],
+          value: "",
+          warnings: [],
+          usage: { tokens: 1 },
+        })
+      }
+      await generateEmbedding(prefix + "a", config)
+      await expect(generateEmbedding(prefix + "b", config)).resolves.toMatchObject({
+        embedding: [2],
+      })
+      await expect(
+        generateEmbedding(prefix + "b", { ...config, baseURL: "https://two.test" })
+      ).resolves.toMatchObject({ embedding: [3] })
+      await expect(generateEmbedding(prefix + "a", config)).resolves.toMatchObject({
+        embedding: [1],
+      })
+      expect(mockEmbed).toHaveBeenCalledTimes(3)
+      expect(mockEmbed).toHaveBeenCalledWith(expect.objectContaining({ dimensions: 1 }))
+    })
+
+    it("rejects wrong dimensions before populating either cache", async () => {
+      const config = { ...baseConfig, cache: createEmbeddingCache(), dimensions: 2 }
+      mockEmbed.mockResolvedValueOnce({
+        embedding: [1],
+        value: "a",
+        warnings: [],
+        usage: { tokens: 1 },
+      })
+      mockEmbedMany.mockResolvedValueOnce({
+        embeddings: [[1, 2], [1]],
+        values: ["b", "c"],
+        warnings: [],
+        usage: { tokens: 2 },
+      })
+      await expect(generateEmbedding("a", config)).rejects.toThrow(/dimension/)
+      await expect(generateEmbeddings(["b", "c"], config)).rejects.toThrow(/dimension/)
+      expect(mockEmbedMany).toHaveBeenCalledWith(expect.objectContaining({ dimensions: 2 }))
+      expect(config.cache.size()).toBe(0)
+    })
+
     it("should generate embedding using AI SDK", async () => {
       mockEmbed.mockResolvedValueOnce({
         embedding: [0.1, 0.2, 0.3],
@@ -297,7 +347,8 @@ describe("embedding", () => {
       expect(mockOllamaEmbed).toHaveBeenCalledWith(
         "http://localhost:11434",
         defaultEmbeddingModels.ollama,
-        "test"
+        "test",
+        { signal: undefined, dimensions: undefined }
       )
       expect(result.embedding).toEqual([0.7, 0.8])
       expect(cache.size()).toBe(1)
@@ -489,7 +540,13 @@ describe("embedding", () => {
     it("embeds only uncached texts and preserves cached result positions", async () => {
       const cache = createEmbeddingCache()
       const configWithCache = { ...baseConfig, cache }
-      cache.set("openai:default:text1:5", [0.1])
+      mockEmbed.mockResolvedValueOnce({
+        embedding: [0.1],
+        value: "text1",
+        usage: { tokens: 1 },
+        warnings: [],
+      })
+      await generateEmbedding("text1", configWithCache)
       mockEmbedMany.mockResolvedValueOnce({
         embeddings: [[0.2]],
         values: ["text2"],
@@ -510,8 +567,14 @@ describe("embedding", () => {
     it("returns immediately when all batch texts are cached", async () => {
       const cache = createEmbeddingCache()
       const configWithCache = { ...baseConfig, cache }
-      cache.set("openai:default:text1:5", [0.1])
-      cache.set("openai:default:text2:5", [0.2])
+      mockEmbedMany.mockResolvedValueOnce({
+        embeddings: [[0.1], [0.2]],
+        values: ["text1", "text2"],
+        warnings: [],
+        usage: { tokens: 2 },
+      })
+      await generateEmbeddings(["text1", "text2"], configWithCache)
+      mockEmbedMany.mockClear()
 
       const result = await generateEmbeddings(["text1", "text2"], configWithCache)
 
@@ -540,7 +603,8 @@ describe("embedding", () => {
       expect(mockOllamaEmbedBatch).toHaveBeenCalledWith(
         "http://localhost:11434",
         defaultEmbeddingModels.ollama,
-        ["a", "b"]
+        ["a", "b"],
+        { signal: undefined, dimensions: undefined }
       )
       // The per-text endpoint must not be touched on the batch path at all.
       expect(mockOllamaEmbed).not.toHaveBeenCalled()
@@ -571,7 +635,8 @@ describe("embedding", () => {
       expect(mockOllamaEmbedBatch).toHaveBeenCalledWith(
         "http://localhost:11434",
         defaultEmbeddingModels.ollama,
-        ["a", "c"]
+        ["a", "c"],
+        { signal: undefined, dimensions: undefined }
       )
       expect(result.embeddings).toEqual([[0.1], [0.2], [0.3]])
     })
@@ -704,4 +769,14 @@ describe("embedding", () => {
       expect(providers.length).toBe(3)
     })
   })
+})
+
+it("withholds personal input before single or batch embedding", async () => {
+  const config = {
+    provider: "openai",
+    apiKey: "test",
+    model: "text-embedding-3-small",
+  } as EmbeddingConfig
+  await expect(generateEmbedding("a@example.org", config)).rejects.toThrow(/PII/)
+  await expect(generateEmbeddings(["clean", "a@example.org"], config)).rejects.toThrow(/PII/)
 })

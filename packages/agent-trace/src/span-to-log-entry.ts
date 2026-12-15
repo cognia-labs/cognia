@@ -64,7 +64,7 @@ export function spanToLogEntry(span: AgentTraceSpan): StructuredLogEntry {
   }
 }
 
-function buildSpanTags(span: AgentTraceSpan): string[] {
+export function buildSpanTags(span: AgentTraceSpan): string[] {
   const tags: string[] = [`surface:${span.surface}`, `op:${span.operationName}`]
   if (span.providerName) tags.push(`provider:${span.providerName}`)
   if (span.toolName) tags.push(`tool:${span.toolName}`)

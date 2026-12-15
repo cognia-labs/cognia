@@ -7,6 +7,7 @@ import type {
   V2Event,
   PermissionRuleset,
 } from "@opencode/client"
+import { validateSafePattern, REGEX_INPUT_CAP } from "@cognia/redact"
 import { defineAdapterExtension } from "@cognia/agent-contracts/adapter-extension"
 import type { SessionCreateOptions, SessionListOptions } from "@cognia/agent-contracts/adapter"
 import type { AgentFetch, AgentOutboundGate } from "@cognia/agent-contracts/host"
@@ -1545,11 +1546,16 @@ export class OpenCodeV2ClientAdapter extends BaseProtocolAdapter {
           const length = Array.from(value).length
           if (typeof property.minLength === "number" && length < property.minLength) fail()
           if (typeof property.maxLength === "number" && length > property.maxLength) fail()
-          if (
-            typeof property.pattern === "string" &&
-            !new RegExp(property.pattern, "u").test(value)
-          )
-            fail()
+          if (typeof property.pattern === "string") {
+            if (value.length > REGEX_INPUT_CAP || validateSafePattern(property.pattern)) fail()
+            let matches = false
+            try {
+              matches = new RegExp(property.pattern, "u").test(value)
+            } catch {
+              fail()
+            }
+            if (!matches) fail()
+          }
         }
         if (Array.isArray(value)) {
           if (typeof property.minItems === "number" && value.length < property.minItems) fail()

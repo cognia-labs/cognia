@@ -23,6 +23,13 @@
 /** Elements that can execute or fetch. Mermaid emits none of them. */
 const FORBIDDEN_TAGS = new Set([
   "script",
+  "set",
+  "animate",
+  "animatecolor",
+  "animatemotion",
+  "animatetransform",
+  "discard",
+  "mpath",
   "iframe",
   "object",
   "embed",
@@ -76,10 +83,40 @@ export function sanitizeMermaidSvg(svg: string): string {
   return template.innerHTML
 }
 
+// Mermaid emits flat rules prefixed with its generated SVG id. Keep only
+// that small grammar, with no at-rules, escapes, sibling selectors or URLs.
+// Styles in HTML labels must never become document-wide stylesheets.
+function scopedStyles(element: Element): string {
+  const svg = element.parentElement
+  if (!svg || svg.localName !== "svg" || svg.parentElement || !/^mermaid-\d+-\d+$/.test(svg.id))
+    return ""
+  const prefix = "#" + svg.id
+  const output: string[] = []
+  for (const rule of (element.textContent ?? "").split("}")) {
+    const [selectors, declarations, nested] = rule.split("{")
+    if (!declarations || nested !== undefined || /[<>@\\]|\/\*|url\s*\(/i.test(declarations))
+      continue
+    const scoped = selectors.split(",").every((value) => {
+      const selector = value.trim()
+      if (!selector.startsWith(prefix)) return false
+      const rest = selector.slice(prefix.length)
+      return rest === "" || /^[\s.:>][\w\s.#:>-]*$/.test(rest)
+    })
+    if (scoped) output.push(rule + "}")
+  }
+  return output.join("")
+}
+
 function scrub(root: ParentNode): void {
   for (const element of Array.from(root.querySelectorAll("*"))) {
     if (FORBIDDEN_TAGS.has(element.tagName.toLowerCase())) {
       element.remove()
+      continue
+    }
+    if (element.localName.toLowerCase() === "style") {
+      const css = scopedStyles(element)
+      if (!css) element.remove()
+      else element.textContent = css
       continue
     }
     for (const attribute of Array.from(element.attributes)) {

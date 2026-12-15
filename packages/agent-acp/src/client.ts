@@ -1,4 +1,4 @@
-import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
+import { isPermissionMode, meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
 import {
   createExternalAgentUiState,
@@ -912,6 +912,12 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private promptDeadlines = new Map<string, JsonRpcRequestDeadline>()
   /** Host-selected authority is distinct from a vendor's temporary native bypass. */
   private hostPermissionModes = new Map<string, AcpPermissionMode>()
+  /**
+   * Sessions where the user explicitly accepted a form elicitation while in
+   * native Plan mode for a `planRequiresFormElicitation` vendor (e.g. oh-my-pi),
+   * authorizing a single transition from `plan` to `default` (never higher).
+   */
+  private planExitConfirmedSessions = new Set<string>()
   /** Conservative approval ceiling held while session admission or mode writes are in flight. */
   private pendingModeCeilings = new Map<string, AcpPermissionMode>()
   /** Nesting depth for mode-writing operations (`setSessionMode` -> `setConfigOption`). */
@@ -1185,9 +1191,19 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         // Stdio MCP servers are baseline ACP support. The negotiated flags
         // only describe additional HTTP/SSE server transports.
         mcpTools: !this.vendor?.sessionMcpServersUnsupported,
+        // Resume is supported when either ACP v1 `sessionCapabilities.resume`
+        // or legacy `loadSession` is advertised (DSH ACP supports it by
+        // construction). Only report `false` when both are absent/false and at
+        // least one resume signal was explicitly negotiated.
         multiTurn:
           this._config?.metadata?.dshProfileId === "cognia-acp" ||
-          initResult.agentCapabilities?.loadSession,
+          Boolean(initResult.agentCapabilities?.sessionCapabilities?.resume) ||
+          (initResult.agentCapabilities?.loadSession === true
+            ? true
+            : initResult.agentCapabilities?.loadSession === false ||
+                initResult.agentCapabilities?.sessionCapabilities !== undefined
+              ? false
+              : undefined),
       }
       this._tools = []
       this.steerTurn = supportsSteering
@@ -1274,6 +1290,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       for (const sessionId of this.closedTerminalSessions) this.pruneSessionTerminalState(sessionId)
       this.pendingSessionResumes.clear()
       this.hostPermissionModes.clear()
+      this.planExitConfirmedSessions.clear()
       this.pendingModeCeilings.clear()
       this.modeWriteDepth.clear()
       this.presentationListeners.clear()
@@ -1695,9 +1712,12 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     sessionId: string,
     session: ExternalAgentSession
   ): AcpPermissionMode {
-    let effective: AcpPermissionMode = session.permissionMode ?? "default"
-    if (this.hostPermissionModes.get(sessionId) === "plan") {
-      effective = "plan"
+    let effective: AcpPermissionMode = isPermissionMode(session.permissionMode)
+      ? (session.permissionMode as AcpPermissionMode)
+      : "default"
+    const hostMode = this.hostPermissionModes.get(sessionId)
+    if (hostMode) {
+      effective = meetPermissionMode(effective, hostMode)
     }
     const ceiling = this.pendingModeCeilings.get(sessionId)
     if (ceiling) {
@@ -1741,30 +1761,47 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     if (canonical === "plan" && this.isPlanModeBlockedByElicitation()) {
       throw this.retireUnconfirmedPlanViolation(sessionId)
     }
-    const hostMode = this.hostPermissionModes.get(sessionId)
-    if (canonical === "plan") {
-      this.hostPermissionModes.set(sessionId, "plan")
-    } else if (hostMode === "plan") {
-      if (!clientInitiated && !this.hasDistinctNativePlanMode()) {
+    const existingSessionMode = this._sessions.get(sessionId)?.permissionMode
+    const hostMode =
+      this.hostPermissionModes.get(sessionId) ??
+      (isPermissionMode(existingSessionMode)
+        ? (existingSessionMode as AcpPermissionMode)
+        : undefined)
+    if (clientInitiated) {
+      this.planExitConfirmedSessions.delete(sessionId)
+      if (isPermissionMode(canonical)) {
+        this.hostPermissionModes.set(sessionId, canonical)
+      }
+    } else if (hostMode) {
+      // Pin the host-authorized ceiling if not yet recorded. Unsolicited agent
+      // notifications (`current_mode_update`, `mode_change`, `config_option_update`)
+      // may narrow effective authority (e.g. entering `plan`), never escalate
+      // past the mode Cognia authorized — except a single `plan` -> `default`
+      // release after the user explicitly accepted a form elicitation for a
+      // vendor whose plan exit uses interactive form elicitation.
+      if (!this.hostPermissionModes.has(sessionId)) {
+        this.hostPermissionModes.set(sessionId, hostMode)
+      }
+      if (canonical === "plan") {
+        this.hostPermissionModes.set(sessionId, "plan")
+      } else if (
+        hostMode === "plan" &&
+        canonical === "default" &&
+        this.vendor?.planRequiresFormElicitation &&
+        this.planExitConfirmedSessions.has(sessionId) &&
+        !this.pendingModeCeilings.has(sessionId) &&
+        !this.vendor?.permissionModes?.hostApprovalOption &&
+        !this.mandatoryNativeApprovalMode()
+      ) {
+        this.planExitConfirmedSessions.delete(sessionId)
+        this.hostPermissionModes.set(sessionId, "default")
+      } else if (hostMode === "plan" && !this.hasDistinctNativePlanMode()) {
         // Vendors whose wire representation of "plan" is indistinguishable from
         // "default" keep their host-enforced plan ceiling until setSessionMode.
         canonical = "plan"
-      } else if (
-        clientInitiated ||
-        (!this.pendingModeCeilings.has(sessionId) &&
-          !this.vendor?.permissionModes?.hostApprovalOption &&
-          !this.mandatoryNativeApprovalMode())
-      ) {
-        this.hostPermissionModes.set(sessionId, canonical)
       }
-    } else if (
-      canonical === "default" &&
-      hostMode &&
-      hostMode !== "default" &&
-      !this.vendor?.permissionModes?.hostApprovalOption &&
-      !this.mandatoryNativeApprovalMode()
-    ) {
-      this.hostPermissionModes.set(sessionId, "default")
+    } else if (canonical === "plan") {
+      this.hostPermissionModes.set(sessionId, "plan")
     }
     this.updateSession(sessionId, { permissionMode: canonical })
     return canonical
@@ -2426,6 +2463,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     this._sessions.delete(sessionId)
     this.pruneSessionTerminalState(sessionId)
     this.hostPermissionModes.delete(sessionId)
+    this.planExitConfirmedSessions.delete(sessionId)
     this.pendingModeCeilings.delete(sessionId)
     this.modeWriteDepth.delete(sessionId)
     this.presentationListeners.delete(sessionId)
@@ -2467,6 +2505,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     this._sessions.delete(sessionId)
     this.pruneSessionTerminalState(sessionId)
     this.hostPermissionModes.delete(sessionId)
+    this.planExitConfirmedSessions.delete(sessionId)
     this.pendingModeCeilings.delete(sessionId)
     this.modeWriteDepth.delete(sessionId)
     this.presentationListeners.delete(sessionId)
@@ -2976,6 +3015,15 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     if (pending.request.mode === "url" && pending.request.elicitationId) {
       this.knownUrlElicitations.set(pending.request.elicitationId, pending.request.sessionId)
     }
+    if (
+      pending.request.mode === "form" &&
+      validated.action === "accept" &&
+      this.vendor?.planRequiresFormElicitation &&
+      pending.request.sessionId &&
+      this.hostPermissionModes.get(pending.request.sessionId) === "plan"
+    ) {
+      this.planExitConfirmedSessions.add(pending.request.sessionId)
+    }
     pending.resolve(validated)
   }
 
@@ -3436,6 +3484,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       if (!this._sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`)
       // DSH has no session/set_mode. Its tool requests are governed by the
       // client permission broker, whose policy is the local session mode.
+      this.hostPermissionModes.set(sessionId, modeId)
       this.updateSession(sessionId, { permissionMode: modeId })
       return
     }
@@ -3490,6 +3539,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           this.applyReportedNativeMode(sessionId, confirmedNative, updatedOptions)
         } else {
           this.hostPermissionModes.set(sessionId, modeId)
+          this.planExitConfirmedSessions.delete(sessionId)
           this.updateSession(sessionId, { permissionMode: modeId })
         }
         return
@@ -3499,6 +3549,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         modeId: nativeMode,
       } as unknown as Record<string, unknown>)
       this.hostPermissionModes.set(sessionId, modeId)
+      this.planExitConfirmedSessions.delete(sessionId)
       this.updateSession(sessionId, {
         permissionMode: this.canonicalPermissionMode(nativeMode, sessionId, undefined, modeId),
       })

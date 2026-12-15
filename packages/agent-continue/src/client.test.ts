@@ -22,6 +22,9 @@ function setup(autoExit = true) {
     writeText: jest.fn(async (p: string, v: string) => {
       disk.set(p, v)
     }),
+    delete: jest.fn(async (p: string) => {
+      disk.delete(p)
+    }),
   } as unknown as AgentFileHost
   const processHost: AgentProcessHost = {
     available: true,
@@ -87,15 +90,55 @@ describe("Continue headless lifecycle", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", success: true })
     expect(events.some((e) => e.type === "tool_use_start")).toBe(false)
     const spawn = jest.mocked(s.processHost.spawn)
+    const writeText = jest.mocked(s.fileHost.writeText)
+    const promptWrites = writeText.mock.calls.filter(([p]) => p.endsWith(".prompt.md"))
+    expect(promptWrites).toHaveLength(1)
+    expect(promptWrites[0][1]).toContain("hello")
     expect(spawn.mock.calls[0][0].args).toEqual(
-      expect.arrayContaining(["-p", "--format", "json", "--readonly"])
+      expect.arrayContaining([
+        "-p",
+        "--format",
+        "json",
+        "--readonly",
+        "--prompt",
+        promptWrites[0][0],
+      ])
     )
+    expect(spawn.mock.calls[0][0].args?.join(" ")).not.toContain("hello")
+    expect(s.disk.has(promptWrites[0][0])).toBe(false)
     expect(s.off).toHaveBeenCalledTimes(3)
     await s.adapter.closeSession(session.id)
     await s.adapter.resumeSession(session.id)
     await collect(s.adapter.prompt(session.id, message))
-    expect(spawn.mock.calls[1][0].args?.at(-1)).toContain("Prior conversation")
+    const allPromptWrites = writeText.mock.calls.filter(([p]) => p.endsWith(".prompt.md"))
+    expect(allPromptWrites).toHaveLength(2)
+    expect(allPromptWrites[1][1]).toContain("Prior conversation")
+    expect(spawn.mock.calls[1][0].args?.join(" ")).not.toContain("Prior conversation")
     expect(spawn.mock.calls[1][0].args).not.toContain("--resume")
+    await s.adapter.disconnect()
+  })
+
+  it("keeps argv bounded and free of user/file contents even for multi-MiB prompts (#3, #4)", async () => {
+    const s = setup()
+    await s.adapter.connect(s.config)
+    const session = await s.adapter.createSession()
+    const secretPayload = `SYNTHETIC_SECRET_${"x".repeat(2 * 1024 * 1024)}`
+    const largeMessage = {
+      id: "large",
+      timestamp: new Date(),
+      role: "user" as const,
+      content: [{ type: "text" as const, text: secretPayload }],
+    }
+    const events = await collect(s.adapter.prompt(session.id, largeMessage))
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+    const args = jest.mocked(s.processHost.spawn).mock.calls[0][0].args ?? []
+    expect(args.join(" ").length).toBeLessThan(512)
+    expect(args.join(" ")).not.toContain("SYNTHETIC_SECRET_")
+    const promptWrite = jest
+      .mocked(s.fileHost.writeText)
+      .mock.calls.find(([p]) => p.endsWith(".prompt.md"))
+    expect(promptWrite?.[1]).toContain("SYNTHETIC_SECRET_")
+    expect(s.disk.has(promptWrite![0])).toBe(false)
     await s.adapter.disconnect()
   })
   it("cancels even when a killed host process never emits exit", async () => {

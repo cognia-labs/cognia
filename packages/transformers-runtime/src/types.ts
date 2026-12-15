@@ -40,6 +40,7 @@ export interface TransformersCachePolicy {
 }
 
 export interface TransformersRequestOptions {
+  signal?: AbortSignal
   device?: TransformersDevice
   dtype?: TransformersDtype
   timeoutMs?: number

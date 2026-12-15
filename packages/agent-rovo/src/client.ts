@@ -75,9 +75,34 @@ export class RovoDevAdapter extends BaseProtocolAdapter {
     }
   }
   async disconnect(): Promise<void> {
-    await Promise.all([...this.states.keys()].map((id) => this.closeSession(id)))
+    const results = await Promise.allSettled(
+      [...this.states.keys()].map((id) => this.closeSession(id))
+    )
     this._sessions.clear()
     this._connectionStatus = "disconnected"
+    const failure = results.find((result) => result.status === "rejected")
+    if (failure?.status === "rejected") throw failure.reason
+  }
+  override async healthCheck(): Promise<boolean> {
+    if (!this.isConnected()) return false
+    const active = this.states.values().next().value as NativeSession | undefined
+    if (active) {
+      try {
+        await this.health(active.service)
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (this._config?.network?.endpoint && !this.deps.launch) {
+      try {
+        await this.health(serviceFromConfig(this._config))
+        return true
+      } catch {
+        return false
+      }
+    }
+    return false
   }
   async createSession(options: SessionCreateOptions = {}): Promise<ExternalAgentSession> {
     return this.open(undefined, options)
@@ -142,10 +167,13 @@ export class RovoDevAdapter extends BaseProtocolAdapter {
   async closeSession(id: string): Promise<void> {
     const state = this.states.get(id)
     if (!state) return
-    await this.cancel(id)
-    await state.service.close()
-    this.states.delete(id)
-    this._sessions.delete(id)
+    try {
+      await this.cancel(id).catch(() => {})
+      await state.service.close()
+    } finally {
+      this.states.delete(id)
+      this._sessions.delete(id)
+    }
   }
   async cancel(id: string): Promise<void> {
     const state = this.states.get(id)
@@ -164,7 +192,12 @@ export class RovoDevAdapter extends BaseProtocolAdapter {
     if (!pending || pending.decision !== undefined)
       throw new Error("Rovo Dev permission request is not pending")
     pending.decision = response.granted
-    await this.flushPermissions(state)
+    try {
+      await this.flushPermissions(state)
+    } catch (error) {
+      pending.decision = undefined
+      throw error
+    }
   }
   private async flushPermissions(state: NativeSession): Promise<void> {
     if (!state.pending.size || [...state.pending.values()].some((p) => p.decision === undefined))

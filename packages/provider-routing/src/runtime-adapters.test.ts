@@ -11,6 +11,21 @@ describe("provider-routing runtime adapters", () => {
     resetProviderRoutingRuntimeAdaptersForTesting()
   })
 
+  it("forwards the cancellation signal to the installed embedding adapter", async () => {
+    const embed = jest.fn().mockResolvedValue([[1]])
+    setProviderRoutingRuntimeAdapters({
+      semanticToolRouterDeps: {
+        listRoutes: async () => [],
+        embed,
+        cacheRouteEmbeddings: jest.fn(),
+      },
+    })
+    const abortSignal = new AbortController().signal
+    const config = { provider: "transformersjs", model: "local", abortSignal }
+    await getProviderRoutingRuntimeAdapters().semanticToolRouterDeps!.embed(["query"], config)
+    expect(embed.mock.calls[0][1].abortSignal).toBe(abortSignal)
+  })
+
   it("provides safe defaults when the host has not wired live stores", () => {
     const runtime = getProviderRoutingRuntimeAdapters()
 

@@ -167,6 +167,19 @@ export function isPrivateIPv6(host: string): boolean {
   if (groups.slice(0, 5).every((g) => g === 0) && (groups[5] === 0 || groups[5] === 0xffff)) {
     return isPrivateIPv4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff])
   }
+  // Local-use NAT64 prefixes have no single IPv4 layout. Do not infer a
+  // globally routable destination from the translator's address.
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) return true
+  const nat64 =
+    groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0)
+  const translated =
+    groups.slice(0, 4).every((group) => group === 0) && groups[4] === 0xffff && groups[5] === 0
+  if (nat64 || translated || groups[0] === 0x2002) {
+    const offset = groups[0] === 0x2002 ? 1 : 6
+    const high = groups[offset],
+      low = groups[offset + 1]
+    return isPrivateIPv4([high >> 8, high & 255, low >> 8, low & 255])
+  }
   if ((groups[0] & 0xfe00) === 0xfc00) return true // fc00::/7 unique-local
   if ((groups[0] & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
   if ((groups[0] & 0xffc0) === 0xfec0) return true // fec0::/10 site-local (deprecated, still routed)

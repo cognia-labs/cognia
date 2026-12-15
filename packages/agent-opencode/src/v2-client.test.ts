@@ -1814,6 +1814,8 @@ describe("current OpenCode V2 adapter", () => {
     ["numeric maximum", { type: "number", key: "value", minimum: 1, maximum: 3 }, 4],
     ["string minimum", { type: "string", key: "value", minLength: 2 }, "a"],
     ["string maximum", { type: "string", key: "value", maxLength: 2 }, "abc"],
+    ["invalid pattern", { type: "string", key: "value", pattern: "[" }, "aa"],
+    ["nested pattern", { type: "string", key: "value", pattern: "(a+)+" }, "aa"],
     ["string pattern", { type: "string", key: "value", pattern: "^[a-z]+$" }, "ABC"],
     [
       "array minimum",

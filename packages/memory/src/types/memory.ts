@@ -440,7 +440,7 @@ export interface MemoryConfig {
 export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   enabled: true,
   useMemory: true,
-  learnFromChats: true,
+  learnFromChats: false,
   autoExtract: true,
   mineProjectContext: true,
   disableLearningOnExternalContext: true,

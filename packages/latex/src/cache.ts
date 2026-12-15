@@ -24,8 +24,8 @@ class MathCache {
     this.maxAge = maxAge
   }
 
-  private getCacheKey(latex: string, displayMode: boolean): string {
-    return `${displayMode ? "D" : "I"}:${latex}`
+  private getCacheKey(latex: string, displayMode: boolean, trust: boolean): string {
+    return `${trust ? "T" : "U"}:${displayMode ? "D" : "I"}:${latex}`
   }
 
   private isExpired(entry: CacheEntry): boolean {
@@ -57,8 +57,8 @@ class MathCache {
     }
   }
 
-  get(latex: string, displayMode: boolean): string | null {
-    const key = this.getCacheKey(latex, displayMode)
+  get(latex: string, displayMode: boolean, trust = false): string | null {
+    const key = this.getCacheKey(latex, displayMode, trust)
     const entry = this.cache.get(key)
 
     if (!entry) {
@@ -77,9 +77,9 @@ class MathCache {
     return entry.html
   }
 
-  set(latex: string, displayMode: boolean, html: string): void {
+  set(latex: string, displayMode: boolean, html: string, trust = false): void {
     this.evictIfNeeded()
-    const key = this.getCacheKey(latex, displayMode)
+    const key = this.getCacheKey(latex, displayMode, trust)
     this.cache.set(key, {
       html,
       timestamp: Date.now(),
@@ -87,8 +87,8 @@ class MathCache {
     })
   }
 
-  has(latex: string, displayMode: boolean): boolean {
-    const key = this.getCacheKey(latex, displayMode)
+  has(latex: string, displayMode: boolean, trust = false): boolean {
+    const key = this.getCacheKey(latex, displayMode, trust)
     const entry = this.cache.get(key)
     if (!entry) return false
     if (this.isExpired(entry)) {
@@ -123,14 +123,15 @@ export function renderMathCached(
   displayMode: boolean,
   options: { trust?: boolean } = {}
 ): string {
-  const cached = globalMathCache.get(latex, displayMode)
+  const trust = options.trust === true
+  const cached = globalMathCache.get(latex, displayMode, trust)
   if (cached !== null) {
     return cached
   }
 
-  const katexOptions = getKatexOptions(displayMode, options)
+  const katexOptions = getKatexOptions(displayMode, { trust })
   const html = katex.renderToString(latex, katexOptions)
-  globalMathCache.set(latex, displayMode, html)
+  globalMathCache.set(latex, displayMode, html, trust)
   return html
 }
 

@@ -265,3 +265,21 @@ describe("ACP elicitation validation", () => {
     expect(result.request.requestedSchema?.required).toEqual(["a"])
   })
 })
+
+it("does not inherit schema fields from Object", () => {
+  const result = normalizeAcpElicitationRequest("r", {
+    mode: "form",
+    sessionId: "s",
+    message: "test",
+    requestedSchema: { type: "object", properties: {}, required: ["toString"] },
+  })
+  if (!result.ok) throw new Error(result.reason)
+  expect(result.request.requestedSchema?.required).toEqual([])
+  expect(() =>
+    validateAcpElicitationResponse(result.request, {
+      action: "accept",
+      requestId: "r",
+      content: { toString: ["x"] },
+    })
+  ).toThrow()
+})

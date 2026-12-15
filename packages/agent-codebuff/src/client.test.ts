@@ -12,6 +12,7 @@ import { CodebuffAdapter } from "./client"
 import { encodeBridgeFrame, type BridgeFrame } from "./bridge-protocol"
 function setup(autoComplete = true, approvalPolicy: AgentApprovalPolicy = () => null) {
   let line: Parameters<AgentProcessHost["onStdoutLine"]>[0] = () => {},
+    exit: Parameters<AgentProcessHost["onExit"]>[0] = () => {},
     processId = "",
     turnId = ""
   const disk = new Map<string, string>(),
@@ -34,7 +35,10 @@ function setup(autoComplete = true, approvalPolicy: AgentApprovalPolicy = () => 
     },
     onStdoutRaw: async () => off,
     onStderr: async () => off,
-    onExit: async () => off,
+    onExit: async (cb) => {
+      exit = cb
+      return off
+    },
     kill: jest.fn(async () => {}),
     spawn: jest.fn(async (spec) => {
       processId = spec.id
@@ -87,6 +91,7 @@ function setup(autoComplete = true, approvalPolicy: AgentApprovalPolicy = () => 
     disk,
     sent,
     emit,
+    crash: (code = 1) => exit({ processId, code }),
     gate,
     fetch,
     launch,
@@ -224,5 +229,38 @@ it("preserves mandatory approval for read-only tools in plan mode and still deni
   await s.adapter.cancel(session.id)
   await iterator.next()
   await iterator.return?.()
+  await s.adapter.disconnect()
+})
+
+it("evicts the cached session when the SDK bridge exits unexpectedly so the next turn resumes cleanly (#8)", async () => {
+  const s = setup()
+  await s.adapter.connect(s.config)
+  const session = await s.adapter.createSession()
+  expect(s.adapter.getSession(session.id)).toBeDefined()
+
+  s.crash(1)
+  await Promise.resolve()
+
+  expect(s.adapter.getSession(session.id)).toBeUndefined()
+  expect(s.adapter.getSessions()).toEqual([])
+  expect(session.status).toBe("error")
+
+  const reopened = await s.adapter.resumeSession(session.id)
+  expect(reopened.status).toBe("active")
+  expect(s.processHost.spawn).toHaveBeenCalledTimes(2)
+  const events = await collect(s.adapter.prompt(reopened.id, message))
+  expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  await s.adapter.disconnect()
+})
+
+it("reports healthCheck false until a live Codebuff SDK bridge session is open (#16)", async () => {
+  const s = setup()
+  await s.adapter.connect(s.config)
+  await expect(s.adapter.healthCheck()).resolves.toBe(false)
+  await s.adapter.createSession()
+  await expect(s.adapter.healthCheck()).resolves.toBe(true)
+  s.crash(1)
+  await Promise.resolve()
+  await expect(s.adapter.healthCheck()).resolves.toBe(false)
   await s.adapter.disconnect()
 })

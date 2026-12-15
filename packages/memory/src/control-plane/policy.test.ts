@@ -35,7 +35,7 @@ describe("resolveMemoryTurnPolicy", () => {
   it("blocks automatic learning from external context but still permits recall", () => {
     expect(
       resolveMemoryTurnPolicy({
-        config: DEFAULT_MEMORY_CONFIG,
+        config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true },
         externalContext: ["web-search", "mcp"],
       })
     ).toMatchObject({
@@ -48,7 +48,7 @@ describe("resolveMemoryTurnPolicy", () => {
   it("does not treat local code tools as external context", () => {
     expect(
       resolveMemoryTurnPolicy({
-        config: DEFAULT_MEMORY_CONFIG,
+        config: { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true },
         externalContext: ["local-tool"],
       })
     ).toMatchObject({ canRecall: true, canLearn: true })

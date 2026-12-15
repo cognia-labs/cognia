@@ -83,6 +83,27 @@ export class CrushAdapter extends BaseProtocolAdapter {
     this._sessions.clear()
     this._connectionStatus = "disconnected"
   }
+  override async healthCheck(): Promise<boolean> {
+    if (!this.isConnected()) return false
+    const active = this.states.values().next().value as NativeSession | undefined
+    if (active) {
+      try {
+        await this.request(active.service, "/v1/health")
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (this._config?.network?.endpoint) {
+      try {
+        await this.request(fromConfig(this._config), "/v1/health")
+        return true
+      } catch {
+        return false
+      }
+    }
+    return false
+  }
   async createSession(options: SessionCreateOptions = {}): Promise<ExternalAgentSession> {
     return this.open(undefined, options)
   }

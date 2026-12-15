@@ -156,4 +156,83 @@ describe("Rovo Dev native lifecycle", () => {
     expect(s.fetch).toHaveBeenCalledTimes(before)
     await s.adapter.disconnect()
   })
+
+  it("keeps a permission request retryable after a transient 503 on resume_tool_calls (#5)", async () => {
+    const s = setup(false)
+    let resumeAttempts = 0
+    const baseFetch = s.fetch.getMockImplementation()!
+    s.fetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname === "/v3/resume_tool_calls") {
+        resumeAttempts += 1
+        if (resumeAttempts === 1) return new Response("unavailable", { status: 503 })
+      }
+      return baseFetch(url, init)
+    })
+    await s.adapter.connect(s.config)
+    const session = await s.adapter.createSession()
+    const iterator = s.adapter.prompt(session.id, message)[Symbol.asyncIterator]()
+    await iterator.next()
+    await iterator.next()
+    s.push("on_call_tools_start", {
+      parts: [{ tool_call_id: "t1", tool_name: "edit", args: { path: "a" } }],
+      permissions: { t1: "ASK" },
+    })
+    expect((await iterator.next()).value).toMatchObject({ type: "permission_request" })
+
+    await expect(
+      s.adapter.respondToPermission(session.id, { requestId: "t1", granted: true })
+    ).rejects.toThrow(/HTTP 503/)
+
+    // Retrying the same permission decision must succeed rather than throwing "not pending".
+    await expect(
+      s.adapter.respondToPermission(session.id, { requestId: "t1", granted: true })
+    ).resolves.toBeUndefined()
+    expect(resumeAttempts).toBe(2)
+
+    const rest: ExternalAgentEvent[] = []
+    for (;;) {
+      const e = await iterator.next()
+      if (e.done) break
+      rest.push(e.value)
+    }
+    expect(rest.at(-1)).toMatchObject({ type: "done", success: true })
+    await s.adapter.disconnect()
+  })
+
+  it("still closes the owned service and evicts the session when cancel returns 503 during closeSession (#6)", async () => {
+    const s = setup(false)
+    const baseFetch = s.fetch.getMockImplementation()!
+    s.fetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname === "/v3/cancel") {
+        return new Response("unavailable", { status: 503 })
+      }
+      return baseFetch(url, init)
+    })
+    await s.adapter.connect(s.config)
+    const session = await s.adapter.createSession()
+    const iterator = s.adapter.prompt(session.id, message)[Symbol.asyncIterator]()
+    await iterator.next()
+    await iterator.next()
+
+    await expect(s.adapter.closeSession(session.id)).resolves.toBeUndefined()
+    expect(s.close).toHaveBeenCalledTimes(1)
+    expect(s.adapter.getSession(session.id)).toBeUndefined()
+
+    // Drain the cancelled turn so no dangling iterator remains.
+    for (;;) {
+      const e = await iterator.next()
+      if (e.done) break
+    }
+    await s.adapter.disconnect()
+    expect(s.adapter.connectionStatus).toBe("disconnected")
+  })
+
+  it("reports healthCheck false until a live Rovo service session starts, then probes /healthcheck (#16)", async () => {
+    const s = setup()
+    await s.adapter.connect(s.config)
+    await expect(s.adapter.healthCheck()).resolves.toBe(false)
+    await s.adapter.createSession()
+    await expect(s.adapter.healthCheck()).resolves.toBe(true)
+    await s.adapter.disconnect()
+  })
 })

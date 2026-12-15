@@ -233,3 +233,39 @@ describe("HostConnection", () => {
     expect(isTransportFailure("nope")).toBe(false)
   })
 })
+
+it("discards an in-flight connection if closed during reconnect", async () => {
+  const a = spawnFakeHost(),
+    b = spawnFakeHost()
+  let entered!: () => void, release!: () => void
+  const opening = new Promise<void>((r) => {
+    entered = r
+  })
+  const blocked = new Promise<void>((r) => {
+    release = r
+  })
+  const onReattach = jest.fn()
+  const connection = await HostConnection.open({
+    host: {
+      kind: "streams",
+      ...a.streams,
+      factory: async () => {
+        entered()
+        await blocked
+        return b.streams
+      },
+    },
+    requestTimeoutMs: 1000,
+    hooks: silentHooks({ onReattach }),
+  })
+  a.kill()
+  await settle()
+  const call = connection.call("session/list", {}).catch((error) => error)
+  await opening
+  await connection.close()
+  release()
+  await call
+  b.kill()
+  expect(onReattach).not.toHaveBeenCalled()
+  expect(b.methods()).toEqual([])
+})

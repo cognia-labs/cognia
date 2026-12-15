@@ -174,14 +174,14 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         await host.onExit((event) => {
           const record = this.owners.get(event.processId)
           if (!record) return
+          this.owners.delete(event.processId)
           this.fail(
             record,
             new Error(
               `OpenClaude process exited (${event.code})${record.decoder.bufferedBytes ? " with an incomplete JSON frame" : ""}`
-            )
+            ),
+            false
           )
-          record.session.status = "error"
-          this.owners.delete(event.processId)
         })
       )
       this._capabilities = {
@@ -220,7 +220,13 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
   ): Promise<ExternalAgentSession> {
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(sessionId))
       throw new Error("Invalid OpenClaude native session id")
-    if (this.native.has(sessionId)) return this.native.get(sessionId)!.session
+    const existing = this.native.get(sessionId)
+    if (existing && existing.session.status !== "error" && this.owners.has(existing.processId)) {
+      return existing.session
+    }
+    if (existing) {
+      await this.closeSession(sessionId)
+    }
     return this.open(sessionId, options, true)
   }
 
@@ -469,7 +475,10 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
         }
       }
       record.running = false
-      if (this._sessions.get(sessionId)?.status !== "error") record.session.status = "active"
+      const current = this._sessions.get(sessionId)
+      if (current === record.session && current.status !== "error") {
+        current.status = "active"
+      }
     }
   }
 
@@ -1002,6 +1011,15 @@ export class OpenClaudeAdapter extends BaseProtocolAdapter {
       })
     }
     record.session.status = "error"
+    if (this.native.get(record.session.id) === record) {
+      this.native.delete(record.session.id)
+    }
+    if (this._sessions.get(record.session.id) === record.session) {
+      this._sessions.delete(record.session.id)
+    }
+    if (this.owners.get(record.processId) === record) {
+      this.owners.delete(record.processId)
+    }
     if (terminate)
       void this.kill(record).catch((failure) =>
         this.deps.logger.error("OpenClaude process cleanup failed", {

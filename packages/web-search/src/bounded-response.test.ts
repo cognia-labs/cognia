@@ -9,6 +9,7 @@ import {
   limitResponseBody,
   parseContentTypeCharset,
   readBodyBounded,
+  readBodyPrefixBounded,
   readBytesBounded,
   ResponseTooLargeError,
   UnsupportedCharsetError,
@@ -145,5 +146,64 @@ describe("limitResponseBody", () => {
       headers: { "content-length": "99999999" },
     })
     expect(limitResponseBody(head, 10, "HEAD")).toBe(head)
+  })
+})
+
+describe("readBodyPrefixBounded & meta charset sniffing", () => {
+  it("reads only the leading prefix of oversized error responses without throwing and cancels the stream", async () => {
+    let cancelled = false
+    let pulls = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1
+        if (pulls === 1) {
+          controller.enqueue(new TextEncoder().encode("Checking your browser - cf-chl "))
+        } else {
+          controller.enqueue(new TextEncoder().encode("x".repeat(500)))
+        }
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const res = new Response(stream, {
+      status: 403,
+      headers: { "content-type": "text/html", "content-length": "999999" },
+    })
+    const prefix = await readBodyPrefixBounded(res, 32)
+    expect(prefix).toContain("cf-chl")
+    expect(prefix.length).toBeLessThanOrEqual(32)
+    expect(cancelled).toBe(true)
+  })
+
+  it("sniffs HTML meta http-equiv charset regardless of attribute order and ignores unrelated meta content", () => {
+    const bytes = new Uint8Array([
+      ...new TextEncoder().encode(
+        '<meta content="text/html; charset=iso-8859-1" http-equiv="Content-Type"><p>caf'
+      ),
+      0xe9,
+      ...new TextEncoder().encode("</p>"),
+    ])
+    const decoded = decodeResponseBytes(bytes, "text/html", { sniffHtmlMeta: true })
+    expect(decoded.encoding).toBe("windows-1252")
+    expect(decoded.text).toContain("café")
+
+    const utf8WithDesc = new TextEncoder().encode(
+      '<meta name="description" content="Explaining charset=shift_jis pitfalls"><p>café</p>'
+    )
+    const utf8Decoded = decodeResponseBytes(utf8WithDesc, "text/html", { sniffHtmlMeta: true })
+    expect(utf8Decoded.encoding).toBe("utf-8")
+    expect(utf8Decoded.text).toContain("café")
+  })
+
+  it("refuses to buffer streamless oversized error responses in readBodyPrefixBounded", async () => {
+    const arrayBuffer = jest.fn(async () => new Uint8Array(100).buffer)
+    const fakeRes = {
+      status: 403,
+      headers: new Headers({ "content-length": "99999999" }),
+      arrayBuffer,
+    } as unknown as Response
+    expect(await readBodyPrefixBounded(fakeRes, 32, { ceiling: 1024 })).toBe("")
+    expect(arrayBuffer).not.toHaveBeenCalled()
   })
 })

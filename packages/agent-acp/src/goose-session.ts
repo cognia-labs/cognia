@@ -52,7 +52,12 @@ export function createGooseSessionControls(deps: {
     })
     if (typeof response?.data !== "string" || response.data.length > 8 * 1024 * 1024)
       throw new Error("Invalid or oversized Goose session export")
-    const session = record(JSON.parse(response.data))
+    let session: Record<string, unknown>
+    try {
+      session = record(JSON.parse(response.data))
+    } catch {
+      throw new Error("Invalid or oversized Goose session export")
+    }
     if (session.id !== id || !Array.isArray(session.conversation))
       throw new Error("Goose session export identity mismatch")
     return session

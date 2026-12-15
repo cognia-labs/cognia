@@ -36,7 +36,7 @@ interface PendingRequest {
   resolve: (response: CompletedResponse) => void
   reject: (error: unknown) => void
   onProgress?: TransformersRequestOptions["onProgress"]
-  timeout: ReturnType<typeof setTimeout>
+  dispose: () => void
 }
 
 export class TransformersManagerError extends Error {
@@ -190,15 +190,28 @@ export class TransformersManager {
 
   private send(
     request: RequestWithoutId,
-    options?: Pick<TransformersRequestOptions, "timeoutMs" | "onProgress">
+    options?: Pick<TransformersRequestOptions, "timeoutMs" | "onProgress" | "signal">
   ): Promise<CompletedResponse> {
+    const signal = options?.signal
+    signal?.throwIfAborted()
     const id = `transformers_${++this.requestCounter}_${Date.now()}`
     const worker = this.ensureWorker()
     const timeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      const dispose = () => {
+        clearTimeout(timeout)
+        signal?.removeEventListener("abort", abort)
         this.pending.delete(id)
+      }
+      const abort = () => {
+        dispose()
+        reject(signal?.reason)
+        // The worker is shared. Only discard it when no sibling needs it.
+        if (!this.pending.size) this.terminateWorker()
+      }
+      const timeout = setTimeout(() => {
+        dispose()
         reject(
           new TransformersManagerError(
             `Transformers.js request timed out after ${timeoutMs}ms`,
@@ -206,7 +219,8 @@ export class TransformersManager {
           )
         )
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, onProgress: options?.onProgress, timeout })
+      this.pending.set(id, { resolve, reject, onProgress: options?.onProgress, dispose })
+      signal?.addEventListener("abort", abort, { once: true })
       worker.postMessage({ ...request, id })
     })
   }
@@ -236,8 +250,7 @@ export class TransformersManager {
       pending.onProgress?.(response.progress)
       return
     }
-    clearTimeout(pending.timeout)
-    this.pending.delete(response.id)
+    pending.dispose()
     if (response.type === "error") {
       pending.reject(new TransformersManagerError(response.error, response.errorCode))
       return
@@ -268,13 +281,12 @@ export class TransformersManager {
     this.worker?.terminate()
     this.worker = null
     for (const pending of this.pending.values()) {
-      clearTimeout(pending.timeout)
+      pending.dispose()
       pending.reject(
         error ??
           new TransformersManagerError("Transformers.js worker terminated", "manager_disposed")
       )
     }
-    this.pending.clear()
   }
 }
 

@@ -95,6 +95,10 @@ it("refuses completed children using Goose's paired final-output success contrac
 
 it("rejects mismatched and oversized exports before showing transcript", async () => {
   const { controls, request, child } = fixture()
+  request.mockResolvedValueOnce({ data: "{" })
+  await expect(controls.listChildren("parent")).rejects.toThrow(
+    "Invalid or oversized Goose session export"
+  )
   child.id = "other"
   await expect(controls.inspect("parent", "child")).rejects.toThrow("identity")
   request.mockResolvedValue({ data: "x".repeat(8 * 1024 * 1024 + 1) })

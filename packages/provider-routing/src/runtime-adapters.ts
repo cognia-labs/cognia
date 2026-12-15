@@ -16,7 +16,7 @@ export interface SemanticToolRouterRuntimeDeps {
   listRoutes: () => Promise<ToolRouteRecord[]>
   embed: (
     texts: string[],
-    config: { provider: string; model: string; dimensions?: number }
+    config: { provider: string; model: string; dimensions?: number; abortSignal?: AbortSignal }
   ) => Promise<number[][]>
   cacheRouteEmbeddings: (id: string, embeddings: number[][], model: string) => Promise<void>
 }

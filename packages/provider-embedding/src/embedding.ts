@@ -10,6 +10,7 @@
  * - Provider-specific options support
  */
 
+import { hasNoLeakingPii } from "@cognia/redact"
 import { embed, embedMany, cosineSimilarity as aiCosineSimilarity } from "ai"
 import type { BedrockConnectionSettings } from "@cognia/provider-types"
 import type { EmbeddingModelV3 } from "@ai-sdk/provider"
@@ -162,7 +163,28 @@ export function createEmbeddingCache(maxSize: number = 1000): EmbeddingCache {
  * Generate cache key from text and config
  */
 function getCacheKey(text: string, config: EmbeddingConfig): string {
-  return `${config.provider}:${config.model || "default"}:${text.slice(0, 100)}:${text.length}`
+  const { bedrock } = config
+  return JSON.stringify([
+    config.provider,
+    config.model,
+    config.baseURL || bedrock?.baseURL,
+    bedrock?.region ?? config.region,
+    bedrock?.profile,
+    bedrock?.roleArn,
+    config.dimensions,
+    config.providerOptions,
+    text,
+  ])
+}
+
+function checkVectors(config: EmbeddingConfig, vectors: number[][], count: number) {
+  config.abortSignal?.throwIfAborted()
+  if (vectors.length !== count)
+    throw new Error(`Expected ${count} embeddings, received ${vectors.length}`)
+  const dimensions = config.dimensions ?? vectors[0]?.length
+  if (!dimensions || vectors.some((vector) => vector.length !== dimensions)) {
+    throw new Error(`Embedding dimensions do not match the expected size ${dimensions}`)
+  }
 }
 
 export interface EmbeddingResult {
@@ -290,6 +312,8 @@ export async function generateEmbedding(
   text: string,
   config: EmbeddingConfig
 ): Promise<EmbeddingResult> {
+  config.abortSignal?.throwIfAborted()
+  if (!hasNoLeakingPii(text)) throw new Error("PII detected in embedding input")
   // Check cache first
   if (config.cache) {
     const cacheKey = getCacheKey(text, config)
@@ -305,7 +329,11 @@ export async function generateEmbedding(
   if (config.provider === "ollama") {
     const baseURL = config.baseURL || "http://localhost:11434"
     const modelId = config.model || defaultEmbeddingModels.ollama || "nomic-embed-text"
-    embedding = await generateOllamaEmbedding(baseURL, modelId, text)
+    embedding = await generateOllamaEmbedding(baseURL, modelId, text, {
+      signal: config.abortSignal,
+      dimensions: config.dimensions,
+    })
+    checkVectors(config, [embedding], 1)
 
     // Store in cache
     if (config.cache) {
@@ -323,6 +351,7 @@ export async function generateEmbedding(
     const result = await embed({
       model,
       value: text,
+      dimensions: config.dimensions,
       maxRetries: config.maxRetries ?? 2,
       abortSignal: config.abortSignal,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -330,6 +359,7 @@ export async function generateEmbedding(
     })
 
     embedding = result.embedding
+    checkVectors(config, [embedding], 1)
 
     // Store in cache
     if (config.cache) {
@@ -354,6 +384,9 @@ export async function generateEmbeddings(
   texts: string[],
   config: EmbeddingConfig
 ): Promise<BatchEmbeddingResult> {
+  config.abortSignal?.throwIfAborted()
+  if (!texts.every((text) => hasNoLeakingPii(text)))
+    throw new Error("PII detected in embedding input")
   // Check cache for each text
   const results: (number[] | null)[] = new Array(texts.length).fill(null)
   const textsToEmbed: { index: number; text: string }[] = []
@@ -390,8 +423,10 @@ export async function generateEmbeddings(
     const embeddings = await generateOllamaEmbeddings(
       baseURL,
       modelId,
-      textsToEmbed.map((t) => t.text)
+      textsToEmbed.map((t) => t.text),
+      { signal: config.abortSignal, dimensions: config.dimensions }
     )
+    checkVectors(config, embeddings, textsToEmbed.length)
 
     // `generateOllamaEmbeddings` guarantees positional alignment with its input
     // or throws, so indexing by position here is safe.
@@ -415,6 +450,7 @@ export async function generateEmbeddings(
     const result = await embedMany({
       model,
       values: textsToEmbed.map((t) => t.text),
+      dimensions: config.dimensions,
       maxRetries: config.maxRetries ?? 2,
       maxParallelCalls: config.maxParallelCalls ?? 5,
       abortSignal: config.abortSignal,
@@ -422,6 +458,7 @@ export async function generateEmbeddings(
       providerOptions: config.providerOptions as any,
     })
 
+    checkVectors(config, result.embeddings, textsToEmbed.length)
     // Merge results and update cache
     for (let i = 0; i < textsToEmbed.length; i++) {
       const { index, text } = textsToEmbed[i]

@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "@cognia/provider-core": "workspace:*",
-    "@cognia/provider-types": "workspace:*"
+    "@cognia/provider-types": "workspace:*",
+    "@cognia/redact": "workspace:*"
   },
   "peerDependencies": {
     "@ai-sdk/amazon-bedrock": "*",

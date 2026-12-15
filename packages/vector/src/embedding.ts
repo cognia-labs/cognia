@@ -31,6 +31,8 @@ export type EmbeddingProvider = RagEmbeddingProvider
 export interface EmbeddingModelConfig {
   provider: EmbeddingProvider
   model: string
+  abortSignal?: AbortSignal
+  purpose?: "document" | "query"
   dimensions?: number
   /** Base URL for local engines (ollama/lmstudio/…) and proxy overrides. */
   baseURL?: string
@@ -174,10 +176,41 @@ export function isTransformersRuntimeUnavailableError(error: unknown): boolean {
 }
 
 function assertEmbeddingExecutionInput(config: EmbeddingModelConfig, apiKey: string): void {
+  config.abortSignal?.throwIfAborted()
   assertEmbeddingProviderRuntimeAvailable(config.provider)
 
   if (embeddingProviderRequiresApiKey(config.provider) && !apiKey) {
     throw new Error(`Embedding provider ${config.provider} requires an API key`)
+  }
+}
+
+async function sdkEmbeddingConfig(config: EmbeddingModelConfig, apiKey: string) {
+  return {
+    provider: config.provider,
+    model: config.model,
+    apiKey,
+    dimensions: config.dimensions,
+    baseURL: config.baseURL,
+    bedrock: config.bedrock,
+    abortSignal: config.abortSignal,
+    providerOptions:
+      config.provider === "cohere"
+        ? {
+            cohere: {
+              inputType:
+                config.purpose === "document"
+                  ? ("search_document" as const)
+                  : ("search_query" as const),
+            },
+          }
+        : undefined,
+    bedrockModel:
+      config.provider === "amazon-bedrock" && config.bedrock?.authMode === "default-chain"
+        ? await getVectorRuntimeAdapters().createBedrockEmbeddingModel({
+            modelId: config.model,
+            bedrock: config.bedrock,
+          })
+        : undefined,
   }
 }
 
@@ -194,7 +227,12 @@ export async function generateEmbedding(
   if (config.provider === "transformersjs") {
     const { getTransformersManager } = await import("@cognia/transformers-runtime")
     const manager = getTransformersManager()
-    const result = await manager.generateEmbedding(text, config.model)
+    const result = await manager.generateEmbedding(text, config.model, {
+      signal: config.abortSignal,
+    })
+    if (config.dimensions !== undefined && result.embedding.length !== config.dimensions) {
+      throw new Error(`Local embedding dimensions do not match the requested ${config.dimensions}`)
+    }
     return {
       embedding: result.embedding,
       model: config.model,
@@ -202,21 +240,7 @@ export async function generateEmbedding(
     }
   }
 
-  const result = await generateAiEmbedding(text, {
-    provider: config.provider,
-    model: config.model,
-    apiKey,
-    dimensions: config.dimensions,
-    baseURL: config.baseURL,
-    bedrock: config.bedrock,
-    bedrockModel:
-      config.provider === "amazon-bedrock" && config.bedrock?.authMode === "default-chain"
-        ? await getVectorRuntimeAdapters().createBedrockEmbeddingModel({
-            modelId: config.model,
-            bedrock: config.bedrock,
-          })
-        : undefined,
-  })
+  const result = await generateAiEmbedding(text, await sdkEmbeddingConfig(config, apiKey))
 
   return {
     embedding: result.embedding,
@@ -239,7 +263,15 @@ export async function generateEmbeddings(
   if (config.provider === "transformersjs") {
     const { getTransformersManager } = await import("@cognia/transformers-runtime")
     const manager = getTransformersManager()
-    const result = await manager.generateEmbeddings(texts, config.model)
+    const result = await manager.generateEmbeddings(texts, config.model, {
+      signal: config.abortSignal,
+    })
+    if (
+      config.dimensions !== undefined &&
+      result.embeddings.some((row) => row.length !== config.dimensions)
+    ) {
+      throw new Error(`Local embedding dimensions do not match the requested ${config.dimensions}`)
+    }
     return {
       embeddings: result.embeddings,
       model: config.model,
@@ -247,21 +279,7 @@ export async function generateEmbeddings(
     }
   }
 
-  const result = await generateAiEmbeddings(texts, {
-    provider: config.provider,
-    model: config.model,
-    apiKey,
-    dimensions: config.dimensions,
-    baseURL: config.baseURL,
-    bedrock: config.bedrock,
-    bedrockModel:
-      config.provider === "amazon-bedrock" && config.bedrock?.authMode === "default-chain"
-        ? await getVectorRuntimeAdapters().createBedrockEmbeddingModel({
-            modelId: config.model,
-            bedrock: config.bedrock,
-          })
-        : undefined,
-  })
+  const result = await generateAiEmbeddings(texts, await sdkEmbeddingConfig(config, apiKey))
 
   return {
     embeddings: result.embeddings,

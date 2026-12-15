@@ -1765,6 +1765,28 @@ describe("OpenCodeClientAdapter — capabilities, config, fallback", () => {
     )
   })
 
+  it("does not replay synchronously when promptAsync drops its response without reporting unsupported (#11)", async () => {
+    const client = makeFakeClient()
+    client.event.subscribe = jest.fn().mockResolvedValue(streamOf([]))
+    client.session.promptAsync = jest.fn().mockRejectedValue(new Error("socket hang up"))
+    client.session.prompt = jest.fn()
+    mockCreateOpencodeClient.mockReturnValue(client)
+    const a = new OpenCodeClientAdapter(deps())
+    await a.connect(buildConfig({ network: { endpoint: "http://x" } }))
+    const session = await a.createSession()
+
+    const out = await collect(a.prompt(session.id, textMessage("hi")))
+
+    expect(client.session.promptAsync).toHaveBeenCalledTimes(1)
+    expect(client.session.prompt).not.toHaveBeenCalled()
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "error", error: "socket hang up", recoverable: true }),
+        expect.objectContaining({ type: "done", success: false }),
+      ])
+    )
+  })
+
   it("blocks PII-bearing prompts before either OpenCode prompt endpoint is called", async () => {
     const client = makeFakeClient()
     mockCreateOpencodeClient.mockReturnValue(client)

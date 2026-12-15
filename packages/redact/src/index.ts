@@ -116,10 +116,11 @@ export interface RedactionResult {
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g
 // CN mobile: starts with 1, 11 digits total. Intl E.164: leading + and 8-15
 // digits. Generic 10–11 digit US/CA numbers with optional separators.
-// The leading `\b` prevents matching the tail of a longer digit run (e.g.
+// The negative lookbehind prevents matching the tail of a longer digit run (e.g.
 // the last 11 digits of a 16-digit non-Luhn card that the bank-card pass
 // already skipped).
-const PHONE_RE = /\b(?:\+\d{1,3}[\s-]?)?(?:1\d{10}|\d{3}[\s-]?\d{3,4}[\s-]?\d{4}|\d{10,11})\b/g
+const PHONE_RE =
+  /(?<!\w)(?:\+\d{8,15}|(?:\+\d{1,3}[\s-]?)?(?:\d{3}[\s-]?\d{3,4}[\s-]?\d{4}|\d{10,11}))\b/g
 // CN national ID: 17 digits + (digit | X | x).
 const CN_ID_RE = /\b\d{17}[\dXx]\b/g
 // US Social Security number in its unambiguous dashed form. Bare 9-digit
@@ -141,7 +142,7 @@ const PEM_BEGIN_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g
 const PEM_END_RE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g
 // Credentials embedded in a URL: `scheme://user:password@host`. We redact the
 // password (capture group 2); the scheme + user are kept so the URL still reads.
-const URL_CRED_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):([^\s:/@]+)@/gi
+const URL_CRED_RE = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):(?!<API_KEY_\d{3,}>@)([^\s:/@]+)@/gi
 // IPv4: four 0-255 octets. We exclude the obviously non-PII ranges
 // (loopback 127.0.0.0/8, link-local 169.254.0.0/16, private 10.* + 192.168.*
 // + 172.16-31.*) so example/log addresses don't trigger false positives.
@@ -185,7 +186,7 @@ const BEARER_RE = /\bbearer\s+([A-Za-z0-9._~+/=-]{16,})/gi
 // `isRedactableEnvValue` applies the ≥8-char floor (so `FOO_KEY=1` config is
 // left alone), skips placeholders and variable references.
 const ENV_SECRET_RE =
-  /\b((?:ANTHROPIC_API_KEY|OPENAI_API_KEY|OPENROUTER_API_KEY|VOYAGE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|DEEPSEEK_API_KEY|HF_TOKEN|HUGGINGFACE_TOKEN|AWS_(?:SECRET_)?ACCESS_KEY[A-Z_]*|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GOOGLE_API_KEY|GEMINI_API_KEY|OLLAMA_API_KEY)|[A-Z][A-Z0-9_]*_(?:PRIVATE_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS|CREDENTIAL))"?\s*[=:]\s*["']?([^\s"']+)/g
+  /\b((?:ANTHROPIC_API_KEY|OPENAI_API_KEY|OPENROUTER_API_KEY|VOYAGE_API_KEY|MISTRAL_API_KEY|GROQ_API_KEY|DEEPSEEK_API_KEY|HF_TOKEN|HUGGINGFACE_TOKEN|AWS_(?:SECRET_)?ACCESS_KEY[A-Z_]*|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|GOOGLE_API_KEY|GEMINI_API_KEY|OLLAMA_API_KEY)|[A-Z][A-Z0-9_]*_(?:PRIVATE_KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS|CREDENTIAL))(?:\\*["'])?\s*[=:]\s*(?:\\*["'])?((?:[^\s"'\\]|\\(?!["']))+)/g
 // Credential directories. Matches from the directory onward (the part before
 // it — `~/`, `/home/alice/`, `C:\\Users\\alice\\` — is kept; identifying
 // home paths are `project-path-normalize.ts`'s concern). The directory must
@@ -202,7 +203,7 @@ const CREDENTIAL_PATH_RE =
 // alone would miss (the `_` is a word char, so there's no boundary before
 // `secret` in `aws_secret_access_key`).
 const API_KEY_HINT_RE =
-  /\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|user[_-]?access[_-]?token|tenant[_-]?access[_-]?token|private[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b["']?\s*[:=]\s*["']?([^\s"',;}\])]{20,})["']?/gi
+  /\b(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?secret|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|access[_-]?token|refresh[_-]?token|id[_-]?token|user[_-]?access[_-]?token|tenant[_-]?access[_-]?token|private[_-]?key|api[_-]?key|apikey|secret|token|bearer|password)\b(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?((?:[^\s"',;}\])\\]|\\(?!["'])){20,})/gi
 // Passport: ICAO machine-readable (1 letter + 8 digits) and the CN-specific
 // prefixes E/G/EH/EJ etc. Hint-driven (case-insensitive look-back).
 const PASSPORT_RE = /\b(?:[A-Z]{1,2}\d{7,8}|[Ee]\d{8}|[Gg]\d{8}|[Ee][Hh]\d{7}|[Ee][Jj]\d{7})\b/g
@@ -264,7 +265,7 @@ function isTokenLike(token: string): boolean {
 
 // Values that point at a secret instead of containing one.
 const ENV_REFERENCE_RE =
-  /^(?:\$|%|\{\{|process\.env\b|import\.meta\.env\b|os\.environ\b|os\.getenv\b|getenv\(|env\()/
+  /^(?:\$[A-Z_][A-Z0-9_]*$|\$\{[A-Za-z_]\w*\}$|%[A-Za-z_]\w*%$|\{\{|process\.env\b|import\.meta\.env\b|os\.environ\b|os\.getenv\b|getenv\(|env\()/
 
 function isRedactableEnvValue(value: string): boolean {
   if (value.length < 8) return false
@@ -551,6 +552,8 @@ export function redactText(text: string, nameHints: Iterable<string> = []): Reda
   // Credential paths before the digit passes so `id_rsa_2024…` segments are
   // claimed whole instead of being probed as phones / cards.
   out = out.replace(CREDENTIAL_PATH_RE, (m) => tokenize(state, "CREDENTIAL_PATH", m))
+  // A country-code prefix disambiguates E.164 even when its digits pass Luhn.
+  out = out.replace(/(?<!\w)\+\d{8,15}\b/g, (m) => tokenize(state, "PHONE", m))
   out = out.replace(BANK_CARD_CANDIDATE_RE, (m) =>
     isLikelyBankCard(m) ? tokenize(state, "BANK_CARD", m) : m
   )
@@ -839,7 +842,7 @@ function scanIsClean(text: string): boolean {
   // use `matchAll`, which clones the regex internally and never mutates the
   // shared global's `lastIndex`.
   if (!emailMatches(text).next().done) return false
-  if (CN_ID_DETECT.test(text)) return false
+  if (CN_ID_DETECT.test(text) || !text.matchAll(DRIVER_LICENSE_HINT_RE).next().done) return false
   for (const match of text.matchAll(SSN_RE)) {
     if (isValidUsSsn(match[0])) return false
   }
@@ -899,6 +902,8 @@ function isTextLikeMediaType(mediaType: string): boolean {
 
 function decodeBase64Text(payload: string): string | undefined {
   try {
+    if (payload.length % 4 === 1 || (payload.endsWith("=") && payload.length % 4 !== 0))
+      return undefined
     if (typeof Buffer !== "undefined") return Buffer.from(payload, "base64").toString("utf-8")
     const binary = atob(payload)
     return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)))
@@ -920,13 +925,13 @@ function decodeBase64Text(payload: string): string | undefined {
  * from {@link OPAQUE_BASE64_MIN_CHARS} on, above any key or token.
  */
 function payloadStringIsClean(value: string): boolean {
-  const dataUrl = value.startsWith("data:") ? BASE64_DATA_URL_RE.exec(value) : null
+  const dataUrl = /^data:/i.test(value) ? BASE64_DATA_URL_RE.exec(value) : null
   if (dataUrl) {
     const [, mediaType = "", params = "", payload = ""] = dataUrl
     if (!hasNoLeakingPii(params)) return false
     if (!isTextLikeMediaType(mediaType)) return true
     const decoded = decodeBase64Text(payload)
-    return decoded === undefined || hasNoLeakingPii(decoded)
+    return decoded !== undefined && hasNoLeakingPii(decoded)
   }
   if (
     value.length >= OPAQUE_BASE64_MIN_CHARS &&
@@ -992,3 +997,7 @@ export function hasNoLeakingPiiDeep(
     return false
   }
 }
+
+export { createCredentialEchoMask } from "./credential-echo"
+
+export * from "./safe-pattern"

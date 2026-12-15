@@ -47,6 +47,12 @@ describe("thread system prompt (ADR-0268 §2)", () => {
     ).toBeUndefined()
   })
 
+  it("ignores an AI SDK mode after switching to Codex", () => {
+    expect(
+      codexRuntimePolicy.threadSystemPrompt!(config("pure"), threadPrompt, "minimal")
+    ).toBeUndefined()
+  })
+
   it("never forwards the thread prompt itself", () => {
     expect(CODEX_THREAD_APP_NOTE).not.toContain("pnpm")
     expect(CODEX_THREAD_APP_NOTE).toContain("cognia-tools")

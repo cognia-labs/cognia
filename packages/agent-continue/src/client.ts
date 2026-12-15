@@ -46,6 +46,17 @@ interface State {
   turn?: Turn
 }
 const ID = /^continue-[0-9a-f-]{36}$/
+/**
+ * Constant positional instruction paired with `--prompt <file>`.
+ *
+ * Passing the full prompt, history, and inline file contents in `argv` both
+ * triggers OS `E2BIG` limits (~1 MiB on macOS, 128 KiB on Linux, 32 KiB on
+ * Windows) and exposes prompt contents to local process listings. Continue CLI
+ * loads `--prompt <path>` via `fs.readFileSync`, while requiring a non-empty
+ * positional argument in `-p` headless mode (which also keeps `readStdinSync`
+ * from blocking on an open stdin pipe).
+ */
+const CONTINUE_PROMPT_FILE_INSTRUCTION = "Follow the instructions in the prompt file above."
 
 /** Published Continue headless JSON; history is explicitly Cognia-owned replay. */
 export class ContinueAdapter extends BaseProtocolAdapter {
@@ -246,8 +257,12 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       stderr = "",
       bytes = 0
     const decoder = new TextDecoder()
+    const promptFile = promptFilePath(effectiveCwd, id)
+    let promptFileWritten = false
     try {
       options.signal?.throwIfAborted()
+      await this.deps.fileHost.writeText(promptFile, prompt, [effectiveCwd])
+      promptFileWritten = true
       unlisten.push(
         await this.deps.processHost.onStdoutRaw((e) => {
           if (e.processId !== turn.id) return
@@ -292,7 +307,9 @@ export class ContinueAdapter extends BaseProtocolAdapter {
           "json",
           ...(permissionMode === "plan" ? ["--readonly"] : ["--auto"]),
           ...(options.model ? ["--model", options.model] : []),
-          prompt,
+          "--prompt",
+          promptFile,
+          CONTINUE_PROMPT_FILE_INSTRUCTION,
         ],
         env: launchEnv,
         cwd: effectiveCwd,
@@ -347,6 +364,13 @@ export class ContinueAdapter extends BaseProtocolAdapter {
       options.signal?.removeEventListener("abort", abort)
       if (turn.spawned && !turn.exited) await this.deps.processHost.kill(turn.id)
       for (const off of unlisten) off()
+      if (promptFileWritten) {
+        if (typeof this.deps.fileHost.delete === "function") {
+          await this.deps.fileHost.delete(promptFile, [effectiveCwd]).catch(() => {})
+        } else {
+          await this.deps.fileHost.writeText(promptFile, "", [effectiveCwd]).catch(() => {})
+        }
+      }
       state.turn = undefined
       record.session.status = this.states.has(id) ? "active" : "closed"
       record.session.lastActivityAt = new Date()
@@ -363,6 +387,10 @@ export class ContinueAdapter extends BaseProtocolAdapter {
 function statePath(cwd: string, id: string): string {
   if (!ID.test(id)) throw new Error("Invalid Continue history identity")
   return `${cwd.replace(/[\\/]$/, "")}/.cognia/agent-sessions/${id}.json`
+}
+function promptFilePath(cwd: string, id: string): string {
+  if (!ID.test(id)) throw new Error("Invalid Continue history identity")
+  return `${cwd.replace(/[\\/]$/, "")}/.cognia/agent-sessions/${id}.prompt.md`
 }
 function mode(value?: string): "plan" | "bypassPermissions" {
   if (!value || value === "default" || value === "plan") return "plan"

@@ -221,15 +221,19 @@ export class HostConnection {
         // The old transport is already gone; that is the condition we are in.
       }
       try {
+        if (this.closed) return
         await this.connect(false)
+        if (this.closed) return
         this.options.hooks.onDiagnostic({
           level: "info",
           code: "host_reconnected",
           message: `reconnected to the Cognia host after ${attempt} attempt(s)`,
         })
+        if (this.closed) return
         await this.options.hooks.onReattach(this.initialized)
         return
       } catch (error) {
+        if (this.closed) return
         lastError = error
         this.options.hooks.onDiagnostic({
           level: "warn",
@@ -252,6 +256,11 @@ export class HostConnection {
 
   private async connect(first: boolean): Promise<void> {
     const opened = await this.openTransport(first)
+    if (this.closed) {
+      void opened.startupFailure?.catch(() => {})
+      await opened.close()
+      return
+    }
     const peer = new RpcPeer({
       readable: opened.readable as unknown as RpcReadable,
       writable: opened.writable as unknown as RpcWritable,
@@ -280,6 +289,7 @@ export class HostConnection {
       const result = await (opened.startupFailure
         ? Promise.race([handshake, opened.startupFailure])
         : handshake)
+      if (this.closed) return
       if (result.protocolVersion !== RPC_PROTOCOL_VERSION) {
         throw new IncompatibleHostError(result.protocolVersion, [RPC_PROTOCOL_VERSION])
       }
@@ -287,6 +297,7 @@ export class HostConnection {
       this.limits = normalizeLimits(result.limits)
       peer.applyLimits(this.limits)
       await peer.notify("initialized", {})
+      if (this.closed) return
       // Only now is this peer usable. Advancing earlier would let `recover()`
       // read a failed handshake as a successful reconnect.
       this.generation += 1

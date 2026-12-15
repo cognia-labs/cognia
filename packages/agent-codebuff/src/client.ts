@@ -102,6 +102,13 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
     this._sessions.clear()
     this._connectionStatus = "disconnected"
   }
+  override async healthCheck(): Promise<boolean> {
+    if (!this.isConnected()) return false
+    for (const state of this.states.values()) {
+      if (!state.closed) return true
+    }
+    return false
+  }
   async createSession(options: SessionCreateOptions = {}): Promise<ExternalAgentSession> {
     return this.open(undefined, options)
   }
@@ -612,6 +619,10 @@ export class CodebuffAdapter extends BaseProtocolAdapter {
   private async release(state: State): Promise<void> {
     if (state.closed) return
     state.closed = true
+    const id = state.record.session.id
+    if (this.states.get(id) === state) this.states.delete(id)
+    if (this._sessions.get(id) === state.record.session) this._sessions.delete(id)
+    if (state.record.session.status !== "closed") state.record.session.status = "error"
     for (const c of state.networks.values()) c.abort()
     state.networks.clear()
     for (const ack of state.acks.values()) ack()

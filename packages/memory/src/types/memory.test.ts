@@ -43,3 +43,12 @@ describe("isProjectClaim", () => {
     expect(isProjectClaim({ projectMemoryKind: kind })).toBe(true)
   })
 })
+
+it("requires opt-in for automatic learning while retaining existing preferences", () => {
+  expect(resolveMemoryConfig({})).toMatchObject({ useMemory: true, learnFromChats: false })
+  expect(resolveMemoryConfig({ learnFromChats: true }).learnFromChats).toBe(true)
+  expect(resolveMemoryConfig({ autoExtract: true }).learnFromChats).toBe(true)
+  expect(resolveMemoryConfig({ autoExtract: true, learnFromChats: false }).learnFromChats).toBe(
+    false
+  )
+})

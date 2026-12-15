@@ -95,6 +95,14 @@ function toLogContext(error: unknown): Record<string, unknown> | undefined {
  * Unwrap SDK response, throwing on error.
  * The SDK returns `{ data, error }` with `responseStyle: 'fields'`.
  */
+function isAsyncPromptUnsupported(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const status = (error as { status?: unknown }).status
+  if (status === 404 || status === 405 || status === 501) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /\b(?:async\s+not\s+supported|not\s+implemented|method\s+not\s+allowed)\b/i.test(message)
+}
+
 function unwrap<T>(result: { data?: T; error?: unknown; response?: { status?: number } }): T {
   if (result.error !== undefined) {
     const errorRecord =
@@ -1053,6 +1061,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
     )
 
     let asyncPromptAccepted = false
+    let asyncPromptDispatched = false
     try {
       const channel = this.subscriptions.get(sessionId)
       if (channel) {
@@ -1122,10 +1131,14 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
       })) as OcEventStream
 
       // Send the prompt asynchronously (non-blocking; the server responds 204).
+      // Mark dispatched before sending so an ambiguous transport error / lost
+      // response never replays the same turn synchronously via session.prompt.
+      asyncPromptDispatched = true
       unwrap(
         await this.getSdkClient(sessionId).session.promptAsync({
           path: { id: sessionId },
           body: promptBody,
+          signal: abortController.signal,
         })
       )
       asyncPromptAccepted = true
@@ -1139,10 +1152,11 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
         return
       }
 
-      // Once promptAsync has been accepted, retrying through session.prompt
-      // would execute the same user turn twice. Surface the stream failure and
-      // leave recovery to an explicit resume/retry by the caller.
-      if (asyncPromptAccepted) {
+      // Once promptAsync has been dispatched (unless the server explicitly
+      // rejected it as unsupported), retrying through session.prompt could
+      // execute the same user turn twice. Surface the failure and leave
+      // recovery to an explicit resume/retry by the caller.
+      if (asyncPromptAccepted || (asyncPromptDispatched && !isAsyncPromptUnsupported(error))) {
         yield {
           type: "error",
           sessionId,

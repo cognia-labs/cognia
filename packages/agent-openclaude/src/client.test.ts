@@ -4,6 +4,7 @@ import { OpenClaudeAdapter, type OpenClaudeDeps } from "./client"
 
 function harness() {
   let stdout: ((event: AgentProcessOutputEvent) => void) | undefined
+  let exit: ((event: { processId: string; code: number }) => void) | undefined
   const sends: Record<string, unknown>[] = []
   const emit = (id: string, data: unknown) =>
     stdout?.({ processId: id, data: Buffer.from(JSON.stringify(data) + "\n").toString("base64") })
@@ -31,7 +32,12 @@ function harness() {
       }
     },
     onStderr: async () => () => undefined,
-    onExit: async () => () => undefined,
+    onExit: async (cb) => {
+      exit = cb
+      return () => {
+        exit = undefined
+      }
+    },
   }
   const deps: OpenClaudeDeps = {
     processHost,
@@ -60,6 +66,7 @@ function harness() {
     processHost,
     sends,
     emit,
+    exit: (id: string, code = 1) => exit?.({ processId: id, code }),
     raw: (id: string, raw: Uint8Array) =>
       stdout?.({ processId: id, data: Buffer.from(raw).toString("base64") }),
   }
@@ -496,6 +503,38 @@ describe("OpenClaude native stream-json", () => {
     })
     expect((await first).success).toBe(false)
     expect(await second).toMatchObject({ success: true, finalResponse: "second" })
+    await h.adapter.disconnect()
+  })
+
+  it("evicts an exited session and spawns a fresh resumed process on resumeSession (#7)", async () => {
+    const h = harness()
+    await h.adapter.connect(h.config)
+    const session = await h.adapter.createSession({ cwd: "/work" })
+    const firstPid = (h.processHost.spawn as jest.Mock).mock.calls[0][0].id as string
+
+    h.exit(firstPid, 1)
+    expect(h.adapter.getSession(session.id)).toBeUndefined()
+
+    const resumed = await h.adapter.resumeSession(session.id, { cwd: "/work" })
+    expect(resumed.status).toBe("active")
+    expect(h.processHost.spawn).toHaveBeenCalledTimes(2)
+    const secondPid = (h.processHost.spawn as jest.Mock).mock.calls[1][0].id as string
+    expect(secondPid).not.toBe(firstPid)
+
+    const turn = h.adapter.execute(resumed.id, {
+      id: "u2",
+      role: "user",
+      content: [{ type: "text", text: "after crash" }],
+      timestamp: new Date(),
+    })
+    await Promise.resolve()
+    h.emit(secondPid, {
+      type: "result",
+      subtype: "success",
+      session_id: resumed.id,
+      result: "recovered",
+    })
+    expect(await turn).toMatchObject({ success: true, finalResponse: "recovered" })
     await h.adapter.disconnect()
   })
 })

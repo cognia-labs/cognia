@@ -394,6 +394,29 @@ describe("embedding execution adapters", () => {
     }
   })
 
+  it("forwards abort and differentiates Cohere document and query inputs", async () => {
+    mockGenerateAiEmbedding.mockResolvedValue({ embedding: [0.1] })
+    mockGenerateAiEmbeddings.mockResolvedValue({ embeddings: [[0.1]] })
+    const abortSignal = new AbortController().signal
+    const config = { provider: "cohere" as const, model: "e", abortSignal }
+    await generateEmbedding("query", config, "key")
+    await generateEmbeddings(["doc"], { ...config, purpose: "document" }, "key")
+    expect(mockGenerateAiEmbedding).toHaveBeenCalledWith(
+      "query",
+      expect.objectContaining({
+        abortSignal,
+        providerOptions: { cohere: { inputType: "search_query" } },
+      })
+    )
+    expect(mockGenerateAiEmbeddings).toHaveBeenCalledWith(
+      ["doc"],
+      expect.objectContaining({
+        abortSignal,
+        providerOptions: { cohere: { inputType: "search_document" } },
+      })
+    )
+  })
+
   it("delegates single and batch embeddings to the provider-embedding adapter", async () => {
     mockGenerateAiEmbedding.mockResolvedValue({ embedding: [0.1, 0.2] })
     mockGenerateAiEmbeddings.mockResolvedValue({ embeddings: [[0.1], [0.2]] })
@@ -455,6 +478,7 @@ describe("embedding execution adapters", () => {
   })
 
   it("uses the Transformers manager for browser-local single and batch embeddings", async () => {
+    const abortSignal = new AbortController().signal
     const manager = {
       generateEmbedding: jest.fn().mockResolvedValue({ embedding: [0.3, 0.4] }),
       generateEmbeddings: jest.fn().mockResolvedValue({ embeddings: [[0.3], [0.4]] }),
@@ -462,22 +486,41 @@ describe("embedding execution adapters", () => {
     mockGetTransformersManager.mockReturnValue(manager)
 
     await expect(
-      generateEmbedding("hello", { provider: "transformersjs", model: "Xenova/model" }, "")
+      generateEmbedding(
+        "hello",
+        { provider: "transformersjs", model: "Xenova/model", abortSignal },
+        ""
+      )
     ).resolves.toEqual({
       embedding: [0.3, 0.4],
       model: "Xenova/model",
       provider: "transformersjs",
     })
     await expect(
-      generateEmbeddings(["a", "b"], { provider: "transformersjs", model: "Xenova/model" }, "")
+      generateEmbeddings(
+        ["a", "b"],
+        { provider: "transformersjs", model: "Xenova/model", abortSignal },
+        ""
+      )
     ).resolves.toEqual({
       embeddings: [[0.3], [0.4]],
       model: "Xenova/model",
       provider: "transformersjs",
     })
 
-    expect(manager.generateEmbedding).toHaveBeenCalledWith("hello", "Xenova/model")
-    expect(manager.generateEmbeddings).toHaveBeenCalledWith(["a", "b"], "Xenova/model")
+    expect(manager.generateEmbedding).toHaveBeenCalledWith("hello", "Xenova/model", {
+      signal: abortSignal,
+    })
+    expect(manager.generateEmbeddings).toHaveBeenCalledWith(["a", "b"], "Xenova/model", {
+      signal: abortSignal,
+    })
+    await expect(
+      generateEmbedding(
+        "x",
+        { provider: "transformersjs", model: "Xenova/model", dimensions: 1 },
+        ""
+      )
+    ).rejects.toThrow(/dimensions/)
   })
 })
 

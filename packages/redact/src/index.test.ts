@@ -39,9 +39,8 @@ describe("PII scan run boundaries", () => {
     expect(Object.values(result.map).every((record) => record.kind === kind)).toBe(true)
     expect(unredactText(result.redacted, result.map)).toBe(text)
     expect(hasNoLeakingPii(text)).toBe(false)
-    // URL passwords still match the gate when replaced by a placeholder; keep
-    // that pre-existing decision as well as the original redaction span.
-    expect(hasNoLeakingPii(result.redacted)).toBe(kind !== "API_KEY")
+    expect(hasNoLeakingPii(result.redacted)).toBe(true)
+    expect(redactText(result.redacted).redacted).toBe(result.redacted)
   })
 
   it.each([
@@ -1085,4 +1084,28 @@ describe("Wave 7 hardening — zero-width normalization, Google OAuth prefixes, 
     expect(hasNoLeakingPii(placeholderLine)).toBe(true)
     expect(redactText(placeholderLine).redacted).toBe(placeholderLine)
   })
+})
+
+it.each(["+8613812345678", "+447911123456", "+14155550100"])(
+  "recognizes the complete international number %s",
+  (value) => {
+    const result = redactText(value)
+    expect(result.redacted).toBe("<PHONE_001>")
+    expect(unredactText(result.redacted, result.map)).toBe(value)
+  }
+)
+it.each([
+  JSON.stringify(JSON.stringify({ aws_secret_access_key: "abcdefghijklmnopqrstuvw" })),
+  JSON.stringify(JSON.stringify({ MY_SECRET: "abcdefghijklmnop" })),
+  "驾驶证 123456789012",
+  "APP_PASSWORD=$2b$12$0123456789abcdefghijk",
+  "MY_SECRET=%28abcdefg%29",
+])("applies the same detector at the model boundary %s", (text) => {
+  expect(hasNoLeakingPii(text)).toBe(false)
+  const result = redactText(text)
+  expect(hasNoLeakingPii(result.redacted)).toBe(true)
+  expect(unredactText(result.redacted, result.map)).toBe(text)
+})
+it("fails closed on malformed text data", () => {
+  expect(hasNoLeakingPiiDeep("data:text/plain;base64,AAAAA")).toBe(false)
 })

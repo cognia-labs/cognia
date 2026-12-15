@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream"
 
+import { RpcFrameSink } from "./duplex"
 import { RpcError, RpcPeer } from "./peer"
 
 describe("RpcPeer", () => {
@@ -40,4 +41,30 @@ describe("RpcPeer", () => {
     readable.end()
     writable.end()
   })
+})
+
+it("settles writes after sync error or close", async () => {
+  for (const sync of [true, false]) {
+    const sink = sync
+      ? new RpcFrameSink(() => {
+          throw new Error("sink failed")
+        })
+      : new PassThrough()
+    if (sink instanceof PassThrough) jest.spyOn(sink, "write").mockReturnValue(false)
+    const peer = new RpcPeer({ readable: new PassThrough(), writable: sink })
+    const sent = peer.notify("initialized", {})
+    if (sink instanceof PassThrough) sink.destroy()
+    await expect(
+      Promise.race([sent, new Promise((resolve) => setTimeout(resolve, 100))])
+    ).rejects.toThrow()
+  }
+})
+it("releases a stalled drain on timeout", async () => {
+  const sink = new PassThrough()
+  jest.spyOn(sink, "write").mockReturnValue(false)
+  const peer = new RpcPeer({ readable: new PassThrough(), writable: sink })
+  await expect(peer.call("runtime/status", {}, { timeoutMs: 5 })).rejects.toMatchObject({
+    code: "timeout",
+  })
+  expect(sink.listenerCount("drain")).toBe(0)
 })

@@ -184,3 +184,12 @@ it("opens its workspace in the asking permission mode and refuses one that never
   await legacy.adapter.connect(legacy.config)
   await expect(legacy.adapter.createSession()).resolves.toMatchObject({ status: "active" })
 })
+
+it("reports healthCheck false until a live service session is started, then probes /v1/health (#16)", async () => {
+  const s = setup()
+  await s.adapter.connect(s.config)
+  await expect(s.adapter.healthCheck()).resolves.toBe(false)
+  await s.adapter.createSession()
+  await expect(s.adapter.healthCheck()).resolves.toBe(true)
+  await s.adapter.disconnect()
+})

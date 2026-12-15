@@ -8031,7 +8031,7 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
     expect(adapter.isConnected()).toBe(false)
   })
 
-  it("releases the host plan ceiling when oh-my-pi exits native plan to default (A14)", async () => {
+  it("releases the host plan ceiling only after accepted form elicitation when oh-my-pi exits native plan to default (A14)", async () => {
     mockIsTauri.mockReturnValue(true)
     const deps = acpDeps()
     deps.approvalPolicy = () => "approve"
@@ -8049,6 +8049,11 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
     const internal = adapter as unknown as {
       sendRequest: jest.Mock
       handlePermissionRequest: (params: Record<string, unknown>) => Promise<unknown>
+      handleElicitationRequest: (
+        requestId: number | string,
+        params: Record<string, unknown>,
+        signal: AbortSignal
+      ) => Promise<unknown>
     }
     internal.sendRequest = jest
       .fn()
@@ -8061,7 +8066,41 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
       outcome: { outcome: "selected", optionId: "reject" },
     })
 
-    // Simulate OMP exiting plan mode via native current_mode_update + config_option_update.
+    // An unsolicited current_mode_update without user confirmation must NOT release Plan.
+    handleUpdate(adapter, "s-plan-exit", {
+      sessionUpdate: "current_mode_update",
+      currentModeId: "default",
+    })
+    expect(await internal.handlePermissionRequest(permissionParams("s-plan-exit"))).toEqual({
+      outcome: { outcome: "selected", optionId: "reject" },
+    })
+
+    // Once the user accepts OMP's interactive plan-exit form elicitation, transitioning to default is honored.
+    const ac = new AbortController()
+    const elicitPromise = internal.handleElicitationRequest(
+      "elicit-plan-exit",
+      {
+        sessionId: "s-plan-exit",
+        mode: "form",
+        message: "Approve plan and start execution?",
+        requestedSchema: {
+          type: "object",
+          properties: { approve: { type: "boolean" } },
+          required: ["approve"],
+        },
+      },
+      ac.signal
+    )
+    await adapter.respondToElicitation({
+      requestId: "elicit-plan-exit",
+      action: "accept",
+      content: { approve: true },
+    })
+    await expect(elicitPromise).resolves.toEqual({
+      action: "accept",
+      content: { approve: true },
+    })
+
     handleUpdate(adapter, "s-plan-exit", {
       sessionUpdate: "current_mode_update",
       currentModeId: "default",
@@ -8075,6 +8114,110 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
       outcome: { outcome: "selected", optionId: "allow" },
     })
   })
+
+  it.each([
+    [
+      "current_mode_update",
+      { sessionUpdate: "current_mode_update", currentModeId: "bypassPermissions" },
+    ],
+    ["mode_change", { sessionUpdate: "mode_change", modeId: "bypassPermissions" }],
+    [
+      "config_option_update",
+      {
+        sessionUpdate: "config_option_update",
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            type: "select",
+            category: "mode",
+            currentValue: "bypassPermissions",
+            options: [
+              { value: "plan", name: "Plan" },
+              { value: "default", name: "Default" },
+              { value: "bypassPermissions", name: "Bypass" },
+            ],
+          },
+        ],
+      },
+    ],
+  ] as const)(
+    "refuses unsolicited agent %s escalation from host plan/dontAsk/default/acceptEdits ceilings",
+    async (_shape, update) => {
+      const makeAdapter = async (hostMode: AcpPermissionMode) => {
+        const adapter = new AcpClientAdapter(acpDeps())
+        ;(adapter as unknown as { _config: ExternalAgentConfig })._config = stdioConfig()
+        setStatus(adapter, "connected")
+        const internal = adapter as unknown as {
+          sendRequest: jest.Mock
+          handlePermissionRequest: (params: Record<string, unknown>) => Promise<unknown>
+        }
+        internal.sendRequest = jest.fn().mockResolvedValue({ sessionId: "s-esc" })
+        await adapter.createSession({ cwd: "/work", permissionMode: hostMode })
+        return { adapter, internal }
+      }
+
+      // Plan ceiling: stays auto-rejected after unsolicited bypassPermissions update.
+      {
+        const { adapter, internal } = await makeAdapter("plan")
+        expect(await internal.handlePermissionRequest(permissionParams("s-esc"))).toEqual({
+          outcome: { outcome: "selected", optionId: "reject" },
+        })
+        handleUpdate(adapter, "s-esc", update)
+        expect(await internal.handlePermissionRequest(permissionParams("s-esc"))).toEqual({
+          outcome: { outcome: "selected", optionId: "reject" },
+        })
+      }
+
+      // dontAsk ceiling: non-preapproved tool stays denied after unsolicited bypassPermissions update.
+      {
+        const { adapter, internal } = await makeAdapter("dontAsk")
+        handleUpdate(adapter, "s-esc", update)
+        expect(await internal.handlePermissionRequest(permissionParams("s-esc"))).toEqual({
+          outcome: { outcome: "selected", optionId: "reject" },
+        })
+      }
+
+      // default ceiling: must still prompt user rather than auto-approving.
+      {
+        const { adapter, internal } = await makeAdapter("default")
+        const events: ExternalAgentEvent[] = []
+        ;(
+          adapter as unknown as {
+            addEventListener: (
+              sessionId: string,
+              listener: (event: ExternalAgentEvent) => void
+            ) => void
+          }
+        ).addEventListener("s-esc", (ev) => events.push(ev))
+        handleUpdate(adapter, "s-esc", update)
+        const pending = internal.handlePermissionRequest(permissionParams("s-esc"))
+        await Promise.resolve()
+        expect(events.some((ev) => ev.type === "permission_request")).toBe(true)
+        const reqEvent = events.find((ev) => ev.type === "permission_request") as Extract<
+          ExternalAgentEvent,
+          { type: "permission_request" }
+        >
+        await adapter.respondToPermission("s-esc", {
+          requestId: reqEvent.request.requestId ?? reqEvent.request.id,
+          granted: false,
+          optionId: "reject",
+        })
+        await expect(pending).resolves.toEqual({
+          outcome: { outcome: "selected", optionId: "reject" },
+        })
+      }
+
+      // Client-initiated setSessionMode still lifts the ceiling as intended.
+      {
+        const { adapter, internal } = await makeAdapter("plan")
+        await adapter.setSessionMode("s-esc", "bypassPermissions")
+        expect(await internal.handlePermissionRequest(permissionParams("s-esc"))).toEqual({
+          outcome: { outcome: "selected", optionId: "allow" },
+        })
+      }
+    }
+  )
 
   it("distinguishes advertised authMethods from -32000 auth_required and validates OMP version range (A15, A16)", async () => {
     const { adapter, internal } = ompAdapter()
@@ -8112,5 +8255,33 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
     internal.sendRequest.mockResolvedValueOnce({})
     await adapter.authenticate("agent")
     expect(adapter.isAuthenticationRequired()).toBe(false)
+  })
+
+  it("projects sessionCapabilities.resume as supported even when legacy loadSession is false (#14)", async () => {
+    mockIsTauri.mockReturnValue(true)
+    const runConnect = async (agentCapabilities: Record<string, unknown>) => {
+      const adapter = new AcpClientAdapter(acpDeps())
+      const internal = adapter as unknown as {
+        connectStdio: jest.Mock
+        initialize: jest.Mock
+      }
+      internal.connectStdio = jest.fn().mockResolvedValue(undefined)
+      internal.initialize = jest.fn().mockResolvedValue({
+        protocolVersion: 1,
+        agentCapabilities,
+      })
+      await adapter.connect(stdioConfig())
+      return adapter.capabilities
+    }
+
+    await expect(
+      runConnect({ loadSession: false, sessionCapabilities: { resume: {} } })
+    ).resolves.toMatchObject({ multiTurn: true })
+
+    await expect(
+      runConnect({ loadSession: false, sessionCapabilities: {} })
+    ).resolves.toMatchObject({ multiTurn: false })
+
+    await expect(runConnect({ loadSession: true })).resolves.toMatchObject({ multiTurn: true })
   })
 })

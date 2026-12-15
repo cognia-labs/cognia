@@ -93,6 +93,35 @@ describe("TransformersManager", () => {
     })
   })
 
+  it("cancels a local embedding without dispatching the next batch", async () => {
+    const manager = new TransformersManager()
+    const controller = new AbortController()
+    const promise = manager.generateEmbeddings(["a", "b"], "model", {
+      batchSize: 1,
+      signal: controller.signal,
+    })
+    const worker = FakeWorker.instances[0]
+    controller.abort()
+    expect(worker.terminated).toBe(true)
+    await expect(promise).rejects.toMatchObject({ name: "AbortError" })
+    expect(worker.requests).toHaveLength(1)
+  })
+
+  it("keeps sibling operations alive and ignores a cancelled worker reply", async () => {
+    const manager = new TransformersManager()
+    const controller = new AbortController()
+    const cancelled = manager.generateEmbedding("a", "model", { signal: controller.signal })
+    const live = manager.generateEmbedding("b", "model")
+    const worker = FakeWorker.instances[0]
+    controller.abort()
+    expect(worker.terminated).toBe(false)
+    for (const [i, request] of worker.requests.entries()) {
+      worker.respond({ id: request.id, type: "embedding-result", embeddings: [[i]], duration: 1 })
+    }
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" })
+    await expect(live).resolves.toMatchObject({ embedding: [1] })
+  })
+
   it("batches inputs without loading more than one worker", async () => {
     const manager = new TransformersManager()
     const promise = manager.generateEmbeddings(["a", "b", "c"], "model", { batchSize: 2 })

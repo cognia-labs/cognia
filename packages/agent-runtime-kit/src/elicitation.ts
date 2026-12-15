@@ -99,7 +99,7 @@ function validateSchema(value: unknown): AcpElicitationSchema | undefined {
   }
   const entries = isRecord(value.properties) ? Object.entries(value.properties) : []
   if (entries.length > MAX_FIELDS) return undefined
-  const properties: Record<string, AcpElicitationPropertySchema> = {}
+  const properties: Record<string, AcpElicitationPropertySchema> = Object.create(null)
   for (const [name, property] of entries) {
     if (!name || name.length > 128) return undefined
     const validated = validateProperty(name, property)
@@ -116,7 +116,7 @@ function validateSchema(value: unknown): AcpElicitationSchema | undefined {
   // A required name the schema never declares is unanswerable — holding it
   // would guarantee a "missing required field" failure on the response path.
   const required = Array.isArray(value.required)
-    ? value.required.filter((name): name is string => name in properties)
+    ? value.required.filter((name): name is string => Object.hasOwn(properties, name))
     : (value.required as string[] | null | undefined)
   return { ...(value as unknown as AcpElicitationSchema), properties, required }
 }
@@ -209,7 +209,11 @@ function matchesType(value: AcpElicitationValue, schema: AcpElicitationPropertyS
   if (schema.type === "integer") return typeof value === "number" && Number.isInteger(value)
   if (schema.type === "number") return typeof value === "number" && Number.isFinite(value)
   if (schema.type === "boolean") return typeof value === "boolean"
-  return Array.isArray(value) && value.every((item) => typeof item === "string")
+  return (
+    schema.type === "array" &&
+    Array.isArray(value) &&
+    value.every((item) => typeof item === "string")
+  )
 }
 
 export function validateAcpElicitationResponse(
@@ -228,10 +232,11 @@ export function validateAcpElicitationResponse(
   if (request.mode === "form") {
     const schema = request.requestedSchema!
     for (const required of schema.required ?? []) {
-      if (!(required in content)) throw new Error(`Missing required elicitation field: ${required}`)
+      if (!Object.hasOwn(content, required))
+        throw new Error(`Missing required elicitation field: ${required}`)
     }
     for (const [name, value] of Object.entries(content)) {
-      const property = schema.properties[name]
+      const property = Object.hasOwn(schema.properties, name) ? schema.properties[name] : undefined
       if (!property || !matchesType(value, property)) {
         throw new Error(`Invalid elicitation field: ${name}`)
       }

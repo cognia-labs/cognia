@@ -158,3 +158,16 @@ describe("globalMathCache", () => {
     expect(globalMathCache.has("global", true)).toBe(true)
   })
 })
+
+it("isolates explicit trusted renders and defaults cached math to untrusted", () => {
+  clearMathCache()
+  mockedRender.mockClear()
+  renderMathCached("trust-boundary", false, { trust: true })
+  renderMathCached("trust-boundary", false)
+  renderMathCached("trust-boundary", false, { trust: false })
+  expect(mockedRender).toHaveBeenCalledTimes(2)
+  expect(mockedRender).toHaveBeenLastCalledWith(
+    "trust-boundary",
+    expect.objectContaining({ trust: false })
+  )
+})

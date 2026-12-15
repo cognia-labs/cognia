@@ -240,6 +240,9 @@ const BRAND_ALIASES: Record<string, BrandAsset> = {
   "siliconflow-anthropic": assets.siliconFlow,
   "stepfun-anthropic": assets.stepFun,
   "volcengine-agentplan": assets.volcengine,
+  mimo: assets.xiaomiMimo,
+  "mimo-code": assets.xiaomiMimo,
+  "xiaomi-mimo": assets.xiaomiMimo,
   "xiaomi-mimo-anthropic": assets.xiaomiMimo,
   "novita-anthropic": assets.novita,
 }
