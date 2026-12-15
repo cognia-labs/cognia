@@ -209,6 +209,13 @@ fn loaded_instance_parts(
     if entry.generation != generation {
         return Err(format!("stale WASM generation for {plugin_id}"));
     }
+    // A trap, an interrupted call or deactivation invalidates this execution.
+    // Only a successful activation can replace its cancellation token.
+    if entry.process_cancel.is_cancelled() {
+        return Err(format!(
+            "WASM instance unavailable for {plugin_id}; reactivate the plugin"
+        ));
+    }
     let plugin_pre = state
         .pres
         .read()
@@ -220,6 +227,39 @@ fn loaded_instance_parts(
         plugin_pre,
         entry.process_cancel.clone(),
     ))
+}
+
+/// Only this subdirectory is preopened. Replacement and rollback move the
+/// package tree, while ordinary uninstall removes the owning host-state tree.
+pub(crate) fn wasm_data_dir(
+    runtime: &PluginRuntimeState,
+    plugin_id: &str,
+) -> Result<PathBuf, String> {
+    crate::validate_plugin_id_path_component(plugin_id).map_err(|e| e.to_string())?;
+    let owner = runtime.plugin_host_state_dir(plugin_id);
+    let data = owner.join("wasm-data");
+    for directory in [&runtime.plugin_state_dir, &owner] {
+        match std::fs::create_dir(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("create WASM data directory: {error}")),
+        }
+        crate::contained_path::resolve_existing_plugin_dir(directory, ".")?;
+    }
+    if !data.try_exists().map_err(|e| e.to_string())? {
+        let package = runtime.plugin_dir(plugin_id);
+        let prior = package.join("data");
+        if prior.try_exists().map_err(|e| e.to_string())? {
+            crate::contained_path::resolve_existing_plugin_dir(&package, ".")?;
+            crate::contained_path::resolve_existing_plugin_dir(&package, "data")?;
+            std::fs::rename(prior, &data).map_err(|e| format!("preserve WASM files: {e}"))?;
+        } else {
+            std::fs::create_dir_all(&data)
+                .map_err(|e| format!("create WASM data directory: {e}"))?;
+        }
+    }
+    crate::contained_path::resolve_existing_plugin_dir(&data, ".")?;
+    Ok(data)
 }
 
 /// Build a store scoped to the plugin's current grants, instantiate the
@@ -239,7 +279,7 @@ async fn build_initialized_instance(
 ) -> Result<(wasmtime::Store<HostState>, since_v0_2::CogniaPlugin), String> {
     let perms = granted_permissions(runtime, plugin_id);
     let shell_allow = granted_shell_commands(runtime, plugin_id);
-    let data_dir = runtime.plugin_dir(plugin_id).join("data");
+    let data_dir = wasm_data_dir(runtime, plugin_id)?;
     let services = WasmPluginHost::host_services(state);
     let mut store = WasmPluginHost::build_activation_store(
         manifest,
@@ -514,11 +554,14 @@ async fn dispatch_export(
             .await
             .map_err(|e| DispatchError::Trap(format!("guest on-event: {e}")))?
             .map_err(|e| DispatchError::Guest(format!("guest on-event err: {e}"))),
-        "tool-execute" => bindings
-            .call_tool_execute(store, &extract_kind(payload_bytes), payload_bytes)
-            .await
-            .map_err(|e| DispatchError::Trap(format!("guest tool-execute: {e}")))?
-            .map_err(|e| DispatchError::Guest(format!("guest tool-execute err: {e}"))),
+        "tool-execute" => {
+            let (name, args) = tool_input(payload_bytes).map_err(DispatchError::Guest)?;
+            bindings
+                .call_tool_execute(store, &name, &args)
+                .await
+                .map_err(|e| DispatchError::Trap(format!("guest tool-execute: {e}")))?
+                .map_err(|e| DispatchError::Guest(format!("guest tool-execute err: {e}")))
+        }
         "workflow-node-execute" => bindings
             .call_workflow_node_execute(store, &extract_kind(payload_bytes), payload_bytes)
             .await
@@ -539,6 +582,94 @@ fn encode_output(bytes: Vec<u8>) -> String {
     })
 }
 
+#[derive(serde::Deserialize)]
+pub struct WasmExecution {
+    id: String,
+    #[serde(default)]
+    cancel: bool,
+}
+
+type ExecutionKey = (String, String, String);
+type ExecutionToken = super::capabilities::process::ProcessCancellation;
+
+#[derive(Default)]
+pub struct WasmExecutions(
+    parking_lot::Mutex<std::collections::HashMap<ExecutionKey, ExecutionToken>>,
+);
+
+struct PendingExecution<'a> {
+    calls: &'a WasmExecutions,
+    key: ExecutionKey,
+}
+
+impl Drop for PendingExecution<'_> {
+    fn drop(&mut self) {
+        self.calls.0.lock().remove(&self.key);
+    }
+}
+
+impl WasmExecutions {
+    async fn run(
+        &self,
+        key: ExecutionKey,
+        cancel: bool,
+        call: impl std::future::Future<Output = Result<String, String>>,
+    ) -> Result<String, String> {
+        let token = {
+            let mut entries = self.0.lock();
+            if cancel {
+                if let Some(token) = entries.get(&key) {
+                    token.cancel();
+                }
+                return Ok("null".into());
+            }
+            if entries.contains_key(&key) {
+                return Err("duplicate WASM execution id".into());
+            }
+            let token = ExecutionToken::default();
+            entries.insert(key.clone(), token.clone());
+            token
+        };
+        let _pending = PendingExecution { calls: self, key };
+        // Dropping an active call runs RetainedCallGuard just like a trap;
+        // dropping a queued call leaves the active instance alone.
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err("WASM workflow cancelled".into()),
+            result = call => result,
+        }
+    }
+}
+
+pub async fn plugin_wasm_execute_for_state(
+    state: &WasmPluginState,
+    runtime: &PluginRuntimeState,
+    plugin_id: String,
+    export_name: String,
+    payload_json: String,
+    generation: String,
+    execution: Option<WasmExecution>,
+) -> Result<String, String> {
+    let key = execution.map(|execution| {
+        (
+            (plugin_id.clone(), generation.clone(), execution.id),
+            execution.cancel,
+        )
+    });
+    let call = plugin_wasm_call_generation_for_state(
+        state,
+        runtime,
+        plugin_id,
+        export_name,
+        payload_json,
+        generation,
+    );
+    match key {
+        Some((key, cancel)) => state.executions.run(key, cancel, call).await,
+        None => call.await,
+    }
+}
+
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn plugin_wasm_call(
@@ -548,14 +679,16 @@ pub async fn plugin_wasm_call(
     export_name: String,
     payload_json: String,
     generation: String,
+    execution: Option<WasmExecution>,
 ) -> Result<String, String> {
-    plugin_wasm_call_generation_for_state(
+    plugin_wasm_execute_for_state(
         state.inner(),
         runtime.inner(),
         plugin_id,
         export_name,
         payload_json,
         generation,
+        execution,
     )
     .await
 }
@@ -601,10 +734,28 @@ pub async fn plugin_wasm_call_generation_for_state(
     // Fast path: reuse the retained post-init instance. Clone the Arc so the
     // registry RwLock isn't held across the await; the per-plugin async Mutex
     // then serialises calls into this instance (wasmtime needs &mut Store).
+    // Bound lock acquisition by the plugin's call timeout so queued concurrent
+    // callers fail promptly instead of waiting behind an unbounded chain.
     let retained = state.activated.read().get(&plugin_id).cloned();
     if let Some(activated) = retained {
+        let lock_timeout_ms = state
+            .loaded
+            .read()
+            .get(&plugin_id)
+            .and_then(|loaded| loaded.manifest.wasm.call_timeout_ms)
+            .unwrap_or(super::store::DEFAULT_CALL_TIMEOUT_MS)
+            .clamp(1, super::store::DEFAULT_CALL_TIMEOUT_MS);
         let result = {
-            let mut guard = activated.lock().await;
+            let mut guard = tokio::time::timeout(
+                std::time::Duration::from_millis(lock_timeout_ms),
+                activated.lock(),
+            )
+            .await
+            .map_err(|_| {
+                format!(
+                    "WASM plugin {plugin_id} busy: timed out after {lock_timeout_ms}ms waiting for instance lock"
+                )
+            })?;
             let ap = &mut *guard;
             if ap.generation != generation {
                 return Err(format!("stale WASM generation for {plugin_id}"));
@@ -668,24 +819,14 @@ pub async fn plugin_wasm_call_generation_for_state(
                     "TIMEOUT: WASM call exceeded its deadline".into(),
                 ))
             });
-            running.completed = true;
+            // On a trap the guard cancels and evicts before releasing the
+            // instance mutex, so even a queued caller cannot reuse this store.
+            running.completed = !matches!(&result, Err(error) if error.poisons_store());
             result
-            // `guard` (and its &mut into the Store) drops here.
         };
-        return match result {
-            Ok(bytes) => Ok(encode_output(bytes)),
-            Err(err) => {
-                if err.poisons_store() {
-                    // The Store is poisoned by the trap/timeout — evict the
-                    // retained instance so the next call rebuilds a fresh one
-                    // instead of reusing indeterminate guest memory. A stateful
-                    // guest must be re-activated to restore its state (the
-                    // poisoned state was unusable anyway).
-                    remove_instance_if_current(&state.activated, &plugin_id, &activated);
-                }
-                Err(err.into_message())
-            }
-        };
+        return result
+            .map(encode_output)
+            .map_err(DispatchError::into_message);
     }
 
     // Fallback: the plugin was never activated (no retained state). Build a
@@ -697,7 +838,7 @@ pub async fn plugin_wasm_call_generation_for_state(
 
     let perms = granted_permissions(runtime, &plugin_id);
     let shell_allow = granted_shell_commands(runtime, &plugin_id);
-    let data_dir = runtime.plugin_dir(&plugin_id).join("data");
+    let data_dir = wasm_data_dir(runtime, &plugin_id)?;
     let services = WasmPluginHost::host_services(state);
     let mut store = WasmPluginHost::build_activation_store(
         &manifest,
@@ -728,8 +869,24 @@ pub async fn plugin_wasm_call_generation_for_state(
     .map_err(|_| "TIMEOUT: WASM call exceeded its deadline".to_string())?
 }
 
+/// Split the host dispatch envelope into the two WIT parameters.
+fn tool_input(payload: &[u8]) -> Result<(String, Vec<u8>), String> {
+    #[derive(serde::Deserialize)]
+    struct ToolInput {
+        kind: String,
+        args: serde_json::Map<String, serde_json::Value>,
+    }
+    let input: ToolInput =
+        serde_json::from_slice(payload).map_err(|e| format!("invalid WASM tool input: {e}"))?;
+    if input.kind.trim().is_empty() {
+        return Err("WASM tool name is empty".into());
+    }
+    let args = serde_json::to_vec(&input.args).map_err(|e| e.to_string())?;
+    Ok((input.kind, args))
+}
+
 /// Extract a `"kind": "..."` field from a JSON payload byte slice for the
-/// tool-execute / workflow-node-execute exports. Falls back to the empty
+/// workflow-node-execute export. Falls back to the empty
 /// string when parsing fails, in which case the guest decides how to
 /// dispatch.
 fn extract_kind(payload: &[u8]) -> String {
@@ -850,6 +1007,33 @@ pub fn plugin_wasm_logs_for_state(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn workflow_cancel_is_scoped_to_the_execution_and_generation() {
+        use std::future::Future;
+        let calls = WasmExecutions::default();
+        let key =
+            |generation: &str, id: &str| ("demo".to_owned(), generation.to_owned(), id.to_owned());
+        let mut running = std::pin::pin!(calls.run(key("a", "1"), false, std::future::pending()));
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(running.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        for (generation, id) in [("b", "1"), ("a", "2")] {
+            calls
+                .run(key(generation, id), true, std::future::pending())
+                .await
+                .unwrap();
+        }
+        assert!(!calls.0.lock().get(&key("a", "1")).unwrap().is_cancelled());
+        calls
+            .run(key("a", "1"), true, std::future::pending())
+            .await
+            .unwrap();
+        assert_eq!(running.await.unwrap_err(), "WASM workflow cancelled");
+        assert!(calls.0.lock().is_empty());
+    }
+
     #[test]
     fn stale_cleanup_preserves_a_replacement_instance() {
         let old = Arc::new(());
@@ -902,6 +1086,8 @@ mod tests {
         // The synthetic component has no typed pre: the rebuild cannot
         // instantiate it, so the caller evicts instead of reusing the store.
         assert!(refusal("g1").contains("no pre"));
+        state.loaded.read()["rebuild"].process_cancel.cancel();
+        assert!(refusal("g1").contains("reactivate"));
     }
 
     #[cfg(unix)]
@@ -992,6 +1178,15 @@ mod tests {
                 .unwrap_err();
             assert!(error.starts_with("CANCELLED:"));
         }
+    }
+
+    #[test]
+    fn tool_dispatch_preserves_business_kind_and_refuses_a_missing_envelope() {
+        let (name, args) = tool_input(br#"{"kind":"format","args":{"kind":"rust"}}"#).unwrap();
+        assert_eq!(name, "format");
+        assert_eq!(args, br#"{"kind":"rust"}"#);
+        assert!(tool_input(br#"{"kind":"format"}"#).is_err());
+        assert!(tool_input(br#"{"kind":"","args":{}}"#).is_err());
     }
 
     #[test]

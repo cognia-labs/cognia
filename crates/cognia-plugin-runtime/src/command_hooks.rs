@@ -148,20 +148,21 @@ fn bind_groups(groups: &[Value], plugin_root: &str, shell: HookShell) -> Vec<Val
     groups
         .iter()
         .map(|group| {
-            let mut bound = group.clone();
-            if let Some(hooks) = bound.get_mut("hooks").and_then(Value::as_array_mut) {
-                for handler in hooks.iter_mut() {
-                    if handler.get("type").and_then(Value::as_str) != Some("command") {
-                        continue;
-                    }
-                    if let Some(Value::String(command)) = handler.get_mut("command") {
-                        *command = bind_command_root(command, plugin_root, shell);
+            let mut bound = replace_plugin_root_tokens(group, plugin_root);
+            if let (Some(hooks), Some(original)) = (
+                bound.get_mut("hooks").and_then(Value::as_array_mut),
+                group.get("hooks").and_then(Value::as_array),
+            ) {
+                for (handler, source) in hooks.iter_mut().zip(original) {
+                    if handler.get("type").and_then(Value::as_str) == Some("command") {
+                        if let Some(command) = source.get("command").and_then(Value::as_str) {
+                            handler["command"] =
+                                Value::String(bind_command_root(command, plugin_root, shell));
+                        }
                     }
                 }
             }
-            // Commands are already bound for the shell; the raw pass handles every
-            // remaining token-bearing field without re-quoting them.
-            replace_plugin_root_tokens(&bound, plugin_root)
+            bound
         })
         .collect()
 }
@@ -562,6 +563,14 @@ mod tests {
     /// `hooks/plugin-root-binding.json`, which the CLI collector's suite
     /// (`lib/plugin/utils/plugin-root-tokens.test.ts`) also reads (Q2).
     const ROOT_BINDING: &str = include_str!("../../../hooks/plugin-root-binding.json");
+
+    #[test]
+    fn command_literals_are_not_expanded_a_second_time() {
+        let command = r"echo \${COGNIA_PLUGIN_ROOT}";
+        let groups = [serde_json::json!({"hooks":[{"type":"command","command":command}]})];
+        let bound = bind_groups(&groups, "/root with spaces", HookShell::Posix);
+        assert_eq!(bound[0]["hooks"][0]["command"], command);
+    }
 
     #[test]
     fn root_binding_conformance() {

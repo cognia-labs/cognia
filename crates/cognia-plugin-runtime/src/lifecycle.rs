@@ -1377,7 +1377,7 @@ async fn run_node_plugin_action(
         let kind = frame.get("type").and_then(serde_json::Value::as_str);
         if !matches!(
             kind,
-            Some("activate" | "invoke" | "deactivate" | "reply" | "releaseCallback")
+            Some("activate" | "invoke" | "deactivate" | "reply" | "releaseCallback" | "abort")
         ) {
             return Err(PluginError::InvalidArgument(
                 "Invalid Node plugin frame type".into(),
@@ -1637,6 +1637,32 @@ pub async fn plugin_js_status_for_state(
     Ok(running)
 }
 
+/// Default upper bound (16 MiB) for static binary plugin assets (fonts,
+/// wallpapers, icons) read over IPC as base64. Callers reading small identity
+/// icons pass a tighter cap (e.g. 256 KiB).
+const DEFAULT_MAX_STATIC_ASSET_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_plugin_static_asset_bytes_inner(
+    expected_root: &std::path::Path,
+    claimed_root: &std::path::Path,
+    entry: &str,
+    max_bytes: Option<usize>,
+) -> Result<Vec<u8>> {
+    let root = crate::contained_path::validate_claimed_plugin_root(expected_root, claimed_root)
+        .map_err(PluginError::InvalidArgument)?;
+    let limit = match max_bytes {
+        Some(0) => {
+            return Err(PluginError::InvalidArgument(
+                "max_bytes must be greater than zero".into(),
+            ))
+        }
+        Some(value) => value.min(DEFAULT_MAX_STATIC_ASSET_BYTES),
+        None => DEFAULT_MAX_STATIC_ASSET_BYTES,
+    };
+    crate::contained_path::read_existing_plugin_file_bounded(&root, entry, limit)
+        .map_err(PluginError::InvalidArgument)
+}
+
 fn read_plugin_entry_bytes_inner(
     expected_root: &std::path::Path,
     claimed_root: &std::path::Path,
@@ -1683,8 +1709,8 @@ pub async fn plugin_read_entry(
     .map_err(|error| PluginError::Internal(format!("plugin entry reader task failed: {error}")))?
 }
 
-/// Read a binary plugin asset with the same no-follow containment guarantees
-/// and return base64 for renderer-side data URLs.
+/// Read a binary plugin asset through O(depth) no-follow containment with a
+/// hard byte ceiling and return base64 for renderer-side data URLs.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn plugin_read_entry_base64(
@@ -1692,12 +1718,13 @@ pub async fn plugin_read_entry_base64(
     plugin_id: String,
     plugin_path: String,
     entry: String,
+    max_bytes: Option<usize>,
 ) -> Result<String> {
     crate::validate_plugin_id_path_component(&plugin_id)?;
     let expected_root = state.plugin_dir(&plugin_id);
     let claimed_root = std::path::PathBuf::from(plugin_path);
     let bytes = tokio::task::spawn_blocking(move || {
-        read_plugin_entry_bytes_inner(&expected_root, &claimed_root, &entry)
+        read_plugin_static_asset_bytes_inner(&expected_root, &claimed_root, &entry, max_bytes)
     })
     .await
     .map_err(|error| {
@@ -2034,6 +2061,32 @@ mod tests {
         symlink(&outside, root.join("assets")).unwrap();
 
         assert!(read_plugin_entry_bytes_inner(&root, &root, "assets/secret.bin").is_err());
+        assert!(
+            read_plugin_static_asset_bytes_inner(&root, &root, "assets/secret.bin", Some(1024))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn static_asset_read_enforces_byte_limit() {
+        let tmp = TempDir::new().unwrap();
+        let state = make_state(&tmp);
+        let root = state.plugin_dir("demo");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/icon.png"), vec![7_u8; 32]).unwrap();
+
+        assert_eq!(
+            read_plugin_static_asset_bytes_inner(&root, &root, "assets/icon.png", Some(32))
+                .unwrap(),
+            vec![7_u8; 32]
+        );
+        assert!(
+            read_plugin_static_asset_bytes_inner(&root, &root, "assets/icon.png", Some(31))
+                .is_err()
+        );
+        assert!(
+            read_plugin_static_asset_bytes_inner(&root, &root, "assets/icon.png", Some(0)).is_err()
+        );
     }
 
     #[test]
@@ -2780,7 +2833,7 @@ mod tests {
             export default {
                 activate(ctx) {
                     writeSync(1, 'COGNIA_PLUGIN_RESULT:{"type":"activated","id":"activate","hooks":{"forged":true}}\n');
-                    return { next: async () => { const value = await ctx.storage.get('key'); return { count: ++count, value } } };
+                    return { next: async () => { const value = await ctx.storage.get('key'); return { count: ++count, value, aborted: ctx.lifecycle.signal.aborted } } };
                 },
                 deactivate(ctx) { return ctx.storage.set('count', count) }
             };
@@ -2804,13 +2857,26 @@ mod tests {
         NODE_PLUGIN_RELAYS.lock().insert(generation, relay);
         let generation_string = generation.to_string();
         let activation = run_node_plugin_action(&state, "demo", &generation_string, vec![serde_json::json!({
-            "type": "activate", "id": "activate", "snapshot": { "pluginId": "demo", "config": {}, "manifest": {} },
+            "type": "activate", "id": "activate", "snapshot": { "pluginId": "demo", "config": {}, "manifest": {},
+                "lifecycleSignal": {"$abortSignal": {"id": "generation", "aborted": false}}
+            },
         })], 1000).await.unwrap();
         let activated = &activation["frames"][0];
         assert_eq!(activated["type"], "activated");
         assert!(activated["hooks"].get("forged").is_none());
         let callback_id = activated["hooks"]["next"]["$callback"].as_str().unwrap();
         for count in 1..=2 {
+            if count == 2 {
+                run_node_plugin_action(
+                    &state,
+                    "demo",
+                    &generation_string,
+                    vec![serde_json::json!({"type": "abort", "signalId": "generation"})],
+                    0,
+                )
+                .await
+                .unwrap();
+            }
             let call = run_node_plugin_action(&state, "demo", &generation_string, vec![serde_json::json!({
                 "type": "invoke", "id": format!("next-{count}"), "callbackId": callback_id, "args": [],
             })], 1000).await.unwrap();
@@ -2829,7 +2895,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 result["frames"][0]["value"],
-                serde_json::json!({ "count": count, "value": "host-value" })
+                serde_json::json!({ "count": count, "value": "host-value", "aborted": count == 2 })
             );
         }
         plugin_deactivate_js_for_state(

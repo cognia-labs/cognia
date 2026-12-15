@@ -11,7 +11,7 @@
 #![cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,20 +56,67 @@ pub struct FsWatchPayload {
 
 impl FsWatchPayload {
     fn from_event(event: &notify::Event) -> Vec<Self> {
+        Self::from_event_scoped(event, None)
+    }
+
+    /// Build watch payloads, relativizing paths inside `data_root` to forward-
+    /// slash plugin-relative paths so callers comparing against the relative
+    /// path passed to `ctx.fs.watch(path, cb)` match reliably on every OS.
+    fn from_event_scoped(event: &notify::Event, data_root: Option<&Path>) -> Vec<Self> {
         let kind = match event.kind {
             notify::EventKind::Create(_) => "create",
             notify::EventKind::Modify(_) => "modify",
             notify::EventKind::Remove(_) => "delete",
             _ => "any",
         };
+        let canonical_root = data_root.and_then(|root| root.canonicalize().ok());
         event
             .paths
             .iter()
-            .map(|p| Self {
-                kind: kind.into(),
-                path: p.to_string_lossy().into_owned(),
+            .map(|p| {
+                let formatted = data_root
+                    .and_then(|root| {
+                        p.strip_prefix(root).ok().or_else(|| {
+                            canonical_root
+                                .as_deref()
+                                .and_then(|canon| p.strip_prefix(canon).ok())
+                        })
+                    })
+                    .map(|rel| {
+                        rel.components()
+                            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                Self {
+                    kind: kind.into(),
+                    path: formatted,
+                }
             })
             .collect()
+    }
+}
+
+/// Remove a watcher only if it is owned by `plugin_id`. Rejects attempts by
+/// another plugin to cancel someone else's watcher.
+pub(crate) fn unwatch_for_plugin(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    watch_id: &str,
+) -> Result<bool> {
+    crate::validate_plugin_id_path_component(plugin_id)?;
+    let mut watchers = state.fs_watchers.write();
+    match watchers.get(watch_id) {
+        Some(handle) if handle.plugin_id != plugin_id => Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("fs:unwatch:{watch_id}"),
+        }),
+        Some(_) => {
+            watchers.remove(watch_id);
+            Ok(true)
+        }
+        None => Ok(false),
     }
 }
 
@@ -105,13 +152,14 @@ pub async fn plugin_fs_watch(
         return Err(PluginError::InvalidArgument("watch_id is empty".into()));
     }
     let resolved_path = authorize_watch_path(state.inner(), &plugin_id, &path)?;
+    let data_root = state.plugin_dir(&plugin_id).join("data");
     let event_name = format!("plugin-fs-watch:{}", watch_id);
     let app_for_watcher = app.clone();
     let recent = Arc::new(Mutex::new(HashMap::<(String, String), Instant>::new()));
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             let now = Instant::now();
-            for payload in FsWatchPayload::from_event(&event) {
+            for payload in FsWatchPayload::from_event_scoped(&event, Some(&data_root)) {
                 if should_emit_debounced(&recent, &payload, now) {
                     let _ = app_for_watcher.emit(&event_name, payload);
                 }
@@ -142,9 +190,10 @@ pub async fn plugin_fs_watch(
 #[tauri::command]
 pub async fn plugin_fs_unwatch(
     state: State<'_, PluginRuntimeState>,
+    plugin_id: String,
     watch_id: String,
 ) -> Result<()> {
-    state.fs_watchers.write().remove(&watch_id);
+    unwatch_for_plugin(state.inner(), &plugin_id, &watch_id)?;
     Ok(())
 }
 
@@ -236,5 +285,46 @@ mod tests {
             &payload,
             t0 + Duration::from_millis(60)
         ));
+    }
+
+    #[test]
+    fn scoped_payload_relativizes_paths_under_plugin_data_root() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        std::fs::create_dir_all(data_root.join("notes")).unwrap();
+        let changed = data_root.join("notes").join("todo.md");
+        let event = notify::Event {
+            kind: notify::EventKind::Modify(notify::event::ModifyKind::Any),
+            paths: vec![changed],
+            attrs: notify::event::EventAttributes::default(),
+        };
+        let payloads = FsWatchPayload::from_event_scoped(&event, Some(&data_root));
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0].kind, "modify");
+        assert_eq!(payloads[0].path, "notes/todo.md");
+    }
+
+    #[test]
+    fn unwatch_for_plugin_enforces_owner_plugin_id() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().to_path_buf());
+        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        state.fs_watchers.write().insert(
+            "watch-1".into(),
+            FsWatchHandle {
+                plugin_id: "owner-plugin".into(),
+                watcher,
+            },
+        );
+
+        // Another plugin cannot remove owner-plugin's watcher.
+        let err = unwatch_for_plugin(&state, "attacker-plugin", "watch-1").unwrap_err();
+        assert!(matches!(err, PluginError::PermissionDenied { .. }));
+        assert!(state.fs_watchers.read().contains_key("watch-1"));
+
+        // Owner plugin can remove it cleanly.
+        assert!(unwatch_for_plugin(&state, "owner-plugin", "watch-1").unwrap());
+        assert!(!state.fs_watchers.read().contains_key("watch-1"));
+        assert!(!unwatch_for_plugin(&state, "owner-plugin", "watch-1").unwrap());
     }
 }

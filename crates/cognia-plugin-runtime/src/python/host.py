@@ -53,6 +53,7 @@ stderr, which the Rust side forwards into the app log. Stdlib only.
 """
 
 import asyncio
+import base64
 import collections.abc
 import contextvars
 import functools
@@ -142,6 +143,7 @@ _SHUTDOWN = False
 _LOOP = None
 #: Plugin-assigned ids for outbound `host_request` frames.
 _HOST_CALL_IDS = itertools.count(1)
+_STREAM_IDS = itertools.count(1)
 #: outbound id -> Future resolved by the matching `host_response` frame.
 _HOST_PENDING = {}
 #: Seconds a single `host_request` may stay unanswered. Overridable per plugin
@@ -257,6 +259,9 @@ def _hook(event):
 def _write_frame(payload):
     """Write one protocol frame. Safe from the loop and from worker threads."""
     line = json.dumps(payload) + "\n"
+    # json.dumps escapes non-ASCII by default. Match the Rust NDJSON reader.
+    if payload.get("type") == "host_request" and len(line) > 16 * 1024 * 1024:
+        raise HostCallError("host request exceeds the 16 MiB frame limit")
     with _WRITE_LOCK:
         _RPC_OUT.write(line)
         _RPC_OUT.flush()
@@ -406,6 +411,11 @@ def _pack_params(args, kwargs):
 async def _host_call(method, params=None):
     """Issue one `host_request` and await the host's answer."""
     global _INFLIGHT_HOST_CALLS
+    if method == "fs.writeBinary" and isinstance(params, dict):
+        args = params.get("args", [])
+        if isinstance(args, list) and len(args) >= 2 and isinstance(args[1], (bytes, bytearray, memoryview)):
+            data = base64.b64encode(args[1]).decode("ascii")
+            params = {**params, "args": [args[0], {"$bytes": data}, *args[2:]]}
     loop = asyncio.get_running_loop()
     if _INFLIGHT_HOST_CALLS >= _MAX_INFLIGHT_HOST_CALLS:
         raise HostCallError(
@@ -437,7 +447,35 @@ async def _host_call(method, params=None):
         _HOST_PENDING.pop(call_id, None)
     if not reply.get("ok"):
         raise HostCallError(reply.get("error") or f"host call '{method}' failed")
-    return reply.get("result")
+    result = reply.get("result")
+    if method == "fs.readBinary" and isinstance(result, dict) and "$bytes" in result:
+        return base64.b64decode(result["$bytes"], validate=True)
+    return result
+
+
+async def _pull_stream(method, args):
+    stream_id = str(next(_STREAM_IDS))
+
+    async def request(action, **params):
+        return await _host_call(method, {
+            "$stream": {"action": action, "id": stream_id}, **params,
+        })
+
+    await request("open", args=args)
+    try:
+        while True:
+            item = await request("next")
+            if item["done"]:
+                return
+            yield item["value"]
+    except BaseException:
+        # The stream was opened. Close on an error, cancellation or early stop,
+        # preserving the exception that interrupted the consumer.
+        try:
+            await request("close")
+        except Exception:
+            pass
+        raise
 
 
 class _HostNamespace:
@@ -456,7 +494,15 @@ class _HostNamespace:
     def __getattr__(self, method):
         if method.startswith("_") or method in ("prototype", "constructor"):
             raise AttributeError(method)
-        return _HostNamespace(f"{self._namespace}.{method}")
+        path = f"{self._namespace}.{method}"
+        if method == "callStream":
+            def call_stream(target, method, args=None, options=None):
+                return _pull_stream(
+                    path, [target, method, [] if args is None else args, options or {}]
+                )
+
+            return call_stream
+        return _HostNamespace(path)
 
     async def __call__(self, *args, **kwargs):
         return await _host_call(self._namespace, _pack_params(args, kwargs))
@@ -476,6 +522,10 @@ class _HostCtx:
     async def call(self, method, params=None):
         """Escape hatch: invoke `<namespace>.<method>` by name."""
         return await _host_call(method, params)
+
+    def chat_stream(self, messages, options=None):
+        """Pull one ai.chat chunk per iteration. Use aclosing for early exit."""
+        return _pull_stream("ai.chat", [messages, options or {}])
 
     def run_sync(self, awaitable, timeout=None):
         """Block a worker thread on a `ctx.*` coroutine.

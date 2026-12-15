@@ -254,6 +254,24 @@ fn contribution_requires_javascript(manifest: &Value, contribution: &ManifestCon
         Some(value @ Value::Object(_)) => std::slice::from_ref(value),
         _ => return false,
     };
+    if contribution.field == "subscriptionProviders" {
+        return entries.iter().any(|entry| {
+            let top_parser = nested_value(entry, "usage.parser.entry")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let variant_parser = entry
+                .get("variants")
+                .and_then(Value::as_array)
+                .is_some_and(|variants| {
+                    variants.iter().any(|v| {
+                        nested_value(v, "usage.parser.entry")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                    })
+                });
+            top_parser || variant_parser
+        });
+    }
     if contribution.execution == "javascript" {
         return true;
     }
@@ -805,5 +823,97 @@ mod tests {
         let error = validate_existing_manifest_paths(root.path(), &manifest).unwrap_err();
         assert!(error.contains("extensions[].entry"), "{error}");
         assert!(error.contains("compiled distribution"), "{error}");
+    }
+
+    #[test]
+    fn validates_subscription_provider_icon_paths() {
+        validate_manifest_contract(&json!({
+            "id": "demo-sub",
+            "type": "frontend",
+            "main": "dist/index.js",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "plan",
+                "icon": "assets/icon.png",
+                "iconDark": "assets/icon-dark.svg"
+            }]
+        }))
+        .unwrap();
+
+        let err = validate_manifest_contract(&json!({
+            "id": "demo-sub",
+            "type": "frontend",
+            "main": "dist/index.js",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "plan",
+                "icon": "../outside.png"
+            }]
+        }))
+        .unwrap_err();
+        assert!(err.contains("subscriptionProviders[].icon"), "{err}");
+
+        let dark_err = validate_manifest_contract(&json!({
+            "id": "demo-sub",
+            "type": "frontend",
+            "main": "dist/index.js",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "plan",
+                "iconDark": "/etc/passwd"
+            }]
+        }))
+        .unwrap_err();
+        assert!(dark_err.contains("subscriptionProviders[].iconDark"), "{dark_err}");
+
+        validate_manifest_contract(&json!({
+            "id": "demo-sub",
+            "type": "frontend",
+            "main": "dist/index.js",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "family",
+                "icon": "assets/main.png",
+                "variants": [{
+                    "id": "cn",
+                    "icon": "assets/cn.svg",
+                    "iconDark": "assets/cn-dark.svg"
+                }]
+            }]
+        }))
+        .unwrap();
+
+        let variant_err = validate_manifest_contract(&json!({
+            "id": "demo-sub",
+            "type": "frontend",
+            "main": "dist/index.js",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "family",
+                "variants": [{
+                    "id": "cn",
+                    "icon": "../escape.png"
+                }]
+            }]
+        }))
+        .unwrap_err();
+        assert!(
+            variant_err.contains("subscriptionProviders[].variants[].icon"),
+            "{variant_err}"
+        );
+
+        // Non-JS (python/wasm) plugins cannot declare a JS usage.parser.entry.
+        let py_parser_err = validate_manifest_contract(&json!({
+            "id": "demo-sub-py",
+            "type": "python",
+            "pythonMain": "main.py",
+            "capabilities": ["subscription-provider"],
+            "subscriptionProviders": [{
+                "id": "family",
+                "usage": { "parser": { "entry": "dist/usage-parser.js" } }
+            }]
+        }))
+        .unwrap_err();
+        assert!(py_parser_err.contains("type python"), "{py_parser_err}");
     }
 }

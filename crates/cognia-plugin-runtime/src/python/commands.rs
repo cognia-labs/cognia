@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,7 +25,7 @@ use super::discover::{discover_interpreter, Interpreter};
 use super::interpreter_check::{
     interpreter_warning, read_requires_python, warning_line, InterpreterWarning, RequiresPython,
 };
-use super::protocol::{PluginHost, CALL_TIMEOUT, CONTROL_TIMEOUT};
+use super::protocol::{PluginHost, CONTROL_TIMEOUT};
 use super::readiness::{
     compute_readiness, LockInputs, LockSummary, PrepareError, ReadinessInputs, ReadinessReport,
 };
@@ -79,10 +79,11 @@ pub struct PythonHostSettings {
     /// The user's choice wins: they are the one paying for the disk.
     pub venv_scope: Option<String>,
     /// ADR-0028 Phase 3 — run the interpreter under the OS sandbox
-    /// (`bwrap` / `sandbox-exec`) on Linux/macOS. Off by default; Windows is
-    /// not wrapped yet (its restricted-token runner can't host a long-lived
-    /// stdio JSON-RPC process). A sandboxed spawn fails closed when no backend
-    /// is available.
+    /// (`bwrap` / `sandbox-exec`) on Linux/macOS. Defaults to enabled when an
+    /// OS sandbox backend is available on the host, degrading with a warning on
+    /// hosts without one (Windows or Linux without `bwrap`). An explicit
+    /// `Some(true)` fails closed when no backend is available; `Some(false)`
+    /// opts out explicitly.
     pub sandboxed: Option<bool>,
 }
 
@@ -157,10 +158,7 @@ pub(crate) fn rendered_host_script() -> String {
 /// Seconds a plugin will wait for one `ctx.*` answer, in ms. Follows the
 /// plugin's call timeout so both directions share one budget.
 fn host_call_timeout_ms(settings: &PythonHostSettings) -> u64 {
-    settings
-        .call_timeout_ms
-        .unwrap_or(super::protocol::CALL_TIMEOUT.as_millis() as u64)
-        .clamp(1_000, 3_600_000)
+    super::effective_call_timeout(settings.call_timeout_ms).as_millis() as u64
 }
 
 /// The runaway-recursion guard handed to `host.py`.
@@ -1333,7 +1331,10 @@ async fn load_inner(
         "host_call_timeout_ms": host_call_timeout_ms(&settings),
         "max_inflight_host_calls": max_inflight_host_calls(&settings),
     });
-    let sandboxed = settings.sandboxed.unwrap_or(false);
+    let (sandboxed, sandbox_warning) = super::protocol::resolve_sandboxed_mode(settings.sandboxed);
+    if let Some(sandbox_msg) = sandbox_warning {
+        log::warn!("[python.{plugin_id}] {sandbox_msg}");
+    }
     let allow_network = plugins.has_permission(&plugin_id, "network:fetch")
         || plugins.has_permission(&plugin_id, "network:websocket")
         || plugins.has_permission(&plugin_id, "network:upload");
@@ -1384,10 +1385,7 @@ async fn load_inner(
         },
     )
     .await?;
-    let import_timeout = spec
-        .call_timeout_ms
-        .map(|ms| Duration::from_millis(ms.clamp(1_000, 3_600_000)))
-        .unwrap_or(CALL_TIMEOUT);
+    let import_timeout = super::effective_call_timeout(spec.call_timeout_ms);
     let mut info = match host
         .request("import_main", import_params, import_timeout)
         .await
@@ -1839,6 +1837,7 @@ async fn unload_generation_inner(
 mod tests {
     use super::*;
     use crate::PermissionGrant;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn py_state(tmp: &TempDir) -> PythonRuntimeState {
@@ -3634,6 +3633,98 @@ def rewrite(payload):
         let lifecycle = std::fs::read_to_string(&marker).unwrap();
         assert!(lifecycle.contains("shutdown"));
         assert!(state.hosts.read().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lazy_import_reconciles_updates_and_obeys_the_initial_timeout() {
+        let Some(interp) = super::super::discover::discover_interpreter(None) else {
+            eprintln!("skipping lazy import test: no python interpreter found");
+            return;
+        };
+        let tmp = TempDir::new().unwrap();
+        let state = py_state(&tmp);
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "demo");
+        apply_initialize(&state, Some(interp)).unwrap();
+        let plugin_dir = tmp.path().join("demo-plugin");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("main.py"),
+            r#"from pathlib import Path
+import time
+from cognia import tool, get_config
+
+def on_startup():
+    root = Path(__file__).parent
+    if (root / "slow").exists():
+        time.sleep(1.5)
+    if (root / "hold").exists():
+        (root / "started").touch()
+        while (root / "hold").exists():
+            time.sleep(0.01)
+
+@tool(description="Current config")
+def current():
+    return get_config()
+"#,
+        )
+        .unwrap();
+        load_inner(
+            &state,
+            &plugins,
+            "demo".into(),
+            plugin_dir.to_string_lossy().into_owned(),
+            "main.py".into(),
+            Some(json!({"value": 1})),
+            PythonHostSettings {
+                call_timeout_ms: Some(5000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(state.stop_plugin_host("demo").await);
+        let hold = plugin_dir.join("hold");
+        std::fs::write(&hold, "").unwrap();
+        let update = async {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while !plugin_dir.join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            push_config_inner(&state, &plugins, "demo".into(), json!({"value": 2}))
+                .await
+                .unwrap();
+            std::fs::remove_file(&hold).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            call_tool_inner(&state, &plugins, "demo".into(), "current".into(), json!({})),
+            update
+        );
+        assert_eq!(result.unwrap(), json!({"value": 2}));
+        assert!(state.stop_plugin_host("demo").await);
+        std::fs::write(plugin_dir.join("slow"), "").unwrap();
+        state
+            .hosts
+            .write()
+            .get_mut("demo")
+            .unwrap()
+            .spec
+            .call_timeout_ms = Some(1000);
+        let error = state
+            .materialize("demo")
+            .await
+            .err()
+            .expect("slow import must time out");
+        assert!(
+            error
+                .to_string()
+                .contains("import_main' timed out after 1s"),
+            "{error}"
+        );
+        assert_eq!(state.lazy_count(), 1);
     }
 
     /// Idle sweep demotes a spawned host to Lazy; the next call materializes

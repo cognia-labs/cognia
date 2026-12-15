@@ -129,6 +129,8 @@ pub struct WasmPluginState {
     /// Bounded per-plugin history of guest log lines, one generation at a
     /// time, drained by `plugin_wasm_logs` (see `capabilities::logger`).
     pub logs: Arc<WasmLogBuffer>,
+    /// Workflow calls can be cancelled while queued for the instance mutex.
+    pub executions: Arc<super::commands::WasmExecutions>,
 }
 
 /// The cognia API surface for WASM plugins. `load` stashes a typed
@@ -193,7 +195,7 @@ impl WasmPluginHost {
                 )
             });
         }
-        let component = super::engine::compile_or_load_cached_component(&bytes)
+        let component = super::engine::compile_component(&bytes)
             .map_err(|e| format!("compile component: {e}"))?;
         // Build the typed pre-instantiation handle once, here at load time,
         // so per-call work is just a fresh Store + instantiate. This also
@@ -419,8 +421,8 @@ fn major_minor(v: &str) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::engine::engine;
+    use super::*;
 
     fn manifest_v02() -> WasmManifestSlice {
         WasmManifestSlice {

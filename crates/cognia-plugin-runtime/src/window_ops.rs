@@ -2,9 +2,11 @@
 
 use serde_json::Value;
 #[cfg(feature = "tauri-host")]
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
+};
 
-use super::{PluginError, Result};
+use super::{PluginError, PluginRuntimeState, Result};
 
 fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow> {
     app.get_webview_window("main")
@@ -12,13 +14,97 @@ fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow> {
 }
 
 /// Tauri label for a plugin-created window. The `"main"` id maps to the host's
-/// own main window so a plugin can drive it (resize / show) the same way.
+/// own main window so a plugin can drive non-destructive window state.
 fn plugin_window_label(plugin_id: &str, window_id: &str) -> String {
     if window_id == "main" {
         "main".to_string()
     } else {
         format!("plugin:{plugin_id}:{window_id}")
     }
+}
+
+/// Guard against destructive or host-spoofing operations on the host `"main"`
+/// window. Plugins may never close, hide, or retitle the main application
+/// window; those operations are restricted to plugin-owned child windows.
+pub(crate) fn validate_window_op(plugin_id: &str, window_id: &str, op: &str) -> Result<()> {
+    if window_id == "main" && matches!(op, "close" | "hide" | "setTitle") {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("window:{op}:main"),
+        });
+    }
+    Ok(())
+}
+
+/// Validate and classify the URL passed to `window:create`.
+///
+/// - External `http://` and `https://` URLs must pass the plugin's declared
+///   `manifest.networkAccess` egress allowlist (`guard_network_request`).
+/// - Non-HTTP schemes (`javascript:`, `data:`, `file:`, `tauri:`, `blob:`, …)
+///   are refused outright.
+/// - Relative app routes are confined to `/plugin-window` or the plugin's own
+///   `/plugins/<plugin_id>/…` namespace so plugins cannot open arbitrary host
+///   application routes (such as `/settings` or `/auth`).
+pub(crate) fn validate_window_url(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    raw_url: &str,
+) -> Result<WebviewUrl> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(PluginError::InvalidArgument(
+            "window.create url must be a non-empty string without control characters".into(),
+        ));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        crate::api_bridge::guard_network_request(state, plugin_id, trimmed, "GET").map_err(
+            |err| PluginError::PermissionDenied {
+                plugin_id: plugin_id.to_string(),
+                permission: err.message,
+            },
+        )?;
+        let parsed = trimmed
+            .parse()
+            .map_err(|e| PluginError::InvalidArgument(format!("invalid window url: {e}")))?;
+        return Ok(WebviewUrl::External(parsed));
+    }
+
+    // Refuse any other explicit URL scheme (javascript:, data:, file:, tauri:, blob:, …).
+    let path_end = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    if trimmed[..path_end].contains(':') {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("window:create scheme disallowed for url: {trimmed}"),
+        });
+    }
+
+    if trimmed.contains('\\') || trimmed.split(['/', '?', '#']).any(|seg| seg == "..") {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!("window:create path traversal disallowed: {trimmed}"),
+        });
+    }
+
+    let stripped = trimmed.trim_start_matches('/');
+    let route_path = stripped.split(['?', '#']).next().unwrap_or("");
+    let plugin_prefix = format!("plugins/{plugin_id}");
+    let allowed_app_route = route_path == "plugin-window"
+        || route_path.starts_with("plugin-window/")
+        || route_path == plugin_prefix
+        || route_path.starts_with(&format!("{plugin_prefix}/"));
+
+    if !allowed_app_route {
+        return Err(PluginError::PermissionDenied {
+            plugin_id: plugin_id.to_string(),
+            permission: format!(
+                "window:create route '/{route_path}' is outside allowed plugin routes"
+            ),
+        });
+    }
+
+    Ok(WebviewUrl::App(stripped.to_string().into()))
 }
 
 fn resolve_window(
@@ -37,6 +123,7 @@ fn resolve_window(
 /// cannot back, so that variant is rejected with a clear error.
 pub async fn plugin_window_create(
     app: &AppHandle,
+    state: &PluginRuntimeState,
     plugin_id: &str,
     options: &Value,
 ) -> Result<String> {
@@ -45,18 +132,12 @@ pub async fn plugin_window_create(
         .and_then(Value::as_str)
         .unwrap_or("Plugin")
         .to_string();
-    let url = match options.get("url").and_then(Value::as_str) {
-        Some(u) if u.starts_with("http://") || u.starts_with("https://") => WebviewUrl::External(
-            u.parse()
-                .map_err(|e| PluginError::Internal(format!("invalid window url: {e}")))?,
-        ),
-        Some(u) => WebviewUrl::App(u.trim_start_matches('/').to_string().into()),
-        None => {
-            return Err(PluginError::Internal(
-                "window.create requires a `url`; React-component windows are renderer-only".into(),
-            ));
-        }
-    };
+    let raw_url = options.get("url").and_then(Value::as_str).ok_or_else(|| {
+        PluginError::InvalidArgument(
+            "window.create requires a `url`; React-component windows are renderer-only".into(),
+        )
+    })?;
+    let url = validate_window_url(state, plugin_id, raw_url)?;
 
     let window_id = uuid::Uuid::new_v4().to_string();
     let label = plugin_window_label(plugin_id, &window_id);
@@ -89,9 +170,24 @@ pub async fn plugin_window_create(
     if options.get("center").and_then(Value::as_bool) == Some(true) {
         builder = builder.center();
     }
-    builder
+    let win = builder
         .build()
         .map_err(|e| PluginError::Internal(format!("create window: {e}")))?;
+    let app_for_close = app.clone();
+    let close_event = format!("plugin-window-close:{window_id}");
+    let window_id_for_close = window_id.clone();
+    let plugin_id_for_close = plugin_id.to_string();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = app_for_close.emit(
+                &close_event,
+                serde_json::json!({
+                    "windowId": window_id_for_close,
+                    "pluginId": plugin_id_for_close,
+                }),
+            );
+        }
+    });
     Ok(window_id)
 }
 
@@ -105,6 +201,7 @@ pub async fn plugin_window_op(
     op: &str,
     payload: &Value,
 ) -> Result<Value> {
+    validate_window_op(plugin_id, window_id, op)?;
     let win = resolve_window(app, plugin_id, window_id)?;
     let err = |e: tauri::Error| PluginError::Internal(e.to_string());
     match op {
@@ -217,7 +314,8 @@ pub async fn plugin_window_set_always_on_top(app: AppHandle, flag: bool) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::plugin_window_label;
+    use super::{plugin_window_label, validate_window_op, validate_window_url};
+    use crate::{PluginError, PluginRuntimeState};
 
     // Native window state still requires a desktop smoke test.
     #[test]
@@ -244,5 +342,53 @@ mod tests {
             plugin_window_label("demo", "plugin:other:settings"),
             "plugin:demo:plugin:other:settings"
         );
+    }
+
+    #[test]
+    fn main_window_refuses_close_hide_and_set_title() {
+        for forbidden in ["close", "hide", "setTitle"] {
+            let err = validate_window_op("demo", "main", forbidden).unwrap_err();
+            assert!(
+                matches!(err, PluginError::PermissionDenied { .. }),
+                "expected PermissionDenied for main {forbidden}, got {err:?}"
+            );
+            // Plugin-owned child windows remain allowed.
+            assert!(validate_window_op("demo", "child-1", forbidden).is_ok());
+        }
+        for allowed in ["getSize", "getPosition", "isMaximized", "focus", "minimize"] {
+            assert!(validate_window_op("demo", "main", allowed).is_ok());
+        }
+    }
+
+    #[test]
+    fn window_url_enforces_network_allowlist_and_plugin_routes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = PluginRuntimeState::new(tmp.path().to_path_buf());
+        state.set_network_allowlist("demo", vec!["allowed.example".into()]);
+
+        // External URLs must match manifest.networkAccess.
+        assert!(validate_window_url(&state, "demo", "https://allowed.example/app").is_ok());
+        assert!(validate_window_url(&state, "demo", "https://evil.example/phish").is_err());
+
+        // Dangerous schemes are rejected.
+        for bad_scheme in [
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "file:///etc/passwd",
+            "tauri://localhost/settings",
+        ] {
+            assert!(
+                validate_window_url(&state, "demo", bad_scheme).is_err(),
+                "expected scheme rejection for {bad_scheme}"
+            );
+        }
+
+        // Only /plugin-window and /plugins/<plugin_id>/... app routes are allowed.
+        assert!(validate_window_url(&state, "demo", "/plugin-window").is_ok());
+        assert!(validate_window_url(&state, "demo", "/plugin-window?panel=1").is_ok());
+        assert!(validate_window_url(&state, "demo", "/plugins/demo/index.html").is_ok());
+        assert!(validate_window_url(&state, "demo", "/plugins/other/index.html").is_err());
+        assert!(validate_window_url(&state, "demo", "/settings").is_err());
+        assert!(validate_window_url(&state, "demo", "/plugin-window/../settings").is_err());
     }
 }

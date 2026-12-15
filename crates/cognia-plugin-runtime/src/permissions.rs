@@ -216,6 +216,9 @@ pub fn grant_permission_for_state(
     next.retain(|existing| existing.permission != permission);
     next.push(grant.clone());
     write_ledger(state, &plugin_id, &next, account_id)?;
+    if permission == "process:spawn" {
+        crate::process_ops::release_shell_processes(state, &plugin_id);
+    }
     all.insert(plugin_id, next);
     Ok(grant)
 }
@@ -247,6 +250,9 @@ pub fn revoke_permission_for_state(
     };
     next.retain(|grant| grant.permission != permission);
     write_ledger(state, &plugin_id, &next, account_id)?;
+    if permission == "process:spawn" {
+        crate::process_ops::release_shell_processes(state, &plugin_id);
+    }
     all.insert(plugin_id, next);
     Ok(())
 }

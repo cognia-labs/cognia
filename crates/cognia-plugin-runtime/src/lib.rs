@@ -166,17 +166,24 @@ pub struct PluginRuntimeState {
     /// context-menu pattern; the renderer merges these into the tray menu
     /// under "All Commands ▶ Plugins".
     pub tray_items: Arc<RwLock<HashMap<String, tray_items::TrayItemRecord>>>,
+    /// Managed shell handles are separate from the legacy PID-only Tauri endpoint.
+    pub(crate) shell_processes: Arc<RwLock<HashMap<String, process_ops::ShellProcess>>>,
     /// Tracked spawned process IDs keyed by `process_id`.
     pub processes: Arc<RwLock<HashMap<String, process_ops::ProcessRecord>>>,
     /// Verified bundled Node plugin launch state keyed by plugin id. The renderer only
     /// receives an opaque lifecycle proxy and never imports Node APIs.
     pub node_plugin_processes: Arc<Mutex<HashMap<String, NodePluginProcessState>>>,
-    /// Lazily-opened per-plugin SQLite connections for `ctx.db.*`, keyed by
-    /// plugin id. Each plugin gets a single connection to its own
-    /// `<plugin_dir>/data/plugin.db`; transactions ride that one connection as
-    /// BEGIN/COMMIT/ROLLBACK statements. The inner `Mutex` serialises access so
-    /// the connection (which is `!Sync`) can live in shared state.
+    /// Lazily-opened per-plugin SQLite connections for non-transactional
+    /// `ctx.db.*` operations, keyed by plugin id. Each plugin gets a connection
+    /// to its own `<plugin_dir>/data/plugin.db`. The inner `Mutex` serialises
+    /// access so the connection (which is `!Sync`) can live in shared state.
     pub db_connections: Arc<RwLock<HashMap<String, Arc<Mutex<rusqlite::Connection>>>>>,
+    /// Dedicated SQLite connections for active `ctx.db.transaction()` sessions,
+    /// keyed by `(plugin_id, tx_id)`. Isolating each transaction on its own
+    /// WAL connection prevents concurrent transactions and ordinary queries
+    /// from corrupting or colliding on a shared connection.
+    pub db_transactions:
+        Arc<RwLock<HashMap<(String, String), Arc<Mutex<rusqlite::Connection>>>>>,
     /// Host-owned managed IDE state uses a separate cache and database from
     /// arbitrary plugin SQL, keyed by plugin id and cleared at account teardown.
     pub(crate) managed_ide_connections:
@@ -245,9 +252,11 @@ impl PluginRuntimeState {
             shortcuts: Arc::new(RwLock::new(HashMap::new())),
             context_menus: Arc::new(RwLock::new(HashMap::new())),
             tray_items: Arc::new(RwLock::new(HashMap::new())),
+            shell_processes: Arc::new(RwLock::new(HashMap::new())),
             processes: Arc::new(RwLock::new(HashMap::new())),
             node_plugin_processes: Arc::new(Mutex::new(HashMap::new())),
             db_connections: Arc::new(RwLock::new(HashMap::new())),
+            db_transactions: Arc::new(RwLock::new(HashMap::new())),
             managed_ide_connections: Arc::new(RwLock::new(HashMap::new())),
             shell_allowlist: Arc::new(RwLock::new(HashMap::new())),
             external_url_schemes: Arc::new(RwLock::new(HashMap::new())),
@@ -276,7 +285,9 @@ impl PluginRuntimeState {
         let mut active = self.active_account.write();
         if active.as_deref() != Some(local_account_id.as_str()) {
             self.permissions.write().clear();
+            self.shell_processes.write().clear();
             self.db_connections.write().clear();
+            self.db_transactions.write().clear();
             self.managed_ide_connections.write().clear();
             *active = Some(local_account_id);
         }
@@ -284,8 +295,11 @@ impl PluginRuntimeState {
     }
 
     pub fn clear_account(&self) {
+        let mut active = self.active_account.write();
         self.permissions.write().clear();
-        *self.active_account.write() = None;
+        self.shell_processes.write().clear();
+        self.db_transactions.write().clear();
+        *active = None;
     }
 
     pub(crate) fn active_account_id(&self) -> Result<String> {
@@ -298,9 +312,11 @@ impl PluginRuntimeState {
     /// Replace a plugin's declared shell-command allowlist (from its manifest
     /// `shellCommands`). Called by `plugin_set_shell_allowlist` at load.
     pub fn set_shell_allowlist(&self, plugin_id: &str, commands: Vec<String>) {
-        self.shell_allowlist
-            .write()
-            .insert(plugin_id.to_string(), commands);
+        let mut allowed = self.shell_allowlist.write();
+        self.shell_processes.write().retain(|_, child| {
+            child.plugin_id != plugin_id || program_in_allowlist(&commands, &child.program)
+        });
+        allowed.insert(plugin_id.to_string(), commands);
     }
 
     /// True when `program` is in the plugin's declared shell-command allowlist.
@@ -422,11 +438,15 @@ impl PluginRuntimeState {
     /// processes). Invoked on disable, unload, and uninstall so OS handles and
     /// SQLite connections never leak across plugin restarts.
     pub fn cleanup_plugin_resources(&self, plugin_id: &str) {
+        self.shell_allowlist.write().remove(plugin_id);
         process_ops::kill_plugin_processes_for_state(self, plugin_id);
         self.fs_watchers
             .write()
             .retain(|_, handle| handle.plugin_id != plugin_id);
         self.db_connections.write().remove(plugin_id);
+        self.db_transactions
+            .write()
+            .retain(|(owner, _), _| owner != plugin_id);
         self.managed_ide_connections.write().remove(plugin_id);
         self.shortcuts
             .write()
@@ -611,6 +631,7 @@ pub async fn teardown_account_runtimes(
     plugins.context_menus.write().clear();
     plugins.tray_items.write().clear();
     plugins.db_connections.write().clear();
+    plugins.db_transactions.write().clear();
     plugins.managed_ide_connections.write().clear();
     plugins.network_allowlist.write().clear();
     plugins.network_rules.write().clear();

@@ -220,6 +220,49 @@ fn open_parent_dir(root: &Path, relative: &Path, create: bool) -> Result<(Dir, O
     Ok((dir, final_name))
 }
 
+/// Resolve and read a native plugin entry through the same no-follow handle,
+/// enforcing a hard byte ceiling before reading so large files cannot exhaust
+/// host memory or IPC buffers. Walks only the target path components
+/// (O(depth)) via `open_dir_nofollow` + `FollowSymlinks::No`.
+pub(crate) fn read_existing_plugin_file_bounded(
+    root: &Path,
+    value: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if max_bytes == 0 {
+        return Err("max_bytes must be positive".into());
+    }
+    let relative = validate_plugin_relative_path(value)?;
+    let (dir, file_name) = open_parent_dir(root, &relative, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let file = dir
+        .open_with(&file_name, &options)
+        .map_err(|error| format!("open plugin file without following links: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("stat opened plugin file: {error}"))?;
+    if !metadata.is_file() {
+        return Err("opened plugin entry is not a regular file".into());
+    }
+    if metadata.len() > max_bytes as u64 {
+        return Err(format!(
+            "plugin file exceeds maximum allowed size of {max_bytes} bytes"
+        ));
+    }
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes));
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read opened plugin file: {error}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "plugin file exceeds maximum allowed size of {max_bytes} bytes"
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Resolve and read a native plugin entry through the same no-follow handle.
 pub(crate) fn read_existing_plugin_file(root: &Path, value: &str) -> Result<Vec<u8>, String> {
     let relative = validate_plugin_relative_path(value)?;
@@ -241,22 +284,38 @@ pub(crate) fn read_existing_plugin_file(root: &Path, value: &str) -> Result<Vec<
     Ok(bytes)
 }
 
-/// Write a plugin-owned file through a no-follow final handle. Callers must
-/// validate parent segments immediately before invoking this operation.
-pub(crate) fn write_plugin_file(root: &Path, value: &str, bytes: &[u8]) -> Result<(), String> {
+fn write_plugin_file_with_mode(
+    root: &Path,
+    value: &str,
+    bytes: &[u8],
+    append: bool,
+) -> Result<(), String> {
     let relative = validate_plugin_relative_path(value)?;
     let (dir, file_name) = open_parent_dir(root, &relative, true)?;
     let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .follow(FollowSymlinks::No);
+    options.write(true).create(true).follow(FollowSymlinks::No);
+    if append {
+        options.append(true);
+    } else {
+        options.truncate(true);
+    }
     let mut file = dir
         .open_with(&file_name, &options)
         .map_err(|error| format!("open plugin file without following links: {error}"))?;
     file.write_all(bytes)
         .map_err(|error| format!("write plugin file {file_name:?}: {error}"))
+}
+
+/// Write a plugin-owned file through a no-follow final handle. Callers must
+/// validate parent segments immediately before invoking this operation.
+pub(crate) fn write_plugin_file(root: &Path, value: &str, bytes: &[u8]) -> Result<(), String> {
+    write_plugin_file_with_mode(root, value, bytes, false)
+}
+
+/// Atomically append bytes to a plugin-owned file through a no-follow final
+/// handle without requiring read permission or truncating existing content.
+pub(crate) fn append_plugin_file(root: &Path, value: &str, bytes: &[u8]) -> Result<(), String> {
+    write_plugin_file_with_mode(root, value, bytes, true)
 }
 
 #[cfg(test)]
@@ -336,6 +395,63 @@ mod tests {
         assert_eq!(
             read_existing_plugin_file(root.path(), "entry.wasm").unwrap(),
             b"component"
+        );
+    }
+
+    #[test]
+    fn bounded_read_enforces_byte_limit() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join("assets/icon.png"), [1_u8; 16]).unwrap();
+        assert_eq!(
+            read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 16).unwrap(),
+            vec![1_u8; 16]
+        );
+        let error = read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 15)
+            .unwrap_err();
+        assert!(error.contains("exceeds maximum allowed size"));
+        assert!(read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 0).is_err());
+    }
+
+    #[test]
+    fn append_plugin_file_creates_and_appends_without_truncating() {
+        let root = tempfile::tempdir().unwrap();
+        append_plugin_file(root.path(), "data/notes.log", b"first\n").unwrap();
+        append_plugin_file(root.path(), "data/notes.log", b"second\n").unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("data/notes.log")).unwrap(),
+            b"first\nsecond\n"
+        );
+        assert!(append_plugin_file(root.path(), "../escape.log", b"x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_read_rejects_target_symlinks_without_walking_unrelated_subtrees() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join("assets/icon.png"), b"png").unwrap();
+        std::fs::write(outside.path().join("secret.bin"), b"secret").unwrap();
+        // Unrelated symlink in another directory (e.g. node_modules) should not
+        // break O(depth) static asset reads, while any symlink on the target
+        // path itself must still fail closed.
+        std::fs::create_dir_all(root.path().join("other")).unwrap();
+        symlink(outside.path(), root.path().join("other/link")).unwrap();
+        symlink(
+            outside.path().join("secret.bin"),
+            root.path().join("assets/linked.png"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 1024).unwrap(),
+            b"png"
+        );
+        assert!(
+            read_existing_plugin_file_bounded(root.path(), "assets/linked.png", 1024).is_err()
         );
     }
 

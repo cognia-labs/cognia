@@ -35,7 +35,7 @@ use serde_json::Value;
 
 use discover::Interpreter;
 use events::{EventSink, HostRequestSink};
-use protocol::{HostOptions, PluginHost, CALL_TIMEOUT};
+use protocol::{HostOptions, PluginHost, CALL_TIMEOUT, CONTROL_TIMEOUT};
 
 use crate::{PluginError, Result};
 
@@ -82,6 +82,11 @@ pub struct RespawnSpec {
     pub plugin_path: Option<PathBuf>,
     /// Whether the plugin holds any `network:*` grant (governs sandbox `NetworkPolicy`).
     pub allow_network: bool,
+}
+
+fn effective_call_timeout(ms: Option<u64>) -> Duration {
+    ms.map(|ms| Duration::from_millis(ms.clamp(1_000, 3_600_000)))
+        .unwrap_or(CALL_TIMEOUT)
 }
 
 /// Live or dormant host for one loaded plugin.
@@ -309,12 +314,12 @@ impl PythonRuntimeState {
     /// Effective call timeout for a plugin (its override or the default),
     /// clamped to a sane window.
     pub fn call_timeout(&self, plugin_id: &str) -> Duration {
-        self.hosts
-            .read()
-            .get(plugin_id)
-            .and_then(|entry| entry.spec.call_timeout_ms)
-            .map(|ms| Duration::from_millis(ms.clamp(1_000, 3_600_000)))
-            .unwrap_or(CALL_TIMEOUT)
+        effective_call_timeout(
+            self.hosts
+                .read()
+                .get(plugin_id)
+                .and_then(|entry| entry.spec.call_timeout_ms),
+        )
     }
 
     pub fn host_script_path(&self) -> PathBuf {
@@ -391,7 +396,11 @@ impl PythonRuntimeState {
         )
         .await?;
         let info = match host
-            .request("import_main", spec.import_params.clone(), CALL_TIMEOUT)
+            .request(
+                "import_main",
+                spec.import_params.clone(),
+                effective_call_timeout(spec.call_timeout_ms),
+            )
             .await
         {
             Ok(info) => info,
@@ -406,33 +415,57 @@ impl PythonRuntimeState {
             Published,
             Missing,
             Stale,
+            UpdateConfig(Value),
         }
-        let publish_outcome = {
-            let mut hosts = self.hosts.write();
-            match hosts.get_mut(plugin_id) {
-                None => PublishOutcome::Missing,
-                Some(entry) if entry.generation != generation => PublishOutcome::Stale,
-                Some(entry) => {
-                    entry.slot = PythonHostSlot::Spawned(Arc::clone(&host));
-                    entry.tool_count = tool_count;
-                    entry.hook_count = hook_count;
-                    PublishOutcome::Published
+        // Import runs without the registry lock. A lazy config update can
+        // succeed during that await. Reconcile until the same lock acquisition
+        // both observes the current config and publishes the initialized host.
+        let mut applied_config = spec.import_params["config"].clone();
+        loop {
+            let publish_outcome = {
+                let mut hosts = self.hosts.write();
+                match hosts.get_mut(plugin_id) {
+                    None => PublishOutcome::Missing,
+                    Some(entry) if entry.generation != generation => PublishOutcome::Stale,
+                    Some(entry) if entry.spec.import_params["config"] != applied_config => {
+                        PublishOutcome::UpdateConfig(entry.spec.import_params["config"].clone())
+                    }
+                    Some(entry) => {
+                        entry.slot = PythonHostSlot::Spawned(Arc::clone(&host));
+                        entry.tool_count = tool_count;
+                        entry.hook_count = hook_count;
+                        PublishOutcome::Published
+                    }
                 }
-            }
-        };
-        match publish_outcome {
-            PublishOutcome::Published => {}
-            PublishOutcome::Missing => {
-                host.kill().await;
-                return Err(PluginError::NotFound(format!(
-                    "python plugin unloaded while respawning: {plugin_id}"
-                )));
-            }
-            PublishOutcome::Stale => {
-                host.kill().await;
-                return Err(PluginError::InvalidArgument(format!(
-                    "stale python plugin generation for {plugin_id}"
-                )));
+            };
+            match publish_outcome {
+                PublishOutcome::Published => break,
+                PublishOutcome::UpdateConfig(config) => {
+                    if let Err(error) = host
+                        .request(
+                            "push_config",
+                            serde_json::json!({"config": &config}),
+                            CONTROL_TIMEOUT,
+                        )
+                        .await
+                    {
+                        host.kill().await;
+                        return Err(error);
+                    }
+                    applied_config = config;
+                }
+                PublishOutcome::Missing => {
+                    host.kill().await;
+                    return Err(PluginError::NotFound(format!(
+                        "python plugin unloaded while respawning: {plugin_id}"
+                    )));
+                }
+                PublishOutcome::Stale => {
+                    host.kill().await;
+                    return Err(PluginError::InvalidArgument(format!(
+                        "stale python plugin generation for {plugin_id}"
+                    )));
+                }
             }
         }
         log::info!("[python.{plugin_id}] respawned from lazy slot");

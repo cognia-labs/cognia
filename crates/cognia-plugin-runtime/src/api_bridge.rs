@@ -40,7 +40,7 @@
 //! `shell:showInFolder`) require a desktop `AppHandle`. The headless gateway
 //! reports them as typed `NOT_SUPPORTED` capabilities while retaining the
 //! canonical filesystem, secrets, network, database, and allowlisted
-//! `shell:execute` backends.
+//! `shell:execute` and `shell:spawn` backends.
 
 // Without `tauri-host` the commands compile out (ADR-0196), leaving imports
 // and helpers only they use; the feature build still lints all of them.
@@ -142,13 +142,13 @@ impl PluginApiError {
             format!("plugin API \"{api}\" has no host backend on this platform yet"),
         )
     }
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new("INVALID_REQUEST", message)
     }
-    fn internal(message: impl Into<String>) -> Self {
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new("INTERNAL", message)
     }
-    fn permission_denied(message: impl Into<String>) -> Self {
+    pub(crate) fn permission_denied(message: impl Into<String>) -> Self {
         Self::new("PERMISSION_DENIED", message)
     }
     /// The encrypted secret store cannot serve this call yet: it is still
@@ -318,8 +318,50 @@ fn payload_bool(payload: &Value, key: &str, default: bool) -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MAX_PLUGIN_FS_READ_BYTES: usize = 32 * 1024 * 1024; // 32 MiB hard read ceiling
-const MAX_SHELL_OUTPUT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cap per stream
-const MAX_SHELL_TIMEOUT_MS: u64 = 600_000; // 10 min hard timeout cap
+pub(crate) const MAX_SHELL_OUTPUT_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cap per stream
+pub(crate) const MAX_SHELL_TIMEOUT_MS: u64 = 600_000; // 10 min hard timeout cap
+
+fn encode_binary_payload(bytes: Vec<u8>, payload: &Value) -> Value {
+    if payload.get("encoding").and_then(Value::as_str) == Some("base64") {
+        use base64::Engine;
+        return json!({
+            "encoding": "base64",
+            "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        });
+    }
+    json!(bytes)
+}
+
+fn decode_binary_payload(
+    payload: &Value,
+    key: &str,
+    base64_key: Option<&str>,
+    api_label: &str,
+) -> std::result::Result<Vec<u8>, PluginApiError> {
+    let b64_opt = base64_key
+        .and_then(|k| payload.get(k).and_then(Value::as_str))
+        .or_else(|| {
+            (payload.get("encoding").and_then(Value::as_str) == Some("base64"))
+                .then(|| payload.get(key).and_then(Value::as_str))
+                .flatten()
+        })
+        .or_else(|| payload.get(key).and_then(Value::as_str));
+    if let Some(b64) = b64_opt {
+        use base64::Engine;
+        return base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| PluginApiError::invalid(format!("{api_label} base64: {e}")));
+    }
+    if let Some(arr) = payload.get(key).and_then(Value::as_array) {
+        return Ok(arr
+            .iter()
+            .filter_map(|v| v.as_u64().map(|n| n as u8))
+            .collect());
+    }
+    Err(PluginApiError::invalid(format!(
+        "{api_label} requires {key} as base64 string or number[]"
+    )))
+}
 
 fn handle_fs(
     state: &PluginRuntimeState,
@@ -331,16 +373,12 @@ fn handle_fs(
         "readText" => {
             let relative = payload_str(payload, "path")?;
             resolve_scoped(state, plugin_id, &relative)?;
-            let bytes = crate::contained_path::read_existing_plugin_file(
+            let bytes = crate::contained_path::read_existing_plugin_file_bounded(
                 &state.plugin_dir(plugin_id),
                 &data_handle_path(&relative)?.to_string_lossy(),
+                MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readText: {e}")))?;
-            if bytes.len() > MAX_PLUGIN_FS_READ_BYTES {
-                return Err(PluginApiError::invalid(format!(
-                    "fs:readText exceeds {MAX_PLUGIN_FS_READ_BYTES}-byte limit"
-                )));
-            }
             let text = String::from_utf8(bytes)
                 .map_err(|e| PluginApiError::internal(format!("fs:readText utf8: {e}")))?;
             Ok(Value::String(text))
@@ -348,17 +386,13 @@ fn handle_fs(
         "readBinary" => {
             let relative = payload_str(payload, "path")?;
             resolve_scoped(state, plugin_id, &relative)?;
-            let bytes = crate::contained_path::read_existing_plugin_file(
+            let bytes = crate::contained_path::read_existing_plugin_file_bounded(
                 &state.plugin_dir(plugin_id),
                 &data_handle_path(&relative)?.to_string_lossy(),
+                MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:readBinary: {e}")))?;
-            if bytes.len() > MAX_PLUGIN_FS_READ_BYTES {
-                return Err(PluginApiError::invalid(format!(
-                    "fs:readBinary exceeds {MAX_PLUGIN_FS_READ_BYTES}-byte limit"
-                )));
-            }
-            Ok(json!(bytes))
+            Ok(encode_binary_payload(bytes, payload))
         }
         "writeText" => {
             let relative = payload_str(payload, "path")?;
@@ -372,20 +406,27 @@ fn handle_fs(
             .map_err(|e| PluginApiError::internal(format!("fs:writeText: {e}")))?;
             Ok(Value::Null)
         }
+        "appendText" => {
+            let relative = payload_str(payload, "path")?;
+            resolve_scoped(state, plugin_id, &relative)?;
+            let content = payload_str(payload, "content")?;
+            crate::contained_path::append_plugin_file(
+                &state.plugin_dir(plugin_id),
+                &data_handle_path(&relative)?.to_string_lossy(),
+                content.as_bytes(),
+            )
+            .map_err(|e| PluginApiError::internal(format!("fs:appendText: {e}")))?;
+            Ok(Value::Null)
+        }
         "writeBinary" => {
             let relative = payload_str(payload, "path")?;
             resolve_scoped(state, plugin_id, &relative)?;
-            let content: Vec<u8> = payload
-                .get("content")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_u64().map(|n| n as u8))
-                        .collect()
-                })
-                .ok_or_else(|| {
-                    PluginApiError::invalid("fs:writeBinary requires content: number[]")
-                })?;
+            let content = decode_binary_payload(
+                payload,
+                "content",
+                Some("contentBase64"),
+                "fs:writeBinary",
+            )?;
             crate::contained_path::write_plugin_file(
                 &state.plugin_dir(plugin_id),
                 &data_handle_path(&relative)?.to_string_lossy(),
@@ -424,9 +465,10 @@ fn handle_fs(
             let dest_rel = payload_str(payload, "dest")?;
             resolve_scoped(state, plugin_id, &src_rel)?;
             resolve_scoped(state, plugin_id, &dest_rel)?;
-            let bytes = crate::contained_path::read_existing_plugin_file(
+            let bytes = crate::contained_path::read_existing_plugin_file_bounded(
                 &state.plugin_dir(plugin_id),
                 &data_handle_path(&src_rel)?.to_string_lossy(),
+                MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| PluginApiError::internal(format!("fs:copy read: {e}")))?;
             crate::contained_path::write_plugin_file(
@@ -485,11 +527,34 @@ fn handle_fs(
 // db (per-plugin SQLite)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Get-or-open the plugin's single SQLite connection at
-/// `<plugin_dir>/data/plugin.db`. Cached in the runtime state so a transaction
-/// (BEGIN/COMMIT issued across separate IPC calls) rides one connection — the
-/// TS `transaction()` helper drives statements sequentially, so a single
-/// connection is sufficient and sidesteps holding a borrowed `Transaction`.
+const MAX_CONCURRENT_DB_TXS_PER_PLUGIN: usize = 16;
+
+/// Open a fresh WAL-configured SQLite connection to `<plugin_dir>/data/plugin.db`.
+fn open_plugin_db_connection(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+) -> std::result::Result<Connection, PluginApiError> {
+    let account = state.active_account.read();
+    if account.is_none() {
+        return Err(PluginApiError::permission_denied(
+            "plugin account is locked or unbound",
+        ));
+    }
+    drop(account);
+    let data_dir = state.plugin_dir(plugin_id).join("data");
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| PluginApiError::internal(format!("db: create data dir: {e}")))?;
+    cognia_core::sqlite::open_configured(
+        data_dir.join("plugin.db"),
+        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
+    )
+    .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))
+}
+
+/// Get-or-open the plugin's cached non-transactional SQLite connection at
+/// `<plugin_dir>/data/plugin.db`. Active transactions allocate dedicated
+/// per-`txId` connections in `state.db_transactions` so concurrent transactions
+/// and ordinary queries never collide on a shared connection.
 fn plugin_db_connection(
     state: &PluginRuntimeState,
     plugin_id: &str,
@@ -504,16 +569,10 @@ fn plugin_db_connection(
     if let Some(conn) = state.db_connections.read().get(plugin_id).cloned() {
         return Ok(conn);
     }
+    drop(account);
     // Open the database file outside the global `db_connections` write lock so
     // slow disk I/O / WAL recovery for one plugin never stalls other plugins.
-    let data_dir = state.plugin_dir(plugin_id).join("data");
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|e| PluginApiError::internal(format!("db: create data dir: {e}")))?;
-    let conn = cognia_core::sqlite::open_configured(
-        data_dir.join("plugin.db"),
-        cognia_core::sqlite::SqliteOpenProfile::DurableFull,
-    )
-    .map_err(|e| PluginApiError::internal(format!("db: open: {e}")))?;
+    let conn = open_plugin_db_connection(state, plugin_id)?;
     let candidate = Arc::new(Mutex::new(conn));
     let mut connections = state.db_connections.write();
     if let Some(existing) = connections.get(plugin_id).cloned() {
@@ -668,62 +727,138 @@ fn build_create_table(name: &str, schema: &Value) -> std::result::Result<String,
     ))
 }
 
-/// Per-plugin SQLite operations for `ctx.db.*`. Single-shot query/execute,
-/// table DDL, and transaction statements all run on the plugin's one cached
-/// connection inside its own sandboxed `plugin.db`.
+/// Per-plugin SQLite operations for `ctx.db.*`. Single-shot query/execute and
+/// table DDL run on the plugin's cached connection, while each `beginTransaction`
+/// allocates a dedicated WAL connection keyed by `(plugin_id, tx_id)` so
+/// concurrent transactions and ordinary statements stay strictly isolated.
 fn handle_db(
     state: &PluginRuntimeState,
     plugin_id: &str,
     op: &str,
     payload: &Value,
 ) -> std::result::Result<Value, PluginApiError> {
-    let conn_handle = plugin_db_connection(state, plugin_id)?;
-    let conn = conn_handle.lock();
     match op {
-        "query" | "txQuery" => run_query(&conn, &payload_str(payload, "sql")?, &db_params(payload)),
-        "execute" | "txExecute" => {
-            run_execute(&conn, &payload_str(payload, "sql")?, &db_params(payload))
-        }
-        "createTable" => {
-            let name = payload_str(payload, "name")?;
-            let schema = payload.get("schema").cloned().unwrap_or(Value::Null);
-            conn.execute_batch(&build_create_table(&name, &schema)?)
-                .map_err(|e| PluginApiError::invalid(format!("db:createTable: {e}")))?;
-            Ok(Value::Null)
-        }
-        "dropTable" => {
-            let name = payload_str(payload, "name")?;
-            conn.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_ident(&name)?))
-                .map_err(|e| PluginApiError::invalid(format!("db:dropTable: {e}")))?;
-            Ok(Value::Null)
-        }
-        "tableExists" => {
-            let name = payload_str(payload, "name")?;
-            let exists = conn
-                .query_row(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
-                    [&name],
-                    |_| Ok(true),
-                )
-                .optional()
-                .map_err(|e| PluginApiError::internal(format!("db:tableExists: {e}")))?
-                .unwrap_or(false);
-            Ok(Value::Bool(exists))
-        }
         "beginTransaction" => {
+            let tx_id = payload_str(payload, "txId")?;
+            if tx_id.trim().is_empty() {
+                return Err(PluginApiError::invalid(
+                    "db:beginTransaction requires non-empty txId",
+                ));
+            }
+            let key = (plugin_id.to_string(), tx_id.clone());
+            {
+                let txs = state.db_transactions.read();
+                if txs.contains_key(&key) {
+                    return Err(PluginApiError::invalid(format!(
+                        "db:beginTransaction duplicate txId: {tx_id}"
+                    )));
+                }
+                let active_for_plugin = txs.keys().filter(|(owner, _)| owner == plugin_id).count();
+                if active_for_plugin >= MAX_CONCURRENT_DB_TXS_PER_PLUGIN {
+                    return Err(PluginApiError::invalid(format!(
+                        "db:beginTransaction exceeded concurrent transaction limit ({MAX_CONCURRENT_DB_TXS_PER_PLUGIN})"
+                    )));
+                }
+            }
+            let conn = open_plugin_db_connection(state, plugin_id)?;
             conn.execute_batch("BEGIN")
                 .map_err(|e| PluginApiError::invalid(format!("db:beginTransaction: {e}")))?;
+            let mut txs = state.db_transactions.write();
+            if txs.contains_key(&key) {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(PluginApiError::invalid(format!(
+                    "db:beginTransaction duplicate txId: {tx_id}"
+                )));
+            }
+            txs.insert(key, Arc::new(Mutex::new(conn)));
             Ok(Value::Null)
         }
+        "txQuery" | "txExecute" => {
+            let tx_id = payload_str(payload, "txId")?;
+            let key = (plugin_id.to_string(), tx_id.clone());
+            let tx_conn = state
+                .db_transactions
+                .read()
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| {
+                    PluginApiError::invalid(format!("db:{op} unknown or closed txId: {tx_id}"))
+                })?;
+            let conn = tx_conn.lock();
+            if op == "txQuery" {
+                run_query(&conn, &payload_str(payload, "sql")?, &db_params(payload))
+            } else {
+                run_execute(&conn, &payload_str(payload, "sql")?, &db_params(payload))
+            }
+        }
         "commit" => {
-            conn.execute_batch("COMMIT")
-                .map_err(|e| PluginApiError::invalid(format!("db:commit: {e}")))?;
+            let tx_id = payload_str(payload, "txId")?;
+            let key = (plugin_id.to_string(), tx_id.clone());
+            let tx_conn = state
+                .db_transactions
+                .write()
+                .remove(&key)
+                .ok_or_else(|| {
+                    PluginApiError::invalid(format!("db:commit unknown or closed txId: {tx_id}"))
+                })?;
+            let conn = tx_conn.lock();
+            if let Err(e) = conn.execute_batch("COMMIT") {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(PluginApiError::invalid(format!("db:commit: {e}")));
+            }
             Ok(Value::Null)
         }
         "rollback" => {
+            let tx_id = payload_str(payload, "txId")?;
+            let key = (plugin_id.to_string(), tx_id.clone());
+            let tx_conn = state
+                .db_transactions
+                .write()
+                .remove(&key)
+                .ok_or_else(|| {
+                    PluginApiError::invalid(format!("db:rollback unknown or closed txId: {tx_id}"))
+                })?;
+            let conn = tx_conn.lock();
             conn.execute_batch("ROLLBACK")
                 .map_err(|e| PluginApiError::invalid(format!("db:rollback: {e}")))?;
             Ok(Value::Null)
+        }
+        "query" | "execute" | "createTable" | "dropTable" | "tableExists" => {
+            let conn_handle = plugin_db_connection(state, plugin_id)?;
+            let conn = conn_handle.lock();
+            match op {
+                "query" => run_query(&conn, &payload_str(payload, "sql")?, &db_params(payload)),
+                "execute" => {
+                    run_execute(&conn, &payload_str(payload, "sql")?, &db_params(payload))
+                }
+                "createTable" => {
+                    let name = payload_str(payload, "name")?;
+                    let schema = payload.get("schema").cloned().unwrap_or(Value::Null);
+                    conn.execute_batch(&build_create_table(&name, &schema)?)
+                        .map_err(|e| PluginApiError::invalid(format!("db:createTable: {e}")))?;
+                    Ok(Value::Null)
+                }
+                "dropTable" => {
+                    let name = payload_str(payload, "name")?;
+                    conn.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote_ident(&name)?))
+                        .map_err(|e| PluginApiError::invalid(format!("db:dropTable: {e}")))?;
+                    Ok(Value::Null)
+                }
+                "tableExists" => {
+                    let name = payload_str(payload, "name")?;
+                    let exists = conn
+                        .query_row(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1",
+                            [&name],
+                            |_| Ok(true),
+                        )
+                        .optional()
+                        .map_err(|e| PluginApiError::internal(format!("db:tableExists: {e}")))?
+                        .unwrap_or(false);
+                    Ok(Value::Bool(exists))
+                }
+                _ => unreachable!(),
+            }
         }
         _ => Err(PluginApiError::not_supported(&format!("db:{op}"))),
     }
@@ -923,6 +1058,18 @@ fn read_client_secret(
     )
     .map_err(store_error)?;
     Ok(legacy)
+}
+
+/// Finish a requested data purge even if the renderer lost its key index
+/// during a restart. The host owns the authoritative list of stored accounts.
+pub fn purge_plugin_keyring(plugin_id: &str) -> std::result::Result<(), String> {
+    crate::validate_plugin_id_path_component(plugin_id).map_err(|error| error.to_string())?;
+    let namespace = secret_namespace(plugin_id);
+    let service = format!("com.cognia.{namespace}/v1");
+    for key in cognia_secrets::secret_store::list_accounts(&service)? {
+        cognia_secrets::keyring_secrets::clear(&namespace, &key)?;
+    }
+    Ok(())
 }
 
 /// Enumerate the Host namespace, including providers removed by an upgrade.
@@ -1563,6 +1710,66 @@ fn handle_managed_ide_secrets(
 }
 
 #[cfg(feature = "tauri-host")]
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+#[cfg(feature = "tauri-host")]
+const MAX_CLIPBOARD_IMAGE_DIM: u32 = 16_384;
+
+#[cfg(feature = "tauri-host")]
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> std::result::Result<Vec<u8>, PluginApiError> {
+    use image::ImageEncoder;
+    if width == 0 || height == 0 || width > MAX_CLIPBOARD_IMAGE_DIM || height > MAX_CLIPBOARD_IMAGE_DIM {
+        return Err(PluginApiError::invalid("clipboard:readImage invalid image dimensions"));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| PluginApiError::invalid("clipboard:readImage dimensions overflow"))?;
+    if rgba.len() != expected {
+        return Err(PluginApiError::internal("clipboard:readImage buffer size mismatch"));
+    }
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| PluginApiError::internal(format!("clipboard:readImage encode png: {e}")))?;
+    Ok(out)
+}
+
+#[cfg(feature = "tauri-host")]
+fn decode_image_rgba(
+    bytes: &[u8],
+    format: Option<&str>,
+) -> std::result::Result<(Vec<u8>, u32, u32), PluginApiError> {
+    if bytes.is_empty() {
+        return Err(PluginApiError::invalid("clipboard:writeImage data must not be empty"));
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err(PluginApiError::invalid(format!(
+            "clipboard:writeImage exceeds {MAX_CLIPBOARD_IMAGE_BYTES}-byte limit"
+        )));
+    }
+    let decoded = match format {
+        Some("png") => image::load_from_memory_with_format(bytes, image::ImageFormat::Png),
+        Some("jpeg") | Some("jpg") => {
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
+        }
+        Some(other) => {
+            return Err(PluginApiError::invalid(format!(
+                "clipboard:writeImage unsupported format: {other}"
+            )));
+        }
+        None => image::load_from_memory(bytes),
+    }
+    .map_err(|e| PluginApiError::invalid(format!("clipboard:writeImage decode: {e}")))?;
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 || width > MAX_CLIPBOARD_IMAGE_DIM || height > MAX_CLIPBOARD_IMAGE_DIM {
+        return Err(PluginApiError::invalid("clipboard:writeImage invalid image dimensions"));
+    }
+    let rgba = decoded.into_rgba8().into_raw();
+    Ok((rgba, width, height))
+}
+
+#[cfg(feature = "tauri-host")]
 async fn handle_clipboard(
     app: &AppHandle,
     op: &str,
@@ -1583,6 +1790,23 @@ async fn handle_clipboard(
                 .map_err(|e| PluginApiError::internal(format!("clipboard:writeText: {e}")))?;
             Ok(Value::Null)
         }
+        "readImage" => match app.clipboard().read_image() {
+            Ok(img) => {
+                let png = encode_rgba_png(img.rgba(), img.width(), img.height())?;
+                Ok(encode_binary_payload(png, payload))
+            }
+            Err(_) => Ok(Value::Null),
+        },
+        "writeImage" => {
+            let data = decode_binary_payload(payload, "data", None, "clipboard:writeImage")?;
+            let format = payload.get("format").and_then(Value::as_str);
+            let (rgba, width, height) = decode_image_rgba(&data, format)?;
+            let image = tauri::image::Image::new_owned(rgba, width, height);
+            app.clipboard()
+                .write_image(&image)
+                .map_err(|e| PluginApiError::internal(format!("clipboard:writeImage: {e}")))?;
+            Ok(Value::Null)
+        }
         "hasText" => {
             let has = app
                 .clipboard()
@@ -1591,13 +1815,20 @@ async fn handle_clipboard(
                 .unwrap_or(false);
             Ok(Value::Bool(has))
         }
+        "hasImage" => {
+            let has = app
+                .clipboard()
+                .read_image()
+                .map(|img| !img.rgba().is_empty())
+                .unwrap_or(false);
+            Ok(Value::Bool(has))
+        }
         "clear" => {
             app.clipboard()
-                .write_text(String::new())
+                .clear()
                 .map_err(|e| PluginApiError::internal(format!("clipboard:clear: {e}")))?;
             Ok(Value::Null)
         }
-        // Image clipboard isn't exposed by the cross-platform manager here.
         _ => Err(PluginApiError::not_supported(&format!("clipboard:{op}"))),
     }
 }
@@ -1605,12 +1836,19 @@ async fn handle_clipboard(
 #[cfg(feature = "tauri-host")]
 async fn handle_window(
     app: &AppHandle,
+    state: &PluginRuntimeState,
     plugin_id: &str,
     op: &str,
     payload: &Value,
 ) -> std::result::Result<Value, PluginApiError> {
     use super::window_ops;
-    let into_err = |e: PluginError| PluginApiError::internal(e.to_string());
+    let into_err = |e: PluginError| match e {
+        PluginError::PermissionDenied { permission, .. } => {
+            PluginApiError::permission_denied(permission)
+        }
+        PluginError::InvalidArgument(msg) => PluginApiError::invalid(msg),
+        other => PluginApiError::internal(other.to_string()),
+    };
     let window_id = payload
         .get("windowId")
         .and_then(Value::as_str)
@@ -1618,7 +1856,7 @@ async fn handle_window(
     match op {
         "create" => {
             let options = payload.get("options").cloned().unwrap_or(Value::Null);
-            window_ops::plugin_window_create(app, plugin_id, &options)
+            window_ops::plugin_window_create(app, state, plugin_id, &options)
                 .await
                 .map(Value::String)
                 .map_err(into_err)
@@ -1635,7 +1873,7 @@ async fn handle_window(
 /// Per-plugin egress gate for domain, HTTP method, and pathname. A plugin that
 /// declared no allowlist is denied by default. Fail-closed on an unparseable
 /// URL / host.
-fn guard_network_request(
+pub(crate) fn guard_network_request(
     state: &PluginRuntimeState,
     plugin_id: &str,
     url: &str,
@@ -1685,6 +1923,33 @@ impl<'a> RedirectGuard<'a> {
         }
     }
 
+    // Only an exact local host declaration grants local access. An ordinary
+    // public hostname must still pass the checked DNS path even if listed.
+    fn explicit_local(&self, url: &url::Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let host = host.trim_end_matches('.');
+        if host == "169.254.169.254"
+            || !(cognia_net::guarded_http::host_is_private(url.as_str())
+                || host.ends_with(".local"))
+        {
+            return false;
+        }
+        self.state
+            .network_allowlist
+            .read()
+            .get(self.plugin_id)
+            .is_some_and(|domains| {
+                domains.iter().any(|domain| {
+                    domain
+                        .trim()
+                        .trim_end_matches('.')
+                        .eq_ignore_ascii_case(host)
+                })
+            })
+    }
+
     fn authorize(&self, url: &url::Url, method: &str) -> std::result::Result<(), String> {
         guard_network_request(self.state, self.plugin_id, url.as_str(), method).map_err(|error| {
             let message = error.message.clone();
@@ -1712,7 +1977,14 @@ async fn send_plugin_request(
 ) -> std::result::Result<reqwest::Response, PluginApiError> {
     cognia_net::guarded_http::send_with_checked_redirects(
         request,
-        |_| Ok(reqwest::Client::builder().user_agent("cognia-plugin-network/0.1")),
+        |_| {
+            Ok(reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(
+                    cognia_net::http_client::MAX_HTTP_TIMEOUT_MS,
+                ))
+                .user_agent("cognia-plugin-network/0.1"))
+        },
+        |url| guard.explicit_local(url),
         |next| guard.authorize(next.url(), next.method().as_str()),
     )
     .await
@@ -1725,6 +1997,49 @@ fn payload_headers(payload: &Value) -> HashMap<String, String> {
         .get("headers")
         .and_then(|h| serde_json::from_value::<HashMap<String, String>>(h.clone()).ok())
         .unwrap_or_default()
+}
+
+/// Extract a positive bounded timeout from `options.timeout` (milliseconds).
+fn extract_network_timeout_ms(options: &Value) -> Option<u64> {
+    options
+        .get("timeout")
+        .and_then(Value::as_u64)
+        .filter(|&ms| ms > 0)
+        .map(|ms| ms.min(cognia_net::http_client::MAX_HTTP_TIMEOUT_MS))
+}
+
+/// Format a text HTTP response body according to `options.responseType` and
+/// `content-type`, matching the browser `parseBrowserResponse` contract.
+fn decode_network_response_body(
+    body: String,
+    headers: &HashMap<String, String>,
+    response_type: Option<&str>,
+) -> std::result::Result<Value, PluginApiError> {
+    match response_type {
+        Some("text") => Ok(Value::String(body)),
+        Some("json") => {
+            if body.trim().is_empty() {
+                Ok(Value::Null)
+            } else {
+                serde_json::from_str(&body).map_err(|e| {
+                    PluginApiError::invalid(format!("network:fetch invalid json response: {e}"))
+                })
+            }
+        }
+        _ => {
+            let is_json = headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("content-type")
+                    && (v.to_ascii_lowercase().contains("application/json")
+                        || v.to_ascii_lowercase().contains("+json"))
+            });
+            if is_json && !body.trim().is_empty() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                    return Ok(parsed);
+                }
+            }
+            Ok(Value::String(body))
+        }
+    }
 }
 
 async fn handle_network(
@@ -1752,30 +2067,92 @@ async fn handle_network(
                 Value::Null => None,
                 other => Some(other.to_string()),
             });
+            let timeout_ms = extract_network_timeout_ms(&options);
+            let response_type = options.get("responseType").and_then(Value::as_str);
+
+            if matches!(response_type, Some("blob" | "arraybuffer")) {
+                use base64::Engine;
+                let parsed_method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+                    .map_err(|_| {
+                        PluginApiError::invalid(format!("network:fetch bad method: {method}"))
+                    })?;
+                let client = network_http_client(&url)?;
+                let mut req_builder = client.request(parsed_method, &url).timeout(
+                    std::time::Duration::from_millis(
+                        timeout_ms.unwrap_or(cognia_net::http_client::DEFAULT_HTTP_TIMEOUT_MS),
+                    ),
+                );
+                if let Some(hdrs) = headers {
+                    for (k, v) in hdrs {
+                        req_builder = req_builder.header(k, v);
+                    }
+                }
+                if let Some(b) = body {
+                    req_builder = req_builder.body(b);
+                }
+                let request = req_builder
+                    .build()
+                    .map_err(|e| PluginApiError::internal(format!("network:fetch: {e}")))?;
+                let guard = RedirectGuard::new(state, plugin_id);
+                let resp = send_plugin_request(&guard, "network:fetch", request).await?;
+                let status = resp.status();
+                let resp_headers: HashMap<String, String> = resp
+                    .headers()
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        v.to_str()
+                            .ok()
+                            .map(|val| (k.as_str().to_string(), val.to_string()))
+                    })
+                    .collect();
+                let bytes = cognia_net::http_download::read_bounded_response(
+                    resp,
+                    cognia_net::http_client::MAX_PLUGIN_RESPONSE_BYTES,
+                )
+                .await
+                .map_err(|e| PluginApiError::internal(format!("network:fetch body: {e}")))?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                return Ok(json!({
+                    "ok": status.is_success(),
+                    "status": status.as_u16(),
+                    "statusText": status.canonical_reason().unwrap_or(""),
+                    "headers": resp_headers,
+                    "data": b64,
+                    "bodyEncoding": "base64",
+                }));
+            }
+
             let req = TauriHttpRequest {
                 url,
                 method,
                 headers,
                 body,
-                timeout_ms: None,
+                timeout_ms,
                 allow_invalid_certificates: None,
             };
             let guard = RedirectGuard::new(state, plugin_id);
-            let resp = cognia_net::http_client::http_request_checked(req, |url, method| {
-                guard.authorize(url, method)
-            })
+            let resp = cognia_net::http_client::http_request_checked(
+                req,
+                |url| guard.explicit_local(url),
+                |url, method| guard.authorize(url, method),
+            )
             .await
             .map_err(|e| guard.error("network:fetch", e))?;
             let ok = (200..300).contains(&resp.status);
+            let status_text = reqwest::StatusCode::from_u16(resp.status)
+                .ok()
+                .and_then(|s| s.canonical_reason())
+                .unwrap_or("");
+            let data = decode_network_response_body(resp.body, &resp.headers, response_type)?;
             Ok(json!({
                 "ok": ok,
                 "status": resp.status,
-                "statusText": "",
+                "statusText": status_text,
                 "headers": resp.headers,
-                "data": resp.body,
+                "data": data,
             }))
         }
-        // Stream a remote URL into the plugin's own data sandbox. The
+        // Collect a bounded download before writing to the plugin sandbox. The
         // destination is `resolve_scoped`, so a plugin can never write the
         // download outside `<install_dir>/<id>/data`.
         "download" => {
@@ -1805,10 +2182,12 @@ async fn handle_network(
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| PluginApiError::internal(format!("network:download body: {e}")))?;
+            let bytes = cognia_net::http_download::read_bounded_response(
+                resp,
+                cognia_net::guarded_http::MAX_DOWNLOAD_BYTES,
+            )
+            .await
+            .map_err(|e| PluginApiError::internal(format!("network:download body: {e}")))?;
             resolve_scoped(state, plugin_id, &dest_rel)?;
             crate::contained_path::write_plugin_file(
                 &state.plugin_dir(plugin_id),
@@ -1827,7 +2206,15 @@ async fn handle_network(
         "upload" => {
             let url = payload_str(payload, "url")?;
             let file_rel = payload_str(payload, "filePath")?;
-            guard_network_request(state, plugin_id, &url, "POST")?;
+            let method_str = payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("POST")
+                .to_uppercase();
+            let method = reqwest::Method::from_bytes(method_str.as_bytes()).map_err(|_| {
+                PluginApiError::invalid(format!("network:upload: bad method {method_str}"))
+            })?;
+            guard_network_request(state, plugin_id, &url, method.as_str())?;
             let file_content_policy = payload
                 .get("fileContentPolicy")
                 .and_then(Value::as_str)
@@ -1847,22 +2234,15 @@ async fn handle_network(
                 ));
             }
             let src = resolve_scoped(state, plugin_id, &file_rel)?;
-            let bytes = crate::contained_path::read_existing_plugin_file(
+            let bytes = crate::contained_path::read_existing_plugin_file_bounded(
                 &state.plugin_dir(plugin_id),
                 &data_handle_path(&file_rel)?.to_string_lossy(),
+                MAX_PLUGIN_FS_READ_BYTES,
             )
             .map_err(|e| {
                 PluginApiError::internal(format!("network:upload read {file_rel}: {e}"))
             })?;
 
-            let method_str = payload
-                .get("method")
-                .and_then(Value::as_str)
-                .unwrap_or("POST")
-                .to_uppercase();
-            let method = reqwest::Method::from_bytes(method_str.as_bytes()).map_err(|_| {
-                PluginApiError::invalid(format!("network:upload: bad method {method_str}"))
-            })?;
             let client = network_http_client(&url)?;
             let mut req = client.request(method, &url);
             for (k, v) in payload_headers(payload) {
@@ -1891,10 +2271,14 @@ async fn handle_network(
                 .iter()
                 .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.to_string(), s.to_string())))
                 .collect();
-            let data = resp
-                .text()
-                .await
-                .map_err(|e| PluginApiError::internal(format!("network:upload body: {e}")))?;
+            let bytes = cognia_net::http_download::read_bounded_response(
+                resp,
+                cognia_net::http_client::MAX_PLUGIN_RESPONSE_BYTES,
+            )
+            .await
+            .map_err(|e| PluginApiError::internal(format!("network:upload body: {e}")))?;
+            let data = String::from_utf8_lossy(&bytes);
+            let data = data.trim_start_matches('\u{feff}');
             Ok(json!({
                 "ok": (200..300).contains(&status),
                 "status": status,
@@ -1906,13 +2290,6 @@ async fn handle_network(
         _ => Err(PluginApiError::not_supported(&format!("network:{op}"))),
     }
 }
-
-/// Shell domain. DENY-by-default declarative model (Zed-style): a plugin may
-/// only run a command it declared in `manifest.shellCommands` — enforced by
-/// `state.shell_command_allowed` — AND must hold the `shell:execute`
-/// permission, which is dangerous → user-consented at the renderer guard. The
-/// command runs with a CLEARED environment (only `PATH` + any plugin-supplied
-/// `env` survive) so plugin code can't read host secrets like API keys.
 
 const MAX_EXTERNAL_URL_LENGTH: usize = 4096;
 
@@ -2056,20 +2433,7 @@ async fn handle_ui(
     match op {
         "openExternalUrl" => {
             let raw_url = payload_str(payload, "url")?;
-            let remote_declared = app.and_then(|_| {
-                payload
-                    .get("remoteHostAllowedSchemes")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| item.as_str().map(str::to_string))
-                            .collect::<Vec<_>>()
-                    })
-            });
-            let declared = if let Some(remote_schemes) = remote_declared {
-                remote_schemes
-            } else {
+            let declared = {
                 // Disabled, uninstalled, or errored local plugins must never open external URLs (F2-4).
                 if let Some(status) = state
                     .plugins
@@ -2112,6 +2476,8 @@ async fn handle_ui(
     }
 }
 
+/// Both launch modes require a declared `manifest.shellCommands` entry and
+/// their own native grant. Run the program directly with a cleared environment.
 async fn handle_shell(
     app: Option<&AppHandle>,
     state: &PluginRuntimeState,
@@ -2122,7 +2488,11 @@ async fn handle_shell(
     #[cfg(feature = "tauri-host")]
     use tauri_plugin_opener::OpenerExt;
     match op {
-        "execute" => {
+        "read" | "write" | "kill" | "wait" | "release" => {
+            let id = payload_str(payload, "id")?;
+            crate::process_ops::handle(state, plugin_id, &id, op, payload).await
+        }
+        "execute" | "spawn" => {
             // `command` is the PROGRAM name (the allowlist key); arguments are
             // passed explicitly via `options.args` and never interpreted by a
             // shell, so a declared `echo` can't smuggle `&& rm -rf` through the
@@ -2130,8 +2500,11 @@ async fn handle_shell(
             let command = payload_str(payload, "command")?;
             if !state.shell_command_allowed(plugin_id, &command) {
                 return Err(PluginApiError::permission_denied(format!(
-                    "shell:execute denied: '{command}' is not in plugin {plugin_id}'s declared shellCommands allowlist"
+                    "shell:{op} denied: '{command}' is not in plugin {plugin_id}'s declared shellCommands allowlist"
                 )));
+            }
+            if op == "spawn" {
+                return crate::process_ops::spawn(state, plugin_id, &command, payload);
             }
             let options = payload.get("options").cloned().unwrap_or(Value::Null);
             let args: Vec<String> = options
@@ -2156,32 +2529,35 @@ async fn handle_shell(
         }
         "open" => {
             let path = payload_str(payload, "path")?;
+            let scoped = resolve_scoped(state, plugin_id, &path)?;
             let app = app.ok_or_else(|| PluginApiError::not_supported("shell:open"))?;
             #[cfg(not(feature = "tauri-host"))]
             {
-                let _ = path;
+                let _ = scoped;
                 match *app {}
             }
             #[cfg(feature = "tauri-host")]
             {
+                let scoped_str = scoped.to_string_lossy().into_owned();
                 app.opener()
-                    .open_path(path.clone(), None::<&str>)
+                    .open_path(scoped_str.clone(), None::<&str>)
                     .map_err(|e| PluginApiError::internal(format!("shell:open: {e}")))?;
                 Ok(json!({ "opened": path }))
             }
         }
         "showInFolder" => {
             let path = payload_str(payload, "path")?;
+            let scoped = resolve_scoped(state, plugin_id, &path)?;
             let app = app.ok_or_else(|| PluginApiError::not_supported("shell:showInFolder"))?;
             #[cfg(not(feature = "tauri-host"))]
             {
-                let _ = path;
+                let _ = scoped;
                 match *app {}
             }
             #[cfg(feature = "tauri-host")]
             {
                 app.opener()
-                    .reveal_item_in_dir(&path)
+                    .reveal_item_in_dir(&scoped)
                     .map_err(|e| PluginApiError::internal(format!("shell:showInFolder: {e}")))?;
                 Ok(json!({ "revealed": path }))
             }
@@ -2209,6 +2585,37 @@ fn read_stream_capped<R: std::io::Read>(mut reader: R, cap: usize) -> Vec<u8> {
     captured
 }
 
+pub(crate) fn shell_command(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &HashMap<String, String>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(command);
+    cmd.args(args);
+    if let Some(c) = cwd {
+        cmd.current_dir(c);
+    }
+    cmd.env_clear();
+    // PATH is not a secret and is needed to resolve bare command names.
+    if let Ok(path) = std::env::var("PATH") {
+        cmd.env("PATH", path);
+    }
+    // A shell command grant is a network-capable grant: whatever the
+    // plugin runs can open a socket. Give it the Host's proxy so it
+    // takes the same route as every other outbound path — and, while
+    // the policy is uninitialized or blocked, the same black hole, so
+    // this is not the one child that escapes by being early.
+    for (key, value) in cognia_net::proxy_config::child_network_env() {
+        cmd.env(key, value);
+    }
+    // The caller's own env last: an explicit override still wins.
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd
+}
+
 /// Spawn an allow-listed command on a blocking pool, enforce a wall-clock
 /// timeout, drain stdout/stderr concurrently with a memory cap (preventing OS
 /// pipe deadlocks and OOM), and reap the child on timeout.
@@ -2223,28 +2630,7 @@ async fn run_shell_exec(
     let bounded_timeout_ms = timeout_ms.clamp(1, MAX_SHELL_TIMEOUT_MS);
     let out = tokio::task::spawn_blocking(
         move || -> std::result::Result<(i32, String, String), String> {
-            let mut cmd = std::process::Command::new(&command);
-            cmd.args(&args);
-            if let Some(c) = cwd.as_deref() {
-                cmd.current_dir(c);
-            }
-            cmd.env_clear();
-            // PATH is not a secret and is needed to resolve bare command names.
-            if let Ok(path) = std::env::var("PATH") {
-                cmd.env("PATH", path);
-            }
-            // A `shell:execute` grant is a network-capable grant: whatever the
-            // plugin runs can open a socket. Give it the Host's proxy so it
-            // takes the same route as every other outbound path — and, while
-            // the policy is uninitialized or blocked, the same black hole, so
-            // this is not the one child that escapes by being early.
-            for (key, value) in cognia_net::proxy_config::child_network_env() {
-                cmd.env(key, value);
-            }
-            // The caller's own env last: an explicit override still wins.
-            for (k, v) in &env {
-                cmd.env(k, v);
-            }
+            let mut cmd = shell_command(&command, &args, cwd.as_deref(), &env);
             let mut child = cmd
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -2309,10 +2695,17 @@ async fn run_shell_exec(
     }))
 }
 
+/// True when an operation requires a desktop Tauri `AppHandle` and is therefore
+/// unavailable on headless hosts (mirrors `plugin_get_capabilities_for_host(false)`).
+fn is_desktop_ui_only_op(domain: &str, op: &str) -> bool {
+    matches!(domain, "clipboard" | "window")
+        || (domain == "shell" && matches!(op, "open" | "showInFolder"))
+}
+
 /// The `PluginPermission` a supported `domain:op` requires, or `None` when the
-/// op needs no permission (UI-only `window:*`) or has no host backend. Mirrors
-/// the first `required_permissions` entry of [`capability_table`]; an in-Rust
-/// parity test keeps the two in lockstep.
+/// op needs no permission or has no host backend. Mirrors the first
+/// `required_permissions` entry of [`capability_table`]; an in-Rust parity test
+/// keeps the two in lockstep.
 fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
     match (domain, op) {
         ("nodeRuntime", "status") => Some("filesystem:read"),
@@ -2320,7 +2713,7 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
         ("fs", "readText" | "readBinary" | "exists" | "readDir" | "stat") => {
             Some("filesystem:read")
         }
-        ("fs", "writeText" | "writeBinary" | "mkdir" | "copy" | "move" | "remove") => {
+        ("fs", "writeText" | "appendText" | "writeBinary" | "mkdir" | "copy" | "move" | "remove") => {
             Some("filesystem:write")
         }
         ("secrets", "get") => Some("secrets:read"),
@@ -2330,8 +2723,16 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
         }
         ("managedIdeSecrets", "get" | "keys") => Some("secrets:read"),
         ("managedIdeSecrets", "set" | "delete") => Some("secrets:write"),
-        ("clipboard", "readText" | "hasText") => Some("clipboard:read"),
-        ("clipboard", "writeText" | "clear") => Some("clipboard:write"),
+        ("clipboard", "readText" | "readImage" | "hasText" | "hasImage") => {
+            Some("clipboard:read")
+        }
+        ("clipboard", "writeText" | "writeImage" | "clear") => Some("clipboard:write"),
+        (
+            "window",
+            "create" | "close" | "show" | "hide" | "focus" | "center" | "setTitle" | "setSize"
+            | "setPosition" | "getSize" | "getPosition" | "isMaximized" | "minimize"
+            | "maximize" | "unmaximize" | "setAlwaysOnTop",
+        ) => Some("extension:ui"),
         ("network", "fetch" | "download") => Some("network:fetch"),
         ("network", "upload") => Some("network:upload"),
         ("db", "query" | "tableExists" | "txQuery") => Some("database:read"),
@@ -2340,8 +2741,11 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
             "execute" | "createTable" | "dropTable" | "beginTransaction" | "txExecute" | "commit"
             | "rollback",
         ) => Some("database:write"),
+        ("shell", "spawn" | "read" | "write" | "kill" | "wait" | "release") => {
+            Some("process:spawn")
+        }
         ("shell", "execute" | "open" | "showInFolder") => Some("shell:execute"),
-        // window:* is UI-cosmetic; process:* has no backend.
+        // process:* has no backend.
         _ => None,
     }
 }
@@ -2357,10 +2761,22 @@ async fn dispatch(
     let (domain, op) = api
         .split_once(':')
         .ok_or_else(|| PluginApiError::invalid(format!("malformed api string: {api}")))?;
+    // Headless hosts cannot service desktop-UI-only backends; report
+    // NOT_SUPPORTED directly to stay aligned with `plugin_get_capabilities`.
+    if app.is_none() && is_desktop_ui_only_op(domain, op) {
+        return Err(PluginApiError::not_supported(api));
+    }
     // Host-side permission gate — independent of the renderer guard. A plugin
     // reaching this command directly is still denied without the grant.
     if let Some(perm) = required_permission(domain, op) {
         if !state.has_permission(plugin_id, perm) {
+            // Revocation removes owned children and expiry stops them at their
+            // deadline. A late release can acknowledge cleanup without looking
+            // up a handle or acting on any live process.
+            if api == "shell:release" {
+                payload_str(payload, "id")?;
+                return Ok(Value::Null);
+            }
             return Err(PluginApiError::permission_denied(format!(
                 "{api} requires permission {perm}"
             )));
@@ -2425,7 +2841,7 @@ async fn dispatch(
         },
         "window" => match app {
             #[cfg(feature = "tauri-host")]
-            Some(app) => handle_window(app, plugin_id, op, payload).await,
+            Some(app) => handle_window(app, state, plugin_id, op, payload).await,
             #[cfg(not(feature = "tauri-host"))]
             Some(app) => match *app {},
             None => Err(PluginApiError::not_supported(api)),
@@ -2442,9 +2858,6 @@ async fn dispatch(
         }
         "ui" => handle_ui(app, state, plugin_id, op, payload).await,
         "shell" => handle_shell(app, state, plugin_id, op, payload).await,
-        // `process:*` (spawn/kill of long-lived children) has no host backend;
-        // `shell:execute` covers one-shot command execution.
-        "process" => Err(PluginApiError::not_supported(api)),
         _ => Err(PluginApiError::not_supported(api)),
     }
 }
@@ -2474,13 +2887,7 @@ async fn plugin_api_invoke_for_host(
         ));
     }
 
-    let remote_host_desktop_open = app.is_some()
-        && api == "ui:openExternalUrl"
-        && payload
-            .get("remoteHostAllowedSchemes")
-            .and_then(Value::as_array)
-            .is_some();
-    if !remote_host_desktop_open && !state.plugins.read().contains_key(&plugin_id) {
+    if !state.plugins.read().contains_key(&plugin_id) {
         return Ok(err_response(
             &request_id,
             &sdk_version,
@@ -2783,6 +3190,7 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("fs:readText", true, false, &["filesystem:read"]),
         cap("fs:readBinary", true, false, &["filesystem:read"]),
         cap("fs:writeText", true, true, &["filesystem:write"]),
+        cap("fs:appendText", true, true, &["filesystem:write"]),
         cap("fs:writeBinary", true, true, &["filesystem:write"]),
         cap("fs:exists", true, false, &["filesystem:read"]),
         cap("fs:mkdir", true, true, &["filesystem:write"]),
@@ -2814,12 +3222,27 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("managedIdeSecrets:keys", true, true, &["secrets:read"]),
         cap("clipboard:readText", true, false, &["clipboard:read"]),
         cap("clipboard:writeText", true, false, &["clipboard:write"]),
+        cap("clipboard:readImage", true, false, &["clipboard:read"]),
+        cap("clipboard:writeImage", true, false, &["clipboard:write"]),
         cap("clipboard:hasText", true, false, &["clipboard:read"]),
+        cap("clipboard:hasImage", true, false, &["clipboard:read"]),
         cap("clipboard:clear", true, false, &["clipboard:write"]),
-        cap("window:minimize", true, false, &[]),
-        cap("window:maximize", true, false, &[]),
-        cap("window:unmaximize", true, false, &[]),
-        cap("window:setAlwaysOnTop", true, false, &[]),
+        cap("window:create", true, true, &["extension:ui"]),
+        cap("window:close", true, false, &["extension:ui"]),
+        cap("window:show", true, false, &["extension:ui"]),
+        cap("window:hide", true, false, &["extension:ui"]),
+        cap("window:focus", true, false, &["extension:ui"]),
+        cap("window:center", true, false, &["extension:ui"]),
+        cap("window:setTitle", true, false, &["extension:ui"]),
+        cap("window:setSize", true, false, &["extension:ui"]),
+        cap("window:setPosition", true, false, &["extension:ui"]),
+        cap("window:getSize", true, false, &["extension:ui"]),
+        cap("window:getPosition", true, false, &["extension:ui"]),
+        cap("window:isMaximized", true, false, &["extension:ui"]),
+        cap("window:minimize", true, false, &["extension:ui"]),
+        cap("window:maximize", true, false, &["extension:ui"]),
+        cap("window:unmaximize", true, false, &["extension:ui"]),
+        cap("window:setAlwaysOnTop", true, false, &["extension:ui"]),
         cap("network:fetch", true, false, &["network:fetch"]),
         cap("network:download", true, false, &["network:fetch"]),
         cap("network:upload", true, true, &["network:upload"]),
@@ -2828,6 +3251,7 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("db:execute", true, true, &["database:write"]),
         cap("db:createTable", true, true, &["database:write"]),
         cap("db:dropTable", true, true, &["database:write"]),
+        cap("shell:spawn", true, true, &["process:spawn"]),
         cap("shell:execute", true, true, &["shell:execute"]),
         cap("shell:open", true, true, &["shell:execute"]),
         cap("shell:showInFolder", true, true, &["shell:execute"]),
@@ -3972,6 +4396,54 @@ mod tests {
     }
 
     #[test]
+    fn plugin_file_reads_and_copies_enforce_the_byte_ceiling() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let root = state.plugin_dir("demo").join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::File::create(root.join("large.txt"))
+            .unwrap()
+            .set_len(MAX_PLUGIN_FS_READ_BYTES as u64 + 1)
+            .unwrap();
+        let args = json!({"path":"large.txt","src":"large.txt","dest":"copy.txt"});
+        for op in ["readText", "readBinary", "copy"] {
+            assert!(handle_fs(&state, "demo", op, &args)
+                .unwrap_err()
+                .message
+                .contains("exceeds"));
+        }
+        assert!(!root.join("copy.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn upload_authorizes_actual_method_before_opening_the_file() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["observability.test".into()]);
+        state.set_network_rules(
+            "demo",
+            vec![NetworkAccessRule {
+                domain: "observability.test".into(),
+                methods: vec!["POST".into()],
+                paths: vec!["/api/logs/*".into()],
+            }],
+        );
+        let denied = handle_network(
+            &state,
+            "demo",
+            "upload",
+            &json!({
+                "url": "https://observability.test/api/logs/recent",
+                "filePath": "missing.txt", "method": "put",
+                "fileContentPolicy": "allow", "dataClassification": "public"
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.code, "PERMISSION_DENIED");
+    }
+
+    #[test]
     fn fs_write_then_read_roundtrips_in_sandbox() {
         let tmp = TempDir::new().unwrap();
         let state = seeded_state(&tmp);
@@ -4048,6 +4520,26 @@ mod tests {
         let state = seeded_state(&tmp);
         let err = handle_fs(&state, "demo", "chmod", &json!({ "path": "x" })).unwrap_err();
         assert_eq!(err.code, "NOT_SUPPORTED");
+    }
+
+    #[test]
+    fn purge_plugin_keyring_clears_only_the_requested_plugin_and_can_be_retried() {
+        let namespace = secret_namespace("purge-demo");
+        let other = secret_namespace("purge-other");
+        cognia_secrets::keyring_secrets::set(&namespace, "example", "value").unwrap();
+        cognia_secrets::keyring_secrets::set(&other, "example", "other").unwrap();
+        purge_plugin_keyring("purge-demo").unwrap();
+        purge_plugin_keyring("purge-demo").unwrap();
+        assert!(cognia_secrets::keyring_secrets::get(&namespace, "example")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            cognia_secrets::keyring_secrets::get(&other, "example")
+                .unwrap()
+                .as_deref(),
+            Some("other")
+        );
+        purge_plugin_keyring("purge-other").unwrap();
     }
 
     #[test]
@@ -4304,6 +4796,70 @@ mod tests {
             "a credential value leaked: {raw_request}"
         );
         assert!(lower.contains("accept: text/plain"));
+    }
+
+    #[tokio::test]
+    async fn plugin_network_limits_buffered_results_and_preserves_files_on_refusal() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        let (address, _) = loopback_server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n".into(),
+        )
+        .await;
+        let path = data_handle_path("out.bin").unwrap();
+        let dir = state.plugin_dir("demo");
+        crate::contained_path::write_plugin_file(&dir, &path.to_string_lossy(), b"original")
+            .unwrap();
+        for op in ["fetch", "download", "upload"] {
+            let error = handle_network(
+                &state,
+                "demo",
+                op,
+                &json!({
+                    "url": format!("http://{address}/file"),
+                    "destPath": "out.bin",
+                    "filePath": "out.bin",
+                    "fileContentPolicy": "allow",
+                    "dataClassification": "internal",
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.message.contains("download_body_too_large"),
+                "{error:?}"
+            );
+        }
+        assert_eq!(std::fs::read(dir.join(path)).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn local_plugin_network_requires_an_explicit_host() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        state.set_network_allowlist("demo", vec!["*".into()]);
+        let (address, seen) = loopback_server(ok_text("local")).await;
+        let payload = json!({
+            "url": format!("http://{address}/file?key=synthetic-query-value"),
+            "destPath": "out.bin"
+        });
+        for op in ["fetch", "download"] {
+            let error = handle_network(&state, "demo", op, &payload)
+                .await
+                .unwrap_err();
+            assert!(!error.message.contains("http://"));
+            assert!(!error.message.contains("synthetic-query-value"));
+            assert!(error.message.contains("destination denied"));
+        }
+        assert!(seen.lock().is_empty());
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        let result = handle_network(&state, "demo", "fetch", &payload)
+            .await
+            .unwrap();
+        assert_eq!(result["data"], "local");
     }
 
     #[tokio::test]
@@ -4574,6 +5130,186 @@ mod tests {
         assert!(state.shell_command_allowed("demo", "/usr/bin/git")); // absolute-path stem
         assert!(!state.shell_command_allowed("demo", "rm")); // undeclared → denied
         assert!(!state.shell_command_allowed("other", "git")); // wrong plugin → denied
+    }
+
+    #[tokio::test]
+    async fn shell_spawn_requires_separate_grant_and_manifest() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let payload = json!({"command": "cat"});
+        state.set_shell_allowlist("demo", vec!["other".into()]);
+        for permission in ["shell:execute", "process:spawn"] {
+            crate::permissions::grant_permission_for_state(
+                &state,
+                "demo".into(),
+                permission.into(),
+                "test".into(),
+                None,
+                None,
+            )
+            .unwrap();
+            let err = dispatch(None, &state, "demo", "shell:spawn", &payload)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "PERMISSION_DENIED", "{err:?}");
+            assert!(err.message.contains(if permission == "shell:execute" {
+                "process:spawn"
+            } else {
+                "shellCommands"
+            }));
+        }
+        assert!(capability_table().iter().any(|cap| cap.api == "shell:spawn"
+            && cap.high_risk
+            && cap.supported
+            && cap.required_permissions == ["process:spawn"]));
+        for op in ["spawn", "read", "write", "wait", "kill", "release"] {
+            assert_eq!(required_permission("shell", op), Some("process:spawn"));
+        }
+    }
+
+    #[cfg(unix)]
+    fn shell_state(tmp: &TempDir) -> PluginRuntimeState {
+        let state = seeded_state(tmp);
+        state.set_shell_allowlist("demo", vec!["cat".into()]);
+        for plugin in ["demo", "other"] {
+            crate::permissions::grant_permission_for_state(
+                &state,
+                plugin.into(),
+                "process:spawn".into(),
+                "test".into(),
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        state
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_spawn_release_after_revocation_is_a_noop() {
+        let tmp = TempDir::new().unwrap();
+        let state = shell_state(&tmp);
+        state.set_shell_allowlist("other", vec!["cat".into()]);
+        let launch = json!({"command": "cat"});
+        let owned = dispatch(None, &state, "demo", "shell:spawn", &launch)
+            .await
+            .unwrap();
+        let other = dispatch(None, &state, "other", "shell:spawn", &launch)
+            .await
+            .unwrap();
+        crate::permissions::revoke_permission_for_state(
+            &state,
+            "demo".into(),
+            "process:spawn".into(),
+            None,
+        )
+        .unwrap();
+        assert!(!state.has_permission("demo", "process:spawn"));
+        assert!(!state
+            .shell_processes
+            .read()
+            .contains_key(owned["id"].as_str().unwrap()));
+        for handle in [&owned, &owned, &other, &json!({"id": "unknown"})] {
+            assert_eq!(
+                dispatch(None, &state, "demo", "shell:release", handle)
+                    .await
+                    .unwrap(),
+                Value::Null
+            );
+        }
+        assert!(state
+            .shell_processes
+            .read()
+            .contains_key(other["id"].as_str().unwrap()));
+        for op in [
+            "shell:spawn",
+            "shell:read",
+            "shell:write",
+            "shell:wait",
+            "shell:kill",
+        ] {
+            let error = dispatch(None, &state, "demo", op, &owned)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "PERMISSION_DENIED");
+        }
+        dispatch(None, &state, "other", "shell:release", &other)
+            .await
+            .unwrap();
+        assert!(state.shell_processes.read().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_spawn_streams_bytes_closes_stdin_and_scopes_handles() {
+        let tmp = TempDir::new().unwrap();
+        let state = shell_state(&tmp);
+        let child = dispatch(
+            None,
+            &state,
+            "demo",
+            "shell:spawn",
+            &json!({"command": "cat"}),
+        )
+        .await
+        .unwrap();
+        assert!(child["pid"].as_u64().unwrap() > 0);
+        let id = child["id"].as_str().unwrap();
+        let handle = json!({"id": id});
+        let read = json!({"id": id, "stream": "stdout"});
+        for api in [
+            "shell:read",
+            "shell:write",
+            "shell:kill",
+            "shell:wait",
+            "shell:release",
+        ] {
+            assert!(dispatch(None, &state, "other", api, &read).await.is_err());
+        }
+        let input = "hello 你好\n";
+        dispatch(
+            None,
+            &state,
+            "demo",
+            "shell:write",
+            &json!({"id": id, "data": input}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dispatch(None, &state, "demo", "shell:read", &read)
+                .await
+                .unwrap(),
+            json!(input.as_bytes())
+        );
+        dispatch(
+            None,
+            &state,
+            "demo",
+            "shell:write",
+            &json!({"id": id, "data": null}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            dispatch(None, &state, "demo", "shell:wait", &handle)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            dispatch(None, &state, "demo", "shell:read", &read)
+                .await
+                .unwrap(),
+            Value::Null
+        );
+        dispatch(None, &state, "demo", "shell:release", &handle)
+            .await
+            .unwrap();
+        assert!(dispatch(None, &state, "demo", "shell:wait", &handle)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -4880,8 +5616,31 @@ mod tests {
             required_permission("network", "fetch"),
             Some("network:fetch")
         );
-        // window:* and unbacked domains need no permission.
-        assert_eq!(required_permission("window", "minimize"), None);
+        // window:* requires extension:ui; unbacked domains need no permission.
+        assert_eq!(
+            required_permission("window", "minimize"),
+            Some("extension:ui")
+        );
+        assert_eq!(
+            required_permission("window", "create"),
+            Some("extension:ui")
+        );
+        assert_eq!(
+            required_permission("fs", "appendText"),
+            Some("filesystem:write")
+        );
+        assert_eq!(
+            required_permission("clipboard", "readImage"),
+            Some("clipboard:read")
+        );
+        assert_eq!(
+            required_permission("clipboard", "writeImage"),
+            Some("clipboard:write")
+        );
+        assert_eq!(
+            required_permission("clipboard", "hasImage"),
+            Some("clipboard:read")
+        );
         assert_eq!(required_permission("db", "query"), Some("database:read"));
         assert_eq!(required_permission("db", "execute"), Some("database:write"));
         assert_eq!(
@@ -5302,6 +6061,197 @@ mod tests {
         assert!(state
             .allowed_external_schemes_with_extra_dirs("remote-only", &[])
             .is_empty());
+    }
+
+    #[test]
+    fn fs_append_text_appends_without_read_permission_or_truncation() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        // Write initial content.
+        handle_fs(
+            &state,
+            "demo",
+            "writeText",
+            &json!({ "path": "log.txt", "content": "line1\n" }),
+        )
+        .unwrap();
+        // Append preserves existing content and adds new text atomically.
+        handle_fs(
+            &state,
+            "demo",
+            "appendText",
+            &json!({ "path": "log.txt", "content": "line2\n" }),
+        )
+        .unwrap();
+        let text = handle_fs(&state, "demo", "readText", &json!({ "path": "log.txt" })).unwrap();
+        assert_eq!(text, json!("line1\nline2\n"));
+        // Appending to a nonexistent file creates it.
+        handle_fs(
+            &state,
+            "demo",
+            "appendText",
+            &json!({ "path": "nested/new.txt", "content": "hello" }),
+        )
+        .unwrap();
+        let created = handle_fs(
+            &state,
+            "demo",
+            "readText",
+            &json!({ "path": "nested/new.txt" }),
+        )
+        .unwrap();
+        assert_eq!(created, json!("hello"));
+    }
+
+    #[test]
+    fn fs_binary_supports_compact_base64_wire_encoding_and_legacy_arrays() {
+        use base64::Engine;
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let raw = vec![0u8, 1, 2, 254, 255];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+
+        handle_fs(
+            &state,
+            "demo",
+            "writeBinary",
+            &json!({ "path": "bin.dat", "contentBase64": b64 }),
+        )
+        .unwrap();
+
+        let encoded = handle_fs(
+            &state,
+            "demo",
+            "readBinary",
+            &json!({ "path": "bin.dat", "encoding": "base64" }),
+        )
+        .unwrap();
+        assert_eq!(encoded, json!({ "encoding": "base64", "data": b64 }));
+
+        let legacy = handle_fs(&state, "demo", "readBinary", &json!({ "path": "bin.dat" })).unwrap();
+        assert_eq!(legacy, json!(raw));
+    }
+
+    #[test]
+    fn db_transactions_isolate_concurrent_tx_ids_and_ordinary_queries() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        handle_db(
+            &state,
+            "demo",
+            "execute",
+            &json!({ "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)" }),
+        )
+        .unwrap();
+
+        // Start two concurrent transactions on distinct txIds.
+        handle_db(&state, "demo", "beginTransaction", &json!({ "txId": "tx-1" })).unwrap();
+        handle_db(&state, "demo", "beginTransaction", &json!({ "txId": "tx-2" })).unwrap();
+        // Duplicate txId is rejected.
+        assert!(handle_db(&state, "demo", "beginTransaction", &json!({ "txId": "tx-1" })).is_err());
+
+        // Write inside tx-1; ordinary query must NOT see uncommitted rows yet.
+        handle_db(
+            &state,
+            "demo",
+            "txExecute",
+            &json!({ "txId": "tx-1", "sql": "INSERT INTO items (id, name) VALUES (1, 'a')" }),
+        )
+        .unwrap();
+        let outside = handle_db(&state, "demo", "query", &json!({ "sql": "SELECT * FROM items" }))
+            .unwrap();
+        assert_eq!(outside, json!([]));
+
+        // tx-2 can read independently and roll back without affecting tx-1.
+        let inside_tx2 = handle_db(
+            &state,
+            "demo",
+            "txQuery",
+            &json!({ "txId": "tx-2", "sql": "SELECT * FROM items" }),
+        )
+        .unwrap();
+        assert_eq!(inside_tx2, json!([]));
+        handle_db(&state, "demo", "rollback", &json!({ "txId": "tx-2" })).unwrap();
+
+        // Commit tx-1; now ordinary query sees row 1.
+        handle_db(&state, "demo", "commit", &json!({ "txId": "tx-1" })).unwrap();
+        let committed = handle_db(
+            &state,
+            "demo",
+            "query",
+            &json!({ "sql": "SELECT id, name FROM items" }),
+        )
+        .unwrap();
+        assert_eq!(committed, json!([{ "id": 1, "name": "a" }]));
+        assert!(state.db_transactions.read().is_empty());
+
+        // Using a closed txId fails cleanly.
+        assert!(handle_db(
+            &state,
+            "demo",
+            "txQuery",
+            &json!({ "txId": "tx-1", "sql": "SELECT 1" })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn network_helpers_parse_timeout_and_response_type() {
+        assert_eq!(extract_network_timeout_ms(&json!({})), None);
+        assert_eq!(extract_network_timeout_ms(&json!({ "timeout": 0 })), None);
+        assert_eq!(
+            extract_network_timeout_ms(&json!({ "timeout": 5000 })),
+            Some(5000)
+        );
+        assert_eq!(
+            extract_network_timeout_ms(&json!({ "timeout": 999_999 })),
+            Some(cognia_net::http_client::MAX_HTTP_TIMEOUT_MS)
+        );
+
+        let mut json_hdr = HashMap::new();
+        json_hdr.insert("Content-Type".into(), "application/json; charset=utf-8".into());
+        assert_eq!(
+            decode_network_response_body(r#"{"ok":true}"#.into(), &json_hdr, None).unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            decode_network_response_body(r#"{"ok":true}"#.into(), &json_hdr, Some("text")).unwrap(),
+            json!(r#"{"ok":true}"#)
+        );
+        assert!(decode_network_response_body("not-json".into(), &HashMap::new(), Some("json")).is_err());
+    }
+
+    #[tokio::test]
+    async fn shell_open_and_show_in_folder_reject_escaping_paths() {
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        for op in ["open", "showInFolder"] {
+            for bad in ["/etc/passwd", "../outside.txt", "C:\\Windows\\cmd.exe"] {
+                let err = handle_shell(None, &state, "demo", op, &json!({ "path": bad }))
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, "PERMISSION_DENIED", "op={op} path={bad}");
+            }
+            // Valid in-sandbox relative path passes containment and hits NOT_SUPPORTED headless.
+            let err = handle_shell(None, &state, "demo", op, &json!({ "path": "report.txt" }))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "NOT_SUPPORTED", "op={op}");
+        }
+    }
+
+    #[cfg(feature = "tauri-host")]
+    #[test]
+    fn clipboard_image_png_roundtrip_works() {
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let png = encode_rgba_png(&rgba, 2, 2).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        let (decoded, w, h) = decode_image_rgba(&png, Some("png")).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(decoded, rgba);
+        // Empty and invalid payloads fail cleanly.
+        assert!(decode_image_rgba(&[], Some("png")).is_err());
+        assert!(decode_image_rgba(b"not-a-png", Some("png")).is_err());
     }
 
 }

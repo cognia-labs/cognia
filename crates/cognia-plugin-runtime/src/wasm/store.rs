@@ -158,17 +158,25 @@ fn is_forbidden_preopen_candidate(path: &Path) -> bool {
         return true;
     }
     let lower = path.to_string_lossy().to_ascii_lowercase();
-    for forbidden in [".host-state", "/.ssh", "\\.ssh", "/.aws", "\\.aws", "/.gnupg", "\\.gnupg"] {
+    for forbidden in [
+        ".host-state",
+        "/.ssh",
+        "\\.ssh",
+        "/.aws",
+        "\\.aws",
+        "/.gnupg",
+        "\\.gnupg",
+    ] {
         if lower.contains(forbidden) {
             return true;
         }
     }
     if let Some(home) = dirs::home_dir() {
-        if path == home {
+        if home.starts_with(path) {
             return true;
         }
         if let Ok(home_canonical) = home.canonicalize() {
-            if path == home_canonical {
+            if home_canonical.starts_with(path) {
                 return true;
             }
         }
@@ -176,12 +184,17 @@ fn is_forbidden_preopen_candidate(path: &Path) -> bool {
     false
 }
 
-fn is_forbidden_preopen_path(path: &Path) -> bool {
-    let canonical = match path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => return true,
-    };
-    is_forbidden_preopen_candidate(&canonical)
+fn allowed_preopen_path(path: &Path, data_dir: &Path) -> Option<std::path::PathBuf> {
+    if !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    // The per-plugin data directory is nested inside the host's private
+    // state. An extra mount of any of its parents would expose that state.
+    if is_forbidden_preopen_candidate(&canonical) || data_dir.starts_with(&canonical) {
+        return None;
+    }
+    Some(canonical)
 }
 
 /// Construct a fresh `Store<HostState>` ready for component instantiation.
@@ -211,6 +224,7 @@ pub fn build_store(
         })?;
     }
     wasi_builder.preopened_dir(data_dir, "/", FsPerms::ReadWrite)?;
+    let canonical_data = data_dir.canonicalize()?;
     let mount_mode = ExtraMountMode::from_capabilities(&capabilities);
     let mut has_mountable_extra = false;
     for extra in extra_preopens {
@@ -225,18 +239,13 @@ pub fn build_store(
             }
             continue;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(extra) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                continue;
-            }
-        }
-        if is_forbidden_preopen_path(extra) {
+        let Some(approved) = allowed_preopen_path(extra, &canonical_data) else {
             log::warn!(
                 "[wasm.{plugin_id}] refusing forbidden extra preopen path: {}",
                 extra.display()
             );
             continue;
-        }
+        };
         has_mountable_extra = true;
         let extra_perms = match mount_mode {
             ExtraMountMode::ReadWrite => FsPerms::ReadWrite,
@@ -244,7 +253,7 @@ pub fn build_store(
             ExtraMountMode::None => continue,
         };
         let guest_path = format!("/extra/{}", sanitize_extra_label(extra));
-        wasi_builder.preopened_dir(extra, &guest_path, extra_perms)?;
+        wasi_builder.preopened_dir(approved, &guest_path, extra_perms)?;
     }
 
     let memory_bytes = (bounded_memory_mb as usize).saturating_mul(1024 * 1024);
@@ -473,7 +482,10 @@ mod tests {
 
         let store =
             build_store("mounts", data.path(), &extras, read_only.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadOnly));
+        assert_eq!(
+            store.data().extra_mount_mode,
+            Some(ExtraMountMode::ReadOnly)
+        );
         assert!(store.data().extra_mounts_match(&read_only));
         // Revoking filesystem:read or gaining filesystem:write invalidates the mount.
         assert!(!store.data().extra_mounts_match(&none));
@@ -482,7 +494,10 @@ mod tests {
 
         let store =
             build_store("mounts", data.path(), &extras, read_write.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadWrite));
+        assert_eq!(
+            store.data().extra_mount_mode,
+            Some(ExtraMountMode::ReadWrite)
+        );
         // A revoked or expired read/write grant leaves a read-write mount stale.
         assert!(!store.data().extra_mounts_match(&read_only));
         assert!(!store.data().extra_mounts_match(&write_only));
@@ -491,9 +506,11 @@ mod tests {
         // A non-forbidden path that does not exist yet still records mount mode so
         // creating it later + changing grants forces a store rebuild.
         let gone = [data.path().join("missing")];
-        let store =
-            build_store("mounts", data.path(), &gone, read_write.clone(), 1, 5000).unwrap();
-        assert_eq!(store.data().extra_mount_mode, Some(ExtraMountMode::ReadWrite));
+        let store = build_store("mounts", data.path(), &gone, read_write.clone(), 1, 5000).unwrap();
+        assert_eq!(
+            store.data().extra_mount_mode,
+            Some(ExtraMountMode::ReadWrite)
+        );
         assert!(!store.data().extra_mounts_match(&read_only));
 
         // No extra preopens declared at all: nothing to rebuild.
@@ -516,9 +533,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.data().call_timeout_ms, MAX_CALL_TIMEOUT_MS);
-        assert!(is_forbidden_preopen_path(Path::new("/")));
+        let data = tmp.path().canonicalize().unwrap().join("private");
+        assert!(allowed_preopen_path(tmp.path(), &data).is_none());
+        assert!(allowed_preopen_path(Path::new("/"), &data).is_none());
+        if let Some(home) = dirs::home_dir() {
+            if let Some(parent) = home.parent() {
+                assert!(allowed_preopen_path(parent, &data).is_none());
+            }
+        }
         let host_state = tmp.path().join(".host-state");
         std::fs::create_dir_all(&host_state).unwrap();
-        assert!(is_forbidden_preopen_path(&host_state));
+        assert!(allowed_preopen_path(&host_state, &data).is_none());
     }
 }

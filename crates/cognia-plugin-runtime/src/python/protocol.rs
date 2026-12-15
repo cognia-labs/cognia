@@ -153,17 +153,24 @@ pub fn python_host_scope(
     plugin_path: Option<&Path>,
     allow_network: bool,
 ) -> cognia_exec_sandbox::launcher::LaunchScope {
+    let canonical_or_raw = |p: &Path| {
+        std::fs::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut readable: Vec<String> = Vec::new();
     if let Some(dir) = host_script.parent() {
-        readable.push(dir.to_string_lossy().into_owned());
+        readable.push(canonical_or_raw(dir));
     }
     if let Some(dir) = plugin_path {
-        readable.push(dir.to_string_lossy().into_owned());
+        readable.push(canonical_or_raw(dir));
     }
     if let Some(prefix) = interpreter_prefix(interpreter_program) {
-        readable.push(prefix);
+        readable.push(canonical_or_raw(Path::new(&prefix)));
     }
-    let scratch = std::env::temp_dir().to_string_lossy().into_owned();
+    let scratch_path = std::env::temp_dir();
+    let scratch = canonical_or_raw(&scratch_path);
     cognia_exec_sandbox::launcher::LaunchScope {
         cwd: scratch.clone(),
         writable: vec![scratch],
@@ -196,6 +203,40 @@ pub fn interpreter_prefix(program: &str) -> Option<String> {
         return None;
     }
     Some(s.into_owned())
+}
+
+/// True when an OS sandbox launcher (`bwrap` on Linux, `sandbox-exec` on macOS)
+/// is available on this host.
+pub(crate) fn sandbox_backend_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Path::new("/usr/bin/sandbox-exec").exists()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        which_on_path("bwrap").is_some()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+/// Resolve the effective Python OS sandbox flag from an optional explicit user
+/// override:
+/// - `Some(true)` -> strict fail-closed sandbox;
+/// - `Some(false)` -> explicitly disabled;
+/// - `None` -> enabled automatically when an OS sandbox backend is available,
+///   otherwise gracefully degrades to unsandboxed with a warning message.
+pub(crate) fn resolve_sandboxed_mode(explicit: Option<bool>) -> (bool, Option<&'static str>) {
+    match explicit {
+        Some(flag) => (flag, None),
+        None if sandbox_backend_available() => (true, None),
+        None => (
+            false,
+            Some("OS sandbox backend unavailable on this host; running Python plugin unsandboxed"),
+        ),
+    }
 }
 
 /// Build the interpreter command, optionally wrapped in the OS sandbox
@@ -262,6 +303,26 @@ fn python_launch_prefix(
         &python_host_scope(host_script, program, plugin_path, allow_network),
         &empty_dir,
     ))
+}
+
+fn set_host_env(cmd: &mut Command, sandboxed: bool, env: HashMap<String, String>) {
+    cmd.env_clear();
+    for key in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.envs(scrub_host_env(sandboxed, env));
 }
 
 /// Drop code-injection env vars (`LD_PRELOAD`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`,
@@ -393,9 +454,23 @@ pub struct PluginHost {
     outbound_permits: Arc<parking_lot::Mutex<HashMap<u64, OwnedSemaphorePermit>>>,
     /// Epoch ms of the most recent request activity (for idle shutdown).
     pub last_activity: AtomicU64,
+    active_requests: AtomicU64,
     /// Set once stdout reaches EOF or `kill()` runs so callers can auto-demote
     /// and respawn a crashed/timed-out subprocess.
     exited: Arc<AtomicBool>,
+}
+
+// Includes requests waiting for the semaphore. Publish the completion timestamp
+// before the final decrement, including on failed writes and cancelled futures.
+struct RequestActivity<'a>(&'a PluginHost);
+
+impl Drop for RequestActivity<'_> {
+    fn drop(&mut self) {
+        self.0
+            .last_activity
+            .store(now_epoch_ms(), Ordering::Relaxed);
+        self.0.active_requests.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl PluginHost {
@@ -440,8 +515,8 @@ impl PluginHost {
             plugin_path.as_deref(),
             allow_network,
         )?;
-        cmd.envs(scrub_host_env(sandboxed, env))
-            .stdin(Stdio::piped())
+        set_host_env(&mut cmd, sandboxed, env);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -495,6 +570,7 @@ impl PluginHost {
             )),
             outbound_permits: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             last_activity: AtomicU64::new(now_epoch_ms()),
+            active_requests: AtomicU64::new(0),
             exited: Arc::new(AtomicBool::new(false)),
         });
 
@@ -673,6 +749,8 @@ impl PluginHost {
 
     /// Send one request and await its correlated reply.
     pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        self.active_requests.fetch_add(1, Ordering::AcqRel);
+        let _activity = RequestActivity(self);
         // Back-pressure: never closed, so acquire only fails on overflow —
         // treat that as a host error rather than panicking.
         let _permit = self
@@ -694,9 +772,7 @@ impl PluginHost {
             self.pending.lock().remove(&id);
             return Err(e);
         }
-        self.last_activity.store(now_epoch_ms(), Ordering::Relaxed);
-
-        let outcome = match tokio::time::timeout(timeout, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(result))) => Ok(result),
             Ok(Ok(Err(message))) => Err(PluginError::PythonHost(message)),
             // Sender dropped without a reply — reader task ended abnormally.
@@ -709,14 +785,14 @@ impl PluginHost {
                     timeout.as_secs()
                 )))
             }
-        };
-        // Completion bump: a long call must not read as idle time.
-        self.last_activity.store(now_epoch_ms(), Ordering::Relaxed);
-        outcome
+        }
     }
 
     /// Milliseconds since the last request activity on this host.
     pub fn idle_ms(&self) -> u64 {
+        if self.active_requests.load(Ordering::Acquire) > 0 {
+            return 0;
+        }
         now_epoch_ms().saturating_sub(self.last_activity.load(Ordering::Relaxed))
     }
 
@@ -914,7 +990,71 @@ mod tests {
 
     #[test]
     fn build_host_command_unsandboxed_always_ok() {
-        assert!(build_host_command(false, "python3", &[], Path::new("/tmp/h.py"), None, false).is_ok());
+        assert!(
+            build_host_command(false, "python3", &[], Path::new("/tmp/h.py"), None, false).is_ok()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn python_host_receives_only_explicit_and_launch_environment() {
+        for sandboxed in [true, false] {
+            let mut cmd = Command::new("/usr/bin/env");
+            cmd.env("NON_PLUGIN_HOST_CONFIGURATION", "unrelated");
+            set_host_env(
+                &mut cmd,
+                sandboxed,
+                HashMap::from([("PLUGIN_SETTING".into(), "on".into())]),
+            );
+            let output = cmd.output().await.unwrap();
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.lines().any(|line| line == "PLUGIN_SETTING=on"));
+            assert!(!text.contains("NON_PLUGIN_HOST_CONFIGURATION="));
+            assert!(!text.contains("CARGO_MANIFEST_DIR="));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_stream_preserves_the_first_rpc_error() {
+        let host = host_script();
+        let script = r#"
+import asyncio, runpy, sys
+pull = runpy.run_path(sys.argv[1])['_pull_stream']
+async def check(failure):
+    calls = []
+    async def request(method, params):
+        action = params['$stream']['action']
+        calls.append(action)
+        if action in (failure, 'close'):
+            raise RuntimeError(action)
+    pull.__globals__['_host_call'] = request
+    try:
+        await pull('ai.chat', []).__anext__()
+    except RuntimeError as exc:
+        assert str(exc) == failure
+    else:
+        raise AssertionError('expected RPC error')
+    assert calls == (['open'] if failure == 'open' else ['open', 'next', 'close'])
+asyncio.run(check('open'))
+asyncio.run(check('next'))
+"#;
+        let Some(interpreter) = interpreter_or_skip("stream error propagation") else {
+            return;
+        };
+        let mut argv = interpreter.argv_prefix.iter();
+        let output = std::process::Command::new(argv.next().unwrap())
+            .args(argv)
+            .args(["-c", script])
+            .arg(&host.path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -936,6 +1076,15 @@ mod tests {
         // Unsandboxed: nothing is dropped.
         let untouched: HashMap<_, _> = scrub_host_env(false, env).into_iter().collect();
         assert_eq!(untouched.len(), 3);
+    }
+
+    #[test]
+    fn resolve_sandboxed_mode_respects_explicit_and_defaults_to_backend_availability() {
+        assert_eq!(resolve_sandboxed_mode(Some(true)), (true, None));
+        assert_eq!(resolve_sandboxed_mode(Some(false)), (false, None));
+        let (effective, warning) = resolve_sandboxed_mode(None);
+        assert_eq!(effective, sandbox_backend_available());
+        assert_eq!(warning.is_some(), !sandbox_backend_available());
     }
 
     #[test]
@@ -1217,10 +1366,16 @@ for line in sys.stdin:
         .await
         .unwrap();
         let started = std::time::Instant::now();
-        let both = futures_util::future::join_all(
+        let requests = futures_util::future::join_all(
             (0..2).map(|_| host.request("ping", json!({}), CONTROL_TIMEOUT)),
-        )
-        .await;
+        );
+        let (both, ()) = tokio::join!(biased; requests, async {
+            // Simulate a request lasting longer than the idle budget.
+            assert!(!host.pending.lock().is_empty());
+            host.last_activity.store(0, Ordering::Relaxed);
+            assert_eq!(host.idle_ms(), 0);
+        });
+        assert!(host.idle_ms() < 10_000);
         for result in both {
             assert_eq!(result.unwrap(), Value::String("pong".into()));
         }

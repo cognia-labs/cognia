@@ -234,6 +234,27 @@ fn update_transaction_dir(
         .join(transaction_id))
 }
 
+/// An installed WASM plugin may be replaced before its first activation
+/// under this host. Preserve its writable tree while the old manifest is live.
+fn preserve_wasm_files(state: &PluginRuntimeState, plugin_id: &str) -> Result<()> {
+    let package = state.plugin_dir(plugin_id);
+    if !package.join("data").try_exists()? {
+        return Ok(());
+    }
+    for filename in ["plugin.json", "manifest.json"] {
+        let path = package.join(filename);
+        if path.is_file() {
+            let (manifest, parsed) = read_manifest(&path).map_err(PluginError::InvalidManifest)?;
+            if parsed.id == plugin_id && manifest["type"] == "wasm" {
+                crate::wasm::commands::wasm_data_dir(state, plugin_id)
+                    .map_err(PluginError::Internal)?;
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn installed_package_matches(package_dir: &Path, plugin_id: &str, version: &str) -> Result<bool> {
     let manifest_path = package_dir.join("plugin.json");
     if !manifest_path.is_file() {
@@ -756,6 +777,7 @@ pub(crate) fn install_archive_into_plugin_dir(
         .map_err(|_| PluginError::Internal("install commit lock poisoned".into()))?;
     ensure_install_not_pending(&plugin_dir)?;
     let previous = transaction.path().join("previous");
+    preserve_wasm_files(state, &plugin_id)?;
     if plugin_dir.exists() {
         fs::rename(&plugin_dir, &previous)
             .map_err(|e| PluginError::Internal(format!("stage previous {plugin_dir:?}: {e}")))?;
@@ -927,6 +949,7 @@ pub fn commit_staged_update_for_state(
             "update transaction was already committed".into(),
         ));
     }
+    preserve_wasm_files(state, plugin_id)?;
     fs::write(staged_path.join(INSTALL_TRANSACTION_FILE), transaction_id)?;
     fs::write(transaction_dir.join("ownership-required"), b"1")?;
     if plugin_dir.exists() {
@@ -1307,6 +1330,72 @@ mod tests {
         fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
         fs::write(source.path().join("index.js"), bytes).unwrap();
         stage_tree_install(&state.plugin_state_dir, source.path(), &manifest).unwrap()
+    }
+
+    #[test]
+    fn inactive_wasm_package_keeps_its_existing_files_at_first_update() {
+        for staged in [true, false] {
+            let root = TempDir::new().unwrap();
+            let state = make_state(&root);
+            let id = "demo.market";
+            let old = state.plugin_dir(id);
+            fs::create_dir_all(old.join("data")).unwrap();
+            fs::write(old.join("data/state"), b"previous").unwrap();
+            fs::write(
+                old.join("plugin.json"),
+                br#"{"id":"demo.market","type":"wasm","version":"1.0.0","wasmMain":"main.wasm"}"#,
+            )
+            .unwrap();
+            if staged {
+                let new = stage_test_tree(&state, b"new");
+                commit_staged_update_for_state(&state, id, &new).unwrap();
+                finalize_staged_update_for_state(&state, id, &new).unwrap();
+            } else {
+                let archive = make_tar_gz(&[
+                    ("demo.market/plugin.json", br#"{"id":"demo.market","type":"frontend","name":"Demo","version":"2.0.0","main":"index.js"}"#),
+                    ("demo.market/index.js", b"new"),
+                ]);
+                install_archive_into_plugin_dir(
+                    &state,
+                    id,
+                    "2.0.0",
+                    &archive,
+                    &DownloadIntegrity::none(),
+                )
+                .unwrap();
+            }
+            let data = crate::wasm::commands::wasm_data_dir(&state, id).unwrap();
+            assert_eq!(fs::read(data.join("state")).unwrap(), b"previous");
+        }
+    }
+
+    #[tokio::test]
+    async fn wasm_files_survive_replacement_and_rollback_until_uninstall() {
+        let root = TempDir::new().unwrap();
+        let state = make_state(&root);
+        let id = "demo.market";
+        let old = stage_test_tree(&state, b"old");
+        commit_staged_update_for_state(&state, id, &old).unwrap();
+        finalize_staged_update_for_state(&state, id, &old).unwrap();
+        let data = crate::wasm::commands::wasm_data_dir(&state, id).unwrap();
+        assert!(!data.starts_with(state.plugin_dir(id)));
+        fs::write(data.join("state"), b"persistent").unwrap();
+        for rollback in [true, false] {
+            let new = stage_test_tree(&state, b"new");
+            commit_staged_update_for_state(&state, id, &new).unwrap();
+            assert_eq!(fs::read(data.join("state")).unwrap(), b"persistent");
+            if rollback {
+                discard_staged_update_for_state(&state, id, &new).unwrap();
+            } else {
+                finalize_staged_update_for_state(&state, id, &new).unwrap();
+            }
+            let reopened = crate::wasm::commands::wasm_data_dir(&state, id).unwrap();
+            assert_eq!(fs::read(reopened.join("state")).unwrap(), b"persistent");
+        }
+        crate::lifecycle::plugin_uninstall_for_state(&state, id.into())
+            .await
+            .unwrap();
+        assert!(!data.exists());
     }
 
     #[test]
