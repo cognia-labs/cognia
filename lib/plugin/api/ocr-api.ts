@@ -38,7 +38,7 @@ import type { PluginSource } from "@/types/plugin"
 import type { PluginOcrAPI } from "@cognia/plugin-contract/lib/plugin/api/ocr-api"
 import { pluginExecutionContext } from "../core/invocation-identity"
 import { checkFileAccess, normalizeFsPath, relativePathWithinRoot } from "@/lib/files/permissions"
-import { decodeBase64 } from "@/lib/share/encoding"
+import { decodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import { openWorkspaceRoots } from "./workspace-api"
 export type { PluginOcrAPI } from "@cognia/plugin-contract/lib/plugin/api/ocr-api"
 

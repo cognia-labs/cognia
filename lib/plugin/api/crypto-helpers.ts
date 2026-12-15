@@ -6,7 +6,7 @@
  */
 
 import { getInstallEncryptionPassphrase } from "@/lib/data/backup-key"
-import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
+import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 
 const ALGORITHM = "AES-GCM"
 const KEY_LENGTH = 256

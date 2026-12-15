@@ -16,7 +16,7 @@ import { listen } from "@tauri-apps/api/event"
 import { nanoid } from "nanoid"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { saveExport } from "@/lib/files/save-export"
-import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
+import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { isPluginShortcutAvailable } from "@/lib/plugin/shortcuts/plugin-shortcut-bridge"
 import {
