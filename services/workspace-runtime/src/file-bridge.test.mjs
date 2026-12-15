@@ -78,3 +78,15 @@ test("quarantineDownloadFromPath streams from disk without reading into heap and
     /too large/
   )
 })
+
+test("parallel reservations share quota and a saved file cannot be saved again", async (t) => {
+  const { root } = await fixture(t)
+  const bridge = new WorkspaceFileBridge({ workspaceRoot: root, maxSessionDownloadBytes: 4 })
+  const outcomes = await Promise.allSettled(
+    [1, 2].map((n) => bridge.quarantineDownload("session", String(n), "safe"))
+  )
+  assert.equal(outcomes.filter((result) => result.status === "fulfilled").length, 1)
+  const [item] = bridge.listDownloads("session")
+  await bridge.saveDownload(item.id, "first")
+  await assert.rejects(bridge.saveDownload(item.id, "second"), /already saved/)
+})

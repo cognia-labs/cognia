@@ -42,6 +42,16 @@ async function assertSafeSaveTarget(target) {
       "Target directory does not exist"
     )
   }
+  // macOS system aliases /var and /tmp are not user-controlled links.
+  for (let dir = path.dirname(parent); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (process.platform === "darwin" && ["/var", "/tmp", "/etc"].includes(dir)) continue
+    if ((await fs.lstat(dir)).isSymbolicLink()) {
+      throw new RemoteBrowserError(
+        "browser_download_target_invalid",
+        "Target ancestor must not be a symbolic link"
+      )
+    }
+  }
   if (parentStat.isSymbolicLink()) {
     throw new RemoteBrowserError(
       "browser_download_target_invalid",
@@ -226,6 +236,11 @@ export class LocalDownloadTracker {
       target = await reserveUniquePath(this.downloadsDir, record.suggestedFilename)
       await download.saveAs(target)
       const stat = await fs.stat(target)
+      if (record.state !== "in_progress" || record.cancelRequested) {
+        await fs.rm(target, { force: true })
+        this.finish(record, "cancelled")
+        return
+      }
       record.filePath = target
       record.savedPath = target
       record.filename = path.basename(target)

@@ -751,6 +751,21 @@ test("assertLoopbackCdpEndpoint accepts only loopback DevTools addresses", () =>
   }
 })
 
+test("an old inventory read keeps its revision across a slow title lookup", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "revisions" })
+  const { page } = service.activeRecord(service.sessions.get("revisions"))
+  const slow = Promise.withResolvers()
+  page.title = () => slow.promise
+  const old = service.listPages("revisions")
+  const created = await service.createPage("revisions", "about:blank", { activate: false })
+  slow.resolve("slow")
+  const previous = await old
+  const current = await service.listPages("revisions")
+  assert.ok(previous[0].inventoryRevision < created.inventoryRevision)
+  assert.equal(current[0].inventoryRevision, created.inventoryRevision)
+})
+
 test("publishes pages.changed, dialog.opened and session.closed events", async (t) => {
   const { service, chromium, events } = await fixture(t)
   await service.createSession({ id: "s1" })
@@ -1065,6 +1080,14 @@ test("extension.open opens popup/options pages as tabs and validates ids and pat
   })
   assert.equal(opened.url, `chrome-extension://${id}/popup/index.html`)
   assert.equal(opened.active, true)
+  const background = await service.openExtensionPage("s1", {
+    extensionId: id,
+    page: "options",
+    path: "options.html",
+    activate: false,
+  })
+  assert.equal(background.active, false)
+  assert.equal((await service.listPages("s1")).find((p) => p.active).id, opened.id)
   for (const [payload, code] of [
     [{ extensionId: "UPPERCASE", page: "popup", path: "p.html" }, "extension_not_found"],
     [{ extensionId: id, page: "background", path: "p.html" }, "browser_option_invalid"],
@@ -3001,4 +3024,44 @@ test("fillCredential never leaks raw password text when Playwright fill fails (F
   })
   assert.deepEqual(outcome, { filled: false, username: null, reason: "fill_failed" })
   assert.equal(JSON.stringify(outcome).includes(secret), false)
+})
+
+test("local and cloud profile ids require a child directory name", async (t) => {
+  for (const { service } of [await fixture(t), await cloudFixture(t)]) {
+    for (const profileId of [".", "..", ""]) {
+      await assert.rejects(service.createSession({ id: "unsafe", profileId }), {
+        code: "browser_profile_invalid",
+      })
+    }
+  }
+})
+
+test("IPv6 loopback evaluation uses the bracketed URL hostname", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "ipv6" })
+  await chromium.launches[0].context._pages[0].goto("http://[::1]:3000/")
+  assert.equal((await service.evaluate("ipv6", "1+1")).ok, true)
+})
+
+test("failed restarts are tracked and release the profile and context", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "restart-fail" })
+  const session = service.sessions.get("restart-fail")
+  let closed = false
+  service.launchLocalContext = async () => {
+    session.context = {
+      close: async () => {
+        closed = true
+      },
+    }
+    throw Error("init failed")
+  }
+  const restarting = service.restartLocalSession(session, [])
+  const pending = service.pendingLaunches.size
+  await assert.rejects(restarting, /init failed/)
+  assert.equal(pending, 1)
+  assert.equal(service.pendingLaunches.size, 0)
+  assert.equal(closed, true)
+  assert.equal(service.sessions.size, 0)
+  assert.equal(service.profileOwners.size, 0)
 })

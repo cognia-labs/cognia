@@ -257,3 +257,36 @@ test("registers runtime-produced files as completed downloads", async (t) => {
   assert.equal(summary.size, 5)
   assert.equal(events.at(-1).download.savedPath, filePath)
 })
+
+test("cancel and delete remove files written by concurrent saveAs", async (t) => {
+  for (const action of ["cancel", "delete"]) {
+    const { tracker, dir } = await fixture(t)
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const download = new FakeDownload()
+    download.saveAs = async (path) => {
+      entered.resolve()
+      await release.promise
+      await fs.writeFile(path, "ok")
+    }
+    const settled = tracker.onPlaywrightDownload(download)
+    download.complete()
+    await entered.promise
+    await tracker[action](tracker.list()[0].id)
+    release.resolve()
+    await settled
+    assert.deepEqual(await fs.readdir(dir), [])
+  }
+})
+
+test("save refuses a symbolic link above the target parent", async (t) => {
+  const { tracker, dir } = await fixture(t)
+  const src = path.join(dir, "source")
+  await fs.writeFile(src, "ok")
+  const record = await tracker.addCompletedFile({ filePath: src, url: "about:blank" })
+  await fs.mkdir(path.join(dir, "folder"))
+  await fs.symlink(dir, path.join(dir, "alias"), "dir")
+  await assert.rejects(tracker.save(record.id, path.join(dir, "alias", "folder", "out")), {
+    code: "browser_download_target_invalid",
+  })
+})

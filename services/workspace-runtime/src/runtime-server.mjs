@@ -121,6 +121,7 @@ function browserAuditMetadata(type, payload = {}) {
   if (typeof payload.sessionId === "string") metadata.sessionId = payload.sessionId
   if (type === "browser.session.create") {
     metadata.sessionId = typeof payload.id === "string" ? payload.id : undefined
+    metadata.hasProxy = Boolean(payload.proxy)
     metadata.persistentProfile = typeof payload.profileId === "string"
     metadata.grantedDomains = Array.isArray(payload.grants)
       ? payload.grants.filter((domain) => typeof domain === "string")
@@ -141,9 +142,6 @@ function browserAuditMetadata(type, payload = {}) {
     } catch {
       metadata.navigationDomain = "invalid"
     }
-  } else if (type === "browser.session.create") {
-    // Record presence of proxy only; never log proxy URL or credentials.
-    metadata.hasProxy = Boolean(payload.proxy)
   } else if (
     (type === "browser.act" || type === "browser.act-at") &&
     typeof payload.action === "string"
@@ -278,8 +276,8 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
       browser.recordingControl(sessionId, action),
     "browser.recording.ref": ({ sessionId, selector }) =>
       browser.resolveRecordedTarget(sessionId, selector),
-    "browser.console": ({ sessionId }) => browser.readConsole(sessionId),
-    "browser.network": ({ sessionId }) => browser.readNetwork(sessionId),
+    "browser.console": ({ sessionId, readerId }) => browser.readConsole(sessionId, readerId),
+    "browser.network": ({ sessionId, readerId }) => browser.readNetwork(sessionId, readerId),
     "browser.back": ({ sessionId }) => browser.back(sessionId),
     "browser.forward": ({ sessionId }) => browser.forward(sessionId),
     "browser.reload": ({ sessionId }) => browser.reload(sessionId),
@@ -319,8 +317,13 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
     "browser.download.save": ({ sessionId, downloadId, targetPath }) =>
       browser.saveDownload(sessionId, downloadId, targetPath),
     "browser.extensions.reload": ({ extensionPaths }) => browser.reloadExtensions(extensionPaths),
-    "browser.extension.open": ({ sessionId, extensionId, page, path }) =>
-      browser.openExtensionPage(sessionId, { extensionId, page, path }),
+    "browser.extension.open": ({ sessionId, extensionId, page, path, activate }) =>
+      browser.openExtensionPage(sessionId, {
+        extensionId,
+        page,
+        path,
+        ...(activate === false ? { activate } : {}),
+      }),
     "browser.cookies.set": ({ sessionId, cookies }) => browser.setCookies(sessionId, cookies),
     "browser.cookies.list": ({ sessionId, domain }) => browser.listCookies(sessionId, { domain }),
     "browser.cookies.clear": ({ sessionId, domain }) => browser.clearCookies(sessionId, { domain }),
@@ -383,7 +386,8 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
       browser.drainSubmissions(sessionId, { waitMs }),
     "browser.submission.resolve": ({ sessionId, holdId, decision }) =>
       browser.resolveSubmission(sessionId, holdId, decision),
-    "browser.cancel": ({ sessionId }) => browser.cancelAction(sessionId),
+    "browser.cancel": ({ sessionId, controlEpoch }) =>
+      browser.cancelAction(sessionId, controlEpoch),
     ...(supervisor
       ? {
           // What `agent.spawn` would start, so the Host can refuse an agent
@@ -396,8 +400,9 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
             }),
           }),
           "agent.spawn": (payload) => supervisor.spawn(payload),
-          "agent.send": ({ id, message }) => supervisor.send(id, message),
-          "agent.kill": ({ id }) => supervisor.kill(id),
+          "agent.events": (payload) => supervisor.events(payload),
+          "agent.send": ({ id, message, streamId }) => supervisor.send(id, message, streamId),
+          "agent.kill": ({ id, streamId }) => supervisor.kill(id, streamId),
           "agent.kill-all": () => supervisor.killAll(),
           "agent.status": ({ id }) => supervisor.status(id),
           "agent.list": () => supervisor.list(),
@@ -424,11 +429,18 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
         typeof safePayload.pageId === "string" &&
         typeof safePayload.sessionId === "string" &&
         typeof browser.withPageTarget === "function"
-      const result = addressed
-        ? await browser.withPageTarget(safePayload.sessionId, safePayload.pageId, () =>
-            operation(safePayload)
-          )
-        : await operation(safePayload)
+      const invoke = () =>
+        addressed
+          ? browser.withPageTarget(safePayload.sessionId, safePayload.pageId, () =>
+              operation(safePayload)
+            )
+          : operation(safePayload)
+      const result =
+        safePayload.controlEpoch !== undefined &&
+        type !== "browser.cancel" &&
+        type.startsWith("browser.")
+          ? await browser.withControlEpoch(safePayload.sessionId, safePayload.controlEpoch, invoke)
+          : await invoke()
       if (shouldAudit) {
         eventJournal.publish({
           kind: "runtime.operation",

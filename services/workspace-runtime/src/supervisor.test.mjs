@@ -6,6 +6,87 @@ import test from "node:test"
 
 import { AgentSupervisor } from "./supervisor.mjs"
 
+test("streamed runs replay unacknowledged output and deliver the last bytes before exit", async (t) => {
+  const shared = []
+  const supervisor = new AgentSupervisor({ onEvent: (event) => shared.push(event) })
+  t.after(() => supervisor.close())
+  const spec = {
+    id: "reused",
+    command: process.execPath,
+    args: ["-e", "process.stdout.write('x'.repeat(2 ** 21) + 'tail'); process.stderr.write('end')"],
+    outputStream: true,
+  }
+  const { streamId } = await supervisor.spawn(spec)
+  assert.ok(streamId)
+  await waitFor(() => supervisor.agents.get(spec.id).child.stdout.isPaused())
+  const poll = (after) => supervisor.events({ id: spec.id, streamId, after })
+  const first = await poll(0)
+  assert.deepEqual(await poll(0), first)
+  const events = [...first]
+  while (events.at(-1)?.type !== "exit") events.push(...(await poll(events.at(-1).sequence)))
+  assert.deepEqual(await poll(events.at(-1).sequence), [])
+  const output = (type) =>
+    events
+      .filter((event) => event.type === type)
+      .map((e) => e.data)
+      .join("")
+  assert.equal(output("stdout"), "x".repeat(2 ** 21) + "tail")
+  assert.equal(output("stderr"), "end")
+  assert.equal(shared.length, 0)
+  assert.equal(supervisor.agents.get(spec.id).child, null)
+  const next = await supervisor.spawn({ ...spec, args: ["-e", "process.stdin.resume()"] })
+  assert.notEqual(next.streamId, streamId)
+  await assert.rejects(poll(0), { code: "agent_stream_gone" })
+  await supervisor.kill(spec.id, streamId)
+  await assert.rejects(supervisor.send(spec.id, "old", streamId), { code: "agent_stream_gone" })
+  assert.equal(supervisor.status(spec.id).state, "running")
+})
+
+test(
+  "shutdown drains a paused stream even after the client leaves",
+  { timeout: 10000 },
+  async () => {
+    const supervisor = new AgentSupervisor()
+    await supervisor.spawn({
+      id: "paused",
+      command: process.execPath,
+      args: ["-e", "process.stdout.write('x'.repeat(4 * 1024 * 1024))"],
+      outputStream: true,
+    })
+    await waitFor(() => supervisor.agents.get("paused").child.stdout.isPaused())
+    await supervisor.close()
+    assert.equal(supervisor.status("paused").state, "stopped")
+  }
+)
+
+test("raw stdout preserves arbitrary bytes across the control protocol", async () => {
+  const supervisor = new AgentSupervisor()
+  const id = "raw"
+  const { streamId } = await supervisor.spawn({
+    id,
+    command: process.execPath,
+    args: ["-e", "process.stdout.write(Buffer.from([255, 0, 10]))"],
+    outputStream: true,
+    rawStdout: true,
+  })
+  await supervisor.agents.get(id).done
+  const events = await supervisor.events({ id, streamId, after: 0 })
+  const chunk = events.find((event) => event.type === "stdout")
+  assert.equal(chunk.encoding, "base64")
+  assert.deepEqual([...Buffer.from(chunk.data, "base64")], [255, 0, 10])
+})
+
+test("completed agents keep only a bounded status history", async () => {
+  const supervisor = new AgentSupervisor()
+  for (let i = 0; i < 70; i++) {
+    await supervisor.spawn({ id: String(i), command: process.execPath, args: ["-e", ""] })
+    await supervisor.agents.get(String(i)).done
+  }
+  assert.equal(supervisor.list().length, 64)
+  assert.equal(supervisor.status("69").state, "stopped")
+  assert.equal(supervisor.status("0").state, "not_found")
+})
+
 test("supervisor supports repeated agent spawn/send/status/kill", async (t) => {
   const events = []
   const supervisor = new AgentSupervisor({ onEvent: (event) => events.push(event) })
@@ -20,6 +101,14 @@ test("supervisor supports repeated agent spawn/send/status/kill", async (t) => {
   await supervisor.send("agent-1", "ping\n")
   await waitFor(() =>
     events.some((event) => event.type === "stdout" && event.data.includes("echo:ping"))
+  )
+  // Callers following the Rust/Node host contract omit the trailing LF; supervisor must terminate lines.
+  await supervisor.send("agent-1", '{"type":"get_state"}')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert(
+    events.some(
+      (event) => event.type === "stdout" && event.data.includes('echo:{"type":"get_state"}\n')
+    )
   )
   await supervisor.kill("agent-1")
   assert.equal(supervisor.status("agent-1").state, "stopped")

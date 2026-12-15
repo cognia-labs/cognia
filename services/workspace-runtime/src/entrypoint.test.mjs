@@ -59,3 +59,20 @@ test("the image defines the runtime user with its own HOME and no longer uses pw
   assert.ok(dockerfile.lastIndexOf("ENV HOME=") > dockerfile.lastIndexOf("RUN "))
   assert.doesNotMatch(`${dockerfile}\n${entrypoint}`, /pwuser/)
 })
+
+test("secret handoff is restricted to the server group and rejects dot paths", async () => {
+  const entry = await fs.readFile(ENTRYPOINT, "utf8")
+  assert.ok(entry.includes(".|..|*[!A-Za-z0-9._-]*"))
+  assert.match(entry, /chown 0:10002/)
+  assert.match(entry, /chmod 0440/)
+  assert.doesNotMatch(entry, /0444/)
+  const manifests = await Promise.all(
+    ["deploy/k8s/workspace-runtime-template.yaml", "deploy/compose/docker-compose.t2.yml"].map(
+      (file) => fs.readFile(path.join(RUNTIME_DIR, "../..", file), "utf8")
+    )
+  )
+  for (const text of manifests) assert.doesNotMatch(text, /curl .*Bearer/)
+  assert.match(manifests[0], /runAsNonRoot: true/)
+  assert.match(manifests[0], /readOnlyRootFilesystem: true/)
+  assert.match(manifests[1], /group_add: \["10002"\]/)
+})

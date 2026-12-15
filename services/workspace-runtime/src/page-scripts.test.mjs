@@ -439,3 +439,15 @@ test("the overlay transport script turns every sentinel report hook into a no-op
   assert.equal(window.__cogniaSignal, undefined)
   assert.equal(window.__cogniaRuntimeDiagnostics, true)
 })
+
+test("formless buttons require explicit submit intent", () => {
+  const { document, eye, submit } = buildLoginDocument()
+  const { listeners, sent } = runCaptureScript(document)
+  eye.form = null
+  submit.form = null
+  listeners.get("click")({ target: eye })
+  listeners.get("click")({ target: new Element("div", { role: "button" }, 9) })
+  assert.equal(sent.length, 0)
+  listeners.get("click")({ target: submit })
+  assert.equal(sent.length, 1)
+})

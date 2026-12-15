@@ -7,7 +7,7 @@ import test from "node:test"
 
 import { RemoteChromiumService } from "./browser-service.mjs"
 import { WorkspaceFileBridge } from "./file-bridge.mjs"
-import { createRuntimeServer } from "./runtime-server.mjs"
+import { createDispatcher, createRuntimeServer } from "./runtime-server.mjs"
 import { DomainBlockedError } from "./network-policy.mjs"
 
 class FakeFrame {
@@ -138,8 +138,8 @@ class FakeElement {
   async fill(text) {
     this.calls.push(["fill", text])
   }
-  async pressSequentially(text) {
-    this.calls.push(["pressSequentially", text])
+  async type(text) {
+    this.calls.push(["type", text])
   }
   async selectOption(value) {
     this.calls.push(["selectOption", value])
@@ -149,9 +149,6 @@ class FakeElement {
   }
   async scrollIntoViewIfNeeded() {
     this.calls.push(["scrollIntoViewIfNeeded"])
-  }
-  async dragTo(target) {
-    this.calls.push(["dragTo", target.ref])
   }
   async screenshot() {
     this.calls.push(["screenshot"])
@@ -191,6 +188,8 @@ class FakePage extends EventEmitter {
       },
     }
     this.mouse = {
+      down: async () => this.mouseActions.push(["down"]),
+      up: async () => this.mouseActions.push(["up"]),
       wheel: async (deltaX, deltaY) => this.wheelEvents.push([deltaX, deltaY]),
       move: async (x, y) => this.mouseActions.push(["move", x, y]),
       click: async (x, y, opts) => this.mouseActions.push(["click", x, y, opts]),
@@ -666,11 +665,13 @@ test("uses native Playwright element actions for opaque snapshot refs", async (t
   const ref = snapshot.nodes[0].ref
   await service.act("session-1", ref, "click", { modifiers: ["ctrl"] })
   await service.act("session-1", ref, "double_click", {})
+  for (const [, options] of page.elements.get("e1").calls)
+    assert.ok(options.signal instanceof AbortSignal)
   await service.act("session-1", ref, "focus", {})
   await service.act("session-1", ref, "fill", { text: "Ada" })
   assert.deepEqual(page.elements.get("e1").calls, [
-    ["click", { modifiers: ["Control"] }],
-    ["dblclick", undefined],
+    ["click", { modifiers: ["Control"], signal: page.elements.get("e1").calls[0][1].signal }],
+    ["dblclick", { signal: page.elements.get("e1").calls[1][1].signal }],
     ["focus"],
     ["fill", "Ada"],
   ])
@@ -762,6 +763,54 @@ test("real overlay snapshots resolve to native Chromium actions in local and clo
       })
       const page = service.activeRecord(service.sessions.get("real-overlay")).page
       await page.goto("about:blank")
+      await page.setContent(
+        '<button disabled onclick="document.title=1">Wait</button><button>Wait</button>'
+      )
+      const blockedRef = (await service.snapshot("real-overlay")).nodes[0].ref
+      const click = service.act("real-overlay", blockedRef, "click", {}).catch((error) => error)
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      await service.cancelAction("real-overlay")
+      await page.evaluate(() => {
+        document.querySelector("button").disabled = false
+      })
+      assert.equal((await click).code, "browser_action_cancelled")
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      assert.equal(await page.title(), "")
+      assert.equal((await service.waitForText("real-overlay", "Wait")).ok, true)
+      await page.evaluate(() => {
+        document.querySelector("button").hidden = true
+      })
+      assert.equal((await service.waitForSelector("real-overlay", "button")).ok, true)
+      assert.equal(
+        (await service.waitForText("real-overlay", "Wait", { mode: "disappear", timeoutMs: 100 }))
+          .timedOut,
+        true
+      )
+      await page.evaluate(() => {
+        document.querySelectorAll("button").forEach((b) => (b.hidden = true))
+      })
+      assert.equal(
+        (await service.waitForSelector("real-overlay", "button", { mode: "disappear" })).ok,
+        true
+      )
+      assert.equal(
+        (
+          await service.waitForLoad("real-overlay", {
+            fromUrl: "about:blank",
+            targetUrl: "https://example.invalid/never",
+            timeoutMs: 100,
+          })
+        ).timedOut,
+        true
+      )
+      await page.evaluate(() => {
+        location.hash = "target"
+      })
+      assert.equal(
+        (await service.waitForLoad("real-overlay", { fromUrl: "about:blank", timeoutMs: 500 })).ok,
+        true
+      )
+      await page.goto("about:blank")
       await page.setContent(`
         <title>Overlay contract</title>
         <h1>Readable heading</h1>
@@ -796,6 +845,14 @@ test("real overlay snapshots resolve to native Chromium actions in local and clo
       assert.equal(typeof input.rect.width, "number")
       await service.act("real-overlay", input.ref, "fill", { text: "Ada" })
       assert.equal(await page.getByRole("textbox", { name: "Display name" }).inputValue(), "Ada")
+      await service.act("real-overlay", input.ref, "type", { text: "!" })
+      assert.equal(await page.getByRole("textbox", { name: "Display name" }).inputValue(), "Ada!")
+      const button = snapshot.nodes.find((node) => node.name === "Main action")
+      await service.drag("real-overlay", button.ref, input.ref)
+      assert.equal(
+        await page.evaluate(() => document.querySelector("button").dataset.clicked),
+        undefined
+      )
       for (const name of ["Main action", "Shadow action", "Frame action", "Cross-origin action"]) {
         // Exercise the child frame's own registry as well as the main overlay's recursive scan.
         const node = snapshot.nodes.find(
@@ -994,7 +1051,8 @@ test("creates an active page and performs native drag-and-drop", async (t) => {
   const snapshot = await service.snapshot("session-1")
   await service.drag("session-1", snapshot.nodes[0].ref, snapshot.nodes[0].ref)
   const page = chromium.launches[0].context.pages.at(-1)
-  assert.deepEqual(page.elements.get("e1").calls, [["dragTo", "e1"]])
+  assert.deepEqual(page.elements.get("e1").calls, [["hover"], ["hover"]])
+  assert.deepEqual(page.mouseActions, [["down"], ["up"]])
 })
 
 test("returns a pending dialog without hanging and resumes the native action after handling", async (t) => {
@@ -1006,6 +1064,7 @@ test("returns a pending dialog without hanging and resumes the native action aft
   page.elements.get("e1").nextDialog = dialog
 
   const action = await service.act("session-1", snapshot.nodes[0].ref, "click", {})
+  assert.deepEqual((await service.listPages("session-1"))[0].dialog, action.dialog)
   assert.deepEqual(action.dialog, {
     type: "prompt",
     message: "Your name?",
@@ -1035,6 +1094,7 @@ test("returns a pending dialog without hanging and resumes the native action aft
   const handled = await service.handleDialog("session-1", { accept: true, promptText: "Grace" })
   assert.equal(handled.ok, true)
   assert.equal(dialog.accepted, "Grace")
+  assert.equal((await service.listPages("session-1"))[0].dialog, undefined)
 })
 
 test("rejects a concurrent dialog-aware action instead of racing pending ownership", async (t) => {
@@ -1291,6 +1351,64 @@ test("never deletes outside the profiles root", async (t) => {
 })
 
 // ADR-0214: several tasks keep their own tabs in one session.
+
+test("queued opens recheck control after a takeover and do not poison the next open", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "queued" })
+  const session = service.sessions.get("queued")
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const newPage = session.context.newPage.bind(session.context)
+  session.context.newPage = async () => {
+    entered.resolve()
+    await gate.promise
+    return newPage()
+  }
+  const first = service.withControlEpoch("queued", 1, () => service.createPage("queued"))
+  await entered.promise
+  const second = service.withControlEpoch("queued", 1, () => service.createPage("queued"))
+  const results = Promise.allSettled([first, second])
+  const takeover = service.cancelAction("queued", 2)
+  gate.resolve()
+  await takeover
+  assert.deepEqual(
+    (await results).map((r) => r.reason?.code),
+    ["browser_action_cancelled", "browser_control_stale"]
+  )
+  await service.withControlEpoch("queued", 2, () => service.createPage("queued"))
+  assert.equal((await service.listPages("queued")).length, 2)
+})
+
+test("a burst of opens shares the creation lane up to the session limit", async (t) => {
+  const { service } = await fixture(t, { maxPages: 9 })
+  await service.createSession({ id: "burst" })
+  const results = await Promise.allSettled(
+    Array.from({ length: 9 }, () => service.createPage("burst", "about:blank", { activate: false }))
+  )
+  assert.deepEqual(
+    results.map((r) => (r.status === "fulfilled" ? "ok" : r.reason.code)),
+    [...Array(8).fill("ok"), "browser_page_quota_exceeded"]
+  )
+  assert.equal((await service.listPages("burst")).length, 9)
+})
+
+test("the last frame can report overflow even when no extra node reached the merger", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "last" })
+  const { page } = service.activeRecord(service.sessions.get("last"))
+  const child = new FakeFrame()
+  page.frames = () => [page.mainFrame, child]
+  page.mainFrame.evaluate = async () => JSON.stringify({ ok: true, snapshot: { nodes: [] } })
+  child.evaluate = async () =>
+    JSON.stringify({
+      ok: true,
+      snapshot: {
+        truncated: true,
+        nodes: Array.from({ length: 2000 }, (_, i) => ({ ref: "e" + i })),
+      },
+    })
+  assert.equal((await service.snapshot("last")).truncated, true)
+})
 
 test("an addressed operation acts on the named tab, not the one in front", async (t) => {
   const { service, chromium } = await fixture(t)
@@ -1926,4 +2044,174 @@ test("closeAll waits for an in-flight cloud create, which closes its Chromium in
   await closing
   assert.equal(service.sessions.size, 0)
   assert.equal(chromium.launches.closedBrowsers, 1)
+})
+
+test("page instances own snapshot and recording references, even at equal generations", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "tabs" })
+  const session = service.sessions.get("tabs")
+  const first = session.activePageId
+  const second = (await service.createPage("tabs")).id
+  const on = (id, op) => service.withPageTarget("tabs", id, op)
+  const refA = (await on(first, () => service.snapshot("tabs"))).nodes[0].ref
+  const refB = (await service.snapshot("tabs")).nodes[0].ref
+  assert.notEqual(refA, refB)
+  await assert.rejects(service.act("tabs", refA, "click", {}), { code: "browser_stale_ref" })
+  await on(first, () => service.act("tabs", refA, "click", {}))
+  for (const record of session.pages.values()) record.page.mainFrame.evaluate = async () => "e1"
+  const rec = (id) => on(id, () => service.resolveRecordedTarget("tabs", "#submit"))
+  assert.notEqual(await rec(first), await rec(second))
+})
+
+test("overlapping snapshots do not publish one another's references", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "scan" })
+  const frame = service.activeRecord(service.sessions.get("scan")).page.mainFrame
+  let n = 0
+  frame.evaluate = async () => {
+    const index = ++n
+    await new Promise((resolve) => setImmediate(resolve))
+    return JSON.stringify({ ok: true, snapshot: { nodes: [{ ref: "e1", name: String(index) }] } })
+  }
+  const [a, b] = await Promise.all([service.snapshot("scan"), service.snapshot("scan")])
+  assert.equal(a.nodes[0].name, "1")
+  assert.equal(b.nodes[0].name, "2")
+  assert.equal(b.generation, a.generation + 1)
+  assert.notEqual(a.nodes[0].ref, b.nodes[0].ref)
+  assert(!service.references.has(a.nodes[0].ref))
+  assert(service.references.has(b.nodes[0].ref))
+})
+
+test("child frame scans overlap in bounded batches and commit in page order", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "batches" })
+  const { page } = service.activeRecord(service.sessions.get("batches"))
+  let running = 0
+  let peak = 0
+  const frames = [page.mainFrame, ...Array.from({ length: 10 }, () => new FakeFrame())]
+  page.frames = () => frames
+  frames.forEach((frame, index) => {
+    frame.evaluate = async () => {
+      peak = Math.max(peak, ++running)
+      await new Promise((resolve) => setTimeout(resolve, index % 2 ? 5 : 0))
+      running--
+      return JSON.stringify({ ok: true, snapshot: { nodes: [{ name: String(index), ref: "e1" }] } })
+    }
+  })
+  const snap = await service.snapshot("batches")
+  assert(peak > 1 && peak <= 4)
+  assert.deepEqual(
+    snap.nodes.map((n) => n.name),
+    frames.map((_, index) => String(index))
+  )
+  for (const [index, node] of snap.nodes.entries())
+    assert.equal(service.references.get(node.ref).frame, frames[index])
+})
+
+test("the snapshot budget applies across frames and skips work beyond the limit", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "budget" })
+  const { page } = service.activeRecord(service.sessions.get("budget"))
+  let reads = 0
+  const frames = [page.mainFrame, new FakeFrame(), new FakeFrame()]
+  page.frames = () => frames
+  for (const frame of frames)
+    frame.evaluate = async () => {
+      reads++
+      return JSON.stringify({
+        ok: true,
+        snapshot: { nodes: Array.from({ length: 1200 }, (_, i) => ({ ref: "e" + i })) },
+      })
+    }
+  const snapshot = await service.snapshot("budget")
+  assert.equal(snapshot.nodes.length, 2000)
+  assert.equal(snapshot.truncated, true)
+  assert.equal(service.references.size, 2000)
+  assert.equal(reads, 2)
+})
+
+test("diagnostic readers advance independently without keeping idle pages alive", async (t) => {
+  let clock = 10
+  const { service } = await fixture(t, { now: () => clock })
+  await service.createSession({ id: "logs" })
+  const session = service.sessions.get("logs")
+  const { page } = service.activeRecord(session)
+  const before = session.lastActivityAt
+  const dispatch = createDispatcher(service, null, null, { publish() {} })
+  const read = (readerId) => dispatch("browser.console", { sessionId: "logs", readerId })
+  clock += 100
+  page.emit("console", { type: () => "warn", text: () => "once" })
+  assert.equal((await read("dock"))[0].text, "once")
+  assert.deepEqual(await read("dock"), [])
+  assert.equal((await read())[0].text, "once")
+  assert.equal(session.lastActivityAt, before)
+})
+
+test("handoff fences an older in-flight input and subsequent stale commands", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "handoff" })
+  const dispatch = createDispatcher(service, null, null, { publish() {} })
+  const sessionId = "handoff"
+  const sends = []
+  let resume
+  service.emulationSession = () =>
+    new Promise((resolve) => {
+      resume = () => resolve({ send: (op) => sends.push(op) })
+    })
+  const input = { kind: "key", payload: { type: "keyDown", key: "A" } }
+  const older = dispatch("browser.input", { sessionId, input, controlEpoch: 1 })
+  await new Promise((resolve) => setImmediate(resolve))
+  const take = dispatch("browser.cancel", { sessionId, controlEpoch: 2 })
+  resume()
+  await assert.rejects(older, { code: "browser_control_stale" })
+  await take
+  assert.deepEqual(sends, [])
+  await assert.rejects(
+    dispatch("browser.press-key", { sessionId, controlEpoch: 1, key: "Enter" }),
+    { code: "browser_control_stale" }
+  )
+  await dispatch("browser.press-key", { sessionId, controlEpoch: 2, key: "Enter" })
+})
+
+test("cloud frames allow two deliveries in flight and retain only the newest unacknowledged change", async (t) => {
+  const { service } = await fixture(t)
+  await service.createSession({ id: "frames" })
+  const frames = []
+  await service.startScreencast("frames", (bytes) => frames.push(bytes))
+  const cdp = service.sessions.get("frames").screencast.cdp
+  for (const sessionId of [1, 2, 3, 4])
+    cdp.emit("Page.screencastFrame", {
+      sessionId,
+      data: Buffer.from(String(sessionId)).toString("base64"),
+    })
+  assert.equal(frames.length, 2)
+  const seq = frames[0].readUInt32BE(4)
+  const latest = frames[1].readUInt32BE(4)
+  // Long polling returns only the newest frame. Its ACK must clear both slots.
+  assert.equal(await service.ackScreencastFrame("frames", latest), true)
+  assert.equal(frames.length, 3)
+  assert.equal(frames[2].subarray(24).toString(), "4")
+  assert.equal(await service.ackScreencastFrame("frames", seq), false)
+  assert.equal(await service.ackScreencastFrame("frames", latest), false)
+  cdp.emit("Page.screencastFrame", { sessionId: 5, data: Buffer.from("5").toString("base64") })
+  assert.equal(frames.length, 4)
+  assert.equal(await service.ackScreencastFrame("frames", frames[2].readUInt32BE(4)), true)
+  assert.equal(await service.ackScreencastFrame("frames", frames[3].readUInt32BE(4)), true)
+})
+
+test("failed context close still cleans browser and quarantine files", async (t) => {
+  const { service, chromium } = await fixture(t)
+  await service.createSession({ id: "closing" })
+  const cleanup = []
+  chromium.launches[0].context.close = async () => {
+    throw Error("close failed")
+  }
+  chromium.launches[0].browser.close = async () => {
+    cleanup.push("browser")
+  }
+  service.fileBridge.cleanupSession = async () => {
+    cleanup.push("files")
+  }
+  await assert.rejects(service.closeSession("closing"), /close failed/)
+  assert.deepEqual(cleanup, ["browser", "files"])
 })

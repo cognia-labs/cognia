@@ -12,6 +12,7 @@ import {
   LocalNetworkPolicy,
   NetworkPolicy,
   normalizeProxyConfig,
+  proxyResolverRule,
   redactProxyConfig,
 } from "./network-policy.mjs"
 import { WarmBrowserPool } from "./warm-pool.mjs"
@@ -151,6 +152,8 @@ function isViewerViewportPayload(payload) {
  */
 const FIT_CHECK_INTERVAL_MS = 150
 
+const MAX_SNAPSHOT_NODES = 2000
+const MAX_FRAME_SCANS = 4
 const MAX_TRACKED_REQUESTS = 200
 const MAX_DIAGNOSTIC_ENTRIES = 500
 const MAX_DIAGNOSTIC_BYTES = 256 * 1024
@@ -176,12 +179,26 @@ function appendDiagnostic(record, kind, entry) {
   }
 }
 
-function drainDiagnostics(record, kind) {
-  const entries = record[kind].splice(0)
-  const dropped = record.diagnosticDropped?.[kind] ?? 0
-  if (dropped && entries.length) entries[0].droppedBefore = dropped
-  if (record.diagnosticBytes) record.diagnosticBytes[kind] = 0
-  if (record.diagnosticDropped) record.diagnosticDropped[kind] = 0
+// Cursors count appended entries, including those evicted by the byte budget.
+// One unlabelled Agent and independent observers share the same bounded data.
+function readDiagnostics(record, kind, readerId) {
+  const cursors = (record.diagnosticCursors ??= { console: new Map(), network: new Map() })[kind]
+  const start = record.diagnosticDropped?.[kind] ?? 0
+  const cursor = cursors.get(readerId) ?? 0
+  const entries = record[kind].slice(Math.max(0, cursor - start))
+  if (cursor < start && entries.length)
+    entries[0] = { ...entries[0], droppedBefore: start - cursor }
+  cursors.delete(readerId)
+  cursors.set(readerId, start + record[kind].length)
+  // Viewer instances can reconnect with a different id. Never evict the Agent.
+  if (cursors.size > 16) {
+    for (const key of cursors.keys()) {
+      if (key !== undefined) {
+        cursors.delete(key)
+        break
+      }
+    }
+  }
   return entries
 }
 
@@ -286,22 +303,26 @@ function normalizeRecordingSteps(raw) {
   })
 }
 
-function pageSummary(record, pageId, activePageId) {
-  return Promise.all([record.page.title(), Promise.resolve(record.page.url())]).then(
-    ([title, url]) => ({
-      id: pageId,
-      // Chromium commits this internal document after a network failure. It is
-      // not an address the user can revisit; retain the main-frame destination.
-      url: url.startsWith("chrome-error:") ? record.navigationUrl : url,
-      title,
-      active: pageId === activePageId,
-      ...(record.loading !== undefined ? { loading: record.loading } : {}),
-      ...(record.loadError ? { loadError: record.loadError } : {}),
-      ...(record.openerPageId ? { openerId: record.openerPageId } : {}),
-      ...(record.zoom !== undefined ? { zoom: record.zoom } : {}),
-      ...(record.fitToWidth !== undefined ? { fitToWidth: record.fitToWidth } : {}),
-    })
-  )
+async function pageSummary(record, pageId, activePageId, inventoryRevision) {
+  const url = record.page.url()
+  // Chromium blocks page evaluations while an application dialog is open.
+  const title = record.pendingDialog ? (record.lastTitle ?? "") : await record.page.title()
+  record.lastTitle = title
+  return {
+    id: pageId,
+    ...(inventoryRevision !== undefined ? { inventoryRevision } : {}),
+    // Chromium commits this internal document after a network failure. It is
+    // not an address the user can revisit; retain the main-frame destination.
+    url: url.startsWith("chrome-error:") ? record.navigationUrl : url,
+    title,
+    active: pageId === activePageId,
+    ...(record.pendingDialog ? { dialog: record.pendingDialog.metadata } : {}),
+    ...(record.loading !== undefined ? { loading: record.loading } : {}),
+    ...(record.loadError ? { loadError: record.loadError } : {}),
+    ...(record.openerPageId ? { openerId: record.openerPageId } : {}),
+    ...(record.zoom !== undefined ? { zoom: record.zoom } : {}),
+    ...(record.fitToWidth !== undefined ? { fitToWidth: record.fitToWidth } : {}),
+  }
 }
 
 /**
@@ -318,6 +339,13 @@ function pageSummary(record, pageId, activePageId) {
  * its meaning.
  */
 const pageTarget = new AsyncLocalStorage()
+const controller = new AsyncLocalStorage()
+
+function checkControl(session, epoch = controller.getStore()?.epoch) {
+  if (epoch !== undefined && (!Number.isSafeInteger(epoch) || epoch < session.controlEpoch)) {
+    throw new RemoteBrowserError("browser_control_stale", "Control has changed")
+  }
+}
 
 /**
  * The per-page half of the action bookkeeping: an in-flight action, the
@@ -334,7 +362,12 @@ function newActionLane() {
 }
 
 function assertProfileId(profileId) {
-  if (!/^[a-zA-Z0-9._-]{1,128}$/.test(profileId)) {
+  if (
+    typeof profileId !== "string" ||
+    profileId === "." ||
+    profileId === ".." ||
+    !/^[a-zA-Z0-9._-]{1,128}$/.test(profileId)
+  ) {
     throw new RemoteBrowserError("browser_profile_invalid", "Browser profile id is invalid")
   }
 }
@@ -735,7 +768,8 @@ export class RemoteChromiumService {
     const createdAt = this.now()
     return {
       kind: "cloud",
-      refNamespace: ++this.refNamespaceSeq,
+      controlEpoch: 0,
+      controlledOperations: new Set(),
       profileId: null,
       proxy: null,
       proxyConfig: null,
@@ -744,6 +778,7 @@ export class RemoteChromiumService {
       ownsBrowser: false,
       context: null,
       pages: new Map(),
+      inventoryRevision: 0,
       pageIds: new WeakMap(),
       activePageId: null,
       requests: new Map(),
@@ -778,6 +813,8 @@ export class RemoteChromiumService {
       // Actions that address no existing page yet (`browser.page.create`).
       // Every page record carries its own lane (`newActionLane`).
       actionLane: newActionLane(),
+      pageOpenTail: Promise.resolve(),
+      pendingPageOpens: 0,
       closing: false,
       restarting: false,
       pagesChangedTimer: null,
@@ -965,7 +1002,7 @@ export class RemoteChromiumService {
     if (this.mode !== "cloud" || this.shuttingDown || this.warmPool.maxSize <= 0) return false
     const proxy = normalizeProxyConfig(proxyInput)
     const policy = this.networkPolicyFactory()
-    const resolverRules = await policy.resolverRules([])
+    const resolverRules = await policy.resolverRules([], proxy)
     const launchOptions = this.cloudLaunchOptions(resolverRules, proxy)
     const key = this.cloudLaunchKey(resolverRules, proxy)
     return this.warmPool.prewarm(key, () => this.chromium.launch(launchOptions))
@@ -979,6 +1016,7 @@ export class RemoteChromiumService {
     const { id, profileId = null, grants = [], proxy: rawProxy = null } = options
     if (typeof id !== "string" || !id) throw invalidOption("Session id is required")
     this.assertNotShuttingDown()
+    if (profileId !== null) assertProfileId(profileId)
     const proxy = normalizeProxyConfig(rawProxy)
     const local = this.parseLocalOptions(options)
     if (isDocumentViewerProfile(profileId) && options.purpose !== "document-viewer") {
@@ -1054,7 +1092,7 @@ export class RemoteChromiumService {
     let resolverRules
     try {
       policy = this.networkPolicyFactory()
-      resolverRules = await policy.resolverRules(grants)
+      resolverRules = await policy.resolverRules(grants, proxy)
     } catch (error) {
       releaseProfile()
       throw error
@@ -1245,6 +1283,8 @@ export class RemoteChromiumService {
     await fs.mkdir(this.stagingRoot, { recursive: true, mode: 0o700 })
     await fs.mkdir(session.downloadsDir, { recursive: true })
     const args = ["--no-first-run", "--no-default-browser-check"]
+    const proxyRule = await proxyResolverRule(session.proxyConfig)
+    if (proxyRule) args.push(`--host-resolver-rules=${proxyRule}`)
     if (session.renderScale > 1) args.push(`--force-device-scale-factor=${session.renderScale}`)
     if (!session.disableExtensions && session.extensionPaths.length > 0) {
       const list = session.extensionPaths.join(",")
@@ -1451,6 +1491,7 @@ export class RemoteChromiumService {
     }
     if (session.activePageId !== pageId) {
       session.activePageId = pageId
+      session.inventoryRevision++
       this.schedulePagesChanged(session)
     }
     await this.retargetScreencast(session)
@@ -1766,15 +1807,19 @@ export class RemoteChromiumService {
     session.pagesChangedTimer = setTimeout(() => {
       session.pagesChangedTimer = null
       if (session.closing || !this.sessions.has(session.id)) return
+      // The title reads may outlive a page creation, close or activation.
+      const revision = session.inventoryRevision
       void this.pageSummaries(session)
-        .then((pages) =>
+        .then((pages) => {
+          if (revision !== session.inventoryRevision || session.closing) return
           this.emit({
             type: "pages.changed",
             sessionId: session.id,
+            ...(session.kind === "local" ? { inventoryRevision: revision } : {}),
             pages,
             activePageId: session.activePageId,
           })
-        )
+        })
         .catch(() => undefined)
     }, this.eventDebounceMs)
     session.pagesChangedTimer.unref?.()
@@ -1783,7 +1828,12 @@ export class RemoteChromiumService {
   pageSummaries(session) {
     return Promise.all(
       [...session.pages.entries()].map(([pageId, record]) =>
-        pageSummary(record, pageId, session.activePageId)
+        pageSummary(
+          record,
+          pageId,
+          session.activePageId,
+          session.kind === "local" ? session.inventoryRevision : undefined
+        )
       )
     )
   }
@@ -1800,7 +1850,10 @@ export class RemoteChromiumService {
       page,
       navigationUrl: page.url(),
       ...(session.purpose === "document-viewer" ? { loading: false } : {}),
+      // Allocate per page instance, including reopened tabs and restarted sessions.
+      refNamespace: ++this.refNamespaceSeq,
       generation: 0,
+      documentVersion: 0,
       cdp: null,
       emulationCdp: null,
       openerPageId: null,
@@ -1812,6 +1865,7 @@ export class RemoteChromiumService {
     }
     session.pageIds.set(page, pageId)
     session.pages.set(pageId, record)
+    session.inventoryRevision++
     // A new page takes the front only when nothing has it yet. Who else gets
     // it is decided by whoever opened the page: `createPage` (when asked to
     // activate) and a popup whose opener was in front (`adoptOpener`). A tab
@@ -1853,6 +1907,7 @@ export class RemoteChromiumService {
       if (session.pendingFileChooser?.pageId === pageId) session.pendingFileChooser = null
       session.humanKeyboardInputPages.delete(pageId)
       session.pages.delete(pageId)
+      session.inventoryRevision++
       this.invalidatePage(session.id, pageId)
       if (session.activePageId === pageId) {
         session.activePageId = session.pages.keys().next().value ?? null
@@ -1900,6 +1955,8 @@ export class RemoteChromiumService {
     })
     page.on("framenavigated", (frame) => {
       if (frame !== pageMainFrame(page)) return
+      record.documentVersion++
+      this.invalidatePage(session.id, pageId)
       record.viewerFind = null
       const url = page.url()
       const pending = record.pendingDocument
@@ -1962,6 +2019,7 @@ export class RemoteChromiumService {
         },
       }
       record.pendingDialog = pending
+      this.schedulePagesChanged(session)
       this.emit({
         type: "dialog.opened",
         sessionId: session.id,
@@ -2101,14 +2159,35 @@ export class RemoteChromiumService {
    */
   async createPage(sessionId, url = "about:blank", { activate = true } = {}) {
     const session = this.requireSession(sessionId)
-    if (session.pages.size >= this.maxPages) {
+    // Opens share one dialog lane. Bound the queue by the session budget and
+    // recheck both capacity and control when each caller reaches the front.
+    if (session.pendingPageOpens >= this.maxPages || session.pages.size >= this.maxPages) {
       throw new RemoteBrowserError("browser_page_quota_exceeded", "Page quota exceeded")
     }
+    session.pendingPageOpens++
+    const opening = session.pageOpenTail.then(() => this.openPage(session, url, activate))
+    session.pageOpenTail = opening.then(
+      () => undefined,
+      () => undefined
+    )
+    try {
+      return await opening
+    } finally {
+      session.pendingPageOpens--
+    }
+  }
+
+  async openPage(session, url, activate) {
+    checkControl(session)
+    if (session.closing || session.restarting || this.sessions.get(session.id) !== session)
+      throw new RemoteBrowserError("browser_session_not_found", "Session was closed")
+    if (session.pages.size >= this.maxPages)
+      throw new RemoteBrowserError("browser_page_quota_exceeded", "Page quota exceeded")
     if (url !== "about:blank") await this.authorizeUrl(session, url)
     return this.runActionWithDialog(
       session,
       0,
-      async () => {
+      async (signal) => {
         let page
         let pageId
         if (session.kind === "user-chrome") {
@@ -2121,11 +2200,25 @@ export class RemoteChromiumService {
         }
         if (!pageId)
           throw new RemoteBrowserError("browser_page_quota_exceeded", "Page quota exceeded")
-        if (url !== "about:blank") await page.goto(url, { waitUntil: "domcontentloaded" })
-        if (activate) await this.setActivePage(session, pageId)
-        this.schedulePagesChanged(session)
-        const record = session.pages.get(pageId)
-        return pageSummary(record, pageId, session.activePageId)
+        try {
+          signal.throwIfAborted()
+          if (url !== "about:blank") await page.goto(url, { waitUntil: "domcontentloaded", signal })
+          signal.throwIfAborted()
+          if (activate) await this.setActivePage(session, pageId)
+          this.schedulePagesChanged(session)
+          const record = session.pages.get(pageId)
+          const summary = await pageSummary(
+            record,
+            pageId,
+            session.activePageId,
+            session.kind === "local" ? session.inventoryRevision : undefined
+          )
+          signal.throwIfAborted()
+          return summary
+        } catch (error) {
+          if (signal.aborted) await page.close().catch(() => undefined)
+          throw error
+        }
       },
       session.actionLane
     )
@@ -2136,10 +2229,10 @@ export class RemoteChromiumService {
     const { pageId, page, record } = this.activeRecord(session)
     const fromUrl = page.url()
     await this.authorizeUrl(session, url)
-    return this.runActionWithDialog(session, record.generation, async () => {
+    return this.runActionWithDialog(session, record.generation, async (signal) => {
       session.lastBlockedError = null
       try {
-        await page.goto(url, { waitUntil: "domcontentloaded" })
+        await page.goto(url, { waitUntil: "domcontentloaded", signal })
       } catch (error) {
         if (session.lastBlockedError) throw session.lastBlockedError
         throw error
@@ -2156,15 +2249,48 @@ export class RemoteChromiumService {
     })
   }
 
+  // The overlay replaces its own native ref map during each scan. Serialize
+  // only writers on this page. Taking turns publishing results alone is too late.
+  async scanReferences(session, scan) {
+    const { pageId, record } = this.activeRecord(session)
+    const documentVersion = record.documentVersion
+    const previous = record.scan
+    const { promise, resolve } = Promise.withResolvers()
+    record.scan = promise
+    const check = () => {
+      if (
+        session.pages.get(pageId) !== record ||
+        record.documentVersion !== documentVersion ||
+        this.sessions.get(session.id) !== session ||
+        session.closing
+      ) {
+        throw new RemoteBrowserError("browser_stale_ref", "Page changed during reference scan")
+      }
+    }
+    try {
+      if (previous) await previous
+      check()
+      this.invalidatePage(session.id, pageId)
+      return await scan(pageId, record, ++record.generation, check)
+    } finally {
+      if (record.scan === promise) record.scan = null
+      resolve()
+    }
+  }
+
   async snapshot(sessionId, options = {}) {
     const session = this.requireSession(sessionId)
-    const { pageId, record } = this.activeRecord(session)
-    record.generation += 1
-    this.invalidatePage(sessionId, pageId)
+    return this.scanReferences(session, (pageId, record, generation, check) =>
+      this.scanSnapshot(session, pageId, record, generation, check, options)
+    )
+  }
+
+  async scanSnapshot(session, pageId, record, generation, check, options) {
+    const sessionId = session.id
     const nodes = []
     const references = new Map()
     let url = record.page.url()
-    let title = await record.page.title()
+    let title
     const mainFrame = pageMainFrame(record.page)
     const snapOptsJson = JSON.stringify({
       includeText: !!options.includeText,
@@ -2175,12 +2301,10 @@ export class RemoteChromiumService {
     let clippedAbove = 0
     let clippedBelow = 0
     let clippedTotal = 0
-    for (const frame of record.page.frames()) {
+    let truncated = false
+    const readFrame = async (frame) => {
       const isMain = frame === mainFrame
-      if (!isMain && typeof frame.isDetached === "function" && frame.isDetached()) continue
-      const frameIndex = isMain ? 0 : ++childFrameIndex
-      let frameSeq = 0
-      let frameSnapshot
+      if (!isMain && frame.isDetached?.()) return null
       try {
         const envelope = parseEnvelope(
           await frame.evaluate(
@@ -2196,53 +2320,87 @@ export class RemoteChromiumService {
         if (envelope?.ok !== true || !Array.isArray(envelope.snapshot?.nodes)) {
           throw new Error(envelope?.error || "Invalid browser snapshot envelope")
         }
-        frameSnapshot = envelope.snapshot
+        return envelope.snapshot
       } catch (error) {
+        if (!isMain && frame.isDetached?.()) return null
         throw new RemoteBrowserError(
           "browser_snapshot_failed",
           error instanceof Error ? error.message : String(error)
         )
       }
-      if (frame === mainFrame) {
-        url = frameSnapshot.url || url
-        title = frameSnapshot.title || title
+    }
+    const frames = record.page.frames()
+    for (let offset = 0; offset < frames.length;) {
+      const remaining = MAX_SNAPSHOT_NODES - nodes.length
+      if (!remaining) {
+        truncated = true
+        break
       }
-      if (frameSnapshot.clipped && typeof frameSnapshot.clipped === "object") {
-        clippedAbove += Number(frameSnapshot.clipped.above) || 0
-        clippedBelow += Number(frameSnapshot.clipped.below) || 0
-        clippedTotal += Number(frameSnapshot.clipped.total) || 0
-      }
-      for (const node of frameSnapshot.nodes ?? []) {
-        if (node.secret || SECRET_FIELD.test(`${node.name} ${node.tag} ${node.type ?? ""}`))
-          continue
-        // Short session+generation-scoped opaque ref (e.g. s1g1e1, s1g1f1e2):
-        // ~80% fewer tokens than a 36-char UUID while staying globally unique
-        // across concurrent sessions and never aliasing raw `e1` or stale generations.
-        const opaqueRef = isMain
-          ? `s${session.refNamespace}g${record.generation}e${++mainSeq}`
-          : `s${session.refNamespace}g${record.generation}f${frameIndex}e${++frameSeq}`
-        references.set(opaqueRef, {
-          sessionId,
-          pageId,
-          generation: record.generation,
-          frame,
-          nativeRef: node.ref,
-        })
-        nodes.push({
-          ...node,
-          ref: opaqueRef,
-          value: node.value,
-          ...(frame === mainFrame ? {} : { frame: true }),
-        })
+      // Read the main document first. Reduce overlap as its remaining node
+      // budget shrinks. Even on failure, drain all overlay writers before
+      // releasing the per-page scan lock to the next generation.
+      const width =
+        offset === 0
+          ? 1
+          : Math.max(1, Math.floor((MAX_FRAME_SCANS * remaining) / MAX_SNAPSHOT_NODES))
+      const batch = frames.slice(offset, offset + width)
+      offset += batch.length
+      const results = await Promise.allSettled(batch.map(readFrame))
+      check()
+      for (const [index, result] of results.entries()) {
+        if (result.status === "rejected") throw result.reason
+        const frame = batch[index]
+        const isMain = frame === mainFrame
+        const frameSnapshot = result.value
+        if (!frameSnapshot || (!isMain && frame.isDetached?.())) continue
+        if (frameSnapshot.truncated === true) truncated = true
+        const frameIndex = isMain ? 0 : ++childFrameIndex
+        let frameSeq = 0
+        if (frame === mainFrame) {
+          url = frameSnapshot.url || url
+          title = frameSnapshot.title
+        }
+        if (frameSnapshot.clipped && typeof frameSnapshot.clipped === "object") {
+          clippedAbove += Number(frameSnapshot.clipped.above) || 0
+          clippedBelow += Number(frameSnapshot.clipped.below) || 0
+          clippedTotal += Number(frameSnapshot.clipped.total) || 0
+        }
+        for (const node of frameSnapshot.nodes ?? []) {
+          if (node.secret || SECRET_FIELD.test(`${node.name} ${node.tag} ${node.type ?? ""}`))
+            continue
+          if (nodes.length >= MAX_SNAPSHOT_NODES) {
+            truncated = true
+            break
+          }
+          const opaqueRef = isMain
+            ? `s${record.refNamespace}g${generation}e${++mainSeq}`
+            : `s${record.refNamespace}g${generation}f${frameIndex}e${++frameSeq}`
+          references.set(opaqueRef, {
+            sessionId,
+            pageId,
+            generation,
+            frame,
+            nativeRef: node.ref,
+          })
+          nodes.push({
+            ...node,
+            ref: opaqueRef,
+            value: node.value,
+            ...(frame === mainFrame ? {} : { frame: true }),
+          })
+        }
       }
     }
+    title ??= await record.page.title()
+    check()
     // Publish refs only after every frame succeeded: failed snapshots expose no usable refs.
     for (const [reference, target] of references) this.references.set(reference, target)
     return {
-      generation: record.generation,
+      generation,
       url,
       title,
       nodes,
+      ...(truncated ? { truncated: true } : {}),
       blockedDomains: [...session.blockedDomains],
       ...(clippedTotal > 0
         ? { clipped: { above: clippedAbove, below: clippedBelow, total: clippedTotal } }
@@ -2272,8 +2430,8 @@ export class RemoteChromiumService {
 
   async actInWindow(session, generation, reference, action, args) {
     const modifiers = normalizeModifiers(args?.modifiers)
-    const clickOptions = modifiers.length ? { modifiers } : undefined
-    return this.runActionWithDialog(session, generation, async () => {
+    return this.runActionWithDialog(session, generation, async (signal) => {
+      const clickOptions = modifiers.length ? { modifiers, signal } : { signal }
       const { element, dispose } = await this.resolveTarget(session, reference)
       try {
         if (
@@ -2296,15 +2454,16 @@ export class RemoteChromiumService {
             "Credential fields require human takeover"
           )
         }
+        signal.throwIfAborted()
         if (action === "click") await element.click(clickOptions)
         else if (action === "double_click") await element.dblclick(clickOptions)
-        else if (action === "hover") await element.hover()
+        else if (action === "hover") await element.hover({ signal })
         else if (action === "focus") await element.focus()
-        else if (action === "fill") await element.fill(String(args?.text ?? ""))
-        else if (action === "type") await element.pressSequentially(String(args?.text ?? ""))
-        else if (action === "select") await element.selectOption(args?.value)
-        else if (action === "key") await element.press(String(args?.key ?? ""))
-        else if (action === "scroll") await element.scrollIntoViewIfNeeded()
+        else if (action === "fill") await element.fill(String(args?.text ?? ""), { signal })
+        else if (action === "type") await element.type(String(args?.text ?? ""), { signal })
+        else if (action === "select") await element.selectOption(args?.value, { signal })
+        else if (action === "key") await element.press(String(args?.key ?? ""), { signal })
+        else if (action === "scroll") await element.scrollIntoViewIfNeeded({ signal })
         else throw new RemoteBrowserError("browser_action_invalid", "Unsupported browser action")
         return { ok: true, error: null, generation }
       } finally {
@@ -2343,7 +2502,7 @@ export class RemoteChromiumService {
 
   async actAtInWindow(session, record, x, y, action, button, modifiers) {
     const { page, generation } = record
-    return this.runActionWithDialog(session, generation, async () => {
+    return this.runActionWithDialog(session, generation, async (signal) => {
       const isSecret = await page
         .evaluate(
           ({ px, py }) => {
@@ -2379,11 +2538,13 @@ export class RemoteChromiumService {
       const pressed = []
       try {
         for (const mod of modifiers) {
+          signal.throwIfAborted()
           if (typeof page.keyboard?.down === "function") {
             await page.keyboard.down(mod)
             pressed.push(mod)
           }
         }
+        signal.throwIfAborted()
         if (action === "hover") {
           await page.mouse.move(x, y)
         } else if (action === "double_click") {
@@ -2413,18 +2574,26 @@ export class RemoteChromiumService {
   }
 
   async dragInWindow(session, generation, sourceRef, targetRef) {
-    return this.runActionWithDialog(session, generation, async () => {
+    const { page } = this.activeRecord(session)
+    return this.runActionWithDialog(session, generation, async (signal) => {
       const source = await this.resolveTarget(session, sourceRef)
-      const target = await this.resolveTarget(session, targetRef)
-      if (source.generation !== target.generation) {
-        await Promise.allSettled([source.dispose(), target.dispose()])
-        throw new RemoteBrowserError("browser_stale_ref", "Browser reference is stale")
-      }
+      let target
       try {
-        await source.element.dragTo(target.element)
+        target = await this.resolveTarget(session, targetRef)
+        if (source.generation !== target.generation)
+          throw new RemoteBrowserError("browser_stale_ref", "Browser reference is stale")
+        // These are ElementHandles. dragTo belongs to Locator.
+        await source.element.hover({ signal })
+        signal.throwIfAborted()
+        await page.mouse.down()
+        try {
+          await target.element.hover({ signal })
+        } finally {
+          await page.mouse.up()
+        }
         return { ok: true, error: null, generation: source.generation }
       } finally {
-        await Promise.allSettled([source.dispose(), target.dispose()])
+        await Promise.allSettled([source.dispose(), target?.dispose()])
       }
     })
   }
@@ -2469,6 +2638,7 @@ export class RemoteChromiumService {
     } finally {
       endWindow()
       if (holder?.pendingDialog === pending) holder.pendingDialog = null
+      this.schedulePagesChanged(session)
       if (lane) {
         lane.pendingAction = null
         lane.actionInFlight = false
@@ -2502,7 +2672,7 @@ export class RemoteChromiumService {
   }
 
   async pressKeyInWindow(session, page, record, key) {
-    return this.runActionWithDialog(session, record.generation, async () => {
+    return this.runActionWithDialog(session, record.generation, async (signal) => {
       const sensitive = await page.evaluate(() => {
         const element = document.activeElement
         if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
@@ -2526,6 +2696,7 @@ export class RemoteChromiumService {
           "Credential fields require human takeover"
         )
       }
+      signal.throwIfAborted()
       await page.keyboard.press(key)
       return { ok: true, error: null, generation: record.generation }
     })
@@ -2582,7 +2753,7 @@ export class RemoteChromiumService {
       )
     }
     const hostname = new URL(page.url()).hostname
-    if (!["localhost", "127.0.0.1", "::1"].includes(hostname)) {
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
       return { ok: false, error: "browser_evaluate is disabled on public origins" }
     }
     return this.inSubmissionWindow(session, pageId, () =>
@@ -2729,29 +2900,29 @@ export class RemoteChromiumService {
       throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded selector")
     }
     this.assertNoPendingDialog(session)
-    const { pageId, record } = this.activeRecord(session)
-    const frame = pageMainFrame(record.page)
-    record.generation += 1
-    this.invalidatePage(sessionId, pageId)
-    const nativeRef = await frame.evaluate((value) => {
-      const descriptor = Object.getOwnPropertyDescriptor(window, "__cogniaRecordedRefFor")
-      if (
-        !descriptor ||
-        descriptor.writable ||
-        descriptor.configurable ||
-        typeof descriptor.value !== "function"
-      ) {
-        throw new Error("Recorded-target helper unavailable")
+    return this.scanReferences(session, async (pageId, record, generation, check) => {
+      const frame = pageMainFrame(record.page)
+      const nativeRef = await frame.evaluate((value) => {
+        const descriptor = Object.getOwnPropertyDescriptor(window, "__cogniaRecordedRefFor")
+        if (
+          !descriptor ||
+          descriptor.writable ||
+          descriptor.configurable ||
+          typeof descriptor.value !== "function"
+        ) {
+          throw new Error("Recorded-target helper unavailable")
+        }
+        return descriptor.value(value)
+      }, selector)
+      if (nativeRef === "") return ""
+      if (typeof nativeRef !== "string" || !/^e\d+$/.test(nativeRef)) {
+        throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded target ref")
       }
-      return descriptor.value(value)
-    }, selector)
-    if (nativeRef === "") return ""
-    if (typeof nativeRef !== "string" || !/^e\d+$/.test(nativeRef)) {
-      throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded target ref")
-    }
-    const ref = `s${session.refNamespace}g${record.generation}r1`
-    this.references.set(ref, { sessionId, pageId, generation: record.generation, frame, nativeRef })
-    return ref
+      check()
+      const ref = `s${record.refNamespace}g${generation}r1`
+      this.references.set(ref, { sessionId, pageId, generation, frame, nativeRef })
+      return ref
+    })
   }
 
   async getPage(sessionId) {
@@ -3024,15 +3195,15 @@ export class RemoteChromiumService {
   }
 
   /** The addressed (else the front) page's console since the last read. */
-  async readConsole(sessionId) {
-    const record = this.addressedRecordOrNull(this.requireSession(sessionId))
-    return record ? drainDiagnostics(record, "console") : []
+  async readConsole(sessionId, readerId) {
+    const record = this.addressedRecordOrNull(this.requireSession(sessionId, { touch: false }))
+    return record ? readDiagnostics(record, "console", readerId) : []
   }
 
   /** The addressed (else the front) page's requests since the last read. */
-  async readNetwork(sessionId) {
-    const record = this.addressedRecordOrNull(this.requireSession(sessionId))
-    return record ? drainDiagnostics(record, "network") : []
+  async readNetwork(sessionId, readerId) {
+    const record = this.addressedRecordOrNull(this.requireSession(sessionId, { touch: false }))
+    return record ? readDiagnostics(record, "network", readerId) : []
   }
 
   async history(sessionId, operation) {
@@ -3048,8 +3219,8 @@ export class RemoteChromiumService {
   }
 
   async historyInWindow(session, sessionId, pageId, page, record, operation) {
-    return this.runActionWithDialog(session, record.generation, async () => {
-      await page[operation]({ waitUntil: "domcontentloaded" })
+    return this.runActionWithDialog(session, record.generation, async (signal) => {
+      await page[operation]({ waitUntil: "domcontentloaded", signal })
       this.invalidatePage(sessionId, pageId)
       await this.applyZoom(session)
       return { ok: true, error: null, generation: record.generation }
@@ -3080,20 +3251,28 @@ export class RemoteChromiumService {
   async waitForText(sessionId, text, options = {}) {
     const page = this.activeRecord(this.requireSession(sessionId)).page
     return this.waitFor(() =>
-      page.getByText(text, { exact: false }).waitFor({
-        state: options.mode === "disappear" ? "hidden" : "visible",
-        timeout: options.timeoutMs ?? 5000,
-      })
+      page
+        .getByText(text, { exact: false })
+        .filter({ visible: true })
+        .first()
+        .waitFor({
+          state: options.mode === "disappear" ? "hidden" : "visible",
+          timeout: options.timeoutMs ?? 5000,
+        })
     )
   }
 
   async waitForSelector(sessionId, selector, options = {}) {
     const page = this.activeRecord(this.requireSession(sessionId)).page
     return this.waitFor(() =>
-      page.locator(selector).waitFor({
-        state: options.mode === "disappear" ? "hidden" : "visible",
-        timeout: options.timeoutMs ?? 5000,
-      })
+      page
+        .locator(selector)
+        .filter({ visible: true })
+        .first()
+        .waitFor({
+          state: options.mode === "disappear" ? "hidden" : "visible",
+          timeout: options.timeoutMs ?? 5000,
+        })
     )
   }
 
@@ -3106,7 +3285,24 @@ export class RemoteChromiumService {
 
   async waitForLoad(sessionId, options = {}) {
     const page = this.activeRecord(this.requireSession(sessionId)).page
-    return this.waitFor(() => page.waitForLoadState("load", { timeout: options.timeoutMs ?? 8000 }))
+    const timeout = options.timeoutMs ?? 8000
+    const delayMs = Math.max(0, options.initialDelayMs ?? 0)
+    const start = performance.now()
+    if (delayMs) await delay(timeout > 0 ? Math.min(delayMs, timeout) : delayMs)
+    const remaining = timeout - (performance.now() - start)
+    if (timeout > 0 && remaining <= 0) return { ok: false, timedOut: true }
+    const budget = timeout ? Math.max(1, Math.ceil(remaining)) : 0
+    if (!options.targetUrl && !options.fromUrl)
+      return this.waitFor(() => page.waitForLoadState("load", { timeout: budget }))
+    const canonical = (value) => (URL.canParse(value) ? new URL(value).href : value)
+    const target = canonical(options.targetUrl)
+    const from = canonical(options.fromUrl)
+    return this.waitFor(() =>
+      page.waitForURL((url) => url.href === target || (from !== undefined && url.href !== from), {
+        waitUntil: "load",
+        timeout: budget,
+      })
+    )
   }
 
   async waitFor(callback) {
@@ -3246,7 +3442,7 @@ export class RemoteChromiumService {
   }
 
   async setFilesInWindow(session, record, sessionId, pageId, reference, paths) {
-    return this.runActionWithDialog(session, record.generation, async () => {
+    return this.runActionWithDialog(session, record.generation, async (signal) => {
       const target = this.references.get(reference)
       if (
         !target ||
@@ -3266,7 +3462,7 @@ export class RemoteChromiumService {
         throw new RemoteBrowserError("browser_invalid_file_target", "Ref is not an element")
       }
       try {
-        await element.setInputFiles(paths)
+        await element.setInputFiles(paths, { signal })
         return { ok: true, error: null, generation: record.generation }
       } finally {
         await handle.dispose()
@@ -3394,7 +3590,7 @@ export class RemoteChromiumService {
       // CDP refuses start while a capture is active. Keep the connection and
       // consumer, but retire old pending ACKs before restarting with new bounds.
       state.paused = true
-      state.pending = null
+      state.pending.length = 0
       state.queuedEvent = null
       try {
         await this.screencastTeardown(() => state.cdp.send("Page.stopScreencast"))
@@ -3445,7 +3641,7 @@ export class RemoteChromiumService {
       cdp,
       pageId,
       sequence: session.screencastSequence ?? 0,
-      pending: null,
+      pending: [],
       queuedEvent: null,
       receive: null,
       options: baseOptions,
@@ -3465,22 +3661,25 @@ export class RemoteChromiumService {
       )
         return
       if (local) this.scheduleFitCheck(session, record)
-      if (state.pending) {
-        if (local) {
-          state.queuedEvent = event
-          await cdp
-            .send("Page.screencastFrameAck", { sessionId: event.sessionId })
-            .catch(() => undefined)
-        }
+      // Keep the local paint handshake at one frame. The cloud media store
+      // replaces older frames, so it can overlap one delivery with its ACK.
+      const full = state.pending.length >= (local ? 1 : 2)
+      if (!acknowledged && (!local || full)) {
+        void cdp
+          .send("Page.screencastFrameAck", { sessionId: event.sessionId })
+          .catch(() => undefined)
+      }
+      if (full) {
+        state.queuedEvent = event
         return
       }
       session.screencastSequence = ++this.frameSequence
       state.sequence = session.screencastSequence
       const pending = {
         sequence: state.sequence,
-        cdpSessionId: acknowledged ? null : event.sessionId,
+        cdpSessionId: local && !acknowledged ? event.sessionId : null,
       }
-      state.pending = pending
+      state.pending.push(pending)
       let published = false
       try {
         // The frame is the compositor surface at the density Chromium was
@@ -3508,16 +3707,13 @@ export class RemoteChromiumService {
         // The sink failed (the consumer went away mid-publish). Release this
         // damage signal so the next frame can recover without hanging.
       } finally {
-        if (!published && state.pending === pending) {
+        if (!published && state.pending.includes(pending)) {
           if (pending.cdpSessionId !== null) {
             await cdp
               .send("Page.screencastFrameAck", { sessionId: pending.cdpSessionId })
               .catch(() => undefined)
           }
-          state.pending = null
-          const next = state.queuedEvent
-          state.queuedEvent = null
-          if (next) void receive(next, true)
+          this.releaseFrame(state, pending, false)
         }
       }
     }
@@ -3535,13 +3731,21 @@ export class RemoteChromiumService {
 
   async ackScreencastFrame(sessionId, sequence) {
     const state = this.requireSession(sessionId, { touch: false }).screencast
-    if (!state?.pending || state.pending.sequence !== sequence) return false
-    const pending = state.pending
+    const pending = state?.pending.find((frame) => frame.sequence === sequence)
+    if (!pending) return false
     if (pending.cdpSessionId !== null) {
       await state.cdp.send("Page.screencastFrameAck", { sessionId: pending.cdpSessionId })
     }
-    if (state.pending !== pending) return false
-    state.pending = null
+    return this.releaseFrame(state, pending, true)
+  }
+
+  releaseFrame(state, pending, delivered) {
+    const index = state.pending.indexOf(pending)
+    if (index < 0) return false
+    // A consumer may have skipped a frame in MediaLatestStore. Acknowledging
+    // a newer one also retires its predecessors. Failure frees only its slot.
+    if (delivered) state.pending.splice(0, index + 1)
+    else state.pending.splice(index, 1)
     const next = state.queuedEvent
     state.queuedEvent = null
     if (next) void state.receive(next, true)
@@ -3621,7 +3825,7 @@ export class RemoteChromiumService {
       state.settleTimer = null
     }
     state.cdp.off("Page.screencastFrame", state.receive)
-    state.pending = null
+    state.pending.length = 0
     state.queuedEvent = null
     state.receive = null
     return state
@@ -3706,6 +3910,7 @@ export class RemoteChromiumService {
     // per wheel tick or pointer move was a large share of input latency, and a
     // single session keeps press/release in the order they were sent.
     const cdp = await this.emulationSession(session, record)
+    checkControl(session)
     if (input.kind === "mouse") {
       await cdp.send("Input.dispatchMouseEvent", input.payload)
     } else {
@@ -3715,10 +3920,48 @@ export class RemoteChromiumService {
     }
   }
 
-  async cancelAction(sessionId) {
+  async withControlEpoch(sessionId, epoch, operation) {
+    const session = this.requireSession(sessionId, { touch: false })
+    checkControl(session, epoch)
+    session.controlEpoch = epoch
+    const running = controller.run({ epoch }, operation)
+    session.controlledOperations.add(running)
+    try {
+      return await running
+    } finally {
+      session.controlledOperations.delete(running)
+    }
+  }
+
+  async cancelAction(sessionId, epoch) {
     const session = this.requireSession(sessionId)
-    const { page } = this.activeRecord(session)
-    await Promise.allSettled([page.keyboard.press("Escape"), page.evaluate(() => window.stop())])
+    const takeover = epoch !== undefined
+    if (takeover) {
+      checkControl(session, epoch)
+      session.controlEpoch = epoch
+    }
+    const records = takeover
+      ? [...session.pages.values(), session.actionLane]
+      : [this.activeRecord(session).record]
+    const settling = takeover ? [...session.controlledOperations] : []
+    for (const lane of records) {
+      if (lane.pendingDialog) continue
+      if (lane.running) {
+        lane.running.abort.abort(
+          new RemoteBrowserError("browser_action_cancelled", "Action cancelled by controller")
+        )
+        settling.push(lane.running.done)
+      }
+    }
+    const current = this.addressedRecordOrNull(session)
+    // Leave a pending dialog for the new controller to answer.
+    if (current && !current.pendingDialog) {
+      settling.push(
+        current.page.keyboard.press("Escape"),
+        current.page.evaluate(() => window.stop())
+      )
+    }
+    await Promise.allSettled(settling)
   }
 
   async closeSession(sessionId, reason = "closed") {
@@ -3730,17 +3973,26 @@ export class RemoteChromiumService {
     await this.dismissPendingDialog(session)
     this.invalidateSession(sessionId)
     this.clearLoginRefs(sessionId)
+    const failures = []
+    const cleanup = async (action) => {
+      try {
+        await action()
+      } catch (error) {
+        failures.push(error)
+      }
+    }
     try {
       if (session.kind === "user-chrome") {
         // Disconnect only: the user's browser, window and own tabs stay open.
         await session.downloadCdp?.detach().catch(() => undefined)
         await session.browserCdp?.detach().catch(() => undefined)
-        await session.browser?.close()
+        await cleanup(() => session.browser?.close())
       } else {
-        await session.context?.close()
-        if (session.ownsBrowser) await session.browser?.close()
+        await cleanup(() => session.context?.close())
+        if (session.ownsBrowser) await cleanup(() => session.browser?.close())
       }
-      await this.fileBridge?.cleanupSession(sessionId)
+      await cleanup(() => this.fileBridge?.cleanupSession(sessionId))
+      if (failures.length) throw failures[0]
     } finally {
       if (this.sessions.get(sessionId) === session) {
         this.sessions.delete(sessionId)
@@ -3764,8 +4016,6 @@ export class RemoteChromiumService {
       throw new RemoteBrowserError("browser_profile_in_use", "Browser profile is in use")
     }
     const profilePath = path.join(this.profilesRoot, profileId)
-    // `assertProfileId` admits `.` and `..`; the resolved path must still sit
-    // strictly inside the profiles root.
     if (path.dirname(profilePath) !== this.profilesRoot) {
       throw new RemoteBrowserError("browser_profile_invalid", "Browser profile id is invalid")
     }
@@ -3930,6 +4180,19 @@ export class RemoteChromiumService {
   }
 
   async restartLocalSession(session, extensionPaths) {
+    this.assertNotShuttingDown()
+    if (session.restarting || session.closing)
+      throw invalidOption("Session is already restarting or closing")
+    const launch = this.relaunchLocalSession(session, extensionPaths)
+    this.pendingLaunches.add(launch)
+    try {
+      await launch
+    } finally {
+      this.pendingLaunches.delete(launch)
+    }
+  }
+
+  async relaunchLocalSession(session, extensionPaths) {
     const records = [...session.pages.entries()]
     const urls = records.map(([, record]) => record.page.url())
     const activeIndex = Math.max(
@@ -3950,7 +4213,12 @@ export class RemoteChromiumService {
       session.activePageId = null
       session.requests.clear()
       session.extensionPaths = extensionPaths
+      this.assertNotShuttingDown()
+      if (session.closing)
+        throw new RemoteBrowserError("browser_session_not_found", "Session was closed")
       await this.launchLocalContext(session)
+      if (session.closing)
+        throw new RemoteBrowserError("browser_session_not_found", "Session was closed")
       const pageIds = [...session.pages.keys()]
       for (let index = 0; index < urls.length; index += 1) {
         let pageId = pageIds[index]
@@ -3968,6 +4236,13 @@ export class RemoteChromiumService {
         }
       }
       session.activePageId = pageIds[activeIndex] ?? pageIds[0] ?? session.activePageId
+    } catch (error) {
+      if (!session.closing && this.sessions.get(session.id) === session) {
+        await this.closeSession(session.id, "restart_failed").catch(() => undefined)
+      } else {
+        await session.context?.close().catch(() => undefined)
+      }
+      throw error
     } finally {
       session.restarting = false
     }
@@ -3987,7 +4262,7 @@ export class RemoteChromiumService {
   }
 
   /** Open an installed extension's popup or options page as a tab. */
-  async openExtensionPage(sessionId, { extensionId, page, path: pagePath } = {}) {
+  async openExtensionPage(sessionId, { extensionId, page, path: pagePath, activate = true } = {}) {
     this.assertLocalMode("browser.extension.open")
     const session = this.requireSession(sessionId)
     if (session.kind !== "local") {
@@ -4015,7 +4290,7 @@ export class RemoteChromiumService {
     ) {
       throw new RemoteBrowserError("browser_option_invalid", "Extension page path is invalid")
     }
-    return this.createPage(sessionId, `chrome-extension://${extensionId}/${pagePath}`)
+    return this.createPage(sessionId, `chrome-extension://${extensionId}/${pagePath}`, { activate })
   }
 
   /** Privileged (Rust-only): inject imported cookies. Values are never echoed. */
@@ -4790,6 +5065,10 @@ export class RemoteChromiumService {
       (ref) => window.__cogniaOverlay.resolveRef(ref),
       target.nativeRef
     )
+    if (this.references.get(reference) !== target) {
+      await handle.dispose()
+      throw new RemoteBrowserError("browser_stale_ref", "Browser reference is stale")
+    }
     const element = handle.asElement()
     if (!element) {
       await handle.dispose()
@@ -4820,19 +5099,27 @@ export class RemoteChromiumService {
         "Another browser action is still in progress"
       )
     }
+    checkControl(session)
     lane.actionInFlight = true
     let resolveDialog
     const dialogPromise = new Promise((resolve) => {
       resolveDialog = resolve
     })
     lane.dialogWaiters.add(resolveDialog)
-    const actionPromise = Promise.resolve().then(action)
+    const abort = new AbortController()
+    const actionPromise = Promise.resolve().then(() => {
+      checkControl(session)
+      abort.signal.throwIfAborted()
+      return action(abort.signal)
+    })
+    const completion = Promise.race([
+      actionPromise.then((result) => ({ kind: "action", result })),
+      dialogPromise.then((pending) => ({ kind: "dialog", pending })),
+    ])
+    lane.running = { abort, done: completion }
     let keepActionInFlight = false
     try {
-      const outcome = await Promise.race([
-        actionPromise.then((result) => ({ kind: "action", result })),
-        dialogPromise.then((pending) => ({ kind: "dialog", pending })),
-      ])
+      const outcome = await completion
       if (outcome.kind === "dialog") {
         outcome.pending.lane = lane
         lane.pendingAction = actionPromise
@@ -4847,7 +5134,11 @@ export class RemoteChromiumService {
         }
       }
       return outcome.result
+    } catch (error) {
+      if (abort.signal.aborted) throw abort.signal.reason
+      throw error
     } finally {
+      lane.running = null
       lane.dialogWaiters.delete(resolveDialog)
       if (!keepActionInFlight) lane.actionInFlight = false
     }

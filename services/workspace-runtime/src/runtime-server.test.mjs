@@ -5,6 +5,7 @@ import path from "node:path"
 import test from "node:test"
 
 import { RemoteChromiumService } from "./browser-service.mjs"
+import { AgentSupervisor } from "./supervisor.mjs"
 import {
   createDispatcher,
   createRuntimeServer,
@@ -469,6 +470,7 @@ test("audit events never carry cookie values, credentials, storage values or loc
     kind: "user-chrome",
     headless: true,
     cdpEndpoint: "ws://127.0.0.1:9222/devtools/browser/SECRET-ENDPOINT",
+    proxy: "http://PRIVATE-PROXY",
     downloadsDir: "/Users/me/PRIVATE-DOWNLOADS",
     uploadRoots: ["/Users/me/PRIVATE-UPLOADS"],
     extensionPaths: ["/Users/me/PRIVATE-EXT"],
@@ -499,6 +501,7 @@ test("audit events never carry cookie values, credentials, storage values or loc
   )
   const create = events.payload.find((event) => event.operation === "browser.session.create")
   assert.equal(create.kind, "user-chrome")
+  assert.equal(create.hasProxy, true)
   assert.equal(create.extensionCount, 1)
   assert.equal(
     events.payload.find((event) => event.operation === "browser.cookies.set").cookieCount,
@@ -571,6 +574,49 @@ test("runs without a supervisor and refuses agent operations", async (t) => {
     })
     assert.equal(response.status, 400)
     assert.equal((await response.json()).code, "unknown_operation")
+  }
+})
+
+test("agent output survives browser journal wrap and is scoped to its run", async (t) => {
+  const eventJournal = new RuntimeEventJournal()
+  const supervisor = new AgentSupervisor({ onEvent: (event) => eventJournal.publish(event) })
+  const secret = "x".repeat(32)
+  const runtime = createRuntimeServer({
+    secret,
+    browserService: serviceStub(),
+    supervisor,
+    eventJournal,
+  })
+  const { port } = await runtime.listen(0, "127.0.0.1")
+  t.after(() => runtime.close())
+  const control = async (type, payload) => {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/control`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ version: 1, type, payload }),
+    })
+    assert.equal(response.status, 200)
+    return (await response.json()).payload
+  }
+  for (const id of ["a", "b"]) {
+    const { streamId } = await control("agent.spawn", {
+      id,
+      command: process.execPath,
+      args: ["-e", `process.stdout.write('${id}')`],
+      outputStream: true,
+    })
+    await supervisor.agents.get(id).done
+    for (let i = 0; i < 513; i++) eventJournal.publish({ type: "browser.event" })
+    const events = await control("agent.events", { id, streamId, after: 0 })
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ["state", "stdout", "exit"]
+    )
+    assert.equal(events[1].data, id)
+    assert.deepEqual(
+      await control("agent.events", { id, streamId, after: events.at(-1).sequence }),
+      []
+    )
   }
 })
 

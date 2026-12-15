@@ -191,3 +191,36 @@ test("normalizeProxyConfig validates schemes, extracts inline auth, redacts secr
     )
   }
 })
+
+test("cloud grants cannot authorize names missing from the launched resolver map", async () => {
+  const policy = new NetworkPolicy({ resolve: publicDns })
+  const rules = await policy.resolverRules(["example.test"])
+  assert.match(rules, /MAP \* ~NOTFOUND/)
+  await assert.rejects(
+    policy.authorize("https://sub.example.test", ["example.test"]),
+    DomainBlockedError
+  )
+  await policy.authorize("https://example.test", ["example.test"])
+})
+
+test("relative local redirects resolve before scheme checking", async () => {
+  const { LocalNetworkPolicy } = await import("./network-policy.mjs")
+  const result = await new LocalNetworkPolicy().authorizeRedirect(
+    "https://example.test/path/",
+    "../next"
+  )
+  assert.equal(result.url, "https://example.test/next")
+})
+
+test("proxy launch pins DNS and refuses reserved addresses", async () => {
+  const { normalizeProxyConfig, proxyResolverRule } = await import("./network-policy.mjs")
+  for (const host of ["[fd00:ec2::254]", "[64:ff9b::a9fe:a9fe]"]) {
+    assert.throws(() => normalizeProxyConfig("http://" + host), DomainBlockedError)
+  }
+  const proxy = normalizeProxyConfig("https://proxy.test")
+  await assert.rejects(
+    proxyResolverRule(proxy, async () => ["169.254.169.254"]),
+    DomainBlockedError
+  )
+  assert.equal(await proxyResolverRule(proxy, publicDns), "MAP proxy.test 93.184.216.34")
+})

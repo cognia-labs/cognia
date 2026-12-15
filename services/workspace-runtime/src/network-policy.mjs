@@ -168,7 +168,7 @@ export class NetworkPolicy {
     if (net.isIP(hostname) && isBlockedAddress(hostname)) {
       throw new DomainBlockedError("network_address_blocked", hostname)
     }
-    if (!granted(hostname, grants)) {
+    if (!granted(hostname, grants) || (this.launchHosts && !this.launchHosts.has(hostname))) {
       throw new DomainBlockedError("domain_blocked", hostname)
     }
     const addresses = await this.resolveCached(hostname)
@@ -194,16 +194,29 @@ export class NetworkPolicy {
     return this.authorize(to.toString(), grants)
   }
 
-  async resolverRules(grants) {
+  async resolverRules(grants, proxy) {
+    const proxyRule = await proxyResolverRule(proxy, this.resolve)
     const mappings = []
+    const hosts = new Set()
     for (const grant of grants) {
       if (grant.startsWith("*.")) {
         throw new DomainBlockedError("domain_grant_invalid", grant)
       }
       const result = await this.authorize(`https://${grant}/`, grants)
-      mappings.push(`MAP ${result.hostname} ${result.address}`)
+      hosts.add(result.hostname)
+      if (!result.loopback) mappings.push(resolverMapping(result.hostname, result.address))
     }
-    return [...mappings, "EXCLUDE localhost", "EXCLUDE 127.0.0.1", "EXCLUDE [::1]"].join(",")
+    // Chromium's launch rules are immutable. A subdomain is usable only
+    // when granted and pinned separately before the browser launches.
+    this.launchHosts = hosts
+    if (proxyRule) mappings.push(proxyRule)
+    return [
+      ...mappings,
+      "EXCLUDE localhost",
+      "EXCLUDE 127.0.0.1",
+      "EXCLUDE [::1]",
+      "MAP * ~NOTFOUND",
+    ].join(",")
   }
 }
 
@@ -251,8 +264,14 @@ export class LocalNetworkPolicy {
     throw new DomainBlockedError("url_scheme_blocked", url.protocol)
   }
 
-  async authorizeRedirect(_fromUrl, toUrl) {
-    return this.authorize(toUrl)
+  async authorizeRedirect(fromUrl, toUrl) {
+    let target
+    try {
+      target = new URL(toUrl, fromUrl)
+    } catch {
+      throw new DomainBlockedError("url_invalid", String(toUrl))
+    }
+    return this.authorize(target.href)
   }
 
   async resolverRules() {
@@ -287,7 +306,19 @@ function isBlockedProxyHost(hostname) {
     if (allZeroPrefix && (hextets[5] === 0xffff || hextets[5] === 0)) {
       return isBlockedProxyHost(ipv4FromHextets(hextets[6], hextets[7]))
     }
-    // Block link-local fe80::/10 (cloud IMDSv2 IPv6 endpoints live here too).
+    if (
+      hextets[0] === 0xfd00 &&
+      hextets[1] === 0xec2 &&
+      hextets.slice(2, 7).every((part) => part === 0) &&
+      hextets[7] === 0x254
+    )
+      return true
+    if (hextets[0] === 0x64 && hextets[1] === 0xff9b) {
+      if (hextets[2] === 1) return true
+      if (hextets.slice(2, 6).every((part) => part === 0))
+        return isBlockedProxyHost(ipv4FromHextets(hextets[6], hextets[7]))
+    }
+    // Link-local fe80::/10.
     return (hextets[0] & 0xffc0) === 0xfe80
   }
   return false
@@ -354,6 +385,28 @@ export function normalizeProxyConfig(raw) {
     ...(username !== undefined ? { username } : {}),
     ...(password !== undefined ? { password } : {}),
   }
+}
+
+function resolverMapping(host, address) {
+  const literal = (value) => (net.isIPv6(value) ? `[${value}]` : value)
+  return `MAP ${literal(host)} ${literal(address)}`
+}
+
+export async function proxyResolverRule(proxy, resolve = defaultResolve) {
+  if (!proxy) return ""
+  const host = normalizedHostname(new URL(proxy.server).hostname)
+  if (net.isIP(host)) return ""
+  if (!/^[a-z0-9._-]+$/.test(host)) throw new DomainBlockedError("browser_proxy_invalid", host)
+  let addresses
+  try {
+    addresses = await resolve(host)
+  } catch {
+    throw new DomainBlockedError("browser_proxy_invalid", host)
+  }
+  if (!addresses.length || addresses.some((ip) => !net.isIP(ip) || isBlockedProxyHost(ip))) {
+    throw new DomainBlockedError("browser_proxy_invalid", host)
+  }
+  return resolverMapping(host, addresses[0])
 }
 
 /** Return credential-free proxy metadata safe for summaries and diagnostics. */

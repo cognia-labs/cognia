@@ -9,10 +9,8 @@
  *   connect   — bind this helper session to one `{ tunnelId, clusterId, hostAccessToken? }`.
  *   forward   — publish a loopback port on the bound tunnel (`https://<id>-<port>.<cluster>.devtunnels.ms`).
  *   unforward — remove a previously forwarded port from the bound tunnel.
- *   stat      — query remote file existence/size via active session transport.
- *   mkdirp    — ensure a remote directory exists.
- *   write     — stream bounded base64 chunks to a remote path.
- *   spawn     — run a bounded argv command with explicit env and wait timeout.
+ *   stat, mkdirp, write, spawn — unavailable until an authenticated remote
+ *               relay is verified (ADR-0235 S2). Port binding is insufficient.
  *   close     — tear down the helper session and exit cleanly.
  *
  * Security invariants (ADR-0235 §2 & §4):
@@ -22,6 +20,8 @@
  *   on `close`.
  */
 
+import { existsSync, realpathSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { execFile } from "node:child_process"
 import { createInterface } from "node:readline"
 import { promisify } from "node:util"
@@ -122,6 +122,7 @@ export function createSessionHandler(deps = {}) {
       headers["Content-Type"] = "application/json"
     }
     const response = await fetchImpl(`${apiBase}${path}`, {
+      redirect: "error",
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -145,6 +146,9 @@ export function createSessionHandler(deps = {}) {
       }
       const params = request.params && typeof request.params === "object" ? request.params : {}
 
+      if (params.apiBase !== undefined && params.apiBase !== DEVTUNNEL_API_BASE) {
+        throw new Error("Unsupported Dev Tunnels apiBase")
+      }
       switch (method) {
         case "discover": {
           const provider = String(params.provider ?? "github")
@@ -305,12 +309,12 @@ export function createSessionHandler(deps = {}) {
   }
 }
 
-export function runStdioLoop(input = process.stdin, output = process.stdout, deps = {}) {
+export async function runStdioLoop(input = process.stdin, output = process.stdout, deps = {}) {
   const session = createSessionHandler(deps)
   const rl = createInterface({ input, crlfDelay: Infinity })
-  rl.on("line", async (line) => {
+  for await (const line of rl) {
     const trimmed = line.trim()
-    if (!trimmed) return
+    if (!trimmed) continue
     let id = null
     try {
       const msg = JSON.parse(trimmed)
@@ -318,7 +322,7 @@ export function runStdioLoop(input = process.stdin, output = process.stdout, dep
       const result = await session.handle(msg)
       output.write(`${JSON.stringify({ id, ok: true, result })}\n`)
       if (msg.method === "close") {
-        rl.close()
+        break
       }
     } catch (error) {
       output.write(
@@ -329,10 +333,13 @@ export function runStdioLoop(input = process.stdin, output = process.stdout, dep
         })}\n`
       )
     }
-  })
-  return rl
+  }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  runStdioLoop()
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+) {
+  await runStdioLoop()
 }

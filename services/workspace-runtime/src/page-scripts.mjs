@@ -152,7 +152,7 @@ export const CREDENTIAL_CAPTURE_SCRIPT = `(() => {
     let submits = false;
     if (button.tagName === "INPUT") submits = type === "submit" || type === "image";
     else if (form) submits = button.tagName === "BUTTON" && (type === "" || type === "submit");
-    else submits = true;
+    else submits = button.tagName === "BUTTON" && type === "submit";
     if (!submits) return;
     report(form ?? document);
   }, true);

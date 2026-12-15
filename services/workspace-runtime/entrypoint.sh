@@ -14,10 +14,17 @@ chown "$RUNTIME_USER" /workspace /profiles
 find /profiles -xdev \( ! -user 10001 -o ! -group 10001 \) -exec chown -h "$RUNTIME_USER" {} +
 if [ -n "${COGNIA_WORKSPACE_ID:-}" ] && [ -n "${COGNIA_WORKSPACE_RUNTIME_SECRET:-}" ] && [ -d /runtime-secrets ]; then
   case "$COGNIA_WORKSPACE_ID" in
-    *[!A-Za-z0-9._-]*|'') echo "invalid COGNIA_WORKSPACE_ID" >&2; exit 64 ;;
+    .|..|*[!A-Za-z0-9._-]*|'') echo "invalid COGNIA_WORKSPACE_ID" >&2; exit 64 ;;
   esac
   umask 077
-  printf '%s' "$COGNIA_WORKSPACE_RUNTIME_SECRET" > "/runtime-secrets/$COGNIA_WORKSPACE_ID"
-  chmod 0444 "/runtime-secrets/$COGNIA_WORKSPACE_ID"
+  # Only the server has supplementary GID 10002. Both containers share UID
+  # 10001, so a UID-owned secret would also be readable by runtime agents.
+  tmp=$(mktemp /runtime-secrets/.runtime.XXXXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  printf '%s' "$COGNIA_WORKSPACE_RUNTIME_SECRET" > "$tmp"
+  chmod 0440 "$tmp"
+  chown 0:10002 "$tmp"
+  mv -fT "$tmp" "/runtime-secrets/$COGNIA_WORKSPACE_ID"
+  trap - EXIT
 fi
 exec gosu "$RUNTIME_USER" node /opt/cognia-runtime/src/main.mjs

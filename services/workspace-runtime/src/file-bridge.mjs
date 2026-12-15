@@ -27,6 +27,8 @@ export class WorkspaceFileBridge {
     this.maxDownloadFileBytes = maxDownloadFileBytes
     this.maxSessionDownloadBytes = maxSessionDownloadBytes
     this.downloads = new Map()
+    this.saving = new Set()
+    this.pendingBytes = new Map()
     this.ready = Promise.all([
       fs.realpath(this.workspaceRoot),
       fs.mkdir(this.quarantineRoot, { recursive: true }),
@@ -58,55 +60,48 @@ export class WorkspaceFileBridge {
   async quarantineDownload(sessionId, suggestedName, bytes) {
     await this.ready
     const payload = Buffer.from(bytes)
-    if (payload.length > this.maxDownloadFileBytes) throw new Error("download file is too large")
-    const currentBytes = this.listDownloads(sessionId).reduce((sum, item) => sum + item.size, 0)
-    if (currentBytes + payload.length > this.maxSessionDownloadBytes) {
-      throw new Error("session download quota exceeded")
-    }
-    const id = crypto.randomUUID()
-    const filename = safeFilename(suggestedName)
-    const quarantinePath = path.join(this.quarantineRoot, `${id}-${filename}`)
-    await fs.writeFile(quarantinePath, payload, { flag: "wx", mode: 0o600 })
-    const record = {
-      id,
-      sessionId,
-      filename,
-      size: payload.length,
-      state: "quarantined",
-      quarantinePath,
-    }
-    this.downloads.set(id, record)
-    return this.publicDownload(record)
+    return this.quarantine(sessionId, suggestedName, payload.length, (target) =>
+      fs.writeFile(target, payload, { flag: "wx", mode: 0o600 })
+    )
   }
 
-  /**
-   * Quarantine a completed browser download directly from Playwright's temp path
-   * without buffering up to 250 MiB in Node.js heap memory.
-   */
+  /** Copy a completed browser download without buffering the file in Node. */
   async quarantineDownloadFromPath(sessionId, suggestedName, sourcePath) {
     await this.ready
     const stat = await fs.stat(sourcePath)
     if (!stat.isFile()) throw new Error("download path is not a file")
-    if (stat.size > this.maxDownloadFileBytes) throw new Error("download file is too large")
+    return this.quarantine(sessionId, suggestedName, stat.size, async (target) => {
+      await fs.copyFile(sourcePath, target, fs.constants.COPYFILE_EXCL)
+      await fs.chmod(target, 0o600)
+      if ((await fs.stat(target)).size !== stat.size) throw new Error("download size changed")
+    })
+  }
+
+  async quarantine(sessionId, suggestedName, size, write) {
+    if (size > this.maxDownloadFileBytes) throw new Error("download file is too large")
+    const pending = this.pendingBytes.get(sessionId) ?? 0
     const currentBytes = this.listDownloads(sessionId).reduce((sum, item) => sum + item.size, 0)
-    if (currentBytes + stat.size > this.maxSessionDownloadBytes) {
+    if (currentBytes + pending + size > this.maxSessionDownloadBytes) {
       throw new Error("session download quota exceeded")
     }
     const id = crypto.randomUUID()
     const filename = safeFilename(suggestedName)
     const quarantinePath = path.join(this.quarantineRoot, `${id}-${filename}`)
-    await fs.copyFile(sourcePath, quarantinePath, fs.constants.COPYFILE_EXCL)
-    await fs.chmod(quarantinePath, 0o600)
-    const record = {
-      id,
-      sessionId,
-      filename,
-      size: stat.size,
-      state: "quarantined",
-      quarantinePath,
+    this.pendingBytes.set(sessionId, pending + size)
+    try {
+      await write(quarantinePath)
+      const record = { id, sessionId, filename, size, state: "quarantined", quarantinePath }
+      this.downloads.set(id, record)
+      return this.publicDownload(record)
+    } catch (error) {
+      if (error.code !== "EEXIST")
+        await fs.rm(quarantinePath, { force: true }).catch(() => undefined)
+      throw error
+    } finally {
+      const remaining = (this.pendingBytes.get(sessionId) ?? 0) - size
+      if (remaining > 0) this.pendingBytes.set(sessionId, remaining)
+      else this.pendingBytes.delete(sessionId)
     }
-    this.downloads.set(id, record)
-    return this.publicDownload(record)
   }
 
   listDownloads(sessionId) {
@@ -125,18 +120,31 @@ export class WorkspaceFileBridge {
     const realParent = await fs.realpath(path.dirname(destination))
     if (!isWithin(this.realWorkspaceRoot, realParent))
       throw new Error("save path is outside workspace")
-    await fs.copyFile(record.quarantinePath, destination, fs.constants.COPYFILE_EXCL)
-    await fs.rm(record.quarantinePath, { force: true })
-    record.state = "saved"
-    record.savedRelativePath = path.relative(this.workspaceRoot, destination)
+    if (record.state === "saved" || this.saving.has(id)) throw new Error("download already saved")
+    this.saving.add(id)
+    try {
+      await fs.copyFile(
+        record.quarantinePath,
+        path.join(realParent, path.basename(destination)),
+        fs.constants.COPYFILE_EXCL
+      )
+      record.state = "saved"
+      record.savedRelativePath = path.relative(this.workspaceRoot, destination)
+      await fs.rm(record.quarantinePath, { force: true })
+    } finally {
+      this.saving.delete(id)
+    }
     return this.publicDownload(record)
   }
 
   async readForChat(id) {
     await this.ready
     const record = this.requireDownload(id)
-    if (record.state !== "quarantined") throw new Error("download is not quarantined")
+    if (record.state !== "quarantined" || this.saving.has(id))
+      throw new Error("download is not quarantined")
     const bytes = await fs.readFile(record.quarantinePath)
+    if (record.state !== "quarantined" || this.saving.has(id))
+      throw new Error("download is not quarantined")
     record.state = "attached"
     return { ...this.publicDownload(record), bytes }
   }

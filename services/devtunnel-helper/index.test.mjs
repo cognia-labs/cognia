@@ -76,6 +76,12 @@ test("discover, connect, forward, unforward, and close use stdin-passed tokens w
       clusterId: "usw2",
     },
   })
+  for (const method of ["stat", "mkdirp", "write", "spawn"]) {
+    await assert.rejects(
+      () => session.handle({ id: 13, method, params: {} }),
+      /requires an active VS Code tunnel CLI relay socket/
+    )
+  }
   const fwd = await session.handle({
     id: 3,
     method: "forward",
@@ -95,4 +101,68 @@ test("discover, connect, forward, unforward, and close use stdin-passed tokens w
 
   // After close, session is unbound and refuses forward.
   await assert.rejects(() => session.handle({ id: 6, method: "forward", params: { port: 27896 } }))
+})
+
+test("session endpoints cannot be selected by a wire request", async () => {
+  const handler = createSessionHandler({ fetch: () => assert.fail("unexpected network") })
+  for (const method of ["connect", "discover"]) {
+    await assert.rejects(
+      handler.handle({
+        method,
+        params: {
+          apiBase: "https://invalid.example",
+          token: "fixture",
+          tunnelId: "box",
+          clusterId: "west",
+        },
+      }),
+      /apiBase/
+    )
+  }
+})
+
+test("stdio honors request and close order, including a slow first request", async () => {
+  const { PassThrough } = await import("node:stream")
+  const { runStdioLoop } = await import("./index.mjs")
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const gate = Promise.withResolvers()
+  const done = Promise.withResolvers()
+  const replies = []
+  output.on("data", (chunk) => {
+    replies.push(JSON.parse(String(chunk)))
+    if (replies.length === 2) done.resolve()
+  })
+  runStdioLoop(input, output, {
+    execCli: async () => {
+      await gate.promise
+      return { stdout: "[]" }
+    },
+  })
+  input.end('{"id":1,"method":"discover"}\n{"id":2,"method":"close"}\n{"id":3,"method":"close"}\n')
+  await new Promise((resolve) => setImmediate(resolve))
+  gate.resolve()
+  await done.promise
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    replies.map((item) => item.id),
+    [1, 2]
+  )
+})
+
+test("entrypoint starts through a symlink in a directory with spaces", async (t) => {
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, symlinkSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "tunnel helper "))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const filename = join(dir, "run.mjs")
+  symlinkSync(new URL("./index.mjs", import.meta.url), filename)
+  const result = execFileSync(process.execPath, [filename], {
+    input: '{"method":"close"}\n',
+    encoding: "utf8",
+    timeout: 5000,
+  })
+  assert.equal(JSON.parse(result).result.closed, true)
 })
